@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/prompt-enhance-bundle/README.md
+/:
+  en: e01c38ca749950a3
+  zh: 4197c6ce68b8541b
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle:
+  en: f917627bbf2bedf3
+  zh: c3a2045c2ddc4cc0
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/summary:
+  en: b3c85ab044ca3b2c
+  zh: ef21873dd9490d10
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 405b30feaf48c087
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/use-this-package:
+  en: b3f57ae973ee9170
+  zh: 9b0ac5bb9e10efdc
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/understand-the-implementation:
+  en: fc0c1b13161d07ad
+  zh: 99309a14bdcd6f0d
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/further-exploration:
+  en: e696b508e463b3ce
+  zh: 6b8a5da606e5804f
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/model-experience:
+  en: 45432b88c9760c7b
+  zh: 2e44ff9ac155960d
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/model-experience/kv-cache-effect:
+  en: 4eb644b4ad14b780
+  zh: 0441786c42193dff
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/known-limitations-and-deferred-work:
+  en: 416d44d32275f6a5
+  zh: a3be968626dcdf75
+/deepseek-ai-dsh-experimental-prompt-enhance-bundle/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 68a4909cd68610a7

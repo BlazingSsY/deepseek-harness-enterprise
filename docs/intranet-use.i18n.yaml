@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for intranet-use.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/intranet-use.md
+/:
+  en: 06b26684c219ad20
+  zh: 464aa00b3e5811f4
+/intranet-client-configuration:
+  en: bbe13848bc849f37
+  zh: abfac3f5997e1bdd
+/intranet-client-configuration/summary:
+  en: 51475e2e78048eab
+  zh: 736e41ac84b9227d
+/intranet-client-configuration/table-of-contents:
+  en: 1d957b1a3fe25d83
+  zh: f7a9c6e9266db430
+/intranet-client-configuration/models-and-diagnostics:
+  en: 1123da71c2eee64f
+  zh: e719a386e1aa252e
+/intranet-client-configuration/knowledge-services:
+  en: b34d6f2f323c5823
+  zh: adcef35d9e11e6d3
+/intranet-client-configuration/certificates-and-network-configuration:
+  en: 5dc755da0c314773
+  zh: 9f28316e556c039f
+/intranet-client-configuration/kylin-acceptance:
+  en: 4e3925743057dbb3
+  zh: 76f47a7994afec57
+/intranet-client-configuration/dev-note:
+  en: f751c3081d590f3d
+  zh: 9ecea9a1e6b87d39

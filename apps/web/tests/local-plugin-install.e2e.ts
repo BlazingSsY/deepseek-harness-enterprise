@@ -1,0 +1,238 @@
+/** Local plugin installation through the official browser form and two real Host processes. */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer } from 'node:http'
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { chromium, type Page } from 'playwright'
+import { expect, it, onTestFailed, onTestFinished } from 'vitest'
+import { REPO_ROOT, newEnglishPage, saveFailureShot } from './support.ts'
+
+const FIXTURE = fileURLToPath(new URL('./fixtures/plugins/fixture-live-client', import.meta.url))
+const PACKAGE = '@fixture/live-client'
+
+interface PluginRuntime {
+  executable: string
+  args: string[]
+  environment: NodeJS.ProcessEnv
+  nodeVersion: string
+  bundledPnpm: boolean
+}
+
+async function pluginRuntime(): Promise<PluginRuntime> {
+  const appImageRoot = process.env.DSH_WEB_TEST_APPIMAGE_ROOT
+  if (appImageRoot === undefined) {
+    return { executable: process.execPath, args: [join(REPO_ROOT, 'apps/cli/lib/bin.js')], environment: {},
+      nodeVersion: process.versions.node, bundledPnpm: false }
+  }
+  if (process.platform !== 'linux' || !isAbsolute(appImageRoot)) {
+    throw new Error('DSH_WEB_TEST_APPIMAGE_ROOT requires Linux and an absolute path to the extracted AppImage root')
+  }
+  const root = join(appImageRoot, 'resources/app/dsh')
+  const descriptor = JSON.parse(await readFile(join(root, 'desktop-runtime.json'), 'utf8')) as {
+    platform: string
+    arch: string
+    release: { nodeVersion: string }
+  }
+  expect(descriptor.platform, 'AppImage platform must match this Linux runner').toBe(process.platform)
+  expect(descriptor.arch, 'AppImage architecture must match this runner').toBe(process.arch)
+  expect(descriptor.release.nodeVersion).toMatch(/^\d+\.\d+\.\d+$/u)
+  const executable = join(appImageRoot, 'deepseek-harness')
+  const cli = join(root, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')
+  await Promise.all([executable, cli, join(appImageRoot, 'resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs')]
+    .map(path => access(path)))
+  return { executable, args: ['--expose-internals', cli], environment: { ELECTRON_RUN_AS_NODE: '1' },
+    nodeVersion: descriptor.release.nodeVersion, bundledPnpm: true }
+}
+
+/** A real CLI launcher: no fixture package is preinstalled in its profile. */
+class PluginServer {
+  private child: ChildProcess | undefined
+  private closed: Promise<void> | undefined
+  private output = ''
+
+  constructor(private readonly world: string, private readonly endpoint: string, private readonly runtime: PluginRuntime) {}
+
+  async start(): Promise<string> {
+    if (this.child !== undefined) throw new Error('Plugin Host is already running')
+    this.output = ''
+    const ready = Promise.withResolvers<string>()
+    const child = spawn(this.runtime.executable, [
+      ...this.runtime.args, '--profile', 'web',
+      '--patch', join(this.world, 'local-plugin.overlay.json'), '--no-open', '--port', '0',
+    ], {
+      cwd: this.world,
+      env: {
+        ...process.env, ...this.runtime.environment, NODE_OPTIONS: '', NODE_PATH: '',
+        DSH_HOME: join(this.world, 'home'), DSH_AGENTS_HOME: join(this.world, 'agents'),
+        DSH_BUNDLED_SKILL_DIR: join(this.world, 'skills'), DSH_TELEMETRY_DISABLED: '1',
+        DEEPSEEK_API_KEY: 'keyless-local-plugin-fixture', DEEPSEEK_BASE_URL: this.endpoint,
+        npm_config_userconfig: join(this.world, 'npmrc'), npm_config_globalconfig: join(this.world, 'npmrc'),
+        npm_config_store_dir: join(this.world, 'store'), npm_config_enable_global_virtual_store: 'false',
+        npm_config_registry: this.endpoint + '/registry/',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    this.child = child
+    const receive = (data: Buffer): void => {
+      this.output += data.toString()
+      const url = /dsh web: (http:\/\/[^\s]+)/u.exec(this.output)?.[1]
+      if (url !== undefined) ready.resolve(url)
+    }
+    child.stdout?.on('data', receive)
+    child.stderr?.on('data', receive)
+    child.once('error', (error) => { ready.reject(error) })
+    this.closed = new Promise((resolve) => {
+      child.once('close', (code, signal) => {
+        ready.reject(new Error(`Plugin Host exited before readiness (${String(code)}, ${String(signal)})\n${this.logs()}`))
+        resolve()
+      })
+    })
+    const timer = setTimeout(() => { ready.reject(new Error('Plugin Host readiness timed out\n' + this.logs())) }, 30_000)
+    try { return await ready.promise }
+    finally { clearTimeout(timer) }
+  }
+
+  async stop(): Promise<void> {
+    const child = this.child
+    if (child === undefined) return
+    let forced = false
+    const timer = setTimeout(() => { forced = true; child.kill('SIGKILL') }, 15_000)
+    try {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+      await this.closed
+    } finally {
+      clearTimeout(timer)
+      this.child = undefined
+    }
+    if (forced) throw new Error('Plugin Host did not stop after SIGTERM\n' + this.logs())
+  }
+
+  logs(): string { return this.output.replace(/([?&]token=)[A-Za-z0-9_-]+/gu, '$1<redacted>') }
+}
+
+async function assertLivePlugin(page: Page, text = 'Live plugin enabled'): Promise<void> {
+  const live = page.locator('[data-live-client]')
+  await live.waitFor({ timeout: 30_000 })
+  expect(await live.textContent()).toBe(text)
+  expect(await live.evaluate(element => getComputedStyle(element).color)).toBe('rgb(12, 34, 56)')
+  const previous = await page.evaluate(() => Number(document.documentElement.dataset.liveHits ?? 0))
+  await page.evaluate(() => { window.dispatchEvent(new Event('dsh-fixture-ping')) })
+  expect(await page.evaluate(() => Number(document.documentElement.dataset.liveHits))).toBe(previous + 1)
+}
+
+async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoint: string): Promise<void> {
+  // import { en } from '@deepseek-ai/dsh-client-ui-settings-intranet/client/locales'
+  // Host-face tests mirror Client-owned copy; see this directory's README.
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Intranet diagnostics', exact: true }).click()
+  const preview = settings.getByRole('button', { name: /Preview report JSON/u })
+  expect(await preview.count()).toBe(0)
+  expect(await settings.getByRole('link', { name: 'Export JSON', exact: true }).count()).toBe(0)
+  await settings.getByRole('button', { name: 'Read local information', exact: true }).click()
+  await preview.waitFor({ timeout: 30_000 })
+  const json = await preview.locator('..').locator('pre').innerText()
+  expect(JSON.parse(json)).toMatchObject({
+    version: 1,
+    environment: { platform: process.platform, architecture: process.arch, nodeVersion: runtime.nodeVersion },
+    gateway: { diagnosis: 'not-tested', modelCount: null, httpStatus: null },
+  })
+  expect(json).not.toContain('keyless-local-plugin-fixture')
+  expect(json).not.toContain(endpoint)
+  await settings.getByRole('link', { name: 'Export JSON', exact: true }).waitFor()
+  await settings.getByRole('button', { name: 'Close', exact: true }).click()
+  await settings.waitFor({ state: 'hidden' })
+}
+
+it('installs a local directory through the official form and retains its client plugin after restart', async () => {
+  const runtime = await pluginRuntime()
+  const world = await mkdtemp(join(tmpdir(), 'dsh-web-local-plugin-'))
+  onTestFinished(() => rm(world, { recursive: true, force: true }))
+  const packageRoot = join(world, 'package')
+  await cp(FIXTURE, packageRoot, { recursive: true })
+  // This fixture has no runtime dependencies; offline npm settings forbid fetching packages while testing local installation.
+  await writeFile(join(world, 'npmrc'), 'offline=true\nignore-scripts=true\nupdate-notifier=false\n')
+  await mkdir(join(world, 'skills'))
+  await writeFile(join(world, 'local-plugin.overlay.json'), JSON.stringify([
+    { id: 'plugin-manager', config: { ...runtime.bundledPnpm ? {} : { pnpmCommand: process.execPath }, fallbackRegistries: [] } },
+  ]))
+
+  const registryRequests: string[] = []
+  const model = createServer((request, response) => {
+    request.resume()
+    if (request.url?.startsWith('/registry/')) registryRequests.push(request.url)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-chat', object: 'model', owned_by: 'fixture' }] }))
+  })
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    model.close((error) => { if (error) reject(error); else resolve() })
+    model.closeAllConnections()
+  }))
+  await new Promise<void>((resolve, reject) => {
+    model.once('error', reject)
+    model.listen(0, '127.0.0.1', resolve)
+  })
+  const address = model.address()
+  if (address === null || typeof address === 'string') throw new Error('Local model fixture did not listen')
+  const endpoint = `http://127.0.0.1:${String(address.port)}`
+  const server = new PluginServer(world, endpoint, runtime)
+  onTestFinished(() => server.stop())
+  const url = await server.start()
+  const profile = join(world, 'home', 'profiles', 'web')
+  const readProfile = async (): Promise<{ dependencies?: Record<string, string>; dsh?: { profile?: { bundles?: string[] } } }> =>
+    JSON.parse(await readFile(join(profile, 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; dsh?: { profile?: { bundles?: string[] } } }
+  expect((await readProfile()).dependencies?.[PACKAGE]).toBeUndefined()
+  // Source-build tests use the workspace pnpm; AppImage tests retain its bundled package manager.
+  if (!runtime.bundledPnpm) {
+    const pnpm = pathToFileURL(join(REPO_ROOT, 'node_modules/pnpm/bin/pnpm.mjs')).href
+    for (const command of ['add', 'config']) {
+      await writeFile(join(profile, command), `process.argv.splice(1, 1, ${JSON.stringify(fileURLToPath(pnpm))}, ${JSON.stringify(command)}); await import(${JSON.stringify(pnpm)})\n`)
+    }
+  }
+
+  const executablePath = process.env.DSH_PLAYWRIGHT_EXECUTABLE_PATH
+  const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
+  onTestFinished(() => browser.close())
+  const page = await newEnglishPage(browser)
+  const externalRequests: string[] = []
+  await page.route('**/*', async (route) => {
+    const target = new URL(route.request().url())
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) {
+      externalRequests.push(target.origin)
+      await route.abort()
+    } else await route.continue()
+  })
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => { pageErrors.push(String(error)) })
+  onTestFailed(async () => {
+    await saveFailureShot(page, 'web-local-plugin-install')
+    await writeFile(join(REPO_ROOT, '.artifacts', 'web-local-plugin-install.log'), server.logs())
+  })
+  await page.goto(url, { waitUntil: 'load' })
+  await page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 20_000 })
+  await assertLocalDiagnostics(page, runtime, endpoint)
+  expect(await page.locator('[data-live-client]').count()).toBe(0)
+  await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+  await page.getByRole('button', { name: 'Add plugin', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add plugin', exact: true })
+  await dialog.getByRole('textbox', { name: 'Package name or address', exact: true }).fill(packageRoot)
+  await dialog.getByRole('button', { name: 'Install', exact: true }).click()
+  const installed = page.getByRole('dialog', { name: 'Installed', exact: true })
+  await installed.waitFor({ timeout: 30_000 })
+  await installed.getByRole('button', { name: 'Enable now', exact: true }).click()
+  await assertLivePlugin(page)
+  const selected = await readProfile()
+  expect(selected.dsh?.profile?.bundles).toContain(PACKAGE)
+  expect(selected.dependencies?.[PACKAGE]).toMatch(/^(?:file|link):/u)
+  expect(registryRequests).toEqual([])
+
+  await server.stop()
+  await page.goto(await server.start(), { waitUntil: 'load' })
+  await assertLivePlugin(page)
+  expect(await readProfile()).toEqual(selected)
+  expect(registryRequests).toEqual([])
+  expect(externalRequests).toEqual([])
+  expect(pageErrors).toEqual([])
+})

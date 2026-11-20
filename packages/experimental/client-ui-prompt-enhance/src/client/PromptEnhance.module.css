@@ -1,0 +1,13 @@
+.triggerAnchor { display: inline-flex; flex: none; }
+.trigger { width: 28px; padding: 0; flex: none; }
+.working { animation: prompt-enhance-spin 900ms linear infinite; }
+.conflictRow { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+
+@keyframes prompt-enhance-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working { animation: none; }
+}

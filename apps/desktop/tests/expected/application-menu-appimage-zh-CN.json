@@ -1,0 +1,34 @@
+[
+  {
+    "label": "关于 DeepSeek Harness",
+    "role": "about"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "label": "检查更新…"
+  },
+  {
+    "label": "创建应用菜单快捷方式…",
+    "enabled": true
+  },
+  {
+    "label": "清理语音模型…",
+    "enabled": true
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "role": "toggleDevTools",
+    "label": "开发者工具"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "role": "quit",
+    "label": "退出"
+  }
+]

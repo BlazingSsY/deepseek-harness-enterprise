@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-16",
+  "scope": "Current distribution only; preserve historical complete releases. Keep local and configurable intranet workflows.",
+  "removedPlugins": [
+    { "name": "dsh-armory", "reason": "在线市场依赖 WorkBuddy、SkillHub、GitHub、jsDelivr、npm 和腾讯云目录；现有包没有完整离线市场模式。", "evidence": "releases/plugin/dsh-armory/整理说明.md#公网功能限制" }
+  ],
+  "packages": [
+    {
+      "name": "dsh-ecc-skills",
+      "from": "0.6.1",
+      "to": "0.6.1-intranet.1",
+      "expectedSkills": 274,
+      "removedSkills": [
+        { "path": "skills/agent-payment-x402", "reason": "Base / OKX 公链支付及外部付费服务" },
+        { "path": "skills/connections-optimizer", "reason": "实时读取和维护 X / LinkedIn 社交关系" },
+        { "path": "skills/council-multi-model", "reason": "明确向 OpenAI 发送外部复核请求" },
+        { "path": "skills/data-scraper-agent", "reason": "公网数据采集、Gemini Flash、GitHub Actions" },
+        { "path": "skills/deep-research", "reason": "必需 Firecrawl 或 Exa 公网搜索 MCP" },
+        { "path": "skills/documentation-lookup", "reason": "必需 Context7 实时文档查询" },
+        { "path": "skills/exa-search", "reason": "必需 Exa MCP 和 EXA_API_KEY" },
+        { "path": "skills/fal-ai-media", "reason": "必需 fal.ai 云媒体生成 MCP" },
+        { "path": "skills/google-workspace-ops", "reason": "操作 Google Drive / Docs / Sheets / Slides 在线资产" },
+        { "path": "skills/ito-baskets", "reason": "查询 Itô 实时市场目录" },
+        { "path": "skills/ito-compute", "reason": "Itô 在线算力查询、认证和采购" },
+        { "path": "skills/ito-inference", "reason": "依赖 Itô 已完成的在线算力预订" },
+        { "path": "skills/ito-training", "reason": "依赖 Itô 已完成的在线算力预订" },
+        { "path": "skills/lead-intelligence", "reason": "明确必需 Exa MCP 与 X API" },
+        { "path": "skills/mailtrap-email-integration", "reason": "Mailtrap 公网邮件 API 与域名验证" },
+        { "path": "skills/nutrient-document-processing", "reason": "文档处理请求发送至 api.nutrient.io/build" },
+        { "path": "skills/project-flow-ops", "reason": "协调 GitHub 公共社区与 Linear 在线工作流" },
+        { "path": "skills/research-ops", "reason": "依赖已移除的实时公网搜索技能" },
+        { "path": "skills/scientific-db-pubmed-database", "reason": "查询 PubMed / NCBI 在线数据库" },
+        { "path": "skills/scientific-db-uspto-database", "reason": "查询 USPTO / PatentSearch / TSDR 在线记录" },
+        { "path": "skills/scientific-pkg-gget", "reason": "gget 在线基因数据库查询，无随包离线数据库" },
+        { "path": "skills/skill-stocktake", "reason": "验收清单要求 WebSearch 核验工具与 API 时效性" },
+        { "path": "skills/social-publisher", "reason": "SocialClaw 公网发布 API" },
+        { "path": "skills/ui-to-vue", "reason": "使用 DASHSCOPE_API_KEY 向外部模型发送设计截图" },
+        { "path": "skills/videodb", "reason": "VideoDB 云视频服务及 VIDEO_DB_API_KEY" },
+        { "path": "skills/x-api", "reason": "api.x.com 与 X OAuth" }
+      ]
+    },
+    {
+      "name": "dotnet-skills",
+      "from": "0.2.5",
+      "to": "0.2.5-intranet.1",
+      "expectedSkills": 106,
+      "removedSkills": [
+        { "path": "plugins/dotnet-advanced/skills/nuget-trusted-publishing", "reason": "GitHub Actions OIDC 与 nuget.org 在线发布策略" },
+        { "path": "plugins/dotnet/skills/setup-local-sdk", "reason": "工作流下载 dot.net 安装脚本和公网 SDK" },
+        { "path": "plugins/dotnet-maui/skills/dotnet-maui-doctor", "reason": "要求实时读取 releases-index.json 判断最新版本并修复环境" }
+      ]
+    }
+  ]
+}

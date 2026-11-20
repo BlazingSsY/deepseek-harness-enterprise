@@ -1,0 +1,34 @@
+[
+  {
+    "label": "About DeepSeek Harness",
+    "role": "about"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "label": "Check for Updates…"
+  },
+  {
+    "label": "Create Application Menu Shortcut…",
+    "enabled": true
+  },
+  {
+    "label": "Clear Voice Models…",
+    "enabled": true
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "role": "toggleDevTools",
+    "label": "Developer tools"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "role": "quit",
+    "label": "Exit"
+  }
+]

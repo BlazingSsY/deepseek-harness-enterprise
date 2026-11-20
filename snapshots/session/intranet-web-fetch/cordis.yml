@@ -1,0 +1,32 @@
+- id: llm-deepseek
+  disabled: true
+
+- id: sandbox-policy
+  config:
+    workspaceRoot: !!js process.cwd().replaceAll('\\', '/')
+
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+
+- insert:
+    - id: intranet-fetch-fixture
+      name: './intranet-fixture.mjs'
+
+- id: web
+  name: '@deepseek-ai/dsh-web'
+  config:
+    fetchProvider: intranet
+
+- id: web-fetch-http
+  disabled: true
+
+- id: tool-web
+  config:
+    search: false

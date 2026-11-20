@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Intranet diagnostics",
+    "description": "Inspect local runtime facts and explicitly check the configured intranet model directory."
+  }
+}

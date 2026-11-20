@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/client/ui-settings-intranet/README.md
+/:
+  en: 9772c4a55fcc6e48
+  zh: b48cdccb8a778a9c
+/deepseek-ai-dsh-client-ui-settings-intranet:
+  en: 5cbeceebcd0cc3e7
+  zh: d6f8d217988d42e7
+/deepseek-ai-dsh-client-ui-settings-intranet/summary:
+  en: a762677dc73c765c
+  zh: fce26842808c3f82
+/deepseek-ai-dsh-client-ui-settings-intranet/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 364c80ee00a374ff
+/deepseek-ai-dsh-client-ui-settings-intranet/use-this-package:
+  en: 5efdb47fd194c86e
+  zh: 7a4eca852ba3c328
+/deepseek-ai-dsh-client-ui-settings-intranet/understand-the-implementation:
+  en: d9f73c4c2f5505f4
+  zh: 7c22bb16f3587591
+/deepseek-ai-dsh-client-ui-settings-intranet/further-exploration:
+  en: 49a77e3ec6ee58ea
+  zh: cec1f64b421b9909
+/deepseek-ai-dsh-client-ui-settings-intranet/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-client-ui-settings-intranet/model-experience/deployment-reports:
+  en: 9c77990f6c2917ee
+  zh: 8bfa0a0f6067a706
+/deepseek-ai-dsh-client-ui-settings-intranet/model-experience/deployment-reports/what-the-model-sees:
+  en: f80d285beabc7418
+  zh: a2a7a80cd442cee6
+/deepseek-ai-dsh-client-ui-settings-intranet/model-experience/deployment-reports/token-effect:
+  en: 5103926dd93f25b6
+  zh: 57fe9cca613fbd5f
+/deepseek-ai-dsh-client-ui-settings-intranet/model-experience/deployment-reports/kv-cache-effect:
+  en: 2a700921c5e78de7
+  zh: 842b1e59c4f010d1
+/deepseek-ai-dsh-client-ui-settings-intranet/known-limitations-and-deferred-work:
+  en: 1900d4fe0312352b
+  zh: 92fd3a162f1a9744
+/deepseek-ai-dsh-client-ui-settings-intranet/known-limitations-and-deferred-work/dev-note:
+  en: 1cab3229d7917712
+  zh: 204b0aabe93add0f

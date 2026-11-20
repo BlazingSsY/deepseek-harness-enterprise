@@ -1,0 +1,43 @@
+# Linux package metadata; package-kylin.ts loads it through linux-electron-builder.config.mjs.
+appId: com.deepseek.harness.desktop
+productName: DeepSeek Harness
+executableName: deepseek-harness
+copyright: Copyright © 2026 DeepSeek AI
+
+directories:
+  output: dist
+
+linux:
+  syncDesktopName: true
+  icon: resources/icon-windows.png
+  category: Development
+  synopsis: DeepSeek Harness 内网智能体桌面客户端
+  description: 专为企业内网定制的 DeepSeek 智能体桌面端
+  executableName: deepseek-harness
+  artifactName: "deepseek-harness-${version}-${arch}.${ext}"
+  target:
+    - target: deb
+      arch:
+        - x64
+        - arm64
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+
+deb:
+  packageName: deepseek-harness
+  maintainer: BlazingSsY <140572210+BlazingSsY@users.noreply.github.com>
+  packageCategory: utils
+  priority: optional
+  artifactName: "deepseek-harness_${version}_${arch}.${ext}"
+  depends:
+    - libnotify4
+    - libnss3
+    - libatk-bridge2.0-0
+    - libgtk-3-0
+    - libxss1
+    - libasound2
+    - libgbm1
+    - libxkbcommon0
+    - xdg-user-dirs

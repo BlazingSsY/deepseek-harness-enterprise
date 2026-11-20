@@ -1,0 +1,10 @@
+# Replace the endpoint with an approved read-only Streamable HTTP MCP service that requires no token.
+- insert:
+    - id: knowledge-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: streamable-http
+        serverName: knowledge
+        url: 'https://knowledge.example.internal/mcp'
+        failOnStartupError: true
+        toolCallTimeoutMs: 30000

@@ -1,0 +1,9 @@
+{
+  "message": "关闭 DeepSeek Harness？",
+  "detail": "最小化后任务会继续运行，可从任务栏恢复窗口。退出应用将停止客户端。",
+  "buttons": [
+    "最小化",
+    "退出应用"
+  ],
+  "cancelId": -1
+}

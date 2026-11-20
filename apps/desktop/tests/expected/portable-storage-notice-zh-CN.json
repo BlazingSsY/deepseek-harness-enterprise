@@ -1,0 +1,11 @@
+{
+  "type": "info",
+  "title": "DeepSeek Harness",
+  "message": "正在使用便携数据目录",
+  "detail": "客户端将使用此目录保存数据：/portable/data\n\n原数据位置：/old/account/.dsh\n程序不会移动或删除原位置已有的数据。请保留便携目录，以保留会话和设置。你明确指定的数据位置仍优先使用。",
+  "buttons": [
+    "继续"
+  ],
+  "defaultId": 0,
+  "cancelId": -1
+}

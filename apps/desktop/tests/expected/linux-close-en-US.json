@@ -1,0 +1,9 @@
+{
+  "message": "Close DeepSeek Harness?",
+  "detail": "Minimize to keep tasks running and restore the window from the taskbar. Exit to stop the application.",
+  "buttons": [
+    "Minimize",
+    "Exit application"
+  ],
+  "cancelId": -1
+}

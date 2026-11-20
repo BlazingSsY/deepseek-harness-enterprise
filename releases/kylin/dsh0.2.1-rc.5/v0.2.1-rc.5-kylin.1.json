@@ -1,0 +1,323 @@
+{
+  "schemaVersion": 1,
+  "tag": "v0.2.1-rc.5-kylin.1",
+  "applicationVersion": "0.2.1-rc.5",
+  "distributionRevision": 1,
+  "distributionVersion": "0.2.1-rc.5-kylin.1",
+  "debianVersion": "0.2.1~rc.5-kylin.1",
+  "releaseChannel": "prerelease",
+  "platform": "linux",
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "releaseDate": "2026-10-31",
+  "upstream": {
+    "repository": "deepseek-ai/deepseek-harness",
+    "tag": "dsh-v0.2.1-rc.5",
+    "commit": "b830ec950faba0a46dda564be3e2d854afed94f1"
+  },
+  "buildSource": {
+    "commit": "947678abdf785965278083e25e6e9c50b5d97460",
+    "dirty": false,
+    "lockfileSha256": "bcbb61760f83470fa4ce6ea7b4a774853610bd9178ea21bb5aadc9865f56ef2e",
+    "runId": 41250684885,
+    "runUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/actions/runs/41250684885"
+  },
+  "tagSourceCommit": "947678abdf785965278083e25e6e9c50b5d97460",
+  "tagObject": "1305ad237ad0f9345bf34de681c47f026f590faf",
+  "releaseId": 430250620,
+  "releaseUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/tag/v0.2.1-rc.5-kylin.1",
+  "assets": [
+    {
+      "name": "deepseek-harness-0.2.1-rc.5-kylin.1-x86_64.AppImage",
+      "bytes": 385654213,
+      "sha256": "d327d515bf1419ccdd4dd8296a53227315ba5b7425333711e5f2d1678a3873c5",
+      "architecture": "x64",
+      "githubAssetId": 696768843,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.1-rc.5-kylin.1/deepseek-harness-0.2.1-rc.5-kylin.1-x86_64.AppImage",
+      "productKind": "AppImage"
+    },
+    {
+      "name": "deepseek-harness_0.2.1-rc.5-kylin.1_amd64.deb",
+      "bytes": 310387436,
+      "sha256": "3c8cdbaa3eabb0b7cb81389474f149eda5b3cc26cb956ea3796ca46f17185ce6",
+      "architecture": "x64",
+      "githubAssetId": 696770547,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.1-rc.5-kylin.1/deepseek-harness_0.2.1-rc.5-kylin.1_amd64.deb",
+      "productKind": "DEB"
+    },
+    {
+      "name": "deepseek-harness-0.2.1-rc.5-kylin.1-arm64.AppImage",
+      "bytes": 380607037,
+      "sha256": "5d069d2954362012a21c2b7bd596e1596cd2ca0c255192332e4f50db3de95ba1",
+      "architecture": "arm64",
+      "githubAssetId": 696772562,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.1-rc.5-kylin.1/deepseek-harness-0.2.1-rc.5-kylin.1-arm64.AppImage",
+      "productKind": "AppImage"
+    },
+    {
+      "name": "deepseek-harness_0.2.1-rc.5-kylin.1_arm64.deb",
+      "bytes": 295309932,
+      "sha256": "3ddfb9d0860bf6c89a89377c405286fbc66bf10d10f7e3d8e72e912c24a9a5f8",
+      "architecture": "arm64",
+      "githubAssetId": 696774727,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.1-rc.5-kylin.1/deepseek-harness_0.2.1-rc.5-kylin.1_arm64.deb",
+      "productKind": "DEB"
+    }
+  ],
+  "verification": {
+    "architectures": {
+      "x64": {
+        "ciChecks": [
+          "focused-tests",
+          "acp-stdout-expected",
+          "official-artifacts-build",
+          "packaged-runtime-smoke",
+          "build:check",
+          "doc-sync",
+          "appimage-diagnostics-and-local-plugin-gui",
+          "built-source-connection-heartbeat-and-recovery-gui",
+          "built-source-reasoning-preview-gui"
+        ],
+        "staticAudit": {
+          "status": "passed",
+          "elfExceptions": {},
+          "debVersion": {
+            "actual": "0.2.1~rc.5-kylin.1",
+            "upgradesFrom": "0.2.1~rc.3-kylin.3",
+            "ordering": "gt",
+            "depends": "libnotify4, libnss3, libatk-bridge2.0-0, libgtk-3-0, libxss1, libasound2, libgbm1, libxkbcommon0, xdg-user-dirs, python3"
+          },
+          "pairResources": {
+            "sharedResourcesIdentical": true,
+            "sharedResourceEntries": 34069,
+            "verifiedFormatDifferences": [
+              {
+                "path": "apparmor-profile",
+                "DEB": {
+                  "present": true,
+                  "bytes": 261,
+                  "sha256": "eb0e2be73da2b8e6c773ef45ffb9a6c3c04291677e2c44208eb3464bf8a4ef99",
+                  "executable": false
+                },
+                "AppImage": {
+                  "present": false,
+                  "sha256": null
+                },
+                "expectedDifference": "The FpmTarget installs its exact /opt AppArmor template; the AppImage target does not generate it.",
+                "generator": {
+                  "package": "app-builder-lib",
+                  "version": "26.17.0",
+                  "templateSha256": "602d133ff00bea2636778e10eb7981b51e96038d1fe398ac9a51790071f79699",
+                  "fpmGeneratorSha256": "e2dd925448d63f255bcd1d96da3a301cd73104fff4c54af8f29065e089f3076a"
+                }
+              }
+            ]
+          },
+          "gateway": {
+            "gatewaySha256": "0a16f49a795bbaa0a6700a28587441d20217049d90bea76e22c7fe343ce58d3f",
+            "defaultTimeoutMs": 30000,
+            "independentDeadlinePresent": true
+          },
+          "reasoningDisplay": {
+            "clientSha256": "1cdb177f285d538f7918ef8f948e6c78a313601c424fe6e32aa8d9bf259a8890",
+            "signatureFilterPresent": true,
+            "rawTextPreserved": true
+          }
+        },
+        "nativeDesktop": {
+          "status": "passed",
+          "artifactSha256": "d327d515bf1419ccdd4dd8296a53227315ba5b7425333711e5f2d1678a3873c5",
+          "softwareRendering": "disabled_software",
+          "hostExited": true,
+          "workspaceReady": true,
+          "sandbox": {
+            "automationRequestedSandbox": true,
+            "userNamespacesAvailable": false,
+            "namespaceProbeExitCode": 1,
+            "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+            "enforcementVerified": false,
+            "launcherSha256": "aac888f53b5a36fd156f304fd50bbb2a8258fd91c201090cd5aa319e10817244",
+            "processSandboxDisabled": true,
+            "rendererSandboxPreference": true
+          }
+        }
+      },
+      "arm64": {
+        "ciChecks": [
+          "focused-tests",
+          "acp-stdout-expected",
+          "official-artifacts-build",
+          "packaged-runtime-smoke",
+          "build:check",
+          "appimage-diagnostics-and-local-plugin-gui",
+          "built-source-connection-heartbeat-and-recovery-gui",
+          "built-source-reasoning-preview-gui"
+        ],
+        "staticAudit": {
+          "status": "passed",
+          "elfExceptions": {},
+          "debVersion": {
+            "actual": "0.2.1~rc.5-kylin.1",
+            "upgradesFrom": "0.2.1~rc.3-kylin.3",
+            "ordering": "gt",
+            "depends": "libnotify4, libnss3, libatk-bridge2.0-0, libgtk-3-0, libxss1, libasound2, libgbm1, libxkbcommon0, xdg-user-dirs, python3"
+          },
+          "pairResources": {
+            "sharedResourcesIdentical": true,
+            "sharedResourceEntries": 34062,
+            "verifiedFormatDifferences": [
+              {
+                "path": "apparmor-profile",
+                "DEB": {
+                  "present": true,
+                  "bytes": 261,
+                  "sha256": "eb0e2be73da2b8e6c773ef45ffb9a6c3c04291677e2c44208eb3464bf8a4ef99",
+                  "executable": false
+                },
+                "AppImage": {
+                  "present": false,
+                  "sha256": null
+                },
+                "expectedDifference": "The FpmTarget installs its exact /opt AppArmor template; the AppImage target does not generate it.",
+                "generator": {
+                  "package": "app-builder-lib",
+                  "version": "26.17.0",
+                  "templateSha256": "602d133ff00bea2636778e10eb7981b51e96038d1fe398ac9a51790071f79699",
+                  "fpmGeneratorSha256": "e2dd925448d63f255bcd1d96da3a301cd73104fff4c54af8f29065e089f3076a"
+                }
+              }
+            ]
+          },
+          "gateway": {
+            "gatewaySha256": "0a16f49a795bbaa0a6700a28587441d20217049d90bea76e22c7fe343ce58d3f",
+            "defaultTimeoutMs": 30000,
+            "independentDeadlinePresent": true
+          },
+          "reasoningDisplay": {
+            "clientSha256": "1cdb177f285d538f7918ef8f948e6c78a313601c424fe6e32aa8d9bf259a8890",
+            "signatureFilterPresent": true,
+            "rawTextPreserved": true
+          }
+        },
+        "nativeDesktop": {
+          "status": "passed",
+          "artifactSha256": "5d069d2954362012a21c2b7bd596e1596cd2ca0c255192332e4f50db3de95ba1",
+          "softwareRendering": "disabled_software",
+          "hostExited": true,
+          "workspaceReady": true,
+          "sandbox": {
+            "automationRequestedSandbox": true,
+            "userNamespacesAvailable": false,
+            "namespaceProbeExitCode": 1,
+            "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+            "enforcementVerified": false,
+            "launcherSha256": "aac888f53b5a36fd156f304fd50bbb2a8258fd91c201090cd5aa319e10817244",
+            "processSandboxDisabled": true,
+            "rendererSandboxPreference": true
+          }
+        }
+      }
+    },
+    "local": {
+      "artifactBuild": "7 gates passed",
+      "buildCheck": "2 gates passed",
+      "focusedTests": 203,
+      "acpStdoutTests": 2,
+      "browserTests": 7,
+      "publicPluginTests": 2,
+      "docSyncGates": 43,
+      "lint": "passed with inherited unused-disable warning",
+      "auditSelfChecks": 13,
+      "normalCommitPushHooks": "passed",
+      "nonRootPermissionTests": {
+        "passed": 2,
+        "platform": "macOS",
+        "note": "The two permission-sensitive cases intentionally skipped as root in Linux CI passed under the local ordinary account. This is not Linux permission enforcement evidence."
+      },
+      "strictNativeGate": {
+        "positive": "passed against final ARM64 ce35 AppImage",
+        "negative": "synthetic loading page satisfies old readiness; new readiness fails as intended",
+        "docSyncGates": 43,
+        "lint": "passed with inherited warning"
+      }
+    },
+    "finalBuild": {
+      "x64": {
+        "focusedPassed": 730,
+        "focusedSkipped": 2,
+        "acpPassed": 2,
+        "browserPassed": 6,
+        "nativeDesktop": "passed",
+        "workspaceReady": true
+      },
+      "arm64": {
+        "focusedPassed": 730,
+        "focusedSkipped": 2,
+        "acpPassed": 2,
+        "browserPassed": 6,
+        "nativeDesktop": "passed",
+        "workspaceReady": true
+      }
+    },
+    "publicPlugins": {
+      "hostApplicationVersion": "0.2.1-rc.5",
+      "hostEnvironment": "macOS source-profile scaffold with built frontend and package peer resolution from the workspace",
+      "testsPassed": 2,
+      "packages": {
+        "dsh-claude-style": "0.19.1",
+        "dsh-image-gen": "0.9.1"
+      },
+      "coverage": [
+        "both verified original packages enabled, client resources loaded, browser refresh retains theme",
+        "synthetic signature hidden while reasoning runs and after completion with Claude Style enabled"
+      ],
+      "notCovered": [
+        "real image generation service",
+        "offline tarball install",
+        "physical microphone or model inference",
+        "native Linux third-party-specific UI validation"
+      ]
+    },
+    "serverAssets": {
+      "sizeAndSha256Match": true,
+      "count": 4,
+      "releaseBodyMatches": true
+    },
+    "limitations": [
+      "No physical intranet Kylin or HiSilicon hardware test.",
+      "Native Electron smoke uses Ubuntu/Xvfb and AppImage extraction; no FUSE or physical microphone/model inference validation.",
+      "DEB resources are checked against the tested AppImage pair; no fresh DEB installation test in this run.",
+      "Public plugin-specific checks use a macOS workspace profile; not Linux offline tarball installation or real image-generation service validation.",
+      "See native sandbox observations; OS sandbox enforcement is not certified."
+    ],
+    "historicalReleasesUnchanged": 7,
+    "privateRepositoryAndInheritedWorkflowsChecked": true
+  },
+  "publication": {
+    "repository": "BlazingSsY/deepseek-harness-kylin",
+    "private": true,
+    "releaseId": 430250620,
+    "url": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/tag/v0.2.1-rc.5-kylin.1",
+    "publishedAt": "2026-10-31T23:42:27Z",
+    "prerelease": true
+  },
+  "evidenceDirectory": "dist/upstream-watch/20261101",
+  "pluginDelivery": "Official installer retained. Built-in SenseVoice 0.2.1-rc.5 and original image-gen 0.9.1. Claude Style 0.19.1 remains an original public npm package. No Web or plugin release assets.",
+  "deferredUpstream": {
+    "tag": "dsh-v0.2.2-alpha.2",
+    "commit": "f3803c96974ad4a94195fb97e5c637e9c2a3afe3",
+    "published": true,
+    "reason": "Separate next-generation alpha line, not the maintenance baseline selected for this round. Source inspection confirms Node >=24.9, official bundle roster move and desktop changes; release notes disclose Session projection/tool/PTC API migrations. A merge preview identifies conflicts with existing startup, gateway heartbeat, plugin and intranet customizations. Requires its own full migration review before choosing this line; not described as an unpublished version or verified compatible.",
+    "mergePreview": "alpha2-merge-preview.txt",
+    "pending": [
+      "Session projections/readers and persistence compatibility",
+      "Tool executor and Node runtime changes",
+      "Cordis timer/fiber interfaces",
+      "Plugin update transactions and official bundle roster",
+      "Linux startup, voice storage and retained heartbeat fix",
+      "Third-party plugins: metadata is not runtime compatibility proof"
+    ]
+  }
+}

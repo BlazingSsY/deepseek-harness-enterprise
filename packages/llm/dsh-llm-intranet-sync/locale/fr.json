@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Synchronisation des modèles intranet",
+    "description": "Détecte les modèles de la passerelle intranet et les enregistre dans la liste des modèles."
+  }
+}

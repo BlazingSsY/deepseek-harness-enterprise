@@ -1,0 +1,143 @@
+name: Package Kylin AppImage
+
+run-name: Kylin revision ${{ inputs.revision }} from ${{ inputs.source_commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: '完整的已推送源码 commit SHA（40 位小写十六进制）'
+        type: string
+        required: true
+      revision:
+        description: '麒麟发行修订号；同一应用版本必须使用新的正整数'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kylin-package-${{ inputs.source_commit }}-${{ inputs.revision }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source_commit: ${{ steps.validate.outputs.source_commit }}
+      revision: ${{ steps.validate.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate immutable source and revision
+        id: validate
+        env:
+          KYLIN_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DSH_KYLIN_REVISION: ${{ inputs.revision }}
+        run: node scripts/kylin-ci.mjs validate
+
+  package:
+    needs: source
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      KYLIN_SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+      DSH_KYLIN_REVISION: ${{ needs.source.outputs.revision }}
+      KYLIN_BUILD_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.source_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify checkout before dependency installation
+        run: node scripts/kylin-ci.mjs verify-source
+      - name: Prepare pinned Bullseye builder
+        run: docker build --file apps/desktop/scripts/Dockerfile.kylin --tag dsh-kylin-builder apps/desktop/scripts
+      - name: Test, package and verify native runtime
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          docker run --rm --init \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            --env KYLIN_SOURCE_COMMIT --env DSH_KYLIN_REVISION --env KYLIN_BUILD_ARCH \
+            --env CI=true --env DSH_TELEMETRY_DISABLED=1 --env NODE_OPTIONS \
+            dsh-kylin-builder node scripts/kylin-ci.mjs build
+      - name: Return build files to the runner user
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Install Chromium on the Ubuntu host
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/kylin-playwright
+        run: node apps/web/node_modules/playwright/cli.js install --with-deps chromium
+      - name: Verify diagnostics and local plugin installation from the final AppImage
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/kylin-playwright
+        run: node scripts/kylin-ci.mjs gui
+      - name: Verify native desktop startup with software graphics
+        run: |
+          shopt -s nullglob
+          candidates=(apps/desktop/.desktop-build/targets/linux-"$KYLIN_BUILD_ARCH"/artifacts/*.AppImage)
+          if [ "${#candidates[@]}" -ne 1 ]; then
+            echo 'Expected exactly one final AppImage' >&2
+            exit 1
+          fi
+          xvfb-run --auto-servernum node apps/desktop/scripts/smoke-kylin-native.mjs \
+            --appimage "${candidates[0]}" --out "$RUNNER_TEMP/kylin-native-smoke"
+      - name: Install and verify the final DEB
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/kylin-playwright
+        run: |
+          shopt -s nullglob
+          candidates=(apps/desktop/.desktop-build/targets/linux-"$KYLIN_BUILD_ARCH"/artifacts/*.deb)
+          if [ "${#candidates[@]}" -ne 1 ]; then
+            echo 'Expected exactly one final DEB' >&2
+            exit 1
+          fi
+          sudo apt-get install -y "$PWD/${candidates[0]}"
+          node scripts/kylin-ci.mjs deb-gui
+          xvfb-run --auto-servernum node apps/desktop/scripts/smoke-kylin-native.mjs \
+            --deb "${candidates[0]}" --out "$RUNNER_TEMP/kylin-deb-native-smoke"
+      - name: Retain verified application files and checksums
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: kylin-${{ needs.source.outputs.revision }}-${{ matrix.arch }}-${{ needs.source.outputs.source_commit }}
+          path: |
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.AppImage
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.deb
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/kylin-build.json
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Retain native desktop verification outcome
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: kylin-native-${{ needs.source.outputs.revision }}-${{ matrix.arch }}-${{ needs.source.outputs.source_commit }}
+          path: |
+            ${{ runner.temp }}/kylin-native-smoke/result.json
+            ${{ runner.temp }}/kylin-deb-native-smoke/result.json
+          if-no-files-found: ignore
+          retention-days: 1

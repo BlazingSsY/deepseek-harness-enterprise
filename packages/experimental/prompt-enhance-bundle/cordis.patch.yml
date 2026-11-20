@@ -1,0 +1,7 @@
+- insert:
+    - id: prompt-enhance
+      name: '@deepseek-ai/dsh-experimental-client-ui-prompt-enhance'
+      config:
+        maxInputChars: 8000
+        maxOutputTokens: 4096
+        timeoutMs: 60000

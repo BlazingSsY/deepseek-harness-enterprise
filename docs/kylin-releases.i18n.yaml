@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for kylin-releases.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/kylin-releases.md
+/:
+  en: a565b61b62810ea5
+  zh: 9b3245272efefea9
+/kylin-release-management:
+  en: 5a40410fd27aa7c1
+  zh: 6ec3f5604044f917
+/kylin-release-management/summary:
+  en: 605146572ff9ced9
+  zh: 3d6ff05796e36b6e
+/kylin-release-management/table-of-contents:
+  en: bd7a3d0d96becccd
+  zh: e3b7218334905887
+/kylin-release-management/versions-and-tags:
+  en: 45d20c727283f22e
+  zh: 1bf1b44f91a3469b
+/kylin-release-management/source-and-assets:
+  en: f466177bbed68b07
+  zh: 156319c57bd6a5a5
+/kylin-release-management/release-verification:
+  en: dbcbda308b716687
+  zh: bf79047d86673863
+/kylin-release-management/automation:
+  en: a4698e32879c2c1d
+  zh: a4999960ab2fbacf
+/kylin-release-management/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

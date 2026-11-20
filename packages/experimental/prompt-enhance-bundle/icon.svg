@@ -1,0 +1,15 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="7" y="7" width="22" height="22" rx="4" fill="url(#prompt-enhance-bg)" />
+  <g stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round">
+    <path d="M13 15H23" />
+    <path d="M13 18.5H23" />
+    <path d="M13 22H18.5" />
+  </g>
+  <path d="M23.5 21.5L24.6 24.4L27.5 25.5L24.6 26.6L23.5 29.5L22.4 26.6L19.5 25.5L22.4 24.4L23.5 21.5Z" fill="#FFFFFF" />
+  <defs>
+    <linearGradient id="prompt-enhance-bg" x1="7" y1="7" x2="29" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6AECB6" />
+      <stop offset="1" stop-color="#324DE2" />
+    </linearGradient>
+  </defs>
+</svg>

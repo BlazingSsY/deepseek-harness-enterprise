@@ -1,0 +1,9 @@
+version: 1
+scenario: intranet-web-fetch
+profile: headless
+composition: intranet-web-fetch
+recording: live
+permission: workspace-write
+header:
+  class: intranet-web-fetch
+  pin: true

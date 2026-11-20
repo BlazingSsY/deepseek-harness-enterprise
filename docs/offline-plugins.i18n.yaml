@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for offline-plugins.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/offline-plugins.md
+/:
+  en: e92d8ac8e0ce238e
+  zh: 60f44bdf3ef3815c
+/local-plugin-packages:
+  en: 0321ddebdbd10e15
+  zh: 1b93e62157b8022e
+/local-plugin-packages/summary:
+  en: 9beb8e65b82f2edb
+  zh: cf1a68e9de08ff94
+/local-plugin-packages/table-of-contents:
+  en: 76d4b789efdde282
+  zh: a813737ec2a74e58
+/local-plugin-packages/prepare-a-local-package:
+  en: a4ad75cb73b669aa
+  zh: e3c0ada3613d41bc
+/local-plugin-packages/install-and-verify:
+  en: b7ea274c01301ca2
+  zh: ada94db75c2e3bd3
+/local-plugin-packages/earlier-zip-archives:
+  en: 1c906ba5c879a1c7
+  zh: acb5447d57a6d087

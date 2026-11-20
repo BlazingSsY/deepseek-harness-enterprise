@@ -1,0 +1,11 @@
+{
+  "type": "info",
+  "title": "DeepSeek Harness",
+  "message": "Using a portable data folder",
+  "detail": "This application will save its data in: /portable/data\n\nPrevious data location: /old/account/.dsh\nExisting data there will not be moved or deleted. Keep the portable folder to retain your conversations and settings. Explicit data-location settings still take precedence.",
+  "buttons": [
+    "Continue"
+  ],
+  "defaultId": 0,
+  "cancelId": -1
+}

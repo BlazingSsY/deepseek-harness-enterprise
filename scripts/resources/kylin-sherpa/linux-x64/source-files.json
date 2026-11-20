@@ -1,0 +1,202 @@
+[
+  {
+    "path": "LICENSE",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+    "size": 11358,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/d645695673349e3947e8e5ae42332d0ac3164cd7"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/audio-tagging.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "650bc598d625811bbb8fe45e9aba9240636c5c3a",
+    "size": 6166,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/650bc598d625811bbb8fe45e9aba9240636c5c3a"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/keyword-spotting.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "3bd8f18db3b1e92c762565ab8920fe44ec66fb3e",
+    "size": 9966,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/3bd8f18db3b1e92c762565ab8920fe44ec66fb3e"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/macros.h",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "fc70abb011ec063a4a2dd5f704637cbdd6f669ed",
+    "size": 2907,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/fc70abb011ec063a4a2dd5f704637cbdd6f669ed"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/non-streaming-asr.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d9a5790a24619d965605aeba27f04db60457fb37",
+    "size": 31549,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/d9a5790a24619d965605aeba27f04db60457fb37"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/non-streaming-speaker-diarization.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "0443c3e234d2743dac893178508fd1a2aa591c02",
+    "size": 15642,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/0443c3e234d2743dac893178508fd1a2aa591c02"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/non-streaming-speech-denoiser.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "8f24c0e5112a6fa050b2aa47474142fe2eb35d03",
+    "size": 5436,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/8f24c0e5112a6fa050b2aa47474142fe2eb35d03"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/non-streaming-tts.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "ab6b0d81b8aa9127fedd3bae89e6ed6040e1e890",
+    "size": 44860,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/ab6b0d81b8aa9127fedd3bae89e6ed6040e1e890"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/offline-punctuation.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d8d3e6e14e88a165e29e3ce2433eb8ffec0cbb66",
+    "size": 4893,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/d8d3e6e14e88a165e29e3ce2433eb8ffec0cbb66"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/online-punctuation.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "eec52bd66221e78c9ef262240fbe80bf2e4dd682",
+    "size": 4947,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/eec52bd66221e78c9ef262240fbe80bf2e4dd682"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/resampler.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "38cd9c0566d2d7fe9e4008406e4f377a2587d8f4",
+    "size": 6473,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/38cd9c0566d2d7fe9e4008406e4f377a2587d8f4"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/sherpa-onnx-node-addon-api.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "78b04b931825fdaf884f3c77bc65f264509e27b7",
+    "size": 2122,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/78b04b931825fdaf884f3c77bc65f264509e27b7"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/speaker-identification.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "1a109af11b97d12479ee21d3ee0652ecb819aa53",
+    "size": 24743,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/1a109af11b97d12479ee21d3ee0652ecb819aa53"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/speech-denoiser.h",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "b7ce736595abca26cf4a9bb784984f0e3156439c",
+    "size": 4337,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/b7ce736595abca26cf4a9bb784984f0e3156439c"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/spoken-language-identification.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "a9e8c7e723a3b6d199e71e9b8fcc26e017b6c960",
+    "size": 5486,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/a9e8c7e723a3b6d199e71e9b8fcc26e017b6c960"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-asr.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "2c178e591e22481a1a5d6b9f8e8e2236e2a44578",
+    "size": 27249,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/2c178e591e22481a1a5d6b9f8e8e2236e2a44578"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/streaming-speech-denoiser.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d0608cb33491f2e2beddedbadcf6402a503a5565",
+    "size": 6745,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/d0608cb33491f2e2beddedbadcf6402a503a5565"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/utils.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "0d80f483f5ee1129599ac38e4debfb2520274d0d",
+    "size": 2449,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/0d80f483f5ee1129599ac38e4debfb2520274d0d"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/vad.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "5f75be8670ee7e1c63686fa17110d9c055c25624",
+    "size": 22176,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/5f75be8670ee7e1c63686fa17110d9c055c25624"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/version.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "bcb6ab53e3fd3aec2b36d284869c31196568bd2c",
+    "size": 823,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/bcb6ab53e3fd3aec2b36d284869c31196568bd2c"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/wave-reader.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "b08a3465bfddd24016ba5fa1dc603ccc92a9b7e8",
+    "size": 5249,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/b08a3465bfddd24016ba5fa1dc603ccc92a9b7e8"
+  },
+  {
+    "path": "harmony-os/SherpaOnnxHar/sherpa_onnx/src/main/cpp/wave-writer.cc",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "8f6d7bcab8a6861a330c10e4e53e380dc586e806",
+    "size": 2366,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/8f6d7bcab8a6861a330c10e4e53e380dc586e806"
+  },
+  {
+    "path": "scripts/node-addon-api/CMakeLists.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "64616d8351571b800067f7ae876fe6aa00cd879c",
+    "size": 2811,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/64616d8351571b800067f7ae876fe6aa00cd879c"
+  },
+  {
+    "path": "scripts/node-addon-api/package.json",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d2be0b1afcfa50db877079c99ec35833d49ad9f3",
+    "size": 1667,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/d2be0b1afcfa50db877079c99ec35833d49ad9f3"
+  },
+  {
+    "path": "sherpa-onnx/c-api/c-api.h",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "5fe0813c603dac768bce00fadd2e15b0a23b7b73",
+    "size": 167657,
+    "url": "https://api.github.com/repos/k2-fsa/sherpa-onnx/git/blobs/5fe0813c603dac768bce00fadd2e15b0a23b7b73"
+  }
+]

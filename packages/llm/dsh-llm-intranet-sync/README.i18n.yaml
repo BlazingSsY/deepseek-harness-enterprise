@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/llm/dsh-llm-intranet-sync/README.md
+/:
+  en: eaa9498956ba82fc
+  zh: 1e0ffde8766c5a1c
+/deepseek-ai-dsh-llm-intranet-sync:
+  en: 88bd66a469a719a3
+  zh: 873d4bb2a7890f12
+/deepseek-ai-dsh-llm-intranet-sync/summary:
+  en: ee8210dd0d7e6ada
+  zh: 2509048afc697426
+/deepseek-ai-dsh-llm-intranet-sync/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: c3eda0928b5a4ec9
+/deepseek-ai-dsh-llm-intranet-sync/use-this-package:
+  en: 20b1bf624d16a728
+  zh: 24c416e15ec073ae
+/deepseek-ai-dsh-llm-intranet-sync/use-this-package/minimal-configuration:
+  en: 39f6836eefdc9842
+  zh: 289810f6b9e2bd09
+/deepseek-ai-dsh-llm-intranet-sync/understand-the-implementation:
+  en: ebf46e48fa108f9a
+  zh: 3d064910fee5dfa5
+/deepseek-ai-dsh-llm-intranet-sync/further-exploration:
+  en: 7c1288d7fb9de274
+  zh: 5301ac5673c05aab
+/deepseek-ai-dsh-llm-intranet-sync/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-llm-intranet-sync/model-experience/intranet-model-discovery:
+  en: dda498e56a54c4ef
+  zh: 0095666caf9f040b
+/deepseek-ai-dsh-llm-intranet-sync/model-experience/intranet-model-discovery/what-the-model-sees:
+  en: 74c3a1ff43825a3c
+  zh: be6ba2b50c8d8931
+/deepseek-ai-dsh-llm-intranet-sync/model-experience/intranet-model-discovery/token-effect:
+  en: 43c1ec0d2b5c0409
+  zh: 9361abed9e229e55
+/deepseek-ai-dsh-llm-intranet-sync/model-experience/intranet-model-discovery/kv-cache-effect:
+  en: 48cab8a319e8ec3f
+  zh: 2c3f73f3299603c4
+/deepseek-ai-dsh-llm-intranet-sync/known-limitations-and-deferred-work:
+  en: b8091a628ff074f3
+  zh: da3242c74e099b69
+/deepseek-ai-dsh-llm-intranet-sync/known-limitations-and-deferred-work/dev-note:
+  en: 8af5b4e46eddeafa
+  zh: d7c59862b8275d95
