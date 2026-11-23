@@ -1,11 +1,11 @@
 # DSH 专家团插件依赖修复与 AppImage 客户端依赖检查 — 统一交付文档
 
-> **生成时间**：2026-11-18
-> **生成团队**：软件交付全流程团队（Leader / 产品与体验 / 架构师 / 前端 / 后端 / 集成 / QA / Code Reviewer）
-> **插件**：`@michengai/dsh-agency-agents@1.2.34`
-> **客户端**：DeepSeek Harness `0.2.1-rc.5-kylin.1` AMD64（AppImage）
-> **参照物**：完整离线安装包 `dsh-offline-0.2.0-rc.2-linux-x64/`、参照插件 `dsh-claude-style-master/`
-> **决策**：本机 `/home/kongn04/Harness` 实测可写，插件 `package.json` 已按「只删除 5 个」方案落地修改
+> - **生成时间**：2026-11-18
+> - **生成团队**：软件交付全流程团队（Leader / 产品与体验 / 架构师 / 前端 / 后端 / 集成 / QA / Code Reviewer）
+> - **插件**：`@michengai/dsh-agency-agents@1.2.34`
+> - **客户端**：DeepSeek Harness `0.2.1-rc.5-kylin.1` AMD64（AppImage）
+> - **参照物**：完整离线安装包 `dsh-offline-0.2.0-rc.2-linux-x64/`、参照插件 `dsh-claude-style-master/`
+> - **决策**：本机 `/home/kongn04/Harness` 实测可写，插件 `package.json` 已按「只删除 5 个」方案落地修改
 
 ---
 

@@ -63,6 +63,7 @@ Generated English sources omit the language switcher that ordinary authored sour
 - [translation-prompt.md](translation-prompt.md) — the automated pipeline's prompt template; its body is machine-consumed verbatim, so a paired translation would change pipeline behavior.
 - [review-ownership/README.md](../../.github/review-ownership/README.md) — repository-internal approval policy maintained in English only.
 - `scripts/resources/kylin-sherpa/linux-x64/node-addon-api/package/` — unchanged third-party node-addon-api sources retained for the Kylin native binding rebuild; upstream documentation and license notices remain verbatim.
+- `docs/Enterprise_Environment/` — customer intranet hardware, software, and delivery records collected verbatim from the deployment machines in Chinese; they are evidence inputs, not maintained documentation.
 - `.agents/notes/archived/` — frozen historical triplets. [`verify-archived-agent-notes`](../../scripts/verify-archived-agent-notes.ts) validates their completeness and content seals; translation maintenance must never rewrite them.
 
 **Universal requirement**: every current or future document in scope must merge as a complete bilingual pair. [scripts/translation-pairing.manifest.json](../../scripts/translation-pairing.manifest.json) contains only explicit exclusions; there is no per-file rollout list, date cutoff, or README-specific policy class.
