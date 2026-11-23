@@ -75,7 +75,7 @@ describe('connection lifecycle', () => {
 
       expect(reconnectRequested).toHaveBeenCalledTimes(6)
       expect(warnSpy).toHaveBeenCalledTimes(6)
-      expect(warnSpy).toHaveBeenLastCalledWith('[connection] connection lost, retry #6')
+      expect(warnSpy).toHaveBeenLastCalledWith('[connection] connection lost, retry #6', new Error('offline'))
       expect(states).toEqual(['connecting'])
       await vi.advanceTimersByTimeAsync(60_000)
       expect(calls).toBe(19)
@@ -89,6 +89,78 @@ describe('connection lifecycle', () => {
       randomSpy.mockRestore()
       warnSpy.mockRestore()
       vi.useRealTimers()
+    }
+  })
+
+  it('backs off a generation that drops soon after readiness and restarts the base delay after a stable one', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const lifetimes = [100, 100, 100, 10_000, 100]
+    const states: ConnectionState[] = []
+    let calls = 0
+    const source: ConnectionGenerationSource = (_signal, ready) => {
+      const lifetime = lifetimes[calls++]
+      ready({ home: '/h' })
+      return new Promise<void>((_resolve, reject) => {
+        setTimeout(() => { reject(new Error('dropped')) }, lifetime)
+      })
+    }
+    const controller = new ConnectionController(source, { onStateChange: state => states.push(state) })
+    controller.start()
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(1)
+      for (const [index, delay] of [250, 500, 1_000].entries()) {
+        await vi.advanceTimersByTimeAsync(100 + delay - 1)
+        expect(calls).toBe(index + 1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(calls).toBe(index + 2)
+      }
+      await vi.advanceTimersByTimeAsync(10_000 + 249)
+      expect(calls).toBe(4)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(calls).toBe(5)
+      expect(states).toEqual(['connected', 'connecting', 'connected', 'connecting', 'connected', 'connecting', 'connected', 'connecting', 'connected'])
+      expect(warnSpy.mock.calls.map(([message]) => String(message))).toEqual([
+        '[connection] connection lost, retry #1',
+        '[connection] connection lost, retry #2',
+        '[connection] connection lost, retry #3',
+        '[connection] connection lost, retry #1',
+      ])
+      expect(warnSpy).toHaveBeenLastCalledWith('[connection] connection lost, retry #1', new Error('dropped'))
+    } finally {
+      controller.stop()
+      randomSpy.mockRestore()
+      warnSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('charges a late readiness timer only its scheduled segment', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const connected = vi.fn()
+    const source: ConnectionGenerationSource = (signal, ready) => {
+      // Block the event loop past the whole deadline, then report readiness from the next task.
+      const blockedUntil = Date.now() + 120
+      while (Date.now() < blockedUntil) { /* simulate a blocked page */ }
+      setTimeout(() => { ready({ home: '/h' }) }, 0)
+      return new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => { resolve() }, { once: true })
+      })
+    }
+    const controller = new ConnectionController(source, { onConnected: connected }, {
+      ...FAST,
+      generationReadyWarnMs: 20,
+      generationReadyTimeoutMs: 40,
+    })
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
+      expect(warnSpy.mock.calls.some(([message]) => String(message).includes('was not ready within'))).toBe(false)
+    } finally {
+      controller.stop()
+      warnSpy.mockRestore()
     }
   })
 
@@ -212,7 +284,10 @@ describe('connection lifecycle', () => {
         'connected',
       ])
       expect(warnSpy).toHaveBeenCalledOnce()
-      expect(warnSpy).toHaveBeenCalledWith('[connection] connection lost, retry #1')
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[connection] connection lost, retry #1',
+        new Error('connection: browser network state changed'),
+      )
     } finally {
       controller.stop()
       randomSpy.mockRestore()

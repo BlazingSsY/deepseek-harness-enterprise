@@ -7,14 +7,20 @@ export interface ConnectionRecoveryConfig {
   backoffBaseMs?: number
   /** Finite growth factor of at least 1 per failed attempt; 1 keeps a fixed cap. Default: 2. */
   backoffFactor?: number
-  /** Maximum retry delay cap in ms; retries continue at this cap. Default: 10000. */
+  /**
+   * Maximum retry delay cap in ms; retries continue at this cap. Default: 10000.
+   * A generation must stay ready this long before a loss restarts the base delay.
+   */
   backoffMaxMs?: number
   /**
    * Delay before reporting a slow handshake, without cancelling it. Default: 3000.
    * Omitted when readiness, failure, cancellation, or the hard deadline occurs first.
    */
   generationReadyWarnMs?: number
-  /** Deadline in ms for readiness, including physical connection setup. Default: 15000. */
+  /**
+   * Deadline in ms for readiness, including physical connection setup. Default: 15000.
+   * Elapses in segments of at most `generationReadyWarnMs`; a late timer charges only its segment.
+   */
   generationReadyTimeoutMs?: number
 }
 
