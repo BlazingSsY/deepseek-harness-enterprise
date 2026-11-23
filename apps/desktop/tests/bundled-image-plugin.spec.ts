@@ -1,4 +1,4 @@
-/** Bundled image generation is adopted once without replacing external plugin state. */
+/** Bundled image generation stays opt-in and never replaces external plugin state. */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,21 +38,21 @@ afterEach(() => {
 })
 
 describe('Desktop bundled image generation', () => {
-  it('loads one bundled image layer on a fresh profile without installing dependencies', async () => {
+  it('loads only the base layers on a fresh profile without installing dependencies', async () => {
     const manager = setup()
     await manager.applyRelease()
     await manager.applyRelease()
     const profile = loadProfileDirectory('dsh', manager.paths.profile,
       join(manager.runtime.dsh, 'node_modules/@deepseek-ai/dsh/package.json'))
     expect(profile.skippedBundles).toEqual([])
-    expect(profile.layers.map(layer => layer.packageName)).toEqual([...baseBundles, plugin])
+    expect(profile.layers.map(layer => layer.packageName)).toEqual(baseBundles)
     expect(readProfileManifest('dsh', manager.paths.profile).dependencies).toEqual({})
     expect(existsSync(join(manager.paths.profile, 'node_modules'))).toBe(false)
     expect(existsSync(join(manager.paths.profile, marker))).toBe(true)
     expect(Object.values(PROFILE_TEMPLATES).every(template => !template.bundles.includes(plugin))).toBe(true)
   })
 
-  it('adds image generation to an existing profile once and preserves its patch, lockfile, and other bundles', async () => {
+  it('leaves an existing profile without image generation and preserves its patch, lockfile, and other bundles', async () => {
     const manager = setup()
     initProfile(manager.paths.profile, [...baseBundles, 'another-plugin'])
     const patch = '# User configuration\n[]\n'
@@ -61,7 +61,7 @@ describe('Desktop bundled image generation', () => {
     writeFileSync(join(manager.paths.profile, 'pnpm-lock.yaml'), lockfile)
     await manager.applyRelease()
     await manager.applyRelease()
-    expect(bundles(manager)).toEqual([...baseBundles, 'another-plugin', plugin])
+    expect(bundles(manager)).toEqual([...baseBundles, 'another-plugin'])
     expect(readFileSync(join(manager.paths.profile, 'cordis.patch.yml'), 'utf8')).toBe(patch)
     expect(readFileSync(join(manager.paths.profile, 'pnpm-lock.yaml'), 'utf8')).toBe(lockfile)
   })
@@ -103,12 +103,12 @@ describe('Desktop bundled image generation', () => {
     expect(existsSync(join(manager.paths.profile, marker))).toBe(true)
   })
 
-  it('does not mark a failed profile migration complete', async () => {
+  it('keeps image generation enabled on a profile that already selected it', async () => {
     const manager = setup()
-    initProfile(manager.paths.profile, baseBundles)
-    writeFileSync(join(manager.paths.profile, 'package.json'), '{broken')
-    await expect(manager.applyRelease()).rejects.toThrow()
-    expect(existsSync(join(manager.paths.profile, marker))).toBe(false)
-    expect(readFileSync(join(manager.paths.profile, 'package.json'), 'utf8')).toBe('{broken')
+    initProfile(manager.paths.profile, [...baseBundles, plugin])
+    await manager.applyRelease()
+    await manager.applyRelease()
+    expect(bundles(manager)).toEqual([...baseBundles, plugin])
+    expect(existsSync(join(manager.paths.profile, marker))).toBe(true)
   })
 })

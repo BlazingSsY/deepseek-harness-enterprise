@@ -27,6 +27,10 @@ vi.mock('../src/web-document.ts', () => ({ authenticateWebHost: async () => 'tes
 vi.mock('../src/operation-report-job.ts', () => ({ runOperationReportJob: vi.fn(async () => ({ appended: false, timedOut: false, cancelled: false })) }))
 // Report persistence has its own unit tests; here it resolves within microtasks so the fatal
 // dialog never outlives the test that triggered it.
+vi.mock('../src/renderer-console-log.ts', () => ({
+  RendererConsoleLog: class { append = vi.fn() },
+}))
+
 vi.mock('../src/crash-report.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../src/crash-report.ts')>(),
   writeCrashReport: vi.fn<(...args: unknown[]) => Promise<string | undefined>>(),
@@ -187,6 +191,8 @@ const harness = await vi.hoisted(async () => {
     getVersion: () => '1.0.0',
     getAppPath: (): string => 'desktop-test-app',
     setAppLogsPath: vi.fn(),
+    isHardwareAccelerationEnabled: () => true,
+    getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }),
     setDesktopName: vi.fn(),
     getPath: vi.fn<(name: string) => string>(),
     setAboutPanelOptions: vi.fn<(options: Electron.AboutPanelOptionsOptions) => void>(),

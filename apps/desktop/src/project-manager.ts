@@ -23,7 +23,7 @@ import type { DesktopPaths } from './paths.ts'
 import type { DesktopRelease } from './release.ts'
 import { readDesktopRuntime } from './runtime-tree.ts'
 import {
-  initProfile, readProfileManifest, removeLinkProjections, sanitizeProfile, writeProfileManifest,
+  initProfile, removeLinkProjections, sanitizeProfile,
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES, type ProfileTemplate } from '@deepseek-ai/dsh-official-bundles'
 
@@ -31,7 +31,6 @@ const PROJECT_NAME = '@deepseek-ai/dsh-desktop-runtime'
 const DSH_PACKAGE = '@deepseek-ai/dsh'
 const CORE_BUILD_PACKAGE = '@deepseek-ai/dsh-subprocess-local'
 const WEB_PROFILE = PROFILE_TEMPLATES.web as ProfileTemplate
-const IMAGE_PLUGIN = 'dsh-image-gen'
 const IMAGE_PLUGIN_INITIALIZED = '.desktop-image-gen-initialized'
 const WORKSPACE_SETTINGS = 'nodeLinker: hoisted\nautoInstallPeers: false\n'
 function writeJson(path: string, value: unknown): void {
@@ -63,20 +62,6 @@ function migrateProfileSettings(projectDir: string): void {
 function rememberImagePluginSelection(projectDir: string): void {
   const marker = join(projectDir, IMAGE_PLUGIN_INITIALIZED)
   if (!existsSync(marker)) writeFileSync(marker, '', { mode: 0o600, flag: 'wx' })
-}
-
-/** Adopt the bundled plugin once, preserving selections from an existing external installation. */
-function initializeImagePlugin(projectDir: string): void {
-  if (existsSync(join(projectDir, IMAGE_PLUGIN_INITIALIZED))) return
-  const manifest = readProfileManifest('dsh', projectDir)
-  const bundles = manifest.dsh?.profile?.bundles ?? []
-  if (!Object.hasOwn(manifest.dependencies ?? {}, IMAGE_PLUGIN) && !bundles.includes(IMAGE_PLUGIN)) {
-    writeProfileManifest(projectDir, {
-      ...manifest,
-      dsh: { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles: [...bundles, IMAGE_PLUGIN] } },
-    })
-  }
-  rememberImagePluginSelection(projectDir)
 }
 
 /** Initializes the Desktop profile and disables third-party bundles during recovery. */
@@ -196,8 +181,11 @@ export function createDevelopmentProjectMetadata(projectDir: string, release: De
   writeFileSync(join(projectDir, 'pnpm-workspace.yaml'), workspaceFile(), { mode: 0o600 })
 }
 
-/** Initialize the plugin profile and adopt bundled image generation once without running a package manager. */
+/**
+ * Initialize the plugin profile without running a package manager. Bundled image generation stays
+ * available on the Plugins page but is never enabled automatically.
+ */
 export function createPluginProfile(projectDir: string): void {
   initProfile(projectDir, WEB_PROFILE.bundles)
-  initializeImagePlugin(projectDir)
+  rememberImagePluginSelection(projectDir)
 }

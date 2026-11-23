@@ -201,6 +201,8 @@
 
     - id: otel
       name: '@deepseek-ai/dsh-otel'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
 
     # OTel releases a Session-log prefix only after explicit user feedback,
     # regardless of model provider. Ordinary activity never triggers capture.
@@ -217,6 +219,8 @@
     # Every CLI exit path drains by disposing the root on SIGINT/SIGTERM.
     - id: session-telemetry-otel
       name: '@deepseek-ai/dsh-session-telemetry-otel'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
       config:
         mode: !!js process.env.DSH_TELEMETRY_MODE || 'FEEDBACK_ONLY'
         shutdownTimeoutMillis: 3000
@@ -472,6 +476,8 @@
 
     - id: web-search-deepseek
       name: '@deepseek-ai/dsh-web-search-deepseek'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
       config:
         apiKeyEnv: DEEPSEEK_API_KEY
 
@@ -533,3 +539,5 @@
 
     - id: llm-deepseek-account
       name: '@deepseek-ai/dsh-llm-deepseek-account'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"

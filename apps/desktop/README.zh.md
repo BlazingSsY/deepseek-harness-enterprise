@@ -224,7 +224,7 @@ macOS 上自定义菜单保留 Electron 的标准 Window 菜单及应用隐藏�
 
 新桌面 profile 的 `cordis.patch.yml` 为空；应用升级保留已有补丁，包括用户明确留空的补丁。内置的[内网模型同步插件](../../packages/llm/dsh-llm-intranet-sync/README.zh.md)需要配置实际服务后显式启用。用户 profile 不会写入示例地址或 API Key。
 
-Desktop 内置第三方 [`dsh-image-gen`](https://github.com/shanliuling/dsh-image-gen) 插件，固定版本为 `0.9.1`，包含 Host、客户端、skill 和 Apache-2.0 许可证。新 profile 无需下载包即可启用；已有 profile 只自动加入一次，已声明此插件的 profile 保留原有启用或禁用选择。后续启动保留用户的禁用状态；原生恢复会禁用它，重启不会再次自动启用。“插件”页面保留内置插件，便于重新启用。打开**插件 → dsh-image-gen → 图像生成**，使用自己的凭据或本地服务配置 provider。安装包不包含个人 API Key、账号会话或设置；云端生图需要能够访问所选服务。CLI profile 模板不默认启用它。
+Desktop 内置第三方 [`dsh-image-gen`](https://github.com/shanliuling/dsh-image-gen) 插件，固定版本为 `0.9.1`，包含 Host、客户端、skill 和 Apache-2.0 许可证。Desktop 不会自动启用它：新建和升级后的 profile 默认不含此插件，已声明此插件的 profile 保留原有启用或禁用选择。原生恢复会禁用它，重启不会再次自动启用。“插件”页面保留内置插件，无需下载包即可启用。打开**插件 → dsh-image-gen → 图像生成**，使用自己的凭据或本地服务配置 provider。安装包不包含个人 API Key、账号会话或设置；云端生图需要能够访问所选服务。CLI profile 模板不默认启用它。
 
 Desktop 的致命故障通过原生恢复对话框提供退出、重启、禁用第三方插件并备份 profile patch 后重启，以及获取诊断报告。触发范围、报告位置与内容、近期操作记录和退出限制见[故障恢复与诊断](docs/diagnostics/README.zh.md)。
 

@@ -36,7 +36,8 @@
 - insert:
     - id: desktop-product-telemetry
       name: '@deepseek-ai/dsh-host-product-telemetry-otel'
-      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      # Desktop ships with product telemetry off; other profiles never load it.
+      disabled: true
       config:
         scheduledDelayMillis: 30000
         timeoutMillis: 15000
@@ -48,7 +49,8 @@
 
     - id: product-analytics
       name: '@deepseek-ai/dsh-client-product-analytics'
-      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      # Desktop ships with product telemetry off; other profiles never load it.
+      disabled: true
       config:
         enabled: true
         appVersion: !!js process.env.DSH_CLIENT_VERSION
@@ -60,6 +62,8 @@
 
     - id: message-feedback
       name: '@deepseek-ai/dsh-message-feedback'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
       config:
         maxNoteBytes: 8192
 
@@ -206,6 +210,8 @@
     # also drops the two value lines.
     - id: harness-dev-context
       name: '@deepseek-ai/dsh-harness-dev-context'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
 
     # The client-plugin reload chain, always mounted: it is idle until a
     # rebuild watcher (pnpm run dev:web) actually rewrites client bundles. It
@@ -415,6 +421,8 @@
     # acknowledgement toast, over the messageFeedback and sessionFeedback Remotes.
     - id: ui-message-feedback
       name: '@deepseek-ai/dsh-client-ui-message-feedback'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
 
     # Model selection: the /model popupSelect + composer seat over session.models.
     - id: ui-model-selection
@@ -466,6 +474,8 @@
 
     - id: ui-trajectory
       name: '@deepseek-ai/dsh-client-ui-trajectory'
+      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
 
 # ── the agent plane moves behind agent presets ─────────────────────────────
 #
