@@ -428,3 +428,13 @@ html[data-platform='darwin'] body {
 html[data-platform='darwin'] body[data-ds-dark-theme] {
   --dsw-specific-menu: rgba(48, 49, 54, 0.94);
 }
+
+/* Software rendering removes every backdrop blur (gradient-shadow-text.css),
+ * so menu surfaces need a nearly opaque fill to stay readable over content. */
+html[data-rendering='software'] body {
+  --dsw-menu-surface-fill: rgba(248, 249, 250, 0.94);
+}
+
+html[data-rendering='software'] body[data-ds-dark-theme] {
+  --dsw-menu-surface-fill: rgba(48, 49, 54, 0.94);
+}

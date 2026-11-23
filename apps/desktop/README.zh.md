@@ -34,6 +34,10 @@ Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用
 
 Host 的标准输出和标准错误会转发到 Desktop 的启动终端，包括可恢复的连接警告。收集重连记录时应同时重定向这两个流。Host 还保留有长度上限的标准错误尾部，用于退出诊断；可恢复的断连不会生成崩溃报告。
 
+主窗口还会将 warning 与 error 级 console 输出追加到同一日志目录下的 `renderer-console.log`，每条一行 `<ISO 时间> <level> <source>:<line> <message>`（消息截至 16 Ki 个 UTF-16 码元，续行缩进），因此连接重试等间歇性警告在应用退出后仍可查看。追加会使文件超过 1 MiB 时，先将其移为 `renderer-console.log.1`，替换上一份。平台支持时文件仅所有者可读。首次写入失败会在 Electron 控制台报告一次，并在本进程剩余时间内停用该日志。
+
+Chromium 在无 GPU 下合成时（硬件加速被禁用，包括 Linux 兼容策略，或 GPU 合成报告为 disabled 或 unavailable），主进程以 `--dsh-software-rendering` 启动每个窗口；主窗口 preload 随后设置 `<html data-rendering="software">`，主题移除所有 `backdrop-filter` 并为菜单使用接近不透明的底色，因为 CPU 渲染的模糊会在每一帧重绘。
+
 Electron 在 `userData/desktop/locale-cache` 缓存最近确认的界面语言，使启动恢复弹窗在 Host 设置尚不可用时也能使用该语言。缓存缺失、无效或不可读时回退到系统语言；缓存写入失败不阻断启动。Host 成功启动或界面语言变更时会刷新缓存；在此之前，变更后的系统语言可能与缓存语言不同。
 
 桌面埋点遵循[产品采集策略](../../packages/client/product-analytics/README.zh.md)及其动态应用配置，不包含 Web 使用情况。安装更新会等待该操作的本地埋点接收请求结束，再锁定 API 准入并停止 Host。接收请求的时限为一秒，失败不会阻止安装，也不等待收集端完成发送。

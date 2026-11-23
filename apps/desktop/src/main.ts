@@ -44,6 +44,8 @@ import { DesktopCommandManager } from './command-management.ts'
 import { serveWebDocument, authenticateWebHost, forwardWebRequest } from './web-document.ts'
 import { DesktopFatalRecovery } from './fatal-recovery.ts'
 import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashReportSource } from './crash-report.ts'
+import { RendererConsoleLog } from './renderer-console-log.ts'
+import { isSoftwareRendering, SOFTWARE_RENDERING_ARGUMENT } from './software-rendering.ts'
 import { OperationJournal } from './operation-journal.ts'
 import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow } from './welcome-window.ts'
@@ -136,6 +138,14 @@ let documentLanguage: string | undefined = readDesktopLocaleCache(app.getPath('u
 let backendReady = false
 /** Error-level console output of the primary window, attached to crash reports. */
 const rendererConsole = new RendererConsoleTail()
+/** Warning- and error-level console output of the primary window, created on first use after `ready`. */
+let rendererConsoleLog: RendererConsoleLog | undefined
+function persistentRendererConsole(): RendererConsoleLog {
+  rendererConsoleLog ??= new RendererConsoleLog(app.getPath('logs'), (error) => {
+    console.warn('Desktop renderer console log disabled:', error)
+  })
+  return rendererConsoleLog
+}
 
 function currentDesktopLocale(): ReturnType<typeof resolveDesktopLocale> {
   return resolveDesktopLocale(documentLanguage ?? app.getLocale())
@@ -335,6 +345,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       webSecurity: true,
       webviewTag: primary,
       devTools: true,
+      additionalArguments: isSoftwareRendering(app) ? [SOFTWARE_RENDERING_ARGUMENT] : [],
     },
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -1335,8 +1346,10 @@ async function main(): Promise<void> {
     }
     window.on('closed', () => { if (mainWindow === window) mainWindow = undefined })
     window.webContents.on('console-message', (details) => {
-      if (details.level !== 'error') return
-      rendererConsole.push(`${details.sourceId}:${String(details.lineNumber)} ${details.message}`)
+      if (details.level !== 'error' && details.level !== 'warning') return
+      const line = `${details.sourceId}:${String(details.lineNumber)} ${details.message}`
+      persistentRendererConsole().append(details.level, line)
+      if (details.level === 'error') rendererConsole.push(line)
     })
     window.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       if (isMainFrame && code !== -3 && !quitting && !window.isDestroyed()) {

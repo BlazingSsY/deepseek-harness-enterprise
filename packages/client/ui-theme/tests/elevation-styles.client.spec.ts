@@ -70,6 +70,21 @@ describe('elevation tokens', () => {
     expect(value("html[data-platform='darwin'] body", '--dsw-specific-menu')).toBe('rgba(248, 249, 250, 0.94)')
     expect(value("html[data-platform='darwin'] body[data-ds-dark-theme]", '--dsw-specific-menu')).toBe('rgba(48, 49, 54, 0.94)')
   })
+
+  it('replaces backdrop blur with an opaque menu fill under software rendering', () => {
+    const sheetRules = parseRules(sheetCss)
+    const declared = (rules: ReturnType<typeof parseRules>, selector: string, token: string): string | undefined => rules
+      .filter(rule => rule.selectors.includes(selector))
+      .flatMap(rule => rule.declarations)
+      .findLast(([property]) => property === token)?.[1]
+    expect(declared(sheetRules, "html[data-rendering='software'] body", '--dsw-menu-backdrop-filter')).toBe('none')
+    for (const selector of ["html[data-rendering='software'] *", "html[data-rendering='software'] *::before", "html[data-rendering='software'] *::after"]) {
+      expect(declared(sheetRules, selector, 'backdrop-filter'), selector).toMatch(/^none\s*!important$/)
+    }
+    const platformRules = parseRules(platformCss)
+    expect(declared(platformRules, "html[data-rendering='software'] body", '--dsw-menu-surface-fill')).toBe('rgba(248, 249, 250, 0.94)')
+    expect(declared(platformRules, "html[data-rendering='software'] body[data-ds-dark-theme]", '--dsw-menu-surface-fill')).toBe('rgba(48, 49, 54, 0.94)')
+  })
 })
 
 /** Elevated or isolated-background menu-fill rules that omit the shared backdrop filter. */
