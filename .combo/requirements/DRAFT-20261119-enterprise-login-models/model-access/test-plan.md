@@ -23,7 +23,7 @@
 
 ## 入口：session.initializeDefaultModel（首次登录不预设模型）
 
-改为只恢复该用户保存过且仍可见的选择；用户从未选过时不选中任何模型，由用户自己选。不再写死 `deepseek-account`，base 组合也不再写死 `deepseek-official`/`deepseek-flash`；后台没有默认模型，安装包不内嵌默认模型（Q49）。代码：`packages/api/session-controller/src/index.ts:322-334`；调用方 `packages/client/ui-settings-account/src/client/index.ts:160-168`
+`ui-settings-account` 登录成功后不再调用 `session.initializeDefaultModel`（对齐 `account-D5`），Host 侧保留该 Remote 签名为幂等空操作；用户从未选过时不选中任何模型，由用户自己选。不再写死 `deepseek-account`，base 组合也不再写死 `deepseek-official`/`deepseek-flash`；后台没有默认模型，安装包不内嵌默认模型（Q49）；已保存但下线的选择由 Host `session-controller` 监听 `llm/models-updated` 统一清空并经 `ModelCatalog.clearedSelection` 透出。代码：`packages/api/session-controller/src/index.ts:322-334`；原调用方 `packages/client/ui-settings-account/src/client/index.ts:160-168`（由 `account-D5`/`S31` 移除调用）
 
 ### model-access-T1 正常：首次登录不选中任何模型，选过之后按选择开聊
 
@@ -340,10 +340,10 @@
 - 类型：出错
 - 需求：R54、R34
 - 优先级：P1
-- 怎么验：单测（`packages/client/ui-settings-models/tests/apply.client.spec.ts`）
-- 给定 发布组合下的模型页
-- 当 客户端调用 `remote.credentials.set` 或 `remote.settings.mutate` 写入 `intranet-gateway` 的 `baseUrl`、`apiKey`
-- 那么 请求被拒绝，配置和凭据不变；界面不提供触发这类写入的控件
+- 怎么验：单测（`packages/api/settings-controller/tests/settings-controller.host.spec.ts`、`packages/api/settings-controller/tests/credentials-controller.host.spec.ts`、`packages/client/ui-settings-models/tests/apply.client.spec.ts`）
+- 给定 发布组合下的企业模式（注入 `enterpriseConfig`）
+- 当 客户端直接调用 `remote.credentials.set` 或 `remote.settings.mutate` 写入 `llm-intranet-sync`/`intranet-gateway`/`llm-pi-ai`（自定义 provider、`baseUrl`、`apiKey`）
+- 那么 请求被 `SettingsController`/`CredentialsController` 拒绝，配置和凭据不变；模型页界面不提供触发这类写入的控件
 
 ### model-access-T31 重复请求：反复打开模型页不触发重复拉取
 
@@ -372,7 +372,7 @@
 |---|---|---|
 | `defaultSelection`（`packages/api/session-controller/src/catalog.ts:22`） | 读 `agentDefaultModel.currentSelection()`，选择改为按用户保存 | `packages/api/session-controller/tests/session-models.host.spec.ts` |
 | fork 子会话取模型（`packages/api/session-controller/src/commands.ts:261`） | 子会话沿用 `currentSelection()`，选择来源改为按用户 | `packages/api/session-controller/tests/agent.host.spec.ts` |
-| 登录后初始化默认模型（`packages/client/ui-settings-account/src/client/index.ts:160-168`） | 调用 `session.initializeDefaultModel`，改为只恢复用户保存的选择，不再预设模型 | `packages/client/ui-settings-account/tests/initialization.client.spec.ts` |
+| 登录后初始化默认模型（`packages/client/ui-settings-account/src/client/index.ts:160-168`） | `account-D5` 移除登录后的 `session.initializeDefaultModel` 调用，Host 侧保留该 Remote 为幂等空操作 | `packages/client/ui-settings-account/tests/initialization.client.spec.ts`（在 `S31` 同步更新断言不再调用） |
 | liveshare 接口分级（`packages/experimental/liveshare/src/endpoint-classification.ts:102`） | 列出 `session/initializeDefaultModel` | `packages/experimental/liveshare/tests/endpoint-classification.spec.ts` |
 | ACP 模型控制（`packages/acp/acp/src/model-control.ts:117`） | 调 `ctx.llm.listModels`，内网目录变为动态且按用户 | `packages/acp/acp/tests/model-control.spec.ts` |
 | 子代理列模型（`packages/subagent/tool-subagent/src/list-models.ts:81`） | 调 `llm.listModels`，目录可能随用户切换变化 | `packages/subagent/tool-subagent/tests/list-models.spec.ts` |

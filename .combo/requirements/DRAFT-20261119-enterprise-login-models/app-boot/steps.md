@@ -39,22 +39,24 @@
 - 方案：app-boot-D2
 - 做完的标准：app-boot-T9、app-boot-T10、app-boot-T12、app-boot-T13、app-boot-T14 单测通过，app-boot-T11 在 DEB 与 AppImage 打包验证链路覆盖内嵌策略生效；`readSystemPolicy` 拒绝 `!!js` 标签和非法顶层结构且不回退到内嵌策略，导出冻结的 `SystemPolicy` 与只读服务声明。
 
-## S18 CLI 启动 `composeProfile` / `runProfile` 注入 `systemPolicy`（第二批）
+## S18 CLI 启动 `composeProfile` / `runProfile` 注入 `systemPolicy` 与合并锁定网关（第二批）
 
 - 状态：没开始
 - 类型：入口
 - 依赖：S16、S17
 - 预计会改的文件：
+  - `packages/boot/app-boot/src/enterprise-config.ts`
   - `packages/boot/app-boot/src/profile-context.ts`
   - `apps/cli/src/profile-boot.ts`
   - `apps/cli/src/dump-config.ts`
+  - `packages/boot/app-boot/tests/enterprise-config.spec.ts`
   - `apps/cli/tests/resolved-profile-boot.spec.ts`
   - `apps/cli/tests/startup-diagnostics.spec.ts`
   - `apps/cli/tests/args.spec.ts`
-- 需求：R81、R83、R101、R107
+- 需求：R81、R83、R85、R101、R107
 - 用例：app-boot-T16、app-boot-T17、app-boot-T18、app-boot-T19
 - 方案：app-boot-D2、app-boot-D3
-- 做完的标准：app-boot-T16、app-boot-T17、app-boot-T18、app-boot-T19 单测全部通过；`apps/cli/tests/resolved-profile-boot.spec.ts`、`apps/cli/tests/startup-diagnostics.spec.ts`、`apps/cli/tests/args.spec.ts` 全部通过；CLI 启动注入 `systemPolicy`，策略无效时以非 0 退出并在 stderr 指出文件路径，`dsh dump-config` 稳定输出策略层与来源。
+- 做完的标准：app-boot-T16、app-boot-T17、app-boot-T18、app-boot-T19 单测全部通过；`packages/boot/app-boot/tests/enterprise-config.spec.ts`、`apps/cli/tests/resolved-profile-boot.spec.ts`、`apps/cli/tests/startup-diagnostics.spec.ts`、`apps/cli/tests/args.spec.ts` 全部通过；CLI 启动注入 `systemPolicy` 并经 `applySystemPolicyToEnterpriseConfig` 将 `lockedGatewayBase` 合入只读 `enterpriseConfig`，策略无效时以非 0 退出并在 stderr 指出文件路径，`dsh dump-config` 稳定输出策略层与来源。
 
 ## S19 桌面 Host 启动 `loadProfileDirectory` + `runProfile` 注入系统策略（第二批）
 
@@ -101,22 +103,22 @@
 - 方案：app-boot-D3
 - 做完的标准：app-boot-T34、app-boot-T35、app-boot-T36、app-boot-T37、app-boot-T38 单测全部通过；`DSH_PERMISSION_MODE` 无法覆盖策略锁定预设，`.env` 仍拒绝 `DSH_*`，headless 首次运行与 `--session-id` 恢复时均拒绝策略不允许的 `--permission-mode` 与 `--approval-policy`。
 
-## S22 设置写路由 `ConfigEditor` / `SettingsForms` 策略锁定拒绝
+## S22 设置写路由 `ConfigEditor` / `SettingsController` 策略锁定拒绝与 `lockedFields` 透出
 
 - 状态：没开始
 - 类型：入口
 - 依赖：S20
 - 预计会改的文件：
   - `packages/boot/config-editor/src/index.ts`
-  - `packages/settings/settings/src/index.ts`
+  - `packages/settings/settings/src/types.ts`
   - `packages/api/settings-controller/src/index.ts`
   - `packages/api/settings-controller/tests/settings-controller.host.spec.ts`
   - `packages/settings/settings/tests/configuration.spec.ts`
   - `packages/settings/settings/tests/editor-failures.spec.ts`
-- 需求：R82、R83、R85
-- 用例：app-boot-T40、app-boot-T41、app-boot-T42、app-boot-T43、app-boot-T44、app-boot-T45
+- 需求：R82、R83、R85、R87
+- 用例：app-boot-T40、app-boot-T41、app-boot-T42、app-boot-T43、app-boot-T44、app-boot-T45、client-ui-T1、client-ui-T2、client-ui-T3、client-ui-T4、client-ui-T5
 - 方案：app-boot-D4
-- 做完的标准：app-boot-T40、app-boot-T41、app-boot-T42、app-boot-T43、app-boot-T44、app-boot-T45 单测全部通过；`ConfigEditor.edit` 抛出 `PolicyLockedError`、`SettingsController` 返回 `settings/policy-locked` 且不改写补丁文件，`SettingsController.describe` 返回 `lockedFields` 元数据。
+- 做完的标准：app-boot-T40、app-boot-T41、app-boot-T42、app-boot-T43、app-boot-T44、app-boot-T45 及 client-ui-T1、client-ui-T2、client-ui-T3、client-ui-T4、client-ui-T5 单测全部通过；`packages/settings/settings/src/index.ts` 保持与策略无耦合，`ConfigEditor.edit` 抛出 `PolicyLockedError`，`SettingsNamespaceView` 声明可选 `lockedFields`，`SettingsController#describe` 按 `ctx.get('systemPolicy')` 附带 `lockedFields`（策略为空时不附带），`SettingsController` 写路由返回 `settings/policy-locked` 且不改写补丁文件、不影响并发写入未锁字段。
 
 ## S23 插件管理写路由 `PluginManager` 策略锁定拒绝
 
@@ -124,14 +126,15 @@
 - 类型：入口
 - 依赖：S20
 - 预计会改的文件：
+  - `packages/boot/plugin-manager/src/types.ts`
   - `packages/boot/plugin-manager/src/index.ts`
   - `packages/boot/plugin-manager/tests/manager.spec.ts`
   - `packages/boot/plugin-manager/tests/patch.spec.ts`
   - `packages/boot/plugin-manager/tests/package-reload.spec.ts`
-- 需求：R84
+- 需求：R84、R87
 - 用例：app-boot-T46、app-boot-T47、app-boot-T48、app-boot-T49、app-boot-T50
 - 方案：app-boot-D4
-- 做完的标准：app-boot-T46、app-boot-T47、app-boot-T48、app-boot-T49、app-boot-T50 单测全部通过；`PluginManager.listPlugins` 为锁定插件返回 `readOnlyReason: 'policy-locked'`，`setPluginEnabled` 拒绝改写锁定插件且不改动补丁文件，`setBundleEnabled` 与热重载并发后锁定插件仍保持策略状态。
+- 做完的标准：app-boot-T46、app-boot-T47、app-boot-T48、app-boot-T49、app-boot-T50 单测全部通过；`ReadOnlyReason` 新增 `'policy-locked'`，`PluginManager.listPlugins` 为锁定插件返回 `readOnlyReason: 'policy-locked'`，`setPluginEnabled` 拒绝改写锁定插件且不改动补丁文件，`setBundleEnabled` 与热重载并发后锁定插件仍保持策略状态。
 
 ## S24 `webworker-runtime` 的 `AppBootFace` 结构类型与 `app-boot` 导出对齐
 

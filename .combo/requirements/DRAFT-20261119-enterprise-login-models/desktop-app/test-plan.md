@@ -382,7 +382,7 @@ AppImage 和 DEB 生成的 `.desktop` 文件 `Name` 改为新品牌，`StartupWM
 | `DesktopHostProcess.start`（`apps/desktop/src/host-process.ts:209`） | 传内嵌配置路径给 Host | `apps/desktop/tests/host-process.spec.ts` |
 | `DesktopFatalRecovery`（`apps/desktop/src/fatal-recovery.ts:52`） | 新增配置缺失的错误页文案 | `apps/desktop/tests/fatal-recovery.spec.ts` |
 | `scripts/run-gates.ts:384` | 加新门禁 | `scripts/run-gates.spec.ts` |
-| 打包工作流（`.github/workflows/kylin-package.yml:79-87`） | 从 `secrets.*` 注入内嵌值 | `scripts/kylin-package-workflow.spec.ts`（新增，见 desktop-app-T31、T32、Q50） |
+| 打包工作流（`.github/workflows/kylin-package.yml:119-129`，`enterprise/` 同步副本 `:79-87`） | 从 `secrets.*` 注入内嵌值 | `scripts/kylin-package-workflow.spec.ts`（新增，见 desktop-app-T31、T32、Q50） |
 | 文案与托盘（`apps/desktop/src/locale.ts:53`、`apps/desktop/src/tray.ts:34`） | 品牌名改变 | `apps/desktop/tests/locale.spec.ts`、`apps/desktop/tests/tray.spec.ts` |
 | `DSH_CLIENT_TITLE`（`scripts/client-build-environment.ts:21`） | Web 标题改变 | `scripts/client-build-environment.client.spec.ts` |
 | AppImage 快捷方式（`apps/desktop/src/appimage-shortcut.ts:87`） | `Name` 改变 | `apps/desktop/tests/appimage-shortcut.spec.ts` |

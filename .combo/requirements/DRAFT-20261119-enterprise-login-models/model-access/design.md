@@ -20,7 +20,7 @@
 - 这个模块管：首次登录不预设模型（Q49）、按用户保存和恢复上次选择的模型（Q44：退出不清除每用户保存的选择）、所选模型下线后清空选择并提示重选、切换用户后的目录衔接、模型选择器（手动刷新按钮、“无法连接模型服务”空状态、诊断入口、`intranet-gateway` 排序）、模型设置页只读化与 Host 侧手动配置写保护。
 - 这个模块不管：网关模型列表的拉取、定时、退避、离线缓存、双凭据与 `intranetModels.refresh` 的实现（归 `intranet-gateway`）；登录/退出与令牌生命周期（归 `account`）；网关服务端模型权限与转发（归 `enterprise-server`）；内嵌配置文件读写（归 `app-boot`、`desktop-app`）。
 - 允许依赖：`enterpriseIdentity`（只读 `profile?.userId` 与订阅登录退出，见 `shared-D5`）；`enterpriseConfig`（仅判断是否处于企业模式，见 `shared-D4`）；`intranetModels`（调用 `refresh()` 与读 `catalogStatus()`，见 `intranet-gateway-D3`）；既有 `llm` 注册表与 `llm/models-updated` 事件。不直接发网关 HTTP 请求，不直接读写 `intranet-gateway` 缓存文件。
-- 这些改动要触发下游复查：`agentDefaultModel.currentSelection()` 返回值改为 `ModelSelection | undefined`（影响 `session-controller`、`agent.ts`、`apps/web/stress-tests/reasoning-chunks.stress.ts`）；`ModelCatalog` 中 `default` 改为 `ModelSelection | null` 且新增可选 `catalogStatus`（影响 `ui-model-selection`、`ui-settings-models` 及相关单测）；`session.initializeDefaultModel` 语义变更（影响 `ui-settings-account` 登录后调用方）。
+- 这些改动要触发下游复查：`agentDefaultModel.currentSelection()` 返回值改为 `ModelSelection | undefined`（影响 `session-controller`、`agent.ts`、`apps/web/stress-tests/reasoning-chunks.stress.ts`）；`ModelCatalog` 中 `default` 改为 `ModelSelection | null` 且新增可选 `catalogStatus` 与 `clearedSelection`（影响 `ui-model-selection`、`ui-settings-models` 及相关单测）；`session.initializeDefaultModel` 改为幂等空操作（保留签名与 `liveshare` 路由分级兼容，前端 `ui-settings-account` 按 `account-D5` 移除调用）。
 
 ## model-access-D1 agent-default-model 与 base 组合：去掉预设默认模型并按用户保存选择
 
@@ -64,17 +64,19 @@
 
 本模块自有本机持久化文件 `$DSH_HOME/user-state/model-selections.json`（`{ "schema": 1, "byUser": { "<userId>": { "provider": "...", "model": "...", "reasoningEffort"?: "..." } } }`，`agent-default-model` 为唯一读写方）。首次使用自动创建，文件损坏时记 warn 日志并视为空映射；不修改任何旧版 `cordis.patch.yml` 中的用户数据。
 
-## model-access-D2 session-controller：登录初始化只恢复有效选择并暴露目录状态
+## model-access-D2 session-controller：首次登录留空、兼容空操作 `initializeDefaultModel` 与目录状态暴露
 
-- 需求：R40、R49、R50、R51、R28（对齐 `shared-D5`、`intranet-gateway-D3`）
+- 需求：R40、R49、R50、R51、R28（对齐 `shared-D5`、`account-D5`、`intranet-gateway-D3`）
 
 ### 调用链
 
 ```
-客户端登录成功                              packages/client/ui-settings-account/src/client/index.ts:160-168
-  -> remote.session.initializeDefaultModel packages/api/session-controller/src/index.ts:322-334       <- 这里改
-    -> ctx.agentDefaultModel.currentSelection()
-    -> buildModelCatalog(this.ctx)         packages/api/session-controller/src/catalog.ts:20-73       <- 这里改
+兼容性入口（ui-settings-account 按 account-D5 已不再在登录时调用，仅保留兼容 Remote 签名）：
+  remote.session.initializeDefaultModel    packages/api/session-controller/src/index.ts:322-334       <- 这里改（改为幂等空操作）
+
+目录构建与状态暴露：
+  remote.session.modelCatalog              packages/api/session-controller/src/index.ts:340-343       <- 这里改（附带 clearedSelection）
+    -> buildModelCatalog(this.ctx, ...)    packages/api/session-controller/src/catalog.ts:20-73       <- 这里改
       -> ctx.get('intranetModels')?.catalogStatus()
 
 发消息前校验：
@@ -84,20 +86,21 @@
 
 ### 改什么
 
-1. `packages/api/session-controller/src/index.ts:322-334` 的 `initializeDefaultModel()`：
-   - 删除写死的 `provider = 'deepseek-account'` 与 `hasProviderApiKey` 分支。
-   - 读取 `const saved = this.ctx.agentDefaultModel.currentSelection()`：
-     - `saved === undefined`（首次登录或从未选过）：直接返回成功，不选中任何模型，不写入选择（即使只有一个可见模型或从未拉取成功也不报错、不写兜底，满足 `model-access-T1`、`T2`、`T3`、`T5`）。
-     - `saved !== undefined`：调用 `buildModelCatalog(this.ctx)` 检查 `saved` 是否仍在当前目录中；若仍在目录中则保持不变且不重复写盘（`model-access-T4`）；若已不在目录中（且非 `never-fetched`），调用 `ctx.agentDefaultModel.clearSelection()` 清空选择（`model-access-T8`）。
-2. `packages/api/session-controller/src/types.ts:133-139` 与 `packages/api/session-controller/src/catalog.ts:20-73`：
+1. **`packages/api/session-controller/src/index.ts:322-334` 的 `initializeDefaultModel()`**：
+   - 与 `account-D5` 对齐：`ui-settings-account` 不再在登录成功时调用 `remote.session.initializeDefaultModel()`，彻底消除前端调用与后台异步 `sync('sign-in')` 的竞态以及与 `model-access-D3` 的重复清理。
+   - Host 端保留 `@Remote initializeDefaultModel()` 签名（满足 `packages/experimental/liveshare/src/endpoint-classification.ts:102` 路由分级与既有调用兼容），删除写死的 `provider = 'deepseek-account'` 与 `hasProviderApiKey` 分支，改为**纯幂等空操作**（直接返回成功，不写入任何默认模型、不清理选择、不抛 `session/provider-models-unavailable`；满足 `model-access-T1`、`T2`、`T3`、`T4`、`T5`）。
+   - 失效选择的核对与清理全部收口至 `model-access-D3` 的 Host `llm/models-updated` 唯一监听方。
+2. **`packages/api/session-controller/src/types.ts:133-139` 与 `packages/api/session-controller/src/catalog.ts:20-73`**：
    - `ModelCatalog.default` 类型改为 `ModelSelection | null`（未选中时返回 `null`）。
-   - `ModelCatalog` 新增可选只读字段 `catalogStatus?: 'ok' | 'cached' | 'never-fetched' | 'signed-out'`，`buildModelCatalog` 从 `ctx.get('intranetModels')?.catalogStatus()` 读取填入，使客户端能区分“从未拉取成功（R49）”与“正常但无可用模型”。
-   - `buildModelCatalog` 只汇总当前已登录用户在 `ctx.llm.listModels()` 中可见的模型；未登录或退出后 `intranet-gateway` 返回空列表，目录不含上一用户的任何模型（满足 `model-access-T17`、`T18`、`T19`、`T20`）。
-3. `packages/api/session-controller/src/commands.ts:353-358`：`requireModel` 接收 `Pick<AgentModelSelection, 'provider' | 'model'> | undefined`；为 `undefined` 或 `!await modelAvailable(...)` 时统一抛 `RemoteError('session/model-unavailable', ...)`，阻止未选模型发消息，不向网关发任何请求（满足 `model-access-T1`、`T14`）。
+   - `ModelCatalog` 新增两个可选只读字段：
+     - `catalogStatus?: 'ok' | 'cached' | 'never-fetched' | 'signed-out'`：`buildModelCatalog` 从 `ctx.get('intranetModels')?.catalogStatus()` 读取填入，使客户端能区分“从未拉取成功（R49）”与“正常但无可用模型”。
+     - `clearedSelection?: ModelSelection`：当 Host 的 `llm/models-updated` 监听方刚清空了已不可用的保存选择时由 `SessionController` 附带透出（见 `model-access-D3`），确保即使清理发生在前端挂载 `ModelDirectory` 之前（如重新登录后首次打开新会话，`model-access-T8`），前端仍能拿到被清空的模型名并渲染下线提示。
+   - `buildModelCatalog` 只汇总当前已登录用户在 `ctx.llm.listModels()` 中可见的模型；未登录或退出后 `IntranetAdapter#listModels()` 返回 `[]`（无 `catalog.failures`），目录不含上一用户的任何模型（满足 `model-access-T17`、`T18`、`T19`、`T20`）。
+3. **`packages/api/session-controller/src/commands.ts:353-358`**：`requireModel` 接收 `Pick<AgentModelSelection, 'provider' | 'model'> | undefined`；为 `undefined` 或 `!await modelAvailable(...)` 时统一抛 `RemoteError('session/model-unavailable', ...)`，阻止未选模型发消息，不向网关发任何请求（满足 `model-access-T1`、`T14`）。
 
 ### 契约
 
-- 接口：`session.initializeDefaultModel()` 签名不变，不再抛 `session/provider-models-unavailable`；`session.modelCatalog()` 返回的 `ModelCatalog` 中 `default` 允许为 `null`，新增可选 `catalogStatus`。
+- 接口：`session.initializeDefaultModel()` 签名不变，改为幂等空操作且不再抛 `session/provider-models-unavailable`；`session.modelCatalog()` 返回的 `ModelCatalog` 中 `default` 允许为 `null`，新增可选 `catalogStatus` 与 `clearedSelection`。
 
 ### 数据与迁移
 
@@ -105,15 +108,16 @@
 
 ## model-access-D3 session-controller 与 ui-model-selection：所选模型下线后清空选择并提示重选
 
-- 需求：R52（对齐 Q49、`shared-D1`）
+- 需求：R50、R51、R52（对齐 Q49、`shared-D1`）
 
 ### 调用链
 
 ```
-网关列表更新（定时 / 手动 / 403 重拉）
+网关列表更新（启动 / 登录首次拉取 / 定时 / 手动 / 403 重拉）
   -> ctx.emit('llm/models-updated', providerId)   packages/llm/dsh-llm-intranet-sync/src/sync-controller.ts
     -> Host 监听：session-controller 核对已存选择   packages/api/session-controller/src/index.ts        <- 这里改（唯一清理方）
       -> ctx.agentDefaultModel.clearSelection()   packages/core/agent-default-model/src/index.ts
+      -> 记录内存 clearedSelection（随 modelCatalog 透出）
     -> Remote 转发 llm/models-updated             packages/api/remotes/src/remote-events.ts:47
       -> ModelDirectoryResolver 触发 refresh()    packages/client/ui-model-selection/src/client/service.ts:55
         -> ModelCatalogDirectory#refresh()        packages/client/ui-model-selection/src/client/catalog.ts:96-99
@@ -122,16 +126,18 @@
 
 ### 改什么
 
-1. **Host 侧单一清理方（避免多窗口竞态）**：
-   - 在 `session-controller` 初始化时监听 `llm/models-updated`（仅在 `intranetModels?.catalogStatus() === 'ok'` 时执行，离线缓存或未登录不误清）：
-     - 检查 `const saved = ctx.agentDefaultModel.currentSelection()`；若 `saved !== undefined` 且 `!await modelAvailable(ctx, saved)`，调用 `ctx.agentDefaultModel.clearSelection()`（`clearSelection` 自身幂等，并发或重复事件只清一次，满足 `model-access-T15`、`T16`）。
-     - 若后续该模型重新上线但用户尚未重选，因为保存的选择已被清空，选择保持为空，不自动恢复为旧模型也不改选其他模型（满足 `model-access-T13`）。
+1. **Host 侧唯一清理方（覆盖登录后首次拉取与运行期下线，避免竞态与双属主）**：
+   - 在 `SessionController` 初始化时监听 `llm/models-updated`（**仅在** `ctx.get('intranetModels')?.catalogStatus() === 'ok'` 时执行，离线缓存 `'cached'`、`'never-fetched'` 或未登录 `'signed-out'` 绝不误清；配合 `intranet-gateway-D3` 在 `catalogStatus` 首次转为 `'ok'` 时即使 0 模型也发出 `llm/models-updated`，覆盖登录后记住模型已下线的 `model-access-T8` 以及运行期下线的 `model-access-T12`–`T16`）：
+     - 检查 `const saved = ctx.agentDefaultModel.currentSelection()`；若 `saved !== undefined` 且 `!await modelAvailable(ctx, saved)`，调用 `await ctx.agentDefaultModel.clearSelection()`（`clearSelection` 自身幂等，并发或重复事件只清一次，满足 `model-access-T15`、`T16`），记录一条 `model.selection.cleared_offline` 日志，并将内存态 `this.clearedSelection = { provider: saved.provider, model: saved.model }` 存入 `SessionController` 供 `modelCatalog()` 透出。
+     - `this.clearedSelection` 的清除时机：用户经 `session.selectModel` 成功选择新模型时置为 `undefined`；收到 `enterprise-identity/signed-out` 时置为 `undefined`；若后续 `llm/models-updated` 时该已清空模型重新上线但用户尚未重选，因为保存的选择已被清空，选择保持为空不自动恢复（满足 `model-access-T13`），且不再新增下线提示。
 2. **Client 侧状态与去重提示**：
    - `packages/client/ui-model-selection/src/client/directory.ts:19-36,158-196`：
      - `ModelDirectoryState` 新增 `unavailableNotice: string | null`（记录刚被下线的模型名，用户重新选定模型或关闭提示后清零）。
-     - `syncInputs()` 中当 `catalog.value` 就绪后：
-       - 若上一次有效的 `current`（例如模型 B）不再出现在 `catalog.value.groups` 中且 `catalog.value.default === null`（或不再 routable），将 `current` 置为 `null`、`routable` 置为 `false`，并仅在 `lastNotifiedOfflineKey !== `${prev.provider}/${prev.model}`` 时设置 `unavailableNotice`（中文文案：“{model} 已不可用，请重新选择模型”），防止同一次下线触发定时+手动两次刷新时重复弹窗（满足 `model-access-T12`、`T15`）。
-       - 若下线后列表整体为空，同时展示下线提示与连接/空状态提示，不自动改选（满足 `model-access-T14`）。
+     - `syncInputs()` 中当 `catalog.value` 就绪后，从两条路径统一识别失效清空：
+       - **运行期下线**：上一次有效的 `current`（例如模型 B）不再出现在 `catalog.value.groups` 中且 `catalog.value.default === null`（或不再 routable）；
+       - **挂载前 Host 已清空（`model-access-T8`）**：`catalog.value.default === null` 且 `projected.next === undefined` 且 `catalog.value.clearedSelection !== undefined`。
+     - 命中上述任一路径时，将 `current` 置为 `null`、`routable` 置为 `false`，并仅在 `lastNotifiedOfflineKey !== \`${cleared.provider}/${cleared.model}\`` 时设置 `unavailableNotice`（中文文案：“{model} 已不可用，请重新选择模型”），防止同一次下线触发定时+手动两次刷新或首次挂载+刷新时重复弹窗（满足 `model-access-T8`、`T12`、`T15`、`T16`）。
+     - 若下线后列表整体为空，同时展示下线提示与连接/空状态提示，不自动改选（满足 `model-access-T14`）。
      - 发送消息收到 `session/model-unavailable` 时走同一清空与提示路径。
 
 ### 契约
@@ -186,8 +192,9 @@
     -> ModelsSection 渲染                  packages/client/ui-settings-models/src/client/ModelsSection.tsx:570-690 <- 这里改
     -> ProviderEditor（企业模式不挂载）     packages/client/ui-settings-models/src/client/ProviderEditor.tsx:418-540
 
-绕过界面直接写配置防护：
-  remote.settings.mutate / remote.credentials.set -> Host 写拦截校验（企业组合下拒绝写入 intranet-gateway 的 baseUrl/apiKey）
+绕过界面直接写配置防护（第一批，按 ctx.get('enterpriseConfig') 门控）：
+  remote.settings.update/replace/mutate -> SettingsController#write   packages/api/settings-controller/src/index.ts:187-213       <- 这里改（拒绝写模型 provider 命名空间）
+  remote.credentials.set/unset          -> CredentialsController#set/unset packages/api/settings-controller/src/credentials.ts:99-118 <- 这里改（企业模式拒绝远端凭据写入）
 ```
 
 ### 改什么
@@ -198,13 +205,14 @@
      - 直接以只读列表展示当前用户可见的模型（模型名、上下文窗口、能力标记），不渲染 `addCard`（添加目录/自定义 provider）、`ProviderEditor`、`ApiKeyInput`、`baseUrl` 输入框和 `ModelListEditor`（满足 `model-access-T28`）。
      - 当目录为空且 `catalogStatus === 'never-fetched'` 时，展示“无法连接模型服务”和进入“设置 → 内网诊断”的入口，不弹出任何 provider 表单或 key 输入框（满足 `model-access-T29`）。
      - 页面文本和 DOM 属性中绝不出现网关地址和内置 key。
-2. **Host 侧写保护（R54、R34）**：
-   - 在企业组合的 Host 侧（`dsh-llm-intranet-sync` 或 `settings`/`credentials` 保护钩子）：
-     - `dsh-llm-intranet-sync` 的 `Config` 已移除 `baseUrl`/`apiKey`（见 `intranet-gateway-D1`），故 `remote.settings.mutate` 写入这两个字段会被 Schema 校验拒绝；同时对针对 `intranet-gateway` / `dsh-llm-intranet-sync` 的 `remote.credentials.set` 与自定义 provider 写入请求返回拒绝错误，确保绕过界面直接调用 Remote 也无法改写配置与凭据（满足 `model-access-T30`）。
+2. **Host 侧写保护（R54、R34，第一批按 `ctx.get('enterpriseConfig') !== undefined` 门控）**：
+   - `packages/api/settings-controller/src/index.ts:187-213`（`SettingsController#write`）：当 `this.ctx.get('enterpriseConfig') !== undefined` 时，拒绝任何针对模型 provider 命名空间的 `update`/`replace`/`mutate`（`namespace` 为 `'llm-intranet-sync'`、`'intranet-gateway'`、`'llm-pi-ai'`、`'llm-deepseek'`，或命中 `this.ctx.get('llm')?.listConfigurableProviders()` 返回的任意 `settingsNs`），直接抛出 `RemoteError('settings/rejected', 'Model provider configuration is managed by the enterprise deployment', { ns: namespace })` 并记录 `model.config.write_rejected`（`warn`，不含请求体明文），不修改设置文档。此门控仅保护企业模式模型配置，与第二批 `app-boot-D4`（`S22`）在同文件追加的通用 `systemPolicy` 锁定校验（`settings/policy-locked`）正交、互不冲突。
+   - `packages/api/settings-controller/src/credentials.ts:99-118`（`CredentialsController#set` 与 `#unset`）：当 `this.ctx.get('enterpriseConfig') !== undefined` 时，拒绝所有远端凭据写入/删除调用（企业模式无前端手动维护 API key 入口，且 `dsh-identity-enterprise` 在 Host 内直调 `ctx.credentials`，不经此 Remote），抛出 `RemoteError('credential/rejected', 'Model provider credentials are managed by the enterprise deployment', { ref: request.ref })` 并记录 `model.config.write_rejected`（`warn`，不含凭据明文）；非企业模式行为完全不变（满足 `model-access-T30`）。
+   - 同时 `dsh-llm-intranet-sync` 的 `Config` 已移除 `baseUrl`/`apiKey`（见 `intranet-gateway-D1`），形成双层防护。
 
 ### 契约
 
-- 接口：`remote.settings.mutate` 与 `remote.credentials.set` 针对企业内网网关配置/凭据的写入返回标准拒绝错误；模型页不调用 `remote.llm.discoverModels`。
+- 接口：企业模式下（存在 `enterpriseConfig` 服务），`remote.settings.update/replace/mutate` 对模型 provider 命名空间返回 `RemoteError('settings/rejected', ...)`，`remote.credentials.set/unset` 返回 `RemoteError('credential/rejected', ...)`；非企业模式无变化；模型页不调用 `remote.llm.discoverModels`。
 
 ### 数据与迁移
 
@@ -242,9 +250,9 @@
 | 加什么 | 种类 | 回答哪个问题 | 在哪里 | 需求 |
 |---|---|---|---|---|
 | `model.selection.save_failed`（`warn`，含 `userId` 脱敏摘要、`provider`、`model`、错误码） | 日志 | 问题 1 | `packages/api/session-controller/src/commands.ts:164`、`packages/core/agent-default-model/src/user-store.ts` | R51 |
-| `model.selection.cleared_offline`（`info`，含 `provider`、`model`、`reason: 'offline' \| 'init-missing'`） | 日志 | 问题 1、2 | `packages/api/session-controller/src/index.ts` | R52、R50 |
+| `model.selection.cleared_offline`（`info`，含 `provider`、`model`、`reason: 'offline'`） | 日志 | 问题 1、2 | `packages/api/session-controller/src/index.ts` | R52、R50 |
 | `model.selection.store_corrupted`（`warn`，含文件路径脱敏标识与错误码） | 日志 | 问题 1 | `packages/core/agent-default-model/src/user-store.ts` | R51 |
-| `model.config.write_rejected`（`warn`，含操作名与目标 provider，不含请求体明文） | 日志 | 问题 3 | Host 侧设置/凭据写保护点 | R34、R54 |
+| `model.config.write_rejected`（`warn`，含操作名与目标命名空间/凭据引用名，不含请求体明文） | 日志 | 问题 3 | `packages/api/settings-controller/src/index.ts`、`packages/api/settings-controller/src/credentials.ts` | R34、R54 |
 
 本模块运行在客户端 Host 与浏览器进程中，无独立服务端指标和告警（网关侧指标与告警归 `enterprise-server`）。
 

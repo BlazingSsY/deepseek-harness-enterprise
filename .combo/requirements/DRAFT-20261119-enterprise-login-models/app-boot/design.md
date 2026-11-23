@@ -19,7 +19,7 @@
 
 - 这个模块管：
   - 第一批：内嵌配置 `enterprise.json` 与 `/etc/dsh-kylin/deploy.yml` 的读取、校验和只读服务 `enterpriseConfig` 注入（R30、R32、R110）；`webworker-runtime` 对 `app-boot` 导出签名的编译期类型校验（Q48）。
-  - 第二批：系统策略文件（内嵌默认策略 + `/etc/dsh-kylin/policy.yml` 覆盖）的读取、校验与只读服务 `systemPolicy` 注入（R80、R81、R107）；CLI 与桌面 Host 两条启动路径的策略层叠加与合成后锁定校验（R82–R85、R101、R107、R108）；`ConfigEditor`、`SettingsController`/`SettingsForms`、`PluginManager`、`headless --permission-mode` 的策略写拦截与锁定元数据暴露（R82–R85）；发布组合卸下官方账号、遥测/统计/反馈、公网搜索、插件源探测与推荐（R60–R65）；构建时移除清单门禁（R111）。
+  - 第二批：系统策略文件（内嵌默认策略 + `/etc/dsh-kylin/policy.yml` 覆盖）的读取、校验与只读服务 `systemPolicy` 注入（R80、R81、R107）；CLI 与桌面 Host 两条启动路径的策略层叠加、将 `systemPolicy.lockedGatewayBase` 合入 `enterpriseConfig` 与合成后锁定校验（R82–R85、R101、R107、R108）；`ConfigEditor`、`SettingsController`（`describe` 附带 `lockedFields`、写拦截返回 `settings/policy-locked`）、`PluginManager`（`readOnlyReason: 'policy-locked'`）、`headless --permission-mode` 的 Host 侧策略写拦截与锁定元数据暴露（R82–R85、R87）；发布组合卸下官方账号、遥测/统计/反馈、公网搜索、插件源探测与推荐（R60–R65）；构建时移除清单门禁（R111）。
 - 这个模块不管：
   - 安装包如何构建和注入 `enterprise.json`、CI secrets 透传、仓库敏感值门禁、Electron 原生错误页 UI、品牌与 `.desktop`（由 `desktop-app` 负责）。
   - 登录流程、令牌存储与刷新（由 `account` 负责）；网关拉取模型与推理请求头（由 `intranet-gateway` 负责）；设置页面置灰与"由管理员配置"文案渲染（由 `client-ui` 负责）；权限预设定义本身与沙箱执行（由 `tool-execution` 负责）。
@@ -117,6 +117,7 @@ readSystemPolicy({ embeddedPath, overridePath })  packages/boot/app-boot/src/sys
       isConfigPathLocked(ns: string, path: readonly string[]): boolean
     }
     ```
+  - **R85 网关地址与可用模型锁定提取**：当策略数组包含针对 `id: 'llm-intranet-sync'` 的规则且其 `config` 声明了 `gatewayBase` 或 `allowedModelIds` 时，`extractPolicyLocks` 校验 `gatewayBase` 为不含用户信息/查询/片段的 `https:` URL（与 `shared-D4` 同规）、`allowedModelIds` 为非空字符串数组（或空数组），将其写入 `SystemPolicy.lockedGatewayBase` / `SystemPolicy.allowedModelIds`，并在 `lockedConfigPaths['llm-intranet-sync']` 中登记 `['baseUrl']`、`['gatewayBase']`、`['allowedModelIds']`（供 `ConfigEditor.edit` 与 `SettingsController` 拒写）；同时**从发给 `readProfilePatches` 的 Cordis patch `config` 中剥离 `gatewayBase` 与 `allowedModelIds` 策略元键**，避免传入 `dsh-llm-intranet-sync` 的严格 Cordis `Config`（已按 `intranet-gateway-D1` 移除 `baseUrl`）。
   - 默认内嵌策略文件（仓库随包模板 `packages/boot/app-boot/resources/default-policy.yml`，由 `desktop-app` 打包进 `resources/runtime/enterprise/policy.yml`）：
     - 锁定 R60–R64 移除清单全部插件为 `disabled: true`（按 `id` 和 `name` 双重标记：`deepseek-account`/`@deepseek-ai/dsh-deepseek-account-platform`、`llm-deepseek`/`@deepseek-ai/dsh-llm-deepseek-api-key`、`llm-deepseek-account`/`@deepseek-ai/dsh-llm-deepseek-account`、`session-telemetry-otel`/`@deepseek-ai/dsh-session-telemetry-otel`、`desktop-product-telemetry`/`@deepseek-ai/dsh-host-product-telemetry-otel`、`product-analytics`/`@deepseek-ai/dsh-client-product-analytics`、`message-feedback`/`@deepseek-ai/dsh-message-feedback`、`web-search-deepseek`/`@deepseek-ai/dsh-web-search-deepseek`、`web-deepseek-api`/`@deepseek-ai/dsh-web-deepseek-api`），并锁定 `ui-plugin-manager` 的 `registryProbeEnabled: false`。
     - 锁定 `sandbox-policy.mode` 为 `'workspace-write'`、`approval.policy` 为 `'ask'`、`permission.presets` 不含 `danger-full-access`（与 `tool-execution` 配合）。
@@ -125,9 +126,9 @@ readSystemPolicy({ embeddedPath, overridePath })  packages/boot/app-boot/src/sys
 ### 契约
 
 - 接口：Cordis 只读服务 `systemPolicy`（`@deepseek-ai/cordis` 声明合并 `Context.systemPolicy?: SystemPolicy`），在第一个插件挂载之前注入，与 `enterpriseConfig` 同生命周期。
-  - `client-ui` 通过 `SettingsController.describe` 的字段级 `lockedByPolicy` / `lockedValue` 与 `PluginManager.listPlugins` 的 `readOnlyReason: 'policy-locked'` 读取，无需直接访问文件（R87）。
+  - `client-ui` 通过 `SettingsController.describe` 返回的 `SettingsNamespaceView.lockedFields`（每项含 `{ readonly value: JsonValue; readonly source: 'embedded' | 'override' }`）与 `PluginManager.listPlugins` 的 `readOnlyReason: 'policy-locked'` 读取，无需直接访问文件（R87，均由本模块 `app-boot-D4` 作为 Host 唯一属主产出）。
   - `tool-execution` 的 `permission-presets` 和 `user-approval` 通过 `ctx.get('systemPolicy')` 读取 `allowedPermissionPresets` 和 `lockedApprovalPolicy`，强制限制运行时切预设与审批策略（R82）。
-  - `intranet-gateway` 若检测到 `systemPolicy.lockedGatewayBase` 或 `allowedModelIds`，覆盖 `enterpriseConfig.gatewayBase` 并按 `allowedModelIds` 过滤模型列表（R85）。
+  - R85 运行时消费：`app-boot-D3` 在 `runProfile` 注入 `enterpriseConfig` 前经 `applySystemPolicyToEnterpriseConfig` 将 `systemPolicy.lockedGatewayBase` 覆盖到只读 `enterpriseConfig.gatewayBase`；`intranet-gateway-D6`（`S70`）消费 `ctx.get('systemPolicy')`，以 `lockedGatewayBase` 作为网关基址（双保险）并按 `allowedModelIds` 过滤模型列表与拦截越界推理。
 
 ### 数据与迁移
 
@@ -165,14 +166,15 @@ packages/bundle/headless/src/index.ts:339-346  headless runner 校验 --permissi
 - **`readProfilePatches` 策略层叠加与防绕过校验**（`packages/boot/app-boot/src/profile-context.ts:114-131`）：
   1. 既有层序保持不变：bundles → profile `cordis.patch.yml` → `$DSH_HOME/cordis.patch.yml` → `--patch` overlays → `resourceStores` → `telemetryPatch`。
   2. 若 `context.systemPolicy !== undefined`，先在所有上述层之后执行 `applySystemPolicyPatches(composedBeforePolicy, context.systemPolicy)`：
-     - **剥离锁定字段上的 `!!js` 与下层覆盖（R108）**：对每条策略 patch，若 `disabled` 被锁定，直接以字面量布尔值覆盖目标行 `disabled`；若 `config` 字段被锁定，先取当前合成行的 `config` 对象，将策略中声明的锁定路径以字面量值强制覆盖（替换掉用户层或 base 层写入的 `{ __jsExpr: ... }` 表达式，包括 `packages/bundle/base/cordis.patch.yml:246` 的 `!!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'` 和 `:262` 的 `approval.policy` 表达式，从而让 `DSH_PERMISSION_MODE` 无法绕过锁定预设，`app-boot-T28`、`app-boot-T34`、`app-boot-T36`）。
+     - **剥离锁定字段上的 `!!js` 与下层覆盖（R108、R85）**：对每条策略 patch，若 `disabled` 被锁定，直接以字面量布尔值覆盖目标行 `disabled`；若 `config` 字段被锁定，先取当前合成行的 `config` 对象，将策略中声明的锁定路径以字面量值强制覆盖（替换掉用户层或 base 层写入的 `{ __jsExpr: ... }` 表达式，包括 `packages/bundle/base/cordis.patch.yml:246` 的 `!!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'` 和 `:262` 的 `approval.policy` 表达式，从而让 `DSH_PERMISSION_MODE` 无法绕过锁定预设，`app-boot-T28`、`app-boot-T34`、`app-boot-T36`）；对 `llm-intranet-sync` 行，清除用户层企图注入的 `baseUrl`/`gatewayBase`/`allowedModelIds` 字段，不将其传入插件严格 `Config`（`app-boot-T27`）。
      - **防 `insert` 冒充锁定插件（R84、R108）**：扫描合成后全部行（含嵌套 group），凡是 `row.name` 匹配某条 `disabled: true` 的锁定规则（即使 `row.id` 是用户通过 `--patch` `insert` 伪造的新 id），追加 `{ id: row.id, disabled: true }` 强制禁用（`app-boot-T29`）。
      - **缺失目标校验（`app-boot-T31`）**：策略锁定 `disabled: true` 的 id 在组合中不存在时静默通过（目标本就不存在）；策略锁定 `disabled: false`（强制启用）的 id 在组合中不存在时抛出 `SystemPolicyError`，指出缺失插件 id 并中止启动。
   3. **合成后终检**：对最终 `patches` 再运行一次 `composeEntries([patches])`，断言每个锁定插件的 `disabled` 和每个锁定字段的字面量值与 `systemPolicy` 完全相等且不含 `__jsExpr`；任一不符即抛错中止启动。
   4. **热重载幂等（`app-boot-T14`）**：`readProfilePatches` 每次从干净的 `structuredClone` 重新合成并生成策略 tail patch，不会重复叠加。
-- **双路径启动接入（R101、R107）**：
-  - CLI：`apps/cli/src/profile-boot.ts:224-236` 的 `composeProfile` 与 `:316-326` 的 `runProfile` 读取 `systemPolicy`（当 `options.systemPolicy` 未传入且存在内嵌策略路径或 `/etc/dsh-kylin/policy.yml` 时调用 `readSystemPolicy`），写入 `profileContext.systemPolicy` 并 `hostCtx.provide('systemPolicy', policy)`；策略无效时进程非 0 退出并在 stderr 指出文件路径（`app-boot-T18`）。
-  - 桌面 Host：`apps/desktop-host/src/index.ts:30-38` 强制要求主进程传入内嵌策略路径（`DSH_DESKTOP_SYSTEM_POLICY`），未传入时直接启动失败并报错（`app-boot-T22`），绝不在无策略状态下继续运行；读取后传入 `runProfile({ ..., systemPolicy })`，与 CLI 共享完全相同的 `readProfilePatches` 逻辑（`app-boot-T21`、`app-boot-T24`）。
+- **双路径启动接入与 R85 `enterpriseConfig` 合并（R85、R101、R107）**：
+  - 在 `packages/boot/app-boot/src/enterprise-config.ts` 新增纯函数 `applySystemPolicyToEnterpriseConfig(enterprise: EnterpriseConfig, policy?: SystemPolicy): EnterpriseConfig`：当 `policy?.lockedGatewayBase !== undefined` 时返回新的深度冻结 `EnterpriseConfig`（将 `gatewayBase` 覆盖为 `policy.lockedGatewayBase`，优先级高于内嵌 `enterprise.json` 与 `/etc/dsh-kylin/deploy.yml`），确保 R85 在启动注入点即刻生效（`app-boot-T27`）。
+  - CLI：`apps/cli/src/profile-boot.ts:224-236` 的 `composeProfile` 与 `:316-326` 的 `runProfile` 读取 `systemPolicy`（当 `options.systemPolicy` 未传入且存在内嵌策略路径或 `/etc/dsh-kylin/policy.yml` 时调用 `readSystemPolicy`），写入 `profileContext.systemPolicy`、在 `hostCtx.provide('enterpriseConfig', ...)` 前应用 `applySystemPolicyToEnterpriseConfig(options.enterprise, policy)` 并 `hostCtx.provide('systemPolicy', policy)`；策略无效时进程非 0 退出并在 stderr 指出文件路径（`app-boot-T18`）。
+  - 桌面 Host：`apps/desktop-host/src/index.ts:30-38` 强制要求主进程传入内嵌策略路径（`DSH_DESKTOP_SYSTEM_POLICY`），未传入时直接启动失败并报错（`app-boot-T22`），绝不在无策略状态下继续运行；读取后传入 `runProfile({ ..., enterprise, systemPolicy })`，与 CLI 共享完全相同的 `applySystemPolicyToEnterpriseConfig` 与 `readProfilePatches` 逻辑（`app-boot-T21`、`app-boot-T24`）。
 - **`dump-config` 导出策略层（`app-boot-T19`）**：`apps/cli/src/dump-config.ts:51-75` 的 `collectConfigDumpLayers` 在 `patches` 之后追加 `{ label: `system-policy (${policy.sourcePath})`, patches: [...policy.patches] }`，使 `dsh --dump-config` 稳定输出策略层与来源注释。
 - **headless `--permission-mode` 与 `--approval-policy` 受策略约束（R82、`app-boot-T35`、`app-boot-T38`）**：在 `packages/bundle/headless/src/index.ts:339-349`，无论首次运行还是 `--session-id` 恢复会话，解析 `permissionMode` 后若 `ctx.get('systemPolicy')?.allowedPermissionPresets` 已定义且不含该预设，立即抛出错误并指出该预设被系统策略禁止（不静默回退）；`approvalPolicy` 同理校验 `lockedApprovalPolicy`。
 - 没动的相关模块和原因：`packages/boot/app-boot/src/index.ts:236` 的 `loadLayeredEnv` 已经拒绝 `.env` 设置 `DSH_*`（`app-boot-T37`），无需改动；`vendor/include/src/patch.ts:101-105` 的整键替换语义不变，锁定覆盖通过生成完整的策略 patch 行并做合成后终检完成，避免分叉 vendored Cordis。
@@ -185,49 +187,54 @@ packages/bundle/headless/src/index.ts:339-346  headless runner 校验 --permissi
 
 无数据变更。
 
-## app-boot-D4 app-boot / config-editor / settings / plugin-manager：写路由拦截与锁定元数据暴露（第二批）
+## app-boot-D4 app-boot / config-editor / settings-controller / plugin-manager：Host 侧写路由拦截与锁定元数据唯一属主（第二批）
 
-- 需求：R82、R83、R84、R85
+- 需求：R82、R83、R84、R85、R87
 
 ### 调用链
 
 ```
-设置写路由：
-SettingsController.update / replace / mutate  packages/api/settings-controller/src/index.ts:116,133,152
-  -> SettingsForms.write                      packages/settings/settings/src/index.ts:378-420   <- 这里改（先校验锁定路径）
+设置写路由（SettingsForms 不感知策略，保持无耦合）：
+SettingsController.update / replace / mutate  packages/api/settings-controller/src/index.ts:116,133,152,187-213 <- 这里改（唯一 Host 属主：校验 systemPolicy 锁定路径与 allowedPermissionPresets，捕获 PolicyLockedError 转 settings/policy-locked）
+  -> SettingsForms.write                      packages/settings/settings/src/index.ts:378-420   (不改，保持与策略无耦合)
     -> ConfigEditor.edit                      packages/boot/config-editor/src/index.ts:87-148   <- 这里改（区分策略锁定与 home/overlay 覆盖，抛 PolicyLockedError）
 
 设置读路由：
-SettingsController.describe                   packages/api/settings-controller/src/index.ts:98-105  <- 这里改（附带 lockedFields）
+SettingsNamespaceView                         packages/settings/settings/src/types.ts:22-45     <- 这里改（新增可选 lockedFields）
+SettingsController.describe                   packages/api/settings-controller/src/index.ts:98-105  <- 这里改（唯一 Host 属主：从 systemPolicy 附带 lockedFields）
 
 插件管理读写路由：
-PluginManager.listPlugins                     packages/boot/plugin-manager/src/index.ts:465-481  <- 这里改（readOnlyReason: 'policy-locked'）
-PluginManager.setPluginEnabled                packages/boot/plugin-manager/src/index.ts:832-843  <- 自动经 row.readOnlyReason 拒绝
-PluginManager.setBundleEnabled                packages/boot/plugin-manager/src/index.ts:850-856  <- 重载后由 readProfilePatches 保持锁定插件禁用
+ReadOnlyReason / PluginInfo                   packages/boot/plugin-manager/src/types.ts:26,38-43,55-58 <- 这里改（唯一 Host 属主：新增 'policy-locked'）
+PluginManager.listPlugins                     packages/boot/plugin-manager/src/index.ts:465-481 <- 这里改（唯一 Host 属主：readOnlyReason: 'policy-locked'）
+PluginManager.setPluginEnabled                packages/boot/plugin-manager/src/index.ts:832-843 <- 自动经 row.readOnlyReason 拒绝
+PluginManager.setBundleEnabled                packages/boot/plugin-manager/src/index.ts:850-856 <- 重载后由 readProfilePatches 保持锁定插件禁用
 ```
 
 ### 改什么
 
-- **类型化错误 `PolicyLockedError`**（导出自 `packages/boot/app-boot/src/system-policy.ts`）：携带 `code = 'policy-locked'`、`target`（插件 id 或命名空间）、`paths`（被锁定的字段路径列表）、`sourcePath`。
+- **唯一 Host 属主边界**：本节（`S22`、`S23`）是 Host 侧 `SettingsNamespaceView.lockedFields`、`SettingsController` 系统策略执行与 `PluginManager` `'policy-locked'` 执行的唯一属主；`client-ui`（`S58`、`S59`）仅在前端消费这些字段与错误码，不再重复修改任何 Host 文件。（注：`packages/api/settings-controller/src/index.ts` 中第一批的 `enterpriseConfig` 模型配置写保护由 `model-access-D5` / `S49` 负责，与本节第二批通用 `systemPolicy` 锁定正交、互不重复。）
+- **类型化错误 `PolicyLockedError`**（导出自 `packages/boot/app-boot/src/system-policy.ts`）：携带 `code = 'policy-locked'`、`target`（插件 id 或命名空间）、`paths`（被锁定的字段路径列表）、`source`（`'embedded' | 'override'`）、`sourcePath`。
 - **`ConfigEditor.edit`**（`packages/boot/config-editor/src/index.ts:87-148`）：
-  - 在写入 `cordis.patch.yml` 之前，检查 `this.ownerContext.profileContext.systemPolicy`：若 `next` 改写了 `entry.options.id` 下任一被策略锁定的路径（与当前策略锁定值不等），或者 `:136-140` 合成后 `effective.config` 与 `next` 差异落入策略锁定字段，立即抛出 `PolicyLockedError`，不修改补丁文件（`app-boot-T41`、`app-boot-T42`、`app-boot-T44`、`app-boot-T45`）。
-  - 因为一次提交同时包含锁定与未锁定字段时会在 `writeFileAtomic` 之前整体拒绝，所以保持原子性（`app-boot-T42`）；并发写入已由 `:93` `withFileLock` 和 `:152` `hmr.runExclusive` 串行化（`app-boot-T45`）。
-- **`SettingsForms.write` 与 `SettingsController`**（`packages/settings/settings/src/index.ts:378-420`、`packages/api/settings-controller/src/index.ts:98-158`）：
-  - `SettingsForms.write` 在调用 `configEditor.edit` 前后捕获 `PolicyLockedError`（以及权限预设修改时检查 `systemPolicy.allowedPermissionPresets`），由 `SettingsController` 转换为 `RemoteError('settings/policy-locked', ...)`（`app-boot-T40`）。
-  - `SettingsController.describe`（`packages/api/settings-controller/src/index.ts:98-105`）为每个 `SettingsNamespaceView` 增加可选字段 `lockedFields?: Readonly<Record<string, { readonly value: JsonValue; readonly source: 'embedded' | 'override' }>>`（从 `ctx.get('systemPolicy')` 派生），供 `client-ui` 渲染只读状态与"由管理员配置"标注（`app-boot-T43`、R87）。
-- **`PluginManager`**（`packages/boot/plugin-manager/src/index.ts:465-481,832-856`）：
-  - `PluginInfo.readOnlyReason` 联合类型新增 `'policy-locked'`。
-  - `listPlugins()` 在 `:472` 检查 `PROTECTED_PLUGINS` 之后，查询 `this.ctx.get('systemPolicy')?.isPluginLocked(candidate?.id ?? entry.entryId, entry.moduleName)`；命中时返回 `{ ...entry, readOnlyReason: 'policy-locked' as const }`（`app-boot-T46`、`app-boot-T48`）。
+  - 在写入 `cordis.patch.yml` 之前，检查 `this.ownerContext.profileContext.systemPolicy`：若 `next` 改写了 `entry.options.id` 下任一被策略锁定的路径（含 `llm-intranet-sync` 的 `baseUrl`/`gatewayBase`/`allowedModelIds` 或其他锁定配置路径，与当前策略锁定值不等），或者 `:136-140` 合成后 `effective.config` 与 `next` 差异落入策略锁定字段，立即抛出 `PolicyLockedError`，不修改补丁文件（`app-boot-T41`、`app-boot-T42`、`app-boot-T44`、`app-boot-T45`）。
+  - 因为一次提交同时包含锁定与未锁定字段时会在 `writeFileAtomic` 之前整体拒绝，所以保持原子性（`app-boot-T42`）；并发写入已由 `:93` `withFileLock` 和 `:152` `hmr.runExclusive` 串行化（`app-boot-T45`、`client-ui-T5`）。
+- **`SettingsNamespaceView` 与 `SettingsController`**（`packages/settings/settings/src/types.ts:22-45`、`packages/api/settings-controller/src/index.ts:98-158,187-268`）：
+  - 在 `packages/settings/settings/src/types.ts:22-45` 的 `SettingsNamespaceView` 新增可选只读字段 `lockedFields?: Readonly<Record<string, { readonly value: JsonValue; readonly source: 'embedded' | 'override' }>>`（纯 wire DTO 类型，不引入对 `app-boot` 的运行时依赖）。
+  - `SettingsController#describe`（`packages/api/settings-controller/src/index.ts:98-105`）：可选读取 `this.ctx.get('systemPolicy')`；若策略锁定了某命名空间的字段，则在对应的 `SettingsNamespaceView` 上填充 `lockedFields`（键为点分路径如 `'defaultPreset'`）；策略未加载或锁定表为空时不附加该字段，保持返回结构与改动前一致（`app-boot-T43`、`client-ui-T1`、`T2`、`T4`、R87）。
+  - `SettingsController#write` 与 `rejected()`（`packages/api/settings-controller/src/index.ts:187-268`）：
+    - 在调用 `settings.update/replace/mutate` 前，若 `ctx.get('systemPolicy')` 存在，校验本次写入涉及路径是否命中 `isConfigPathLocked(ns, path)`（以及权限预设修改是否违反 `allowedPermissionPresets`）；同时捕获底层 `ConfigEditor.edit` 抛出的 `PolicyLockedError`；统一转换为 `RemoteError('settings/policy-locked', ..., { ns, fields, reason: 'policy-locked', source })` 并记录一条 `settings.write.policy_locked`（`info`，含 `ns`、`fields`、`op`，不含字段值），不修改设置文档；并发到达的对未锁定字段的写入照常独立成功（`app-boot-T40`、`T42`、`T44`、`client-ui-T3`、`T5`）。
+- **`PluginManager`**（`packages/boot/plugin-manager/src/types.ts:26,38-43,55-58`、`packages/boot/plugin-manager/src/index.ts:465-481,832-856`）：
+  - `ReadOnlyReason` 联合类型扩展为 `'management-required' | 'unaddressable' | 'policy-locked'`（`PluginInfo.readOnlyReason` 与 `ManagementError.code` 自动复用该联合类型）。
+  - `listPlugins()` 在 `:472` 检查 `PROTECTED_PLUGINS` 之后，查询 `this.ctx.get('systemPolicy')?.isPluginLocked(candidate?.id ?? entry.entryId, entry.moduleName)`；命中时返回 `{ ...entry, readOnlyReason: 'policy-locked' as const }`（`app-boot-T46`、`app-boot-T48`、R87）。
   - `setPluginEnabled()`（`:832-843`）在 `:837` `if (row.readOnlyReason !== undefined) throw new ManagementFailure(row.readOnlyReason)` 自动以 `'policy-locked'` 拒绝改写，补丁文件不发生变更（`app-boot-T46`、`app-boot-T48`、`app-boot-T49`）。
   - `setBundleEnabled()`（`:850-856`）启用含已锁定禁用插件的 bundle 时，bundle 内其他未锁定插件照常启用，锁定插件经 `readProfilePatches` 策略层与 `publishAndReload` 保持禁用状态（`app-boot-T47`）；与热重载并发时共享 `hmr.runExclusive`（`app-boot-T50`）。
-- 没动的相关模块和原因：`packages/boot/plugin-manager/src/patch.ts:25` 的 `writePluginEnabled` 只在 `setPluginEnabled` 通过 `readOnlyReason` 校验后才被调用，且其内部仍只编辑 profile 补丁，无需破坏其纯文件写入职责。
+- 没动的相关模块和原因：`packages/settings/settings/src/index.ts`（`SettingsForms`）不感知企业策略文件，保持核心文档读写与 schema 投影无耦合（通过委托 `configEditor.edit` 自动受 `PolicyLockedError` 保护）；`packages/boot/plugin-manager/src/patch.ts:25` 的 `writePluginEnabled` 只在 `setPluginEnabled` 通过 `readOnlyReason` 校验后才被调用，无需改动。
 
 ### 契约
 
 - 接口：
-  - `SettingsController.describe` 新增可选字段 `lockedFields`（向后兼容）。
-  - `SettingsController.update/replace/mutate` 新增错误码 `settings/policy-locked`。
-  - `PluginManager.listPlugins` 的 `readOnlyReason` 新增取值 `'policy-locked'`，`setPluginEnabled` 拒绝时返回 `ManagementFailure('policy-locked')`。
+  - `SettingsNamespaceView`（`packages/settings/settings/src/types.ts:22-45`）新增可选字段 `lockedFields?: Readonly<Record<string, { readonly value: JsonValue; readonly source: 'embedded' | 'override' }>>`（策略为空时省略，向后兼容）。
+  - `SettingsController.update/replace/mutate` 新增错误码 `settings/policy-locked`，`details` 含 `{ ns, fields, reason: 'policy-locked', source }`。
+  - `PluginManager` 的 `ReadOnlyReason` 新增取值 `'policy-locked'`，`listPlugins` 透出 `readOnlyReason: 'policy-locked'`，`setPluginEnabled` 拒绝时返回 `ManagementFailure('policy-locked')`。
 
 ### 数据与迁移
 
@@ -253,7 +260,7 @@ apps/cli/src/profile-boot.ts:194-200             prepareProfile() -> loadProfile
 
 - 按 Q34 决定，官方包保留在仓库中以降低上游同步冲突，仅从发布的桌面、Web、headless 组合卸下，并由默认内嵌系统策略双重锁定禁用（R65、R84）：
   - `packages/bundle/base/cordis.patch.yml`：
-    - 移除 `deepseek-account`（`:120-123`）、`llm-deepseek`（`:531-532`）、`llm-deepseek-account`（`:534-535`）（R60）；挂载 `identity-enterprise` 与 `dsh-llm-intranet-sync`（与 `shared-D7` 对齐）。
+    - 移除 `deepseek-account`（`:120-123`）、`llm-deepseek`（`:531-532`）、`llm-deepseek-account`（`:534-535`）（R60；企业插件 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync` 已在第一批 `S43` 挂载于 `packages/bundle/web-app/cordis.patch.yml`，见 `shared-D7`、`intranet-gateway-D1`）。
     - 移除 `session-telemetry-otel`（`:218-232`）（R62）。
     - 移除 `web-search-deepseek`（`:473-476`）、`web-deepseek-api`（`:478-481`），并将 `web`（`:467-471`）的 `searchProvider` 移除（只保留 `fetchProvider: http`，工具列表不再暴露公网搜索工具）（R63）。
   - `packages/bundle/web-app/cordis.patch.yml`：
@@ -365,7 +372,7 @@ packages/experimental/webworker-runtime/src/worker-host.ts:225  require('@deepse
 |---|---|---|---|---|
 | `EnterpriseConfigError` 结构化诊断（含 `code`、`path`、`field`，严禁含 `clientKey`）写入 stderr 与桌面 Host `fatal` IPC | 日志 | 问题 1 | `packages/boot/app-boot/src/enterprise-config.ts`、`apps/desktop-host/src/index.ts:154-156` | R110 |
 | `SystemPolicyError` 结构化诊断（含 `sourcePath`、`reason`、`field`）写入 stderr 并以非 0 退出 | 日志 | 问题 1 | `packages/boot/app-boot/src/system-policy.ts`、`apps/cli/src/profile-boot.ts` | R81 |
-| `PolicyLockedError` / `settings/policy-locked` / `readOnlyReason: 'policy-locked'` 附带 `source`（`embedded`/`override`）与 `sourcePath`；`dsh --dump-config` 标出策略层来源注释 | 日志 | 问题 2 | `packages/boot/config-editor/src/index.ts:138`、`packages/boot/plugin-manager/src/index.ts:472`、`apps/cli/src/dump-config.ts:51` | R83、R84 |
+| `PolicyLockedError` / `settings/policy-locked`（含 `settings.write.policy_locked` `info` 日志，不含字段值）/ `readOnlyReason: 'policy-locked'` 附带 `source`（`embedded`/`override`）与 `sourcePath`；`dsh --dump-config` 标出策略层来源注释 | 日志 | 问题 2 | `packages/boot/config-editor/src/index.ts:138`、`packages/api/settings-controller/src/index.ts:187`、`packages/boot/plugin-manager/src/index.ts:472`、`apps/cli/src/dump-config.ts:51` | R83、R84、R87 |
 | `verify-default-product-isolation` CI 静态门禁结果（输出违规组合名与插件名） | 日志 | 问题 3 | `scripts/verify-default-product-isolation.ts:61`、`scripts/run-gates.ts:387` | R111 |
 
 ### 告警：无独立线上指标告警

@@ -10,7 +10,7 @@
 
 - 状态：没开始
 - 类型：入口
-- 依赖：S35
+- 依赖：S35、S42
 - 预计会改的文件：
   - `packages/bundle/base/cordis.patch.yml`
   - `packages/core/agent-default-model/src/index.ts`
@@ -24,7 +24,7 @@
 - 需求：R34、R40、R49、R50、R51
 - 用例：model-access-T1、model-access-T2、model-access-T3、model-access-T4、model-access-T5、model-access-T6
 - 方案：model-access-D1、model-access-D2
-- 做完的标准：model-access-T1、model-access-T2、model-access-T3、model-access-T4、model-access-T5 单测通过；`packages/api/session-controller/tests/session-models.host.spec.ts`、`packages/bundle/base/tests/base.spec.ts` 与 `packages/client/ui-settings-account/tests/initialization.client.spec.ts` 回归通过；`base` 组合无写死默认模型，首次登录 `currentSelection()` 为空且未选模型发消息被 `requireModel` 拦截，model-access-T6 在 Kylin 测试环境验收通过。
+- 做完的标准：model-access-T1、model-access-T2、model-access-T3、model-access-T4、model-access-T5 单测通过；`packages/api/session-controller/tests/session-models.host.spec.ts` 与 `packages/bundle/base/tests/base.spec.ts` 回归通过；`base` 组合无写死默认模型，`session.initializeDefaultModel` 为兼容幂等空操作，`ModelCatalog` 支持 `default: ModelSelection | null`、消费 S42 的 `intranetModels.catalogStatus()` 并声明可选 `clearedSelection`，首次登录 `currentSelection()` 为空且未选模型发消息被 `requireModel` 拦截，model-access-T6 在 Kylin 测试环境验收通过。
 
 ## S45 `session.selectModel` 与 `agentDefaultModel` 按用户记住所选模型
 
@@ -39,28 +39,29 @@
   - `packages/core/agent-default-model/tests/agent-default-model.spec.ts`
   - `packages/api/session-controller/tests/session-models.host.spec.ts`
   - `packages/api/session-controller/tests/agent.host.spec.ts`
-- 需求：R28、R50、R51
-- 用例：model-access-T7、model-access-T8、model-access-T9、model-access-T10、model-access-T11
-- 方案：model-access-D1、model-access-D2
-- 做完的标准：model-access-T7、model-access-T8、model-access-T9、model-access-T10、model-access-T11 单测通过；`packages/core/agent-default-model/tests/agent-default-model.spec.ts` 与 `packages/api/session-controller/tests/session-models.host.spec.ts` 全部通过；按 `userId` 原子写入 `$DSH_HOME/user-state/model-selections.json`，退出登录保留用户条目，重复相同选择不写盘，并发改选串行提交以最后一次生效，写盘失败不阻断当前会话。
+- 需求：R28、R51
+- 用例：model-access-T7、model-access-T9、model-access-T10、model-access-T11
+- 方案：model-access-D1
+- 做完的标准：model-access-T7、model-access-T9、model-access-T10、model-access-T11 单测通过；`packages/core/agent-default-model/tests/agent-default-model.spec.ts` 与 `packages/api/session-controller/tests/session-models.host.spec.ts` 全部通过；按 `userId` 原子写入 `$DSH_HOME/user-state/model-selections.json`，退出登录保留用户条目，重复相同选择不写盘，并发改选串行提交以最后一次生效，写盘失败不阻断当前会话。
 
 ## S46 所选模型下线后清空选择并提示重选
 
 - 状态：没开始
 - 类型：入口
-- 依赖：S37、S45
+- 依赖：S37、S42、S45
 - 预计会改的文件：
   - `packages/api/session-controller/src/index.ts`
+  - `packages/api/session-controller/src/catalog.ts`
   - `packages/api/session-controller/src/commands.ts`
   - `packages/client/ui-model-selection/src/client/directory.ts`
   - `packages/client/ui-model-selection/src/client/locales.ts`
   - `packages/client/ui-model-selection/tests/catalog.client.spec.ts`
   - `packages/client/ui-model-selection/tests/model-select.client.spec.tsx`
   - `packages/api/session-controller/tests/session-models.host.spec.ts`
-- 需求：R49、R52
-- 用例：model-access-T12、model-access-T13、model-access-T14、model-access-T15、model-access-T16
-- 方案：model-access-D3
-- 做完的标准：model-access-T12、model-access-T13、model-access-T14、model-access-T15、model-access-T16 单测通过；Host 侧监听 `llm/models-updated` 幂等清空已下线选择，客户端清空当前选择并去重展示“{model} 已不可用，请重新选择模型”，模型重新上线前不自动恢复，列表为空时发送消息返回 `session/model-unavailable`。
+- 需求：R49、R50、R51、R52
+- 用例：model-access-T8、model-access-T12、model-access-T13、model-access-T14、model-access-T15、model-access-T16
+- 方案：model-access-D2、model-access-D3
+- 做完的标准：model-access-T8、model-access-T12、model-access-T13、model-access-T14、model-access-T15、model-access-T16 单测通过；Host 侧 `SessionController` 监听 `llm/models-updated`（受 `intranetModels.catalogStatus() === 'ok'` 门控）作为唯一清理方幂等清空已下线选择并在 `ModelCatalog.clearedSelection` 透出被清空模型，客户端 `ModelDirectory` 从运行期变化与 `clearedSelection` 两条路径统一清空当前选择并去重展示“{model} 已不可用，请重新选择模型”，模型重新上线前不自动恢复，列表为空时发送消息返回 `session/model-unavailable`。
 
 ## S47 切换用户后模型目录隔离与恢复各自选择
 
@@ -101,16 +102,19 @@
 
 - 状态：没开始
 - 类型：入口
-- 依赖：S35、S43
+- 依赖：S16、S35、S43
 - 预计会改的文件：
   - `packages/client/ui-settings-models/src/client/index.ts`
   - `packages/client/ui-settings-models/src/client/ModelsSection.tsx`
   - `packages/client/ui-settings-models/src/client/locales.ts`
-  - `packages/llm/dsh-llm-intranet-sync/src/index.ts`
+  - `packages/api/settings-controller/src/index.ts`
+  - `packages/api/settings-controller/src/credentials.ts`
+  - `packages/api/settings-controller/tests/settings-controller.host.spec.ts`
+  - `packages/api/settings-controller/tests/credentials-controller.host.spec.ts`
   - `packages/client/ui-settings-models/tests/components.client.spec.tsx`
   - `packages/client/ui-settings-models/tests/apply.client.spec.ts`
   - `packages/client/ui-settings-models/tests/store.client.spec.ts`
 - 需求：R34、R49、R54
 - 用例：model-access-T28、model-access-T29、model-access-T30、model-access-T31
 - 方案：model-access-D5
-- 做完的标准：model-access-T28、model-access-T29、model-access-T30、model-access-T31 单测通过；企业模式下模型页只读展示 `session.modelCatalog()`、不挂载 `DeepSeekOnboardingDialog` 及编辑/新增控件、不调用 `remote.llm.discoverModels`，Host 侧拒绝经 `remote.settings.mutate` 与 `remote.credentials.set` 写入 `intranet-gateway` 配置和凭据。
+- 做完的标准：model-access-T28、model-access-T29、model-access-T30、model-access-T31 单测通过；企业模式下模型页只读展示 `session.modelCatalog()`、不挂载 `DeepSeekOnboardingDialog` 及编辑/新增控件、不调用 `remote.llm.discoverModels`，Host 侧 `SettingsController#write` 与 `CredentialsController#set`/`#unset` 按 `ctx.get('enterpriseConfig')` 门控拒绝经 `remote.settings.update`/`replace`/`mutate` 与 `remote.credentials.set`/`unset` 写入模型 provider 配置和凭据，非企业模式回归全绿。

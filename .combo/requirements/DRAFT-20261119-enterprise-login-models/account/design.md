@@ -123,7 +123,7 @@ intranet-gateway 请求模型/推理
 
 ## account-D3 `dsh-identity-enterprise`：会话过期/停用/吊销、主动退出、后台吊销重试与任务取消
 
-- 需求：R25、R27、R112
+- 需求：R5、R25、R27、R112
 
 ### 调用链
 
@@ -152,7 +152,7 @@ AccountController#signOut              packages/api/account-controller/src/index
    - `invalidateAccessToken(token, serverCode?)` 先比对 `token === this.currentAccessToken`；若不匹配（例如用户已重新登录，旧在途请求的 401 晚到），立即返回不做任何处理（`account-T17`）。
    - 若 `serverCode === 'account_disabled'`，不尝试刷新，直接进入 `expireSession('disabled')`。
    - 若 `serverCode === 'token_expired'` 或 `'unauthorized'`（或未提供），先通过 `refreshTokenSingleFlight` 尝试续期一次：续期成功则直接返回，调用方重试一次即可完成请求（`account-T14`）；续期失败且原因为 `account_disabled` 或 `refresh_token_invalid`，进入 `expireSession(reason)`（`account-T13`、`account-T15`）。
-   - `expireSession(reason)` 使用单飞锁 `this.removing`（参考 `packages/credentials/deepseek-account-platform/src/index.ts:329-342`），并递增 `sessionGeneration`：先删本机记录、清空内存访问令牌和资料、将状态置为 `signed-out` 并在 `attempt` 记录失败原因，然后依次发出 `enterprise-identity/signed-out`（`reason`）和 `enterprise-identity/session-expired`。并发的多个 401 只会执行一次清理、只发一次过期事件（`account-T16`）。
+   - `expireSession(reason)` 使用单飞锁 `this.removing`（参考 `packages/credentials/deepseek-account-platform/src/index.ts:329-342`），并递增 `sessionGeneration`：先删本机记录、清空内存访问令牌和资料、将状态置为 `signed-out` 并在 `attempt` 记录失败原因，然后依次发出 `enterprise-identity/signed-out`（`reason`）和 `enterprise-identity/session-expired`。并发的多个 403 `account_disabled` 短路通知或多个 401 续期失败通知都会被单飞合并，只执行一次凭据清理、只发一次过期事件（`account-T16`）。
 2. **主动退出登录（R27）**：
    - `signOut()` 共用 `this.removing` 单飞锁；若当前已为 `signed-out` 且本机无记录，直接返回当前 `EnterpriseAccountView`，不发 `/logout`（`account-T27`）。
    - 取消进行中的登录尝试，读取并捕获当前 `refreshToken` 后立即调用 `ctx.credentials.deleteRecord(KEY)`，递增 `sessionGeneration`，清空内存令牌和资料，发出 `enterprise-identity/signed-out`（`'user'`），推送 `watch` 快照，立即返回 `signed-out`（不等待服务端 `/logout`）。
@@ -189,7 +189,7 @@ Host ctx.emit('enterprise-identity/signed-out' | 'session-expired')
 ### 改什么
 
 1. **`AccountController`（`packages/api/account-controller/src/index.ts:10-120`）**：
-   - `static inject` 从 `['deepseekAccount', 'agents']` 改为 `['enterpriseIdentity', 'agents']`。
+   - `static inject` 从 `['deepseekAccount', 'agents']` 改为 `['enterpriseIdentity', 'agents']`。第一批在桌面与 Web 发布组合（`packages/bundle/web-app/cordis.patch.yml:143-144`、`packages/bundle/web-app/package.json`、`apps/desktop/package.json`，由第一批 `S43` 与 `dsh-llm-intranet-sync` 一并挂载，见 `shared-D7`、`intranet-gateway-D1`）中默认挂载 `dsh-identity-enterprise` 以提供 `enterpriseIdentity` 服务，确保第一批发布组合中 `account-controller` 正常激活。
    - 保留并改造的 `@Remote` 方法：
      - `getState(): Promise<EnterpriseAccountView>`
      - `getProfile(): Promise<EnterpriseProfile | null>`（直接读企业身份服务缓存的最近一次 `TokenSet` 资料，不发额外 HTTP，见 `shared-D2`；未登录返回 `null`）
@@ -240,7 +240,7 @@ ui-settings-account apply              packages/client/ui-settings-account/src/c
 ### 改什么
 
 1. **统一客户端登录挡板（桌面与 Web 共用）**：
-   - 移除 `desktop` 分支下的 `DesktopOnboardingController`、`shell.overlay` `desktop-onboarding`（`packages/client/ui-settings-account/src/client/index.ts:278-312`）及 `account.platform-page`（`:324-332`），以及 `BrowserLogin`（`:57`）、`initializeDefaultModel`（`:160-167`，企业版不写死默认模型，见 R50、`shared-D7`）。
+   - 移除 `desktop` 分支下的 `DesktopOnboardingController`、`shell.overlay` `desktop-onboarding`（`packages/client/ui-settings-account/src/client/index.ts:278-312`）及 `account.platform-page`（`:324-332`），以及 `BrowserLogin`（`:57`）、`initializeDefaultModel` 调用（`:160-167`，企业版首次登录不写死默认模型且失效选择清理由 Host `session-controller` 监听 `llm/models-updated` 唯一负责，见 R50、`shared-D7`、`model-access-D2`、`model-access-D3`）；同步更新 `packages/client/ui-settings-account/tests/initialization.client.spec.ts`，断言 `EnterpriseAccountView` 登录成功（`status: 'signed-in'`）后不再调用 `remote.session.initializeDefaultModel()` 且账号状态流正常持续读取。
    - 在 `ctx.remoteAccess.whenAccess('account/watch', ...)` 内为桌面与 Web 统一注册 `shell.overlay` 插槽 `enterprise-login`，渲染 `EnterpriseLoginOverlay`。
    - 挡板显示规则：
      - `view === undefined`（首帧未到）：渲染 `OnboardingSurface` 居中加载指示，工作区不可操作，不闪现登录表单（`account-T19`）。

@@ -132,8 +132,9 @@ Shell 工具请求沙箱包装命令
    - 确保首次探测结果（含成功选定的 runner 或均不可用的判定）在 `SandboxLocalProvider` 实例内以单次同步/单飞方式缓存，并发触发多条命令时只探测一次（验证 `tool-execution-T29`、`tool-execution-T30`）。
 2. **清理错误文案（`packages/sandbox/sandbox/src/index.ts:139-152`）**：
    - `SandboxUnavailableError` 保留 `SANDBOX_UNAVAILABLE` 错误码，删除原消息中的 `" — otherwise switch the consumer to danger-full-access."`（`:145-146`），改为明确提示本机缺少可用沙箱后端（`bwrap` 或 Landlock）并拒绝在无隔离状态下执行命令。
-3. **只读暴露当前沙箱方式（协同 `intranet-gateway` R76）**：
-   - 在 `SandboxProvider` 基类（`packages/sandbox/sandbox/src/index.ts:174`）增加可选只读方法 `activeBackend?(signal?: AbortSignal): Promise<'bwrap' | 'landlock' | 'custom' | 'unavailable'>`（与 `intranet-gateway-D5` 的 `SandboxBackendName` 一致；`SandboxLocalProvider` 复用单次探测缓存返回已选定的 `'bwrap' | 'landlock' | 'custom' | 'unavailable'`），供 `intranet-gateway` 的内网诊断页读取，避免反射访问私有字段。
+3. **只读暴露当前沙箱方式（本节为唯一属主，协同 `intranet-gateway` R76）**：
+   - 在 `packages/sandbox/sandbox/src/index.ts:174-193` 导出类型 `export type SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'`，并在 `SandboxProvider` 抽象基类声明具体只读方法 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`（基类默认返回 `Promise.resolve('unavailable')`）。
+   - 在 `packages/sandbox/sandbox-local/src/index.ts:252-267` 的 `LocalSandboxProvider` 实现 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`，复用单次探测缓存 `selectedRunner`（已探测则直接返回缓存的 runner 名称，配置了 `runnerCommand` 返回 `'custom'`，全部不可用返回 `'unavailable'`）。`intranet-gateway-D5`（`S56`）直接从 `@deepseek-ai/dsh-sandbox` 导入 `SandboxBackendName` 并调用该方法，不重复修改 `packages/sandbox/*`。
 4. **没动的相关模块和原因**：
    - `packages/ssh/*`：SSH 远端沙箱不在一期范围（Q38），保持不变。
    - `apps/desktop/scripts/linux-launcher.sh`：不随包附带 `bwrap`（Q28），无需修改 `PATH`。
@@ -141,7 +142,7 @@ Shell 工具请求沙箱包装命令
 ### 契约
 
 - 接口：`SandboxUnavailableError` 的 `code` 保持 `'SANDBOX_UNAVAILABLE'`；消息文本移除 `danger-full-access` 建议。
-- 接口：`SandboxProvider.activeBackend?(signal?: AbortSignal): Promise<'bwrap' | 'landlock' | 'custom' | 'unavailable'>` 为只读异步方法（与 `intranet-gateway-D5` 一致），返回当前已解析的后端名称，无可用后端时返回 `'unavailable'`。
+- 接口：`export type SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'`；`SandboxProvider#activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>` 为具体只读异步方法（基类默认返回 `'unavailable'`，与 `intranet-gateway-D5` 完全一致），返回当前已解析的后端名称，无可用后端时返回 `'unavailable'`。
 
 ### 数据与迁移
 

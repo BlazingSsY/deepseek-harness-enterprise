@@ -292,11 +292,13 @@ export interface EnterpriseAccountView {
   readonly status: 'signed-out' | 'password-change-required' | 'signed-in'
   readonly attempt: SignInAttemptView | null
   readonly profile: EnterpriseProfile | null
+  readonly canRetryStartupRefresh?: boolean
 }
 ```
 
 - `userId` 取访问令牌的 `sub`；服务端以 `usr_` 前缀生成（shared-D6）。
 - `SignInAttemptView` 复用现有类型（`packages/credentials/deepseek-account/src/types.ts:25`），`phase` 只会出现 `initializing`、`exchanging`、`committing`、`succeeded`、`cancelled`、`failed`；`errorCode` 增加企业登录的失败原因，取值和中文映射在 account 的 design.md。
+- `canRetryStartupRefresh` 仅在启动自动续期遇到认证服务网络/TLS 不可达且本机刷新令牌仍保留待重试时为 `true`（供登录界面渲染“重试”按钮调用 `retryStartupRefresh()`，见 `account-D2`、`account-D5`、`account-T10`）；其余状态下省略或为 `false`。
 - `EnterpriseAccountView` 取代 `AccountView` 作为 `account/watch` 的推送值，没有 `links`（不再有 `usageUrl`、`topUpUrl`，`packages/credentials/deepseek-account/src/types.ts:33-35`）。测试默认响应 `packages/test-support/client-runtime/src/assembly/remote-default-responses.ts:53` 改为 `{ status: 'signed-out', attempt: null, profile: null }` 并按这个类型声明（account-T46）。
 
 **事件**（`dsh-identity-enterprise` 用声明合并加到 `@deepseek-ai/cordis` 的 `Events`，每个都写 `@mode` 和 `@param` JSDoc）：

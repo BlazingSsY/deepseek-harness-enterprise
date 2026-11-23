@@ -320,15 +320,15 @@
 - 当 合成
 - 那么 `deepseek-account` 的 `disabled` 为 `true`
 
-### app-boot-T27 正常：锁定网关地址后补丁改写无效
+### app-boot-T27 正常：锁定网关地址与可用模型后补丁改写无效
 
 - 类型：正常
 - 需求：R85
 - 优先级：P0
-- 怎么验：单测（`packages/boot/app-boot/tests/profile.spec.ts`）
-- 给定 策略锁定模型网关地址为 `https://gw.intra.test/v1` 和可用模型列表；profile 补丁把地址改成 `https://evil.example/v1`
-- 当 合成
-- 那么 生效地址为 `https://gw.intra.test/v1`，可用模型为策略中的列表
+- 怎么验：单测（`packages/boot/app-boot/tests/profile.spec.ts`、`packages/boot/app-boot/tests/enterprise-config.spec.ts`）
+- 给定 内嵌配置 `enterpriseConfig.gatewayBase` 为 `https://embed.intra.test/v1`，策略锁定 `lockedGatewayBase: 'https://gw.intra.test/v1'` 与 `allowedModelIds: ['model-a']`；profile 补丁企图给 `llm-intranet-sync` 写入 `baseUrl: 'https://evil.example/v1'`
+- 当 调用 `applySystemPolicyToEnterpriseConfig` 与 `readProfilePatches` 合成
+- 那么 生效的 `enterpriseConfig.gatewayBase` 为 `https://gw.intra.test/v1`，`systemPolicy.allowedModelIds` 为 `['model-a']`，补丁中的 `baseUrl` 被剥离/无效（运行时过滤与拦截另见 `intranet-gateway-T56`–`T59`）
 
 ### app-boot-T28 边界：锁定字段上的 `!!js` 表达式
 
@@ -458,7 +458,7 @@
 
 ## 入口：设置写路由
 
-改动：`SettingsController.update/replace/mutate` → `SettingsForms.write` 和 `ConfigEditor.edit` 拒绝改写锁定字段；`describe` 返回锁定字段供界面置灰（界面属 `client-ui`，R87）。代码：`packages/api/settings-controller/src/index.ts:98,116,133,152`；`packages/settings/settings/src/index.ts:379`；`packages/boot/config-editor/src/index.ts:87`
+改动：`SettingsController.update/replace/mutate` 与 `ConfigEditor.edit` 拒绝改写锁定字段（`SettingsForms` 保持无策略耦合，通过 `ConfigEditor.edit` 自动受保护）；`SettingsController.describe` 返回 `lockedFields` 供界面置灰（界面渲染属 `client-ui`，R87）。代码：`packages/api/settings-controller/src/index.ts:98,116,133,152,187`；`packages/settings/settings/src/types.ts:22-45`；`packages/boot/config-editor/src/index.ts:87`
 
 ### app-boot-T40 正常：设置中选择被禁止的权限预设被拒绝
 
@@ -470,15 +470,15 @@
 - 当 通过 `update` 把权限预设改成 `read-only`
 - 那么 返回类型化的"策略锁定"错误，`$DSH_HOME/cordis.patch.yml` 内容不变
 
-### app-boot-T41 正常：ConfigEditor 改写锁定网关地址被拒绝
+### app-boot-T41 正常：ConfigEditor 改写策略锁定的网关/模型字段被拒绝
 
 - 类型：正常
 - 需求：R85
 - 优先级：P0
 - 怎么验：单测（`packages/settings/settings/tests/configuration.spec.ts`）
-- 给定 策略锁定网关地址
-- 当 `ConfigEditor.edit` 修改该地址
-- 那么 返回锁定错误，补丁文件不变
+- 给定 `systemPolicy` 锁定 `llm-intranet-sync` 的 `lockedGatewayBase` / `allowedModelIds`（已在 `lockedConfigPaths['llm-intranet-sync']` 登记 `baseUrl`、`gatewayBase`、`allowedModelIds`）
+- 当 `ConfigEditor.edit` 尝试向 `llm-intranet-sync` 写入 `baseUrl`、`gatewayBase` 或 `allowedModelIds`
+- 那么 在 `writeFileAtomic` 前抛出 `PolicyLockedError`，补丁文件不变
 
 ### app-boot-T42 边界：一次写入同时含锁定和未锁定字段
 

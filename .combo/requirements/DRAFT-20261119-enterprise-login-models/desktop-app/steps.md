@@ -71,7 +71,7 @@
 - 需求：R110
 - 用例：desktop-app-T16、desktop-app-T17、desktop-app-T18、desktop-app-T19
 - 方案：desktop-app-D3
-- 做完的标准：desktop-app-T16、desktop-app-T17、desktop-app-T18、desktop-app-T19 对应的单测通过；主进程通过 `DSH_DESKTOP_ENTERPRISE_CONFIG` 与 `DSH_DESKTOP_SYSTEM_POLICY` 传递路径给 Host，配置缺失、0 字节或损坏时经 `DesktopFatalRecovery` 展示"请联系管理员"错误页且不含 `clientKey`，重试时重新读取且同时最多存活一个 Host 进程。
+- 做完的标准：desktop-app-T16、desktop-app-T17、desktop-app-T18、desktop-app-T19 对应的单测通过；主进程通过 `DSH_DESKTOP_ENTERPRISE_CONFIG` 传递内嵌配置路径给 Host（策略路径 `DSH_DESKTOP_SYSTEM_POLICY` 留待第二批 `S69` 注入），配置缺失、0 字节或损坏时经 `DesktopFatalRecovery` 展示"请联系管理员"错误页且不含 `clientKey`，重试时重新读取且同时最多存活一个 Host 进程。
 
 ## S64 用户可见品牌名改为 `JZ_Harness_Assistant` 与"关于"面板合规信息
 
@@ -116,10 +116,12 @@
 - 预计会改的文件：
   - `apps/desktop/scripts/enterprise-embed.mjs`
   - `apps/desktop/linux-electron-builder.config.mjs`
+  - `apps/desktop/src/main.ts`
   - `apps/desktop/src/host-process.ts`
   - `apps/desktop/tests/package-kylin.spec.ts`
   - `apps/desktop/tests/linux-electron-builder.spec.ts`
+  - `apps/desktop/tests/host-process.spec.ts`
 - 需求：R80、R107
 - 用例：无
 - 方案：desktop-app-D1、desktop-app-D3、app-boot-D2
-- 做完的标准：`enterprise-embed.mjs` 将 `packages/boot/app-boot/resources/default-policy.yml` 复制到 `runtime/enterprise/policy.yml`，`beforePack`/`afterPack` 校验其存在，`host-process.ts` 启动桌面 Host 时注入 `DSH_DESKTOP_EMBEDDED_POLICY_PATH`，`apps/desktop/tests/package-kylin.spec.ts` 与 `apps/desktop/tests/linux-electron-builder.spec.ts` 全部通过。
+- 做完的标准：`enterprise-embed.mjs` 将 `packages/boot/app-boot/resources/default-policy.yml` 复制到 `runtime/enterprise/policy.yml`，`beforePack`/`afterPack` 校验其存在，`main.ts` 的 `runtimeResources()` 解析 `systemPolicy` 路径并由 `host-process.ts` 启动桌面 Host 时注入 `DSH_DESKTOP_SYSTEM_POLICY`（与 `app-boot-D3` / `S19` 一致），`apps/desktop/tests/package-kylin.spec.ts`、`apps/desktop/tests/linux-electron-builder.spec.ts` 与 `apps/desktop/tests/host-process.spec.ts` 全部通过。

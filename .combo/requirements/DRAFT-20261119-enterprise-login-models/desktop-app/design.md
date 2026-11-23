@@ -44,7 +44,7 @@ apps/desktop/scripts/package-kylin.ts:90-136         main()
   -> writeEnterpriseEmbedResources(targetRuntimeDir) apps/desktop/scripts/enterprise-embed.mjs          <- 新增
   -> electron-builder --config linux-electron-builder.config.mjs                                        <- :126-129
     -> createLinuxElectronBuilderConfig(env)         apps/desktop/linux-electron-builder.config.mjs:23  <- 这里改
-      -> beforePack() 校验 runtime/enterprise/enterprise.json 与 policy.yml 存在且合法                   <- :102-109
+      -> beforePack() 校验 runtime/enterprise/enterprise.json（第二批 S69 追加 policy.yml）存在且合法 <- :102-109
       -> extraResources 拷贝 runtime/（含 enterprise/）进 resources/runtime/                             <- :97-100
       -> afterPack() 校验产物 resources/runtime/enterprise/enterprise.json 存在                          <- :110-131
 ```
@@ -81,7 +81,7 @@ scripts/run-gates.ts:384-401                 ciSharedStaticGates()              
   -> scripts/verify-enterprise-embed.ts      verifyEnterpriseEmbed(root)                 <- 新增
 
 CI 打包透传（R33、R106、R110）：
-.github/workflows/kylin-package.yml:79-87    Test, package and verify native runtime     <- env 从 secrets.* 读取 + docker run --env 透传
+.github/workflows/kylin-package.yml:119-129  Test, package and verify native runtime     <- 仓库根目录工作流（enterprise/ 同步副本对应 :79-87），env 从 secrets.* 读取 + docker run --env 透传
   -> scripts/kylin-ci.mjs:118-171            build(inputs)                               <- 打包前预检三项环境变量非空，再执行 package:kylin:${arch}
 
 工作流回归检查（Q50）：
@@ -96,7 +96,7 @@ scripts/kylin-package-workflow.spec.ts       解析 .github/workflows/kylin-pack
   - 拒绝任何已跟踪的 `enterprise.local.json` 或 `enterprise.json`（除允许的带 `.example` 后缀或明确夹具目录外）。
   - 扫描配置与 YAML/JSON/源码文件：凡出现 `authBase`/`gatewayBase`/`DSH_ENTERPRISE_*`/`clientKey` 赋值且值不属于允许占位（`*.intra.test`、`*.example.test`、`<REDACTED>`、`k-` 测试假 key），门禁失败并输出文件路径与行号；输出中对疑似 key 值做脱敏掩码，不回显原文（`desktop-app-T6`、`desktop-app-T8`）。
 - **CI 预检与透传**：
-  - `.github/workflows/kylin-package.yml:79-87`：在 `Test, package and verify native runtime` 步骤的 `env:` 中加入：
+  - `.github/workflows/kylin-package.yml:119-129`（仓库根目录工作流；若同步维护 `enterprise/.github/workflows/kylin-package.yml` 则同步更新其 `:79-87`）：在 `Test, package and verify native runtime` 步骤的 `env:` 中加入：
     - `DSH_ENTERPRISE_AUTH_BASE: ${{ secrets.DSH_ENTERPRISE_AUTH_BASE }}`
     - `DSH_ENTERPRISE_GATEWAY_BASE: ${{ secrets.DSH_ENTERPRISE_GATEWAY_BASE }}`
     - `DSH_ENTERPRISE_CLIENT_KEY: ${{ secrets.DSH_ENTERPRISE_CLIENT_KEY }}`
@@ -113,16 +113,16 @@ scripts/kylin-package-workflow.spec.ts       解析 .github/workflows/kylin-pack
 
 无数据变更。
 
-## desktop-app-D3 desktop-app：主进程路径传递与内嵌配置错误页（第一批）
+## desktop-app-D3 desktop-app：主进程路径传递与内嵌配置错误页（第一批 `S63`；第二批 `S69` 追加策略路径）
 
-- 需求：R110（并透传 R80/R107 策略路径）
+- 需求：R110（第一批 `S63`）；R80、R107（第二批 `S69` 追加 `DSH_DESKTOP_SYSTEM_POLICY`）
 
 ### 调用链
 
 ```
 桌面启动：
-apps/desktop/src/main.ts:251-261             runtimeResources()          <- 增加 enterpriseConfig、systemPolicy 路径
-  -> apps/desktop/src/host-process.ts:209-224  DesktopHostProcess.start() <- 通过 env 传 DSH_DESKTOP_ENTERPRISE_CONFIG、DSH_DESKTOP_SYSTEM_POLICY
+apps/desktop/src/main.ts:251-261             runtimeResources()          <- 第一批 S63 增 enterpriseConfig；第二批 S69 增 systemPolicy
+  -> apps/desktop/src/host-process.ts:209-224  DesktopHostProcess.start() <- 第一批 S63 传 DSH_DESKTOP_ENTERPRISE_CONFIG；第二批 S69 追加传 DSH_DESKTOP_SYSTEM_POLICY
     -> apps/desktop-host/src/index.ts:30-38    读取内嵌配置/策略
       -> 失败发 IPC { type: 'fatal', errorKind: 'enterprise-config', code, path, field, message }
         -> apps/desktop/src/host-process.ts:242-260  解析 fatal IPC 为带 errorKind 的错误
@@ -132,12 +132,11 @@ apps/desktop/src/main.ts:251-261             runtimeResources()          <- 增�
 ### 改什么
 
 - **`runtimeResources()`**（`apps/desktop/src/main.ts:244-261`）：
-  - 在 `RuntimeResources` 接口新增 `readonly enterpriseConfig: string` 与 `readonly systemPolicy: string`。
-  - 打包态（`app.isPackaged === true`）：分别解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')` 与 `join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml')`。
-  - 开发态（`!app.isPackaged`）：支持 `process.env.DSH_DESKTOP_ENTERPRISE_CONFIG` / `apps/desktop/enterprise.local.json` 与 `packages/boot/app-boot/resources/default-policy.yml`。
+  - 第一批（`S63`）：在 `RuntimeResources` 接口新增 `readonly enterpriseConfig: string`；打包态（`app.isPackaged === true`）解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')`，开发态（`!app.isPackaged`）支持 `process.env.DSH_DESKTOP_ENTERPRISE_CONFIG` / `apps/desktop/enterprise.local.json`。
+  - 第二批（`S69`）：追加 `readonly systemPolicy: string`；打包态解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml')`，开发态支持 `process.env.DSH_DESKTOP_SYSTEM_POLICY` / `packages/boot/app-boot/resources/default-policy.yml`。
 - **`DesktopHostProcess.start()`**（`apps/desktop/src/host-process.ts:195-245`）：
-  - 构造函数接收 `enterpriseConfig` 与 `systemPolicy` 路径，在 `:222` 传入 `desktopNodeEnvironment(...)` 派生的子进程 `env`（`DSH_DESKTOP_ENTERPRISE_CONFIG`、`DSH_DESKTOP_SYSTEM_POLICY`）（`desktop-app-T16`）。
-  - 收到 Host `fatal` IPC 消息时，保留 `errorKind`、`code`、`path`、`field` 结构化属性附着在 `Error` 实例上传递给 `onFailure`。
+  - 第一批（`S63`）：构造函数接收 `enterpriseConfig` 路径，在 `:222` 传入 `desktopNodeEnvironment(...)` 派生的子进程 `env`（`DSH_DESKTOP_ENTERPRISE_CONFIG`）（`desktop-app-T16`）；收到 Host `fatal` IPC 消息时，保留 `errorKind`、`code`、`path`、`field` 结构化属性附着在 `Error` 实例上传递给 `onFailure`。
+  - 第二批（`S69`）：追加接收 `systemPolicy` 路径并向子进程 `env` 注入 `DSH_DESKTOP_SYSTEM_POLICY`（与 `app-boot-D3` / `S19` 全链路统一环境变量名，不在第一批 `S63` 注入）。
 - **原生错误页与重试**（`apps/desktop/src/fatal-recovery.ts:52-95`、`apps/desktop/src/startup-error.ts:8-13`、`apps/desktop/src/locale.ts:83-96`）：
   - `DesktopFatalRecovery.report()` 检测到 `errorKind === 'enterprise-config'`（含文件 0 字节、缺失、JSON 损坏或字段非法）时，显示专属中文/英文文案："企业配置缺失或无效，请联系管理员重新获取安装包"（不显示"禁用第三方插件"按钮，只提供"退出"与"重试"以及"获取诊断报告"），且 `detail` 与诊断报告中不含任何 `clientKey` 值，不进入空白工作区或空模型列表（`desktop-app-T17`、`desktop-app-T18`）。
   - 用户在错误页点击"重试"时，触发一次全新的 Host 启动并重新读取磁盘上的配置文件；若依然损坏则继续停留在错误页，且确保同时最多只有一个 Host 子进程存活（`desktop-app-T19`）。单实例锁保持现有 `app.requestSingleInstanceLock()` 机制（`desktop-app-T20`）。
@@ -145,7 +144,7 @@ apps/desktop/src/main.ts:251-261             runtimeResources()          <- 增�
 
 ### 契约
 
-- 接口：主进程与 `desktop-host` 之间通过环境变量 `DSH_DESKTOP_ENTERPRISE_CONFIG`、`DSH_DESKTOP_SYSTEM_POLICY` 传递绝对路径；`fatal` IPC 协议向后兼容扩展 `errorKind?: 'enterprise-config'`。
+- 接口：主进程与 `desktop-host` 之间通过环境变量 `DSH_DESKTOP_ENTERPRISE_CONFIG`（第一批 `S63`）与 `DSH_DESKTOP_SYSTEM_POLICY`（第二批 `S69`）传递绝对路径；`fatal` IPC 协议向后兼容扩展 `errorKind?: 'enterprise-config'`。
 
 ### 数据与迁移
 

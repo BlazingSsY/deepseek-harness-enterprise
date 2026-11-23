@@ -24,7 +24,7 @@
 - 企业身份服务 `dsh-identity-enterprise`（新）：登录、续期、退出、状态、资料、状态推送；出站 `POST {authBase}/login`、`/refresh`、`/logout`。
 - `account.*` Remote：`startSignIn`、`cancelSignIn`、`getProfile`、`signOut`、`watch`、`watchExpiry` 改为依赖企业身份服务；`getBalance`、`getUnnotifiedBonuses`、`ackBonusNotified` 在企业版下线。
 - 客户端登录界面（`shell.overlay`，桌面与 Web 共用），未登录挡住工作区。
-- 会话过期、停用、吊销的处理：网关 401 触发过期，客户端退回登录界面并说明原因。
+- 会话过期、停用、吊销的处理：网关 401（令牌过期/无效）或 403 `account_disabled`（账号停用）触发身份服务续期或短路过期，客户端退回登录界面并说明原因。
 - 退出登录：本机删除刷新令牌、撤销模型、取消运行中的任务、后台重试吊销；对话显示"已退出登录"。
 - "设置 → 账号"页：四项资料和退出按钮。
 - 桌面主进程删除 DeepSeek 登录与欢迎窗口路径。
@@ -160,9 +160,9 @@
 - 当 两个模型请求同时触发续期
 - 那么 认证服务只收到 1 次带 `rt-1` 的 `/refresh`；两个请求都拿到同一个新访问令牌；本机只保存 `rt-2`；用户不被退出
 
-## 入口：会话过期、停用、吊销（网关 401 → 身份服务过期 → `account.watchExpiry` → 登录界面）
+## 入口：会话过期、停用、吊销（网关 401 / 403 `account_disabled` → 身份服务过期 → `account.watchExpiry` → 登录界面）
 
-网关对停用账号或吊销令牌返回 401 时，模型请求错误监听触发企业身份过期，客户端退回登录界面并说明原因。代码：`packages/llm/llm-deepseek-account/src/index.ts:45-49`（参考，企业版在新身份服务里实现）；`packages/api/account-controller/src/index.ts:96-119`；`packages/client/ui-settings-account/src/client/index.ts:199`；新事件登记在 `packages/api/remotes/src/remote-events.ts:35-36`
+网关对过期/无效令牌返回 401（`token_expired` / `unauthorized`，续期时认证服务对吊销令牌返回 401 `refresh_token_invalid`）或对停用账号返回 403 `account_disabled` 时，模型请求错误监听触发企业身份续期或短路过期，客户端退回登录界面并说明原因。代码：`packages/llm/llm-deepseek-account/src/index.ts:45-49`（参考，企业版在新身份服务里实现）；`packages/api/account-controller/src/index.ts:96-119`；`packages/client/ui-settings-account/src/client/index.ts:199`；新事件登记在 `packages/api/remotes/src/remote-events.ts:35-36`
 
 ### account-T13 正常：管理员停用账号后下一次请求退回登录界面
 
@@ -194,15 +194,15 @@
 - 当 访问令牌过期后续期，认证服务返回已吊销
 - 那么 本机刷新令牌被删除；显示登录界面，提示"登录已失效，请重新登录"
 
-### account-T16 重复请求：同一次过期收到多个 401
+### account-T16 重复请求：同一次停用收到多个并行 403 `account_disabled`
 
 - 类型：重复请求
-- 需求：R25
+- 需求：R5、R25
 - 优先级：P2
-- 怎么验：单测（`packages/api/account-controller/tests/controller.spec.ts`）
+- 怎么验：单测（`packages/credentials/identity-enterprise/tests/expiry.spec.ts`、`packages/api/account-controller/tests/controller.spec.ts`）
 - 给定 账号已停用
-- 当 三个并行请求先后都收到 401
-- 那么 过期事件只推送一次，登录界面只出现一次，提示只显示一条
+- 当 三个并行请求先后都收到 403（错误码 `account_disabled`）并触发 `invalidateAccessToken(token, 'account_disabled')`
+- 那么 走 403 短路登出路径（不发起 `/refresh`），三个并行通知被合并：本机刷新令牌只删除一次，过期事件只推送一次，登录界面只出现一次，提示只显示一条
 
 ### account-T17 并发：过期发生时用户正在登录界面重新登录
 

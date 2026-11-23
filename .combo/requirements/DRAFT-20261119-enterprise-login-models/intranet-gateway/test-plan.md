@@ -1,14 +1,25 @@
-@@TITLE@@
+# 测试计划 —— intranet-gateway（DRAFT-20261119 企业内网统一登录、后台服务与模型自动接入（一期））
 
 编号只往后加，不重排、不回收。不要的用例，把标题里的编号划掉（例如 `### ~~intranet-gateway-T3~~ …`），下面写原因。
 
 ## 不变约束
 
-@@INVARIANTS@@
+最多 10 条。每条复述一行需求，写上它的编号。验收标准写在那一行上，这里只是随时看得到的副本。之后的测试计划和技术方案，开头原样照抄这一段。超出 10 条的约束照样有效，靠的是各自那一行。
+
+1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）
+2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）
+3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）
+4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）
+5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）
+6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）
+7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）
+8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）
+9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）
+10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）
 
 ## 范围
 
-只写这次新增或改动的入口：`dsh-llm-intranet-sync` 的内嵌配置、启动与登录时拉取、请求凭据、定时拉取、退避探测、模型不存在或无权时重拉、按用户保存的上次成功列表、模型能力合并、Host 刷新 Remote、发布组合默认挂载，以及内网诊断页的沙箱一项。R41、R42、R44、R45、R46、R47、R48、R53 属于第一批（核心闭环）；R76（入口"内网诊断报告与沙箱一项"，用例 intranet-gateway-T51 至 T55）属于第二批，见 `requirements.md` 交付批次。网关路由 `GET {gatewayBase}/v1/models`、`POST {gatewayBase}/v1/chat/completions` 的服务端校验由 `enterprise-server` 测试计划覆盖，这里只验证客户端发出的请求和对响应的处理。默认模型、选择记忆、选择器界面由 `model-access` 测试计划覆盖。
+只写这次新增或改动的入口：`dsh-llm-intranet-sync` 的内嵌配置、启动与登录时拉取、请求凭据、定时拉取、退避探测、模型不存在或无权时重拉、按用户保存的上次成功列表、模型能力合并、Host 刷新 Remote、发布组合默认挂载，以及第二批的内网诊断页沙箱一项和系统策略锁定网关地址与可用模型列表。R41、R42、R44、R45、R46、R47、R48、R53 属于第一批（核心闭环）；R76（入口"内网诊断报告与沙箱一项"，用例 intranet-gateway-T51 至 T55）与 R85（入口"系统策略锁定网关地址与可用模型列表"，用例 intranet-gateway-T56 至 T60）属于第二批，见 `requirements.md` 交付批次。网关路由 `GET {gatewayBase}/v1/models`、`POST {gatewayBase}/v1/chat/completions` 的服务端校验由 `enterprise-server` 测试计划覆盖，这里只验证客户端发出的请求和对响应的处理。默认模型、选择记忆、选择器界面由 `model-access` 测试计划覆盖。
 
 ## 入口：dsh-llm-intranet-sync Config 与内嵌配置
 
@@ -498,19 +509,19 @@
 - 当 同时调用刷新 Remote
 - 那么 只发出一个 `GET /v1/models`；两个窗口都收到更新后的目录
 
-## 入口：发布组合默认挂载同步插件
+## 入口：发布组合默认挂载企业身份与同步插件
 
-desktop 与 web-app 发布组合默认挂载 `dsh-llm-intranet-sync`，不在 `cordis.patch.yml` 里写 `baseUrl`、`apiKey`。代码：`packages/bundle/web-app/cordis.patch.yml:311-312`；`packages/bundle/web-app/package.json:193`；`apps/desktop/package.json:58`
+desktop 与 web-app 发布组合默认挂载 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync`，满足 `account-controller` 与同步插件的 `enterpriseIdentity` 注入，不在 `cordis.patch.yml` 里写 `baseUrl`、`apiKey`。代码：`packages/bundle/web-app/cordis.patch.yml:143-144,311-312`；`packages/bundle/web-app/package.json:193`；`apps/desktop/package.json:58`
 
-### intranet-gateway-T46 正常：发布组合挂载同步插件且补丁里没有地址和 key
+### intranet-gateway-T46 正常：发布组合挂载企业身份与同步插件且补丁里没有地址和 key
 
 - 类型：正常
-- 需求：R34、R33
+- 需求：R20、R33、R34、R40、R47
 - 优先级：P0
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/loader-composition.spec.ts`）
 - 给定 desktop 和 web-app 组合
 - 当 组合 profile 并读取所有 `cordis.patch.yml`
-- 那么 `dsh-llm-intranet-sync` 已挂载；补丁里没有 `baseUrl`、`apiKey` 字段
+- 那么 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync` 均已挂载（`account-controller` 与同步插件均可解析 `enterpriseIdentity` 正常激活）；补丁里没有 `baseUrl`、`apiKey` 字段
 
 ### intranet-gateway-T47 边界：headless 与 SDK 组合不挂载
 
@@ -520,7 +531,7 @@ desktop 与 web-app 发布组合默认挂载 `dsh-llm-intranet-sync`，不在 `c
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/loader-composition.spec.ts`）
 - 给定 headless、sdk、sdk-minimal 组合
 - 当 组合 profile
-- 那么 这些组合不挂载 `dsh-llm-intranet-sync`，与现有行为一致
+- 那么 这些组合不挂载 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync`，与现有行为一致
 
 ### intranet-gateway-T48 出错：内嵌配置缺失时组合启动报错
 
@@ -607,6 +618,61 @@ desktop 与 web-app 发布组合默认挂载 `dsh-llm-intranet-sync`，不在 `c
 - 给定 两个窗口
 - 当 同时打开诊断页
 - 那么 各自显示相同的沙箱方式
+
+## 入口：系统策略锁定网关地址与可用模型列表（第二批）
+
+当 `app-boot` 提供只读 `systemPolicy` 服务且声明 `lockedGatewayBase` 或 `allowedModelIds` 时，`dsh-llm-intranet-sync` 强制向锁定网关发起发现与推理请求，并按 `allowedModelIds` 过滤目录和拦截越界模型推理。代码：`packages/llm/dsh-llm-intranet-sync/src/index.ts`、`packages/llm/dsh-llm-intranet-sync/src/sync-controller.ts`
+
+### intranet-gateway-T56 正常：策略锁定网关地址和允许模型列表生效
+
+- 类型：正常
+- 需求：R85
+- 优先级：P0
+- 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
+- 给定 `enterpriseConfig.gatewayBase` 为 `https://embed.intra.test/v1`，`systemPolicy` 锁定 `lockedGatewayBase: 'https://policy-gw.intra.test/v1'` 与 `allowedModelIds: ['model-a']`，网关返回 `['model-a', 'model-b']`
+- 当 登录后拉取模型并查看目录
+- 那么 `GET /v1/models` 发往 `https://policy-gw.intra.test/v1/models`；`listModels('intranet-gateway')` 只含 `model-a`，不含 `model-b`
+
+### intranet-gateway-T57 边界：离线缓存与策略允许列表交集为空时目录为空
+
+- 类型：边界
+- 需求：R85、R48
+- 优先级：P1
+- 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
+- 给定 本机缓存仅有 `['model-b']`，`systemPolicy.allowedModelIds` 为 `['model-a']`，启动首次拉取网络失败
+- 当 回退缓存加载目录
+- 那么 交集为空，`listModels('intranet-gateway')` 返回空数组 `[]` 且不抛 `NO_ADAPTER` 或写入 `catalog.failures`
+
+### intranet-gateway-T58 出错：对策略禁止的模型发起推理立即被拒
+
+- 类型：出错
+- 需求：R85
+- 优先级：P0
+- 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
+- 给定 `systemPolicy.allowedModelIds` 为 `['model-a']`
+- 当 调用方直接向 `intranet-gateway` 发起 `model-b` 的推理请求（`prepareCall` / `stream`）
+- 那么 本地立即抛出 `LlmError(..., 'MODEL_NOT_FOUND')`，不向网关发出 HTTP 请求
+
+### intranet-gateway-T59 重复请求：连续刷新保持相同策略过滤结果
+
+- 类型：重复请求
+- 需求：R85
+- 优先级：P2
+- 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
+- 给定 `systemPolicy.allowedModelIds` 为 `['model-a']`，网关两次均返回 `['model-a', 'model-b']`
+- 当 连续执行两次手动刷新
+- 那么 两次刷新后目录均只含 `model-a`，第二次无变化且不重复发出 `llm/models-updated`
+
+### intranet-gateway-T60 并发：系统策略启动冻结无共享写
+
+- 类型：并发
+- 需求：R85
+- 优先级：P3
+- 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
+- 不跑：`systemPolicy` 在启动期冻结为只读服务，`currentProfiles` 采用不可变快照整体替换，不存在并发写竞态
+- 给定 `systemPolicy` 锁定 `allowedModelIds`
+- 当 两个会话并发查询目录与发起允许模型的推理
+- 那么 均按同一份策略过滤视图执行
 
 ## 受影响的老代码
 

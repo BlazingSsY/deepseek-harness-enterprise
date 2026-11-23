@@ -8,20 +8,20 @@
 | R2 | enterprise-server-T2、enterprise-server-T49、enterprise-server-T50、enterprise-server-T51、enterprise-server-T52、enterprise-server-T53、enterprise-server-T61 | enterprise-server-D1、enterprise-server-D4、enterprise-server-D6 | S3、S10、S11 | ok |
 | R3 | enterprise-server-T6、enterprise-server-T54、enterprise-server-T55、enterprise-server-T56、enterprise-server-T60、enterprise-server-T62 | enterprise-server-D4、enterprise-server-D6、shared-D6 | S4、S11 | ok |
 | R4 | enterprise-server-T57 | enterprise-server-D4、enterprise-server-D6、shared-D6 | S11 | ok |
-| R5 | enterprise-server-T10、enterprise-server-T19、enterprise-server-T43、enterprise-server-T58 | enterprise-server-D2、enterprise-server-D3、enterprise-server-D4、shared-D1、shared-D2、shared-D6 | S1、S4、S5、S9、S11 | ok |
+| R5 | account-T16、enterprise-server-T10、enterprise-server-T19、enterprise-server-T43、enterprise-server-T58 | account-D3、enterprise-server-D2、enterprise-server-D3、enterprise-server-D4、shared-D1、shared-D2、shared-D6 | S1、S4、S5、S9、S11、S29 | ok |
 | R6 | enterprise-server-T11、enterprise-server-T27、enterprise-server-T28、enterprise-server-T29、enterprise-server-T30、enterprise-server-T31、enterprise-server-T57 | enterprise-server-D2、enterprise-server-D4、shared-D2、shared-D6 | S4、S7、S11 | ok |
 | R7 | enterprise-server-T8、enterprise-server-T9、enterprise-server-T13、enterprise-server-T53、enterprise-server-T59、enterprise-server-T80、enterprise-server-T82、enterprise-server-T83、enterprise-server-T84、enterprise-server-T86 | enterprise-server-D2、enterprise-server-D4、enterprise-server-D5、enterprise-server-D6、shared-D1、shared-D2、shared-D6 | S1、S4、S10、S11、S15 | ok |
 | R8 | enterprise-server-T6、enterprise-server-T7、enterprise-server-T12 | enterprise-server-D2、shared-D2 | S4 | ok |
 | R9 | enterprise-server-T15、enterprise-server-T16、enterprise-server-T20、enterprise-server-T21、enterprise-server-T26 | enterprise-server-D2、shared-D2、shared-D6 | S5、S6 | ok |
 | R10 | enterprise-server-T12、enterprise-server-T22、enterprise-server-T23、enterprise-server-T24、enterprise-server-T25、enterprise-server-T26 | enterprise-server-D2、shared-D2、shared-D6 | S4、S6 | ok |
-| R11 | enterprise-server-T33、enterprise-server-T43、intranet-gateway-T11、intranet-gateway-T13 | enterprise-server-D3、shared-D1、shared-D3 | S1、S8、S9、S36 | ok |
+| R11 | enterprise-server-T33、enterprise-server-T43、intranet-gateway-T11、intranet-gateway-T13 | enterprise-server-D3、intranet-gateway-D2、shared-D1、shared-D3 | S1、S8、S9、S36 | ok |
 | R12 | enterprise-server-T32、enterprise-server-T36、enterprise-server-T39、enterprise-server-T68、enterprise-server-T71、enterprise-server-T72 | enterprise-server-D3、enterprise-server-D5、enterprise-server-D6、shared-D6 | S8、S13 | ok |
 | R13 | enterprise-server-T35、enterprise-server-T40、enterprise-server-T44、enterprise-server-T69、enterprise-server-T76 | enterprise-server-D3、enterprise-server-D5、shared-D1、shared-D3、shared-D6 | S1、S8、S9、S13、S14 | ok |
 | R14 | enterprise-server-T45、enterprise-server-T48、enterprise-server-T70、enterprise-server-T74 | enterprise-server-D3、enterprise-server-D5、shared-D3、shared-D6 | S9、S13 | ok |
 | R15 | enterprise-server-T34、enterprise-server-T37、enterprise-server-T39、enterprise-server-T42、enterprise-server-T46、enterprise-server-T60、enterprise-server-T68、enterprise-server-T71、intranet-gateway-T26、model-access-T17、model-access-T21 | enterprise-server-D3、enterprise-server-D5、enterprise-server-D6、shared-D1、shared-D3、shared-D6 | S1、S8、S9、S11、S13、S40、S47 | ok |
 | R16 | enterprise-server-T32、enterprise-server-T37、enterprise-server-T38、enterprise-server-T73 | enterprise-server-D3、enterprise-server-D5、shared-D3 | S8、S13 | ok |
 | R17 | enterprise-server-T14、enterprise-server-T27 | enterprise-server-D1、enterprise-server-D2、enterprise-server-D4、shared-D2、shared-D6 | S1、S3、S4、S7 | ok |
-| R20 | account-T1、account-T2、account-T7、account-T18、account-T19、account-T20、account-T22、account-T46、account-T35、account-T36、account-T37、account-T38、account-T39 | account-D1、account-D4、account-D5、account-D7、shared-D2、shared-D5 | S2、S27、S31、S33 | ok |
+| R20 | account-T1、account-T2、account-T7、account-T18、account-T19、account-T20、account-T22、account-T46、account-T35、account-T36、account-T37、account-T38、account-T39、intranet-gateway-T46 | account-D1、account-D4、account-D5、account-D7、intranet-gateway-D1、shared-D2、shared-D5 | S2、S27、S31、S33、S43 | ok |
 | R21 | account-T1、account-T6、account-T7、account-T21 | account-D1、account-D4、account-D5、shared-D5 | S27、S31 | ok |
 | R22 | account-T2、account-T3、account-T42 | account-D1、account-D4、account-D5、shared-D1、shared-D2 | S27、S31、S34 | ok |
 | R23 | account-T5 | account-D1、account-D2、shared-D2、shared-D5 | S2、S27、S28 | ok |
@@ -33,20 +33,20 @@
 | R29 | account-T4 | account-D1、account-D5、shared-D2 | S27、S31 | ok |
 | R30 | app-boot-T1、app-boot-T6、app-boot-T7、app-boot-T8、app-boot-T64、app-boot-T65、app-boot-T66、app-boot-T67、app-boot-T63 | app-boot-D1、app-boot-D7、shared-D4 | S16、S24 | ok |
 | R32 | app-boot-T2、app-boot-T3、app-boot-T4 | app-boot-D1、shared-D4 | S16 | ok |
-| R33 | desktop-app-T2、desktop-app-T6、desktop-app-T7、desktop-app-T8、desktop-app-T9、desktop-app-T10、desktop-app-T11、desktop-app-T31、intranet-gateway-T46 | desktop-app-D2、shared-D4 | S43、S60、S61、S62 | ok |
-| R34 | intranet-gateway-T1、intranet-gateway-T46、intranet-gateway-T47、intranet-gateway-T48、intranet-gateway-T49、intranet-gateway-T50、intranet-gateway-T53、model-access-T6、model-access-T24、model-access-T28、model-access-T30 | intranet-gateway-D1、intranet-gateway-D5、model-access-D4、model-access-D5、shared-D4 | S31、S32、S35、S43、S44、S48、S49、S56 | ok |
-| R40 | model-access-T6、model-access-T27 | model-access-D2、model-access-D4、shared-D7 | S44、S48 | ok |
+| R33 | desktop-app-T2、desktop-app-T6、desktop-app-T7、desktop-app-T8、desktop-app-T9、desktop-app-T10、desktop-app-T11、desktop-app-T31、intranet-gateway-T46 | desktop-app-D2、intranet-gateway-D1、shared-D4 | S43、S60、S61、S62 | ok |
+| R34 | intranet-gateway-T1、intranet-gateway-T46、intranet-gateway-T47、intranet-gateway-T48、intranet-gateway-T49、intranet-gateway-T50、intranet-gateway-T53、model-access-T6、model-access-T24、model-access-T28、model-access-T30 | intranet-gateway-D1、intranet-gateway-D2、intranet-gateway-D5、model-access-D4、model-access-D5、shared-D4 | S31、S32、S35、S36、S43、S44、S48、S49、S56 | ok |
+| R40 | intranet-gateway-T46、model-access-T6、model-access-T27 | intranet-gateway-D1、model-access-D2、model-access-D4、shared-D7 | S43、S44、S48 | ok |
 | R41 | intranet-gateway-T6、intranet-gateway-T9 | intranet-gateway-D3、shared-D5 | S37 | ok |
 | R42 | intranet-gateway-T1、intranet-gateway-T2、intranet-gateway-T4、intranet-gateway-T5、intranet-gateway-T16、intranet-gateway-T17、intranet-gateway-T18、intranet-gateway-T19、intranet-gateway-T20、intranet-gateway-T22 | intranet-gateway-D1、intranet-gateway-D3 | S35、S38、S39 | ok |
 | R43 | intranet-gateway-T20、intranet-gateway-T41、intranet-gateway-T42、intranet-gateway-T43、intranet-gateway-T44、intranet-gateway-T45、model-access-T22、model-access-T25、model-access-T26 | intranet-gateway-D3、model-access-D4 | S38、S42、S48 | ok |
 | R44 | intranet-gateway-T18、intranet-gateway-T21、intranet-gateway-T22、intranet-gateway-T23、intranet-gateway-T24、intranet-gateway-T25 | intranet-gateway-D3 | S38、S39 | ok |
 | R45 | intranet-gateway-T26、intranet-gateway-T27、intranet-gateway-T28、intranet-gateway-T29、intranet-gateway-T30 | intranet-gateway-D4、shared-D1、shared-D3 | S40 | ok |
 | R46 | intranet-gateway-T11、intranet-gateway-T12、intranet-gateway-T13、intranet-gateway-T14、intranet-gateway-T15、intranet-gateway-T23、intranet-gateway-T53 | intranet-gateway-D2、intranet-gateway-D5、shared-D3 | S36、S39、S56 | ok |
-| R47 | intranet-gateway-T7、intranet-gateway-T8、intranet-gateway-T10、intranet-gateway-T25、intranet-gateway-T42 | intranet-gateway-D1、intranet-gateway-D3、shared-D3、shared-D5、shared-D7 | S37、S39、S42 | ok |
-| R48 | intranet-gateway-T3、intranet-gateway-T18、intranet-gateway-T31、intranet-gateway-T32、intranet-gateway-T33、intranet-gateway-T34、intranet-gateway-T35、intranet-gateway-T43、model-access-T19 | intranet-gateway-D1、intranet-gateway-D3 | S35、S38、S41、S42、S47 | ok |
+| R47 | intranet-gateway-T7、intranet-gateway-T8、intranet-gateway-T10、intranet-gateway-T25、intranet-gateway-T42、intranet-gateway-T46 | intranet-gateway-D1、intranet-gateway-D3、shared-D3、shared-D5、shared-D7 | S37、S39、S42、S43 | ok |
+| R48 | intranet-gateway-T3、intranet-gateway-T18、intranet-gateway-T31、intranet-gateway-T32、intranet-gateway-T33、intranet-gateway-T34、intranet-gateway-T35、intranet-gateway-T43、intranet-gateway-T57、model-access-T19 | intranet-gateway-D1、intranet-gateway-D3 | S35、S38、S41、S42、S47 | ok |
 | R49 | intranet-gateway-T32、model-access-T3、model-access-T14、model-access-T23、model-access-T24、model-access-T29 | model-access-D2、model-access-D4 | S41、S44、S46、S48、S49 | ok |
-| R50 | enterprise-server-T73、model-access-T1、model-access-T2、model-access-T3、model-access-T4、model-access-T5、model-access-T8 | model-access-D1、model-access-D2、shared-D3、shared-D7 | S13、S44、S45 | ok |
-| R51 | model-access-T4、model-access-T7、model-access-T8、model-access-T9、model-access-T10、model-access-T11、model-access-T20 | model-access-D1、model-access-D2 | S44、S45、S47 | ok |
+| R50 | enterprise-server-T73、model-access-T1、model-access-T2、model-access-T3、model-access-T4、model-access-T5、model-access-T8 | model-access-D1、model-access-D2、model-access-D3、shared-D3、shared-D7 | S13、S44、S46 | ok |
+| R51 | model-access-T4、model-access-T7、model-access-T8、model-access-T9、model-access-T10、model-access-T11、model-access-T20 | model-access-D1、model-access-D2、model-access-D3 | S44、S45、S46、S47 | ok |
 | R52 | model-access-T12、model-access-T13、model-access-T14、model-access-T15、model-access-T16 | model-access-D3 | S46 | ok |
 | R53 | intranet-gateway-T36、intranet-gateway-T37、intranet-gateway-T38、intranet-gateway-T39、intranet-gateway-T40 | intranet-gateway-D2、shared-D3 | S36 | ok |
 | R54 | model-access-T28、model-access-T29、model-access-T30、model-access-T31、model-access-T32 | model-access-D5 | S49 | ok |
@@ -59,14 +59,14 @@
 | R72 | tool-execution-T26、tool-execution-T27、tool-execution-T28、tool-execution-T29、tool-execution-T30 | tool-execution-D3 | S55 | ok |
 | R73 | tool-execution-T1、tool-execution-T4、tool-execution-T7、tool-execution-T11 | tool-execution-D1 | S50、S51、S52 | ok |
 | R74 | tool-execution-T2、tool-execution-T3、tool-execution-T5、tool-execution-T6、tool-execution-T8、tool-execution-T9、tool-execution-T10、tool-execution-T12、tool-execution-T13、tool-execution-T14、tool-execution-T15、tool-execution-T16、tool-execution-T17、tool-execution-T18、tool-execution-T19、tool-execution-T20、tool-execution-T21、tool-execution-T22、tool-execution-T23、tool-execution-T24、tool-execution-T25 | tool-execution-D1、tool-execution-D2、tool-execution-D3 | S50、S51、S52、S53、S54、S55 | ok |
-| R76 | intranet-gateway-T51、intranet-gateway-T52、intranet-gateway-T53、intranet-gateway-T54、intranet-gateway-T55 | intranet-gateway-D5、tool-execution-D3 | S56 | ok |
+| R76 | intranet-gateway-T51、intranet-gateway-T52、intranet-gateway-T53、intranet-gateway-T54、intranet-gateway-T55 | intranet-gateway-D5、tool-execution-D3 | S55、S56 | ok |
 | R80 | app-boot-T9、app-boot-T14 | app-boot-D2、desktop-app-D1、desktop-app-D3 | S17、S69 | ok |
 | R81 | app-boot-T10、app-boot-T12、app-boot-T15、app-boot-T18 | app-boot-D2 | S17、S18 | ok |
 | R82 | app-boot-T34、app-boot-T35、app-boot-T38、app-boot-T40 | app-boot-D2、app-boot-D3、app-boot-D4、tool-execution-D1 | S17、S21、S22 | ok |
 | R83 | app-boot-T16、app-boot-T17、app-boot-T19、app-boot-T21、app-boot-T26、app-boot-T30、app-boot-T32、app-boot-T33、app-boot-T40、app-boot-T42、app-boot-T43、app-boot-T44、app-boot-T45 | app-boot-D3、app-boot-D4 | S18、S19、S20、S22 | ok |
 | R84 | app-boot-T26、app-boot-T29、app-boot-T31、app-boot-T46、app-boot-T47、app-boot-T48、app-boot-T49、app-boot-T50、app-boot-T54 | app-boot-D2、app-boot-D3、app-boot-D4 | S17、S20、S23、S25 | ok |
-| R85 | app-boot-T27、app-boot-T41 | app-boot-D2、app-boot-D3、app-boot-D4 | S17、S20、S22 | ok |
-| R87 | client-ui-T1、client-ui-T2、client-ui-T3、client-ui-T4、client-ui-T5、client-ui-T6、client-ui-T7、client-ui-T8、client-ui-T9、client-ui-T10、client-ui-T11、client-ui-T12、client-ui-T13、client-ui-T14、client-ui-T15 | client-ui-D1、client-ui-D2、client-ui-D3 | S57、S58、S59 | ok |
+| R85 | app-boot-T27、app-boot-T41、intranet-gateway-T56、intranet-gateway-T57、intranet-gateway-T58、intranet-gateway-T59、intranet-gateway-T60 | app-boot-D2、app-boot-D3、app-boot-D4、intranet-gateway-D6 | S17、S18、S20、S22、S70 | ok |
+| R87 | client-ui-T1、client-ui-T2、client-ui-T3、client-ui-T4、client-ui-T5、client-ui-T6、client-ui-T7、client-ui-T8、client-ui-T9、client-ui-T10、client-ui-T11、client-ui-T12、client-ui-T13、client-ui-T14、client-ui-T15 | app-boot-D4、client-ui-D1、client-ui-D2、client-ui-D3 | S22、S23、S58、S59 | ok |
 | R90 | desktop-app-T21、desktop-app-T22、desktop-app-T23、desktop-app-T25 | desktop-app-D4 | S64 | ok |
 | R93 | desktop-app-T24 | desktop-app-D5 | S64 | ok |
 | R95 | sessions-T6、sessions-T7、sessions-T8、sessions-T9、sessions-T10 | sessions-D2 | S67 | ok |
@@ -121,6 +121,7 @@
 | intranet-gateway-T40 | 注册表按整体替换（atomic replace），正在进行的推理持有自己的模型快照，这里没有可争用的共享写 |
 | intranet-gateway-T50 | profile 组合在启动时单线程计算一次，不存在并发入口 |
 | intranet-gateway-T55 | 报告只读取状态、不写入，没有可争用的副作用 |
+| intranet-gateway-T60 | `systemPolicy` 在启动期冻结为只读服务，`currentProfiles` 采用不可变快照整体替换，不存在并发写竞态 |
 | model-access-T32 | 只读页面没有写操作，不存在两次写入争用；列表更新显示已由 model-access-T26 覆盖 |
 | sessions-T15 | 开关是重载插件时生效的配置，对话进行中切换没有中间状态可测；若实现改为热更新再补 |
 | tool-execution-T5 | 预设列表是启动时确定的只读数据，没有并发写入可构造 |

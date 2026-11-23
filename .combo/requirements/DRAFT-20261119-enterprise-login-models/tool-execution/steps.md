@@ -101,7 +101,7 @@
   - `packages/sandbox/sandbox-local/tests/local.spec.ts`
   - `packages/sandbox/sandbox-local/tests/bwrap.e2e.ts`
   - `packages/sandbox/sandbox-local/tests/landlock.e2e.ts`
-- 需求：R72、R74
+- 需求：R72、R74、R76
 - 用例：tool-execution-T26、tool-execution-T27、tool-execution-T28、tool-execution-T29、tool-execution-T30
 - 方案：tool-execution-D3
-- 做完的标准：tool-execution-T28、tool-execution-T29、tool-execution-T30 单测及 Kylin V10 测试环境下的 tool-execution-T26、tool-execution-T27 通过；`SandboxUnavailableError` 移除 `danger-full-access` 切换建议并保留 `SANDBOX_UNAVAILABLE`，`SandboxProvider#activeBackend()` 返回当前已选后端且首次探测在并发下仅执行一次，`pnpm run verify-cordis-catalog` 门禁通过。
+- 做完的标准：tool-execution-T28、tool-execution-T29、tool-execution-T30 单测及 Kylin V10 测试环境下的 tool-execution-T26、tool-execution-T27 通过；`SandboxUnavailableError` 移除 `danger-full-access` 切换建议并保留 `SANDBOX_UNAVAILABLE`；`packages/sandbox/sandbox/src/index.ts` 导出 `SandboxBackendName`（`'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'`）与具体方法 `SandboxProvider#activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`（默认 `'unavailable'`），`LocalSandboxProvider#activeBackend()` 返回当前已选后端且首次探测在并发下仅执行一次；`pnpm run verify-cordis-catalog` 门禁通过。

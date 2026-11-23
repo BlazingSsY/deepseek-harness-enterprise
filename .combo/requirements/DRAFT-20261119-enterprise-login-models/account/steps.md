@@ -53,10 +53,10 @@
   - `packages/extensions/tool-cordis/src/api-catalog.ts`
   - `packages/credentials/identity-enterprise/tests/expiry.spec.ts`
   - `packages/api/account-controller/tests/controller.spec.ts`
-- 需求：R24、R25
+- 需求：R5、R24、R25
 - 用例：account-T13、account-T14、account-T15、account-T16、account-T17
 - 方案：account-D3、account-D4、shared-D1、shared-D5
-- 做完的标准：account-T13、account-T14、account-T15、account-T16、account-T17 对应的 `packages/credentials/identity-enterprise/tests/expiry.spec.ts` 与 `packages/api/account-controller/tests/controller.spec.ts` 全部通过；`pnpm run verify-cordis-catalog` 通过；并发 401 仅清理一次凭据并只推送一次过期事件，旧会话在途请求的晚到 401 不影响重新登录后的新会话；account-T13 的客户端退回登录页展示在 S31 补齐验证。
+- 做完的标准：account-T13、account-T14、account-T15、account-T16、account-T17 对应的 `packages/credentials/identity-enterprise/tests/expiry.spec.ts` 与 `packages/api/account-controller/tests/controller.spec.ts` 全部通过；`pnpm run verify-cordis-catalog` 通过；并发 403 `account_disabled` 短路登出（不调 `/refresh`）与并发 401 均仅清理一次凭据并只推送一次过期事件，旧会话在途请求的晚到 401 不影响重新登录后的新会话；account-T13 的客户端退回登录页展示在 S31 补齐验证。
 
 ## S30 `account.signOut` 退出登录、取消任务、中断提示与后台重试吊销
 
@@ -91,12 +91,13 @@
   - `packages/client/ui-settings-account/src/client/locales.ts`
   - `packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`
   - `packages/client/ui-settings-account/tests/apply.client.spec.ts`
+  - `packages/client/ui-settings-account/tests/initialization.client.spec.ts`
   - `packages/client/ui-settings-account/tests/onboarding-state.client.spec.ts`
   - `apps/web/tests/enterprise-login.e2e.ts`
 - 需求：R20、R21、R22、R24、R25、R27、R29、R34
 - 用例：account-T18、account-T19、account-T20、account-T21、account-T22
 - 方案：account-D5、shared-D1、shared-D2、shared-D5、shared-D7
-- 做完的标准：account-T18、account-T19、account-T20、account-T21、account-T22（以及 S27/S28/S29 关联的客户端组件与 Web e2e 用例 account-T1、account-T2、account-T3、account-T6、account-T8、account-T13）对应的 `enterprise-login.client.spec.tsx`、`apply.client.spec.ts`、`onboarding-state.client.spec.ts` 与 `apps/web/tests/enterprise-login.e2e.ts` 全部通过；`verify-client-ui-i18n` 与 `verify-locale-metadata` 通过；未登录与强制改密期间工作区保持 `inert` 不可交互，Web 多标签页退出同步退回登录界面。
+- 做完的标准：account-T18、account-T19、account-T20、account-T21、account-T22（以及 S27/S28/S29 关联的客户端组件与 Web e2e 用例 account-T1、account-T2、account-T3、account-T6、account-T8、account-T13）对应的 `enterprise-login.client.spec.tsx`、`apply.client.spec.ts`、`initialization.client.spec.ts`（断言登录成功后不再调用 `session.initializeDefaultModel`）、`onboarding-state.client.spec.ts` 与 `apps/web/tests/enterprise-login.e2e.ts` 全部通过；`verify-client-ui-i18n` 与 `verify-locale-metadata` 通过；未登录与强制改密期间工作区保持 `inert` 不可交互，Web 多标签页退出同步退回登录界面。
 
 ## S32 账号资料与"设置 → 账号"页重构及余额接口下线
 
