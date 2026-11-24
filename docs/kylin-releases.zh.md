@@ -67,7 +67,7 @@ AppImage 用户将可执行文件放到固定位置后，可选择 **应用 → 
 
 此私人仓库仅为专用麒麟打包流程启用 GitHub Actions。继承的工作流包含上游 CI、外部 API 测试、npm/PyPI 发布、Cloudflare 预览和 Pages 部署；本发行版未配置其凭据与 runner 设置。继续逐一禁用所有继承工作流。产品通过此仓库的私人 GitHub Releases 发布，不将应用包发布到公共包注册表。
 
-手动触发的 [Package Kylin AppImage 工作流](../.github/workflows/kylin-package.yml)接收完整的已推送 commit SHA 和正整数发行修订号。不设默认修订号；触发前选择尚未使用的修订号。目标源码必须包含此工作流及其助手脚本。独立的原生 x64 和 ARM64 runner 使用固定的 Bullseye 构建环境、冻结依赖、官方产物构建、定向测试、打包运行时冒烟检查及后续类型检查；x64 还执行 `doc-sync`。随后每个 runner 将最终 AppImage 封装为便携 `.AppImage.tar.gz` 文件夹压缩包，要求压缩包条目、权限和其中的 AppImage 字节与固定布局一致，并用 `--appimage-version` 启动一次解压后的启动器。每个成功构建的架构将 AppImage、DEB、便携压缩包、源码提交、锁文件摘要、字节数与 SHA-256 作为 Actions artifact 保留 1 天。此工作流不创建标签或 Release，不上传 Release Assets，也不发布包。
+手动触发的 [Package Kylin AppImage 工作流](../.github/workflows/kylin-package.yml)接收完整的已推送 commit SHA 和正整数发行修订号。不设默认修订号；触发前选择尚未使用的修订号。目标源码必须包含此工作流及其助手脚本。独立的原生 x64 和 ARM64 runner 使用固定的 Bullseye 构建环境、冻结依赖、官方产物构建、定向测试、打包运行时冒烟检查及后续类型检查；x64 还执行 `doc-sync`。随后每个 runner 将最终 AppImage 封装为便携 `.AppImage.tar.gz` 文件夹压缩包，要求压缩包条目、权限和其中的 AppImage 字节与固定布局一致，并用 `--appimage-offset` 启动一次解压后的启动器；该 AppImage 运行时选项在构建环境缺少 FUSE 时触发的解压运行之前即返回。每个成功构建的架构将 AppImage、DEB、便携压缩包、源码提交、锁文件摘要、字节数与 SHA-256 作为 Actions artifact 保留 1 天。此工作流不创建标签或 Release，不上传 Release Assets，也不发布包。
 
 保留产物前，每个 Ubuntu runner 解包最终 AppImage，并针对随包的 Electron、Host、前端和 pnpm 执行[本地插件浏览器场景](../apps/web/tests/README.zh.md)。Chromium 在 Bullseye 构建容器外的 Ubuntu 上运行。场景检查本地诊断、官方添加插件表单、本地目录安装、插件渲染和重启后的配置保留。它验证自包含 fixture（测试前置数据）不请求 npm 注册表；这不能证明任意第三方包都可断网安装。场景失败时停止上传产物；成功时重新核对应用校验和，再向构建记录添加 GUI 验证证据。
 

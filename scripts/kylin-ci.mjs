@@ -173,7 +173,10 @@ async function build(inputs) {
   const sourceTime = new Date(git(['show', '-s', '--format=%cI', inputs.sourceCommit]))
   await portable.createKylinPortableArchive(directory, names[0], sourceTime)
   await portable.verifyKylinPortableArchive(directory, names[0])
-  await portable.smokeKylinPortableArchive(directory, names[0], ['--appimage-version'])
+  // The FUSE-less builder makes the launcher set APPIMAGE_EXTRACT_AND_RUN, and the runtime answers only
+  // --appimage-offset before extracting; other runtime options extract and start the application.
+  const offset = await portable.smokeKylinPortableArchive(directory, names[0], ['--appimage-offset'])
+  if (!/^[1-9]\d*\n$/u.test(offset)) throw new Error(`Kylin CI: portable launcher returned no AppImage offset: ${JSON.stringify(offset)}`)
   const assets = await inspectKylinCiArtifacts(directory, names)
   const report = {
     schemaVersion: 1, sourceCommit: inputs.sourceCommit, sourceDirty: false,
