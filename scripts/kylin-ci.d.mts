@@ -12,11 +12,11 @@ export function parseKylinCiInputs(sourceCommit: string | undefined, revision: s
 }
 
 /**
- * Resolve the two files required from one native desktop build.
+ * Resolve the three files required from one native desktop build.
  * @param version Application manifest version.
  * @param arch Native Linux architecture.
  * @param revision Validated distribution revision.
- * @returns AppImage and DEB filenames; unsupported architectures and unsafe versions fail.
+ * @returns AppImage, DEB, and portable AppImage archive filenames; unsupported architectures and unsafe versions fail.
  */
 export function kylinCiArtifactNames(version: string, arch: string, revision: string): string[]
 

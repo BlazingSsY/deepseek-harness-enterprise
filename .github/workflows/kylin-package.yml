@@ -125,6 +125,7 @@ jobs:
           name: kylin-${{ needs.source.outputs.revision }}-${{ matrix.arch }}-${{ needs.source.outputs.source_commit }}
           path: |
             apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.AppImage
+            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.AppImage.tar.gz
             apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.deb
             apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/kylin-build.json
             apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/SHA256SUMS

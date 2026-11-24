@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DeepSeek Harness
+Comment=Start DeepSeek Harness from this folder
+Comment[zh_CN]=从此文件夹启动 DeepSeek Harness
+Exec=sh -c "exec sh \\"\\$(dirname \\"\\$1\\")/.launcher/launch.sh\\"" deepseek-harness %k
+Icon=deepseek-harness-portable
+Terminal=false
+Categories=Development;
+StartupWMClass=deepseek-harness-appimage

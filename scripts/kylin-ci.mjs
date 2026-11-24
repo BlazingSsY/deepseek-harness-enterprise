@@ -25,20 +25,18 @@ export function parseKylinCiInputs(sourceCommit, revision) {
 }
 
 /**
- * Resolve the two files required from one native desktop build.
+ * Resolve the three files required from one native desktop build.
  * @param {string} version Application manifest version.
  * @param {string} arch Native Linux architecture.
  * @param {string} revision Validated distribution revision.
- * @returns {string[]} AppImage and DEB filenames; unsupported architectures and unsafe versions fail.
+ * @returns {string[]} AppImage, DEB, and portable AppImage archive filenames; unsupported architectures and unsafe versions fail.
  */
 export function kylinCiArtifactNames(version, arch, revision) {
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version)) throw new Error('Kylin CI: invalid application version')
   if (arch !== 'x64' && arch !== 'arm64') throw new Error('Kylin CI: architecture must be x64 or arm64')
   const { artifactVersion } = resolveKylinDistributionVersion(version, { DSH_KYLIN_REVISION: revision })
-  return [
-    `deepseek-harness-${artifactVersion}-${arch === 'x64' ? 'x86_64' : arch}.AppImage`,
-    `deepseek-harness_${artifactVersion}_${arch === 'x64' ? 'amd64' : arch}.deb`,
-  ]
+  const appImage = `deepseek-harness-${artifactVersion}-${arch === 'x64' ? 'x86_64' : arch}.AppImage`
+  return [appImage, `deepseek-harness_${artifactVersion}_${arch === 'x64' ? 'amd64' : arch}.deb`, `${appImage}.tar.gz`]
 }
 
 /**
@@ -129,6 +127,7 @@ async function build(inputs) {
   run(['run', 'build:official', '--scope', 'artifacts'], env)
   run(['exec', 'vitest', 'run',
     'scripts/kylin-ci.spec.ts',
+    'scripts/kylin-portable.spec.ts',
     'scripts/kylin-distribution-version.spec.ts',
     'apps/desktop/tests/package-kylin.spec.ts',
     'apps/desktop/tests/linux-electron-builder.spec.ts',
@@ -169,6 +168,12 @@ async function build(inputs) {
   if (arch === 'x64') run(['run', 'doc-sync'], env)
   verifySource(inputs.sourceCommit)
   if (lockfileSha256 !== lockfileDigest()) throw new Error('Kylin CI: dependency lock changed during the build')
+  // Loaded here because validate and verify-source run before dependencies are installed.
+  const portable = await import('./kylin-portable.mjs')
+  const sourceTime = new Date(git(['show', '-s', '--format=%cI', inputs.sourceCommit]))
+  await portable.createKylinPortableArchive(directory, names[0], sourceTime)
+  await portable.verifyKylinPortableArchive(directory, names[0])
+  await portable.smokeKylinPortableArchive(directory, names[0], ['--appimage-version'])
   const assets = await inspectKylinCiArtifacts(directory, names)
   const report = {
     schemaVersion: 1, sourceCommit: inputs.sourceCommit, sourceDirty: false,
@@ -176,7 +181,7 @@ async function build(inputs) {
     lockfileSha256, builderNode: process.versions.node,
     builderGlibc: process.report.getReport().header.glibcVersionRuntime,
     checks: ['focused-tests', 'acp-stdout-expected', 'official-artifacts-build', 'packaged-runtime-smoke', 'build:check',
-      ...arch === 'x64' ? ['doc-sync'] : []],
+      'portable-archive-launcher', ...arch === 'x64' ? ['doc-sync'] : []],
     limitations: ['Final AppImage GUI acceptance is pending.', 'No physical Kylin, native desktop shell, or FUSE launch is tested.'],
     assets,
   }

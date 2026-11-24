@@ -26,10 +26,11 @@ it.each([undefined, '', '0', '-1', '01', '2.0', '2\n', '2; echo unsafe', '900719
 it.each([
   ['x64', 'x86_64', 'amd64'],
   ['arm64', 'arm64', 'arm64'],
-])('requires both native %s desktop archives', (arch, appImageArch, debArch) => {
+])('requires the native %s desktop packages and portable archive', (arch, appImageArch, debArch) => {
   expect(kylinCiArtifactNames('0.2.1-rc.2', arch, '2')).toEqual([
     `deepseek-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage`,
     `deepseek-harness_0.2.1-rc.2-kylin.2_${debArch}.deb`,
+    `deepseek-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage.tar.gz`,
   ])
 })
 
@@ -67,7 +68,7 @@ async function artifactDirectory(): Promise<string> {
 it('records each required file size and SHA-256 from its bytes', async () => {
   const directory = await artifactDirectory()
   const names = kylinCiArtifactNames('0.2.1-rc.2', 'arm64', '2')
-  const contents = [Buffer.from('AppImage\0payload'), Buffer.from('DEB\0payload')]
+  const contents = [Buffer.from('AppImage\0payload'), Buffer.from('DEB\0payload'), Buffer.from('portable\0payload')]
   for (const [index, name] of names.entries()) await writeFile(join(directory, name), contents[index]!)
   expect(await inspectKylinCiArtifacts(directory, names)).toEqual(names.map((name, index) => ({
     name, bytes: contents[index]!.length, sha256: createHash('sha256').update(contents[index]!).digest('hex'),
@@ -171,6 +172,7 @@ it('keeps dispatch-only builds credential-free and publishes only Actions artifa
   expect(upload.with?.['if-no-files-found']).toBe('error')
   expect(upload.with?.['retention-days']).toBe(1)
   expect(upload.with?.path).toContain('*.AppImage')
+  expect(upload.with?.path).toContain('*.AppImage.tar.gz')
   expect(upload.with?.path).toContain('kylin-build.json')
   expect(upload.with?.path).toContain('SHA256SUMS')
 })
