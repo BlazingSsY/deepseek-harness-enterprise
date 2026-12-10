@@ -196,7 +196,7 @@ function parseObservedDesktopHostPolicy(message: object): ObservedDesktopHostPol
 
 function createDesktopPolicyFixture() {
   const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-host-policy-'))
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
   const home = join(root, 'home')
   const profileDir = join(root, 'profile')
   const policyPath = join(root, 'policy.yml')
@@ -216,9 +216,9 @@ function createDesktopPolicyFixture() {
     "  ctx.provide('connection', { authenticatedUrl: value => value })",
     "  ctx.provide('webServer', { protocol: 'http:', port: 0, collectIndexInjections: () => [] })",
     "  ctx.effect(() => ctx.get('appReady').onReady(() => {",
-    "    const webSearchEntry = [...ctx.loader.entries()].find(",
+    '    const webSearchEntry = [...ctx.loader.entries()].find(',
     "      entry => entry.options.id === 'web-search' || (typeof entry.id === 'string' && entry.id.replace(/^include:/u, '') === 'web-search'),",
-    "    )",
+    '    )',
     "    const systemPolicy = ctx.get('systemPolicy')",
     "    const enterpriseConfig = ctx.get('enterpriseConfig')",
     '    process.send?.({',

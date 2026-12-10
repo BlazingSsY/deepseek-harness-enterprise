@@ -66,7 +66,8 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
   const messageId = `${props.id}-message`
   const isLocked = props.locked === true
   const isDisabled = props.disabled || isLocked
-  const showLockedBadge = isLocked && props.lockedLabel !== undefined && props.lockedLabel !== ''
+  const lockedLabel = props.lockedLabel
+  const showLockedBadge = isLocked && lockedLabel !== undefined && lockedLabel !== ''
   const showOverrideControls = props.overridden && !isLocked
   const hasMessage = props.invalid || Boolean(props.hint)
   const description = [hasMessage ? messageId : '', helpOpen ? helpId : ''].filter(Boolean).join(' ')
@@ -88,7 +89,7 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
         {showLockedBadge || showOverrideControls
           ? (
             <span className={css.badges}>
-              {showLockedBadge ? <AdminLockedBadge label={props.lockedLabel!} /> : null}
+              {showLockedBadge ? <AdminLockedBadge label={lockedLabel} /> : null}
               {showOverrideControls
                 ? (
                   <>
@@ -147,13 +148,14 @@ export function SettingsSecretField(props: Pick<SettingsFieldProps, 'id' | 'labe
 }) {
   const isLocked = props.locked === true
   const isDisabled = props.disabled || isLocked
-  const showLockedBadge = isLocked && props.lockedLabel !== undefined && props.lockedLabel !== ''
+  const lockedLabel = props.lockedLabel
+  const showLockedBadge = isLocked && lockedLabel !== undefined && lockedLabel !== ''
   return (
     <div className={css.field}>
       <div className={css.head}>
         <label className={css.label} htmlFor={props.id}>{props.label}</label>
         <span className={css.badges}>
-          {showLockedBadge ? <AdminLockedBadge label={props.lockedLabel!} /> : null}
+          {showLockedBadge ? <AdminLockedBadge label={lockedLabel} /> : null}
           <Tag tone={props.configured ? 'neutral' : 'quiet'}>{props.stateLabel}</Tag>
         </span>
       </div>

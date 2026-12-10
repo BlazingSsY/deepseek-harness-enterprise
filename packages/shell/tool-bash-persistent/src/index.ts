@@ -487,10 +487,12 @@ function registerPersistentBash(ctx: Context, config: ResolvedConfig): void {
         throw new Error('bash requires an owning agent session')
       }
       return serialized(owner, async () => {
-        if (exec.signal.aborted) return '' // ToolRuntime publishes ABORTED after settlement.
+        // A function read keeps the flag honest for flow analysis: approval awaits can flip it.
+        const isAborted = (): boolean => exec.signal.aborted
+        if (isAborted()) return '' // ToolRuntime publishes ABORTED after settlement.
         if (needsApproval) {
           await approvePersistentBashCommand(ctx, exec, args.command)
-          if (exec.signal.aborted) return '' // ToolRuntime publishes ABORTED after settlement.
+          if (isAborted()) return '' // ToolRuntime publishes ABORTED after settlement.
         }
         return executeCommand(ctx, shells, owner, args.command, config, exec.signal)
       })

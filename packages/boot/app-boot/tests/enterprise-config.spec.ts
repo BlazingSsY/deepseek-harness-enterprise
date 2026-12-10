@@ -19,7 +19,7 @@ const embedded = {
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-enterprise-config-'))
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
   return { embeddedPath: join(dir, 'enterprise.json'), deployPath: join(dir, 'deploy.yml') }
 }
 
@@ -176,7 +176,7 @@ it('T27 applies systemPolicy lockedGatewayBase over embedded and deploy gatewayB
   const base = readEnterpriseConfig(paths)
 
   const dir = mkdtempSync(join(tmpdir(), 'dsh-enterprise-policy-'))
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
   const unlockedPath = join(dir, 'unlocked.yml')
   const lockedPath = join(dir, 'locked.yml')
   writeFileSync(unlockedPath, '[]\n')

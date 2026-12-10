@@ -17,7 +17,7 @@ describe('provider metadata', () => {
     expect(Object.keys(PROVIDER_DATA)).toEqual(builtinProviders().map(provider => provider.id))
   })
 
-  it.each(['separate worktree', 'edition subdirectory'] as const)('checks the staged snapshot with the %s layout even when the working file is fresh, without changing either', layout => {
+  it.each(['separate worktree', 'edition subdirectory'] as const)('checks the staged snapshot with the %s layout even when the working file is fresh, without changing either', (layout) => {
     const fixture = mkdtempSync(join(tmpdir(), 'dsh-provider-data-'))
     const edition = fileURLToPath(new URL('../../../../', import.meta.url))
     const metadata = 'packages/llm/llm-pi-ai/src/provider-data.generated.ts'

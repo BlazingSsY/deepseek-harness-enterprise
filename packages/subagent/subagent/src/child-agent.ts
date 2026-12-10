@@ -267,6 +267,7 @@ export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyO
 
   const currentPreset = permissionPresets?.current(parent.session)
   const loggedPreset = parent.session
+    // oxlint-disable-next-line typescript/no-deprecated -- pre-existing synchronous read; migration is tracked by the Agent Note.
     .snapshotEvents()
     .findLast((event): event is SessionEvent<'permission/preset'> => event.type === 'permission/preset')
     ?.data.preset

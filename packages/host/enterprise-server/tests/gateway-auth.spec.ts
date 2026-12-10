@@ -142,7 +142,7 @@ async function refreshFingerprint(token: string): Promise<string> {
 
 async function expectError(response: Response, status: number, code: string): Promise<void> {
   expect(response.status).toBe(status)
-  expect(await response.json()).toEqual({ error: { code, message: expect.any(String) } })
+  expect(await response.json()).toEqual({ error: { code, message: expect.any(String) as string } })
 }
 
 async function expectModels(response: Response): Promise<void> {
@@ -285,7 +285,10 @@ describe('POST /v1/chat/completions authentication', () => {
     onTestFinished(async () => {
       if (!upstream.listening) return
       await new Promise<void>((resolve, reject) => {
-        upstream.close(error => error === undefined ? resolve() : reject(error))
+        upstream.close((error) => {
+          if (error === undefined) resolve()
+          else reject(error)
+        })
         upstream.closeAllConnections()
       })
     })
@@ -294,7 +297,7 @@ describe('POST /v1/chat/completions authentication', () => {
     await listening
     const address = upstream.address()
     assert(address !== null && typeof address !== 'string')
-    const upstreamUrl = 'http://127.0.0.1:' + address.port + '/v1'
+    const upstreamUrl = 'http://127.0.0.1:' + String(address.port) + '/v1'
 
     const restrictedFixture = await gatewayFixture(true, upstreamUrl)
     const restricted = await tokenBody(await restrictedFixture.login())

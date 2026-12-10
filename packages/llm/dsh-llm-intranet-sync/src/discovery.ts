@@ -21,7 +21,7 @@ export class IntranetDiscoveryError extends LlmError {
    * @param serverCode - recognized error code in its bounded JSON body.
    */
   constructor(status: number, readonly serverCode?: string) {
-    super('intranet gateway request failed (HTTP ' + status + ')', 'DISCOVERY_FAILED', { status, ...serverCode === undefined ? {} : { serverCode } })
+    super('intranet gateway request failed (HTTP ' + String(status) + ')', 'DISCOVERY_FAILED', { status, ...serverCode === undefined ? {} : { serverCode } })
   }
 }
 
@@ -48,7 +48,7 @@ export async function probeIntranetModels(input: ProbeOptions, signal?: AbortSig
     }
     const models = readListing(JSON.parse(await readBounded(response, 'intranet gateway')), input.onInvalidCapability)
     const seen = new Set<string>()
-    return models.filter(model => {
+    return models.filter((model) => {
       if (seen.has(model.id)) return false
       seen.add(model.id)
       return true

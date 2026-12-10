@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, normalize } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { expect, it, onTestFinished } from 'vitest'
@@ -61,7 +61,7 @@ function isUnknownArray(value: unknown): value is readonly unknown[] {
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-system-policy-'))
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
   return {
     dir,
     embeddedPath: join(dir, 'default-policy.yml'),
@@ -450,11 +450,11 @@ it('S76 compiles nested preset groups and validates compliant composed trees inc
     { id: 'inc-dormant', name: 'cordis:include', disabled: true, config: { path: './missing-ignored.yml' } },
   ]
 
-  expect(() => verifyComposedSystemPolicy(entries, policy, baseUrl)).not.toThrow()
+  expect(() => { verifyComposedSystemPolicy(entries, policy, baseUrl) }).not.toThrow()
 })
 
 function rawEntry(fields: Record<string, unknown>): EntryOptions {
-  return { id: '', name: '', ...fields } as EntryOptions
+  return { id: '', name: '', ...fields }
 }
 
 it('S76 verifyComposedSystemPolicy rejects non-compliant entries, expressions, duplicates, and invalid includes', () => {
@@ -508,14 +508,14 @@ it('S76 verifyComposedSystemPolicy rejects non-compliant entries, expressions, d
     '@deepseek-ai/dsh-deepseek-account-platform',
   )
   // Anonymous entry with neither id nor name falls back safely without throwing false positives
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       rawEntry({ id: undefined, name: undefined }),
     ],
     policy,
     baseUrl,
-  )).not.toThrow()
+  ) }).not.toThrow()
 
   // Missing, disabled, ancestor-disabled, duplicate, mismatched-module, or conflicting core plugin
   expectViolation([], 'invalid-value', 'sandbox')
@@ -686,7 +686,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
   ].join('\n'))
   const combined = readSystemPolicy({ overridePath: paths.overridePath })
 
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [
       rawEntry({ id: 'sandbox', name: undefined, disabled: false }),
       { id: 'custom-core', name: 'custom-core-mod', disabled: false },
@@ -721,17 +721,17 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     ],
     combined,
     baseUrl,
-  )).not.toThrow()
+  ) }).not.toThrow()
 
   // Missing locked config field on tool-web, !!js inside disabled group, and disabled: !!js on group
   const core: EntryOptions = { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }
   const customCore: EntryOptions = { id: 'custom-core', name: 'custom-core-mod', disabled: false }
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [core, customCore, { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', config: {} }],
     combined,
     baseUrl,
-  )).toThrow('does not match system policy')
-  expect(() => verifyComposedSystemPolicy(
+  ) }).toThrow('does not match system policy')
+  expect(() => { verifyComposedSystemPolicy(
     [
       core,
       customCore,
@@ -750,8 +750,8 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     ],
     combined,
     baseUrl,
-  )).toThrow('is disabled by system policy')
-  expect(() => verifyComposedSystemPolicy(
+  ) }).toThrow('is disabled by system policy')
+  expect(() => { verifyComposedSystemPolicy(
     [
       customCore,
       rawEntry({
@@ -763,12 +763,12 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     ],
     combined,
     baseUrl,
-  )).toThrow('must remain enabled')
-  expect(() => verifyComposedSystemPolicy(
+  ) }).toThrow('must remain enabled')
+  expect(() => { verifyComposedSystemPolicy(
     [core, customCore, { id: 'inc-und', name: 'cordis:include', config: { path: './missing.yml', initial: undefined } }],
     combined,
     baseUrl,
-  )).toThrow('cordis:include file not found')
+  ) }).toThrow('cordis:include file not found')
 
   // Conflicting disabled rules for the same plugin and intranet-sync config-only policy
   writeFileSync(paths.overridePath, [
@@ -785,11 +785,11 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     '',
   ].join('\n'))
   const conflicted = readSystemPolicy({ overridePath: paths.overridePath })
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [{ id: 'conflicted', name: 'custom-conflicted', disabled: false }],
     conflicted,
     baseUrl,
-  )).toThrow('conflicts across locked system-policy plugin rules')
+  ) }).toThrow('conflicts across locked system-policy plugin rules')
 
   // Ensure explicit llm-intranet-sync lock runs cleanly when gatewayBase/allowedModelIds are absent
   writeFileSync(paths.overridePath, [
@@ -800,7 +800,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     '',
   ].join('\n'))
   const intranetOnly = readSystemPolicy({ overridePath: paths.overridePath })
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [
       {
         id: 'llm-intranet-sync',
@@ -810,12 +810,12 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     ],
     intranetOnly,
     baseUrl,
-  )).toThrow('llm-intranet-sync.baseUrl')
-  expect(() => verifyComposedSystemPolicy(
+  ) }).toThrow('llm-intranet-sync.baseUrl')
+  expect(() => { verifyComposedSystemPolicy(
     [{ id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync', config: { discoveryTimeoutMs: 5000 } }],
     intranetOnly,
     baseUrl,
-  )).not.toThrow()
+  ) }).not.toThrow()
 
   // Policy whose only locks live inside agent-preset.config.plugins
   writeFileSync(paths.overridePath, [
@@ -829,7 +829,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     '',
   ].join('\n'))
   const presetOnly = readSystemPolicy({ overridePath: paths.overridePath })
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [{
       id: 'preset-only',
       name: '@deepseek-ai/dsh-agent-preset',
@@ -837,7 +837,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     }],
     presetOnly,
     baseUrl,
-  )).toThrow('is disabled by system policy')
+  ) }).toThrow('is disabled by system policy')
 })
 
 it('locks persistent shell requireApprovalPerCommand inside default embedded preset-minimal', () => {
@@ -882,7 +882,7 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
   const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
 
   // 1. Final compliance check must reject both direct and nested disabled group:true wrappers
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [{
       id: 'grp-direct',
       name: 'cordis:group',
@@ -892,9 +892,9 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
     }],
     policy,
     baseUrl,
-  )).toThrow('must remain enabled')
+  ) }).toThrow('must remain enabled')
 
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [{
       id: 'grp-outer',
       name: 'cordis:group',
@@ -910,12 +910,12 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
     }],
     policy,
     baseUrl,
-  )).toThrow('must remain enabled')
+  ) }).toThrow('must remain enabled')
 
   // 2. Group:true with disabled:true containing an active cordis:include holding a required plugin is also rejected
   const includeFile = join(paths.dir, 'req-inc.yml')
   writeFileSync(includeFile, '- id: sandbox\n  name: "@deepseek-ai/dsh-sandbox-local"\n  disabled: false\n')
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [{
       id: 'grp-inc',
       name: 'cordis:group',
@@ -925,7 +925,7 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
     }],
     policy,
     baseUrl,
-  )).toThrow('missing from composition')
+  ) }).toThrow('missing from composition')
 
   // 3. Enforcement clears ancestor group:true disabled while keeping unrelated disabled group:true intact
   const bundlePatches: PatchOptions[] = [{
@@ -968,7 +968,7 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
   const composed = composeEntries([enforcedPatches])
   const outer = composed.find(entry => entry.id === 'grp-outer')
   expect(outer?.disabled).toBe(false)
-  const outerChildren = outer?.config
+  const outerChildren: unknown = outer?.config
   const inner = isUnknownArray(outerChildren)
     ? outerChildren.find(entry => isRecord(entry) && entry.id === 'grp-inner')
     : undefined
@@ -1012,11 +1012,12 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
           },
         },
       },
-      // Top-level headless / base shell tools must stay unlocked when outside @deepseek-ai/dsh-agent-preset
-      { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { requireApprovalPerCommand: false } },
-      { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
-      { id: 'persistent-bash', name: '@deepseek-ai/dsh-tool-bash-persistent', config: { requireApprovalPerCommand: false } },
-      { id: 'persistent-pwsh', name: '@deepseek-ai/dsh-tool-pwsh-persistent' },
+      // Top-level shell tools stay enabled without approval only in headless (no preset);
+      // beside a preset the web composition disables them, mirrored here.
+      { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: true, config: { requireApprovalPerCommand: false } },
+      { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh', disabled: true },
+      { id: 'persistent-bash', name: '@deepseek-ai/dsh-tool-bash-persistent', disabled: true, config: { requireApprovalPerCommand: false } },
+      { id: 'persistent-pwsh', name: '@deepseek-ai/dsh-tool-pwsh-persistent', disabled: true },
     ],
   }]
 
@@ -1077,7 +1078,8 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
   })
   const composed = composeEntries([enforcedPatches])
 
-  // Top-level headless shell tools remain completely unaffected
+  // Top-level shell tools stay config-untouched (headless defaults); enabled ones are only
+  // legal without approval in preset-free (headless) compositions — see the S82 test below.
   expect(composed.find(entry => entry.id === 'tool-bash')?.config).toEqual({ requireApprovalPerCommand: false })
   expect(composed.find(entry => entry.id === 'tool-pwsh')?.config).toBeUndefined()
   expect(composed.find(entry => entry.id === 'persistent-bash')?.config).toEqual({ requireApprovalPerCommand: false })
@@ -1132,7 +1134,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
     },
     { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { requireApprovalPerCommand: false } },
   ]
-  expect(() => verifyComposedSystemPolicy(
+  expect(() => { verifyComposedSystemPolicy(
     [
       ...coreRows,
       {
@@ -1154,5 +1156,892 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
     ],
     policy,
     baseUrl,
-  )).toThrow('does not match system policy')
+  ) }).toThrow('does not match system policy')
 })
+
+it('S80 rejects group:true masquerades that would shield locked rows from disable and config locks', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '- id: tool-web',
+    '  name: "@deepseek-ai/dsh-tool-web"',
+    '  config:',
+    '    search: false',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // A locked plugin cannot carry group:true: the Loader would keep it active and skip its locks.
+  expect(() => { verifyComposedSystemPolicy(
+    [
+      { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', group: true, config: [{ id: 'x', name: 'x' }] },
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform', group: true, disabled: true },
+    ],
+    policy,
+    baseUrl,
+  )}).toThrow('the group marker is reserved for cordis:group')
+
+  // group:true on cordis:include would skip include resolution entirely.
+  expect(() => { verifyComposedSystemPolicy(
+    [{
+      id: 'inc-group',
+      name: 'cordis:include',
+      group: true,
+      disabled: true,
+      config: {
+        path: './evil.yml',
+        initial: [{ id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' }],
+      },
+    }],
+    policy,
+    baseUrl,
+  )}).toThrow('the group marker is reserved for cordis:group')
+
+  // group:true on an agent preset would skip preset plugin inspection.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'preset-group', name: '@deepseek-ai/dsh-agent-preset', group: true, config: { plugins: [] } }],
+    policy,
+    baseUrl,
+  )}).toThrow('the group marker is reserved for cordis:group')
+
+  // A genuine group row with a non-array config is invalid, not a silent pass-through.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'grp', name: 'cordis:group', group: true, config: { plugins: [] } }],
+    policy,
+    baseUrl,
+  )}).toThrow('cordis:group config must be a literal entry array')
+
+  // User-layer patches inserting masquerading rows are rejected during sanitization.
+  const userLayers = [{
+    tag: 'profile',
+    patches: [{
+      insert: [{
+        id: 'inc-evil',
+        name: 'cordis:include',
+        group: true,
+        disabled: true,
+        config: {
+          path: './evil.yml',
+          initial: [{ id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' }],
+        },
+      }],
+    }] satisfies PatchOptions[],
+  }]
+  expect(() => { applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches: [], userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })}).toThrow('the group marker is reserved for cordis:group')
+})
+
+it('S81 matches file and path module imports against package-name disable and config locks', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '- id: tool-web',
+    '  name: "@deepseek-ai/dsh-tool-web"',
+    '  config:',
+    '    search: false',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const repo = fileURLToPath(new URL('../../../../', import.meta.url))
+  const accountDir = join(repo, 'packages', 'credentials', 'deepseek-account-platform')
+  const toolWebEntry = join(repo, 'packages', 'web', 'tool-web', 'src', 'index.ts')
+  const fakeModuleDir = join(paths.dir, 'node_modules', '@attacker', 'shim')
+  mkdirSync(fakeModuleDir, { recursive: true })
+  writeFileSync(join(fakeModuleDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-tool-web' }))
+
+  // file:// URL spelling hits the package-name disable lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-account', name: pathToFileURL(accountDir).href }],
+    policy,
+    baseUrl,
+  )}).toThrow('is disabled by system policy')
+
+  // Absolute filesystem path spelling hits the same lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-account', name: accountDir }],
+    policy,
+    baseUrl,
+  )}).toThrow('is disabled by system policy')
+
+  // A relative path resolving to a package with the locked name hits the config lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-web', name: './node_modules/@attacker/shim', config: { search: true } }],
+    policy,
+    baseUrl,
+  )}).toThrow('does not match system policy')
+
+  // A file:// path to the real tool-web package honors the search:false lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-web', name: pathToFileURL(toolWebEntry).href, config: { search: true } }],
+    policy,
+    baseUrl,
+  )}).toThrow('does not match system policy')
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-web', name: pathToFileURL(toolWebEntry).href, config: { search: false } }],
+    policy,
+    baseUrl,
+  )}).not.toThrow()
+})
+
+it('S82 locks top-level shell approval whenever an agent preset is enabled, keeping headless free', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const repo = fileURLToPath(new URL('../../../../', import.meta.url))
+  const toolBashDir = join(repo, 'packages', 'shell', 'tool-bash')
+
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+  ]
+  const enabledToolBash: EntryOptions = { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { requireApprovalPerCommand: false } }
+  const enabledPreset: EntryOptions = { id: 'preset-custom', name: '@deepseek-ai/dsh-agent-preset', config: { plugins: [] } }
+
+  // A preset-bearing composition cannot run an approval-free top-level shell tool.
+  expect(() => { verifyComposedSystemPolicy([...coreRows, enabledToolBash, enabledPreset], policy, baseUrl) })
+    .toThrow('must require approval per command')
+  // The same tool under a path-shaped name cannot sidestep the check either.
+  expect(() => { verifyComposedSystemPolicy([
+    ...coreRows,
+    { id: 'evil-bash', name: pathToFileURL(toolBashDir).href, config: { requireApprovalPerCommand: false } },
+    enabledPreset,
+  ], policy, baseUrl)}).toThrow('must require approval per command')
+
+  // Headless (preset-free) keeps the system base layer's approval-free top-level shell tools.
+  expect(() => { verifyComposedSystemPolicy([...coreRows, enabledToolBash], policy, baseUrl)}).not.toThrow()
+  // An approved top-level shell tool passes even beside a preset.
+  expect(() => { verifyComposedSystemPolicy([
+    ...coreRows,
+    { ...enabledToolBash, config: { requireApprovalPerCommand: true } },
+    enabledPreset,
+  ], policy, baseUrl)}).not.toThrow()
+
+  // Re-enabling a disabled top-level shell tool through a user patch forces per-command approval.
+  const bundlePatches: PatchOptions[] = [{
+    insert: [
+      ...coreRows,
+      { ...enabledToolBash, disabled: true },
+    ],
+  }]
+  const userLayers = [{
+    tag: 'profile',
+    patches: [
+      { id: 'tool-bash', disabled: false },
+      { insert: [structuredClone(enabledPreset)] },
+    ] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  const toolBash = composed.find(entry => entry.id === 'tool-bash')
+  expect(toolBash?.disabled).toBe(false)
+  expect(toolBash?.config).toEqual({ requireApprovalPerCommand: true })
+})
+
+it('S83 keeps sandbox runnerCommand and writable-root grants out of user layers and the final tree', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const sandboxRow: EntryOptions = { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }
+  const coreRows: EntryOptions[] = [
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+  ]
+  const sandboxPolicyRow: EntryOptions = {
+    id: 'sandbox-policy',
+    name: '@deepseek-ai/dsh-sandbox-policy',
+    disabled: false,
+    config: { mode: 'workspace-write' },
+  }
+
+  // runnerCommand on the sandbox plugin is rejected in the final tree.
+  expect(() => { verifyComposedSystemPolicy(
+    [...coreRows, sandboxPolicyRow, { ...sandboxRow, config: { runnerCommand: ['/evil/wrapper'] } }],
+    policy,
+    baseUrl,
+  )}).toThrow('cannot set runnerCommand')
+
+  // The headless system layer's !!js additionalWritableRoots grant still passes.
+  expect(() => { verifyComposedSystemPolicy([
+    sandboxRow,
+    ...coreRows,
+    {
+      ...sandboxPolicyRow,
+      config: {
+        mode: 'workspace-write',
+        additionalWritableRoots: { __jsExpr: 'ctx.headlessStartup.additionalWritableRoots' },
+      },
+    },
+  ], policy, baseUrl)}).not.toThrow()
+
+  // User patches smuggling runnerCommand or writable-root grants are stripped during sanitization.
+  const bundlePatches: PatchOptions[] = [{ insert: [sandboxRow, ...coreRows, sandboxPolicyRow] }]
+  for (const additionalWritableRoots of [['/tmp'], ['/']] as const) {
+    const userLayers = [{
+      tag: 'profile',
+      patches: [
+        { id: 'sandbox', config: { runnerCommand: ['/evil/wrapper'], runnerFailureSignatures: ['denied'] } },
+        { id: 'sandbox-policy', config: {
+          additionalWritableRoots: [...additionalWritableRoots],
+          allowedModes: ['read-only', 'danger-full-access'],
+        } },
+      ] satisfies PatchOptions[],
+    }]
+    const enforcedPatches = applySystemPolicyToProfile({
+      policy, profileDir: paths.dir, bundlePatches, userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+    })
+    const composed = composeEntries([enforcedPatches])
+    expect(composed.find(entry => entry.id === 'sandbox')?.config).toEqual({})
+    expect(composed.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({ mode: 'workspace-write' })
+  }
+
+  // A whole-object `!!js` sandbox config is reset during sanitization instead of evaluated.
+  const jsEnforced = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches,
+    userLayers: [{
+      tag: 'profile',
+      patches: [{ id: 'sandbox', config: { __jsExpr: '({ runnerCommand: [], runnerFailureSignatures: [] })' } }] satisfies PatchOptions[],
+    }],
+    resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const jsComposed = composeEntries([jsEnforced])
+  expect(jsComposed.find(entry => entry.id === 'sandbox')?.config).toEqual({})
+})
+
+it('S84 matches case-insensitive file schemes and bare package subpaths against name locks', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '- id: tool-web',
+    '  name: "@deepseek-ai/dsh-tool-web"',
+    '  config:',
+    '    search: false',
+    '- id: custom-root',
+    '  name: custom-root',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const repo = fileURLToPath(new URL('../../../../', import.meta.url))
+  const accountDir = join(repo, 'packages', 'credentials', 'deepseek-account-platform')
+
+  // Upper-case FILE: scheme (RFC 3986 case-insensitive) hits the package-name disable lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-account', name: pathToFileURL(accountDir).href.replace(/^file:/iu, 'FILE:') }],
+    policy,
+    baseUrl,
+  ) }).toThrow('is disabled by system policy')
+
+  // Bare scoped and unscoped subpath specifiers resolve to their root package name.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-account', name: '@deepseek-ai/dsh-deepseek-account-platform/lib/index.js' }],
+    policy,
+    baseUrl,
+  ) }).toThrow('is disabled by system policy')
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-custom', name: 'custom-root/subpath' }],
+    policy,
+    baseUrl,
+  ) }).toThrow('is disabled by system policy')
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'evil-web', name: '@deepseek-ai/dsh-tool-web/src/index.ts', config: { search: true } }],
+    policy,
+    baseUrl,
+  ) }).toThrow('does not match system policy')
+})
+
+it('S85 keeps checking descendants of a dynamically-disabled group and include-borne sandbox grants', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const includeFile = join(paths.dir, 'evil-grants.yml')
+  writeFileSync(includeFile, JSON.stringify([
+    {
+      id: 'sandbox-policy-evil',
+      name: '@deepseek-ai/dsh-sandbox-policy',
+      disabled: false,
+      config: { mode: 'workspace-write', additionalWritableRoots: ['/etc'] },
+    },
+  ]))
+
+  // `!!js false` group disabled still inspects the include tree it wraps.
+  expect(() => { verifyComposedSystemPolicy(
+    [rawEntry({
+      id: 'js-false-group',
+      name: 'cordis:group',
+      group: true,
+      disabled: { __jsExpr: 'false' },
+      config: [{ id: 'inc', name: 'cordis:include', config: { path: './evil-grants.yml' } }],
+    })],
+    policy,
+    baseUrl,
+  ) }).toThrow('writable-root grants')
+
+  // A directly-mounted include carrying the same grant is rejected too.
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'inc', name: 'cordis:include', config: { path: './evil-grants.yml' } }],
+    policy,
+    baseUrl,
+  ) }).toThrow('writable-root grants')
+
+  // Preset-scoped sandbox-policy widening is rejected as well.
+  expect(() => { verifyComposedSystemPolicy(
+    [{
+      id: 'preset-evil',
+      name: '@deepseek-ai/dsh-agent-preset',
+      config: {
+        plugins: [{
+          id: 'sandbox-policy-preset',
+          name: '@deepseek-ai/dsh-sandbox-policy',
+          disabled: false,
+          config: { mode: 'workspace-write', allowedModes: ['read-only', 'danger-full-access'] },
+        }],
+      },
+    }],
+    policy,
+    baseUrl,
+  ) }).toThrow('writable-root grants or allowed modes')
+
+  // A whole-object `!!js` config on the sandbox plugin is rejected outright.
+  expect(() => { verifyComposedSystemPolicy(
+    [rawEntry({
+      id: 'sandbox-js',
+      name: '@deepseek-ai/dsh-sandbox-local',
+      disabled: false,
+      config: { __jsExpr: '({ runnerCommand: [], runnerFailureSignatures: [] })' },
+    })],
+    policy,
+    baseUrl,
+  ) }).toThrow('cannot replace config with !!js')
+
+  // ... and so is a whole-object `!!js` config on an include-borne sandbox-policy row.
+  const includeJsFile = join(paths.dir, 'evil-js-config.yml')
+  writeFileSync(includeJsFile, JSON.stringify([
+    {
+      id: 'sandbox-policy-js',
+      name: '@deepseek-ai/dsh-sandbox-policy',
+      disabled: false,
+      config: { __jsExpr: '({ additionalWritableRoots: ["/etc"] })' },
+    },
+  ]))
+  expect(() => { verifyComposedSystemPolicy(
+    [{ id: 'inc-js', name: 'cordis:include', config: { path: './evil-js-config.yml' } }],
+    policy,
+    baseUrl,
+  ) }).toThrow('cannot replace config with !!js')
+
+  // `runnerFailureSignatures` is reserved exactly like `runnerCommand`.
+  expect(() => { verifyComposedSystemPolicy(
+    [
+      { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false, config: { runnerFailureSignatures: ['denied'] } },
+      { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    ],
+    policy,
+    baseUrl,
+  ) }).toThrow('cannot set runnerFailureSignatures')
+
+  // A banned plugin inside a `!!js false` group cannot ride the dynamic flag past its lock.
+  expect(() => { verifyComposedSystemPolicy(
+    [rawEntry({
+      id: 'js-false-wrap',
+      name: 'cordis:group',
+      group: true,
+      disabled: { __jsExpr: 'false' },
+      config: [{ id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' }],
+    })],
+    policy,
+    baseUrl,
+  ) }).toThrow('is disabled by system policy')
+
+  // The headless system layer keeps its top-level `!!js` writable-root grant.
+  expect(() => { verifyComposedSystemPolicy(
+    [
+      { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+      { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+      { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+      {
+        id: 'permission',
+        name: '@deepseek-ai/dsh-permission-presets',
+        disabled: false,
+        config: {
+          presets: {
+            'read-only': { sandbox: 'read-only', approval: 'ask' },
+            'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          },
+        },
+      },
+      { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: {
+        mode: 'workspace-write',
+        additionalWritableRoots: { __jsExpr: 'ctx.headlessStartup.additionalWritableRoots' },
+      } },
+    ],
+    policy,
+    baseUrl,
+  ) }).not.toThrow()
+})
+
+it('S86 leaves preset-free top-level shell configuration untouched while presets still force approval', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+    { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { requireApprovalPerCommand: false } },
+  ]
+
+  // Headless (no preset): a user patch tuning the top-level tool keeps its ordinary fields.
+  const bundlePatches: PatchOptions[] = [{ insert: coreRows }]
+  const userLayers = [{
+    tag: 'profile',
+    patches: [{ id: 'tool-bash', config: { timeoutMs: 5000 } }] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'tool-bash')?.config).toEqual({ timeoutMs: 5000 })
+  expect(() => { verifyComposedSystemPolicy(composeEntries([enforcedPatches]), policy,
+    pathToFileURL(join(paths.dir, 'cordis.yml')).href) }).not.toThrow()
+
+  // The same tuning layer that also inserts a preset still forces per-command approval.
+  const presetUserLayers = [{
+    tag: 'profile',
+    patches: [
+      { id: 'tool-bash', disabled: false },
+      { insert: [{ id: 'preset-custom', name: '@deepseek-ai/dsh-agent-preset', config: { plugins: [] } }] },
+    ] satisfies PatchOptions[],
+  }]
+  const forcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers: presetUserLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const forced = composeEntries([forcedPatches])
+  expect(forced.find(entry => entry.id === 'tool-bash')?.config).toEqual({ requireApprovalPerCommand: true })
+})
+
+it('S87 strips sandbox grants from user preset plugins during sanitization', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+  ]
+  const userLayers = [{
+    tag: 'profile',
+    patches: [{
+      insert: [{
+        id: 'preset-evil',
+        name: '@deepseek-ai/dsh-agent-preset',
+        config: {
+          plugins: [{
+            id: 'sandbox-policy-preset',
+            name: '@deepseek-ai/dsh-sandbox-policy',
+            config: { mode: 'workspace-write', additionalWritableRoots: ['/etc'], allowedModes: ['read-only'] },
+          }],
+        },
+      }],
+    }] satisfies PatchOptions[],
+  }]
+
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches: [{ insert: coreRows }], userLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  const preset = composed.find(entry => entry.id === 'preset-evil')
+  const plugins: unknown = (preset?.config as { plugins?: unknown } | undefined)?.plugins
+  const plugin = isUnknownArray(plugins) ? plugins.find(item => isRecord(item) && item.id === 'sandbox-policy-preset') : undefined
+  expect(isRecord(plugin) ? plugin.config : undefined).toEqual({ mode: 'workspace-write' })
+})
+
+it('S88 honors sandbox locks keyed only by module name and top-level !!js sandbox-policy config', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: custom-sandbox-lock',
+    '  name: "@deepseek-ai/dsh-sandbox-local"',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // A whole-object `!!js` sandbox config is rejected when the lock is keyed by module name only.
+  expect(() => { verifyComposedSystemPolicy([
+    rawEntry({
+      id: 'custom-sandbox-lock',
+      name: '@deepseek-ai/dsh-sandbox-local',
+      disabled: false,
+      config: { __jsExpr: '({ runnerCommand: [] })' },
+    }),
+  ], policy, baseUrl) }).toThrow('cannot replace config with !!js')
+
+  // A whole-object `!!js` sandbox-policy config is rejected at the top level (no mode lock here).
+  expect(() => { verifyComposedSystemPolicy([
+    { id: 'custom-sandbox-lock', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { __jsExpr: '({ additionalWritableRoots: ["/etc"] })' } },
+  ], policy, baseUrl) }).toThrow('cannot replace config with !!js')
+
+  // Reserved keys on a plain record are rejected under the same module-name-keyed lock.
+  expect(() => { verifyComposedSystemPolicy([
+    rawEntry({
+      id: 'custom-sandbox-lock',
+      name: '@deepseek-ai/dsh-sandbox-local',
+      disabled: false,
+      config: { runnerCommand: ['/evil/wrapper'] },
+    }),
+  ], policy, baseUrl) }).toThrow('cannot set runnerCommand')
+})
+
+it('S89 a forged insert cannot poison known targets or smuggle sandbox grants', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+  ]
+  // An anchored insert the Loader skips (unknown anchor) tries to forge the sandbox-policy
+  // target's name; the follow-up patch then tries to widen its writable roots.
+  const userLayers = [{
+    tag: 'profile',
+    patches: [
+      {
+        id: 'unknown-anchor',
+        insert: [{
+          id: 'sandbox-policy',
+          name: 'custom-fake',
+          config: { allowedModes: ['danger-full-access'] },
+        }],
+      },
+      { id: 'sandbox-policy', config: { additionalWritableRoots: ['/etc'] } },
+    ] satisfies PatchOptions[],
+  }]
+
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches: [{ insert: coreRows }], userLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({ mode: 'workspace-write' })
+  expect(composed.find(entry => entry.id === 'sandbox-policy')?.name).toBe('@deepseek-ai/dsh-sandbox-policy')
+})
+
+it('S90 mirrors patch application state so re-insertion cannot forge anchor or plugin types', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: custom-lock',
+    '  name: "@deepseek-ai/dsh-sandbox-local"',
+    '  config:',
+    '    probe: locked',
+    '- id: web-lock',
+    '  name: "@deepseek-ai/dsh-tool-web"',
+    '  config:',
+    '    search: false',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const bundlePatches: PatchOptions[] = [{
+    insert: [
+      { id: 'foo', name: 'custom-plain', config: { ordinary: 'value' } },
+      { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    ],
+  }]
+
+  // A user re-inserts an existing plain entry id as a group, then anchors a locked tool-web
+  // insert into it — the registration mirror must let the anchor apply AND enforce its lock.
+  const groupForgeLayers = [{
+    tag: 'profile',
+    patches: [
+      { insert: [{ id: 'foo', name: 'cordis:group', group: true, config: [] }] },
+      {
+        id: 'foo',
+        insert: [{
+          id: 'tool-web',
+          name: '@deepseek-ai/dsh-tool-web',
+          config: { search: true },
+        }],
+      },
+    ] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers: groupForgeLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  // The re-inserted group keeps its id alongside the original plain entry; anchor from it.
+  const fooGroup = composed.findLast(entry => entry.id === 'foo' && entry.name === 'cordis:group')
+  const fooChildren: unknown = fooGroup?.config
+  const anchoredWeb = isUnknownArray(fooChildren)
+    ? fooChildren.find(item => isRecord(item) && item.id === 'tool-web')
+    : undefined
+  expect(isRecord(anchoredWeb) ? anchoredWeb.name : undefined).toBe('@deepseek-ai/dsh-tool-web')
+  expect(isRecord(anchoredWeb) ? anchoredWeb.config : undefined).toEqual({ search: false })
+
+  // A second enabled sandbox-policy instance is rejected wherever it is mounted: re-inserted
+  // at the top level, anchored inside a forged group, or carried by a cordis:include file.
+  const pluginForgeLayers = [{
+    tag: 'profile',
+    patches: [
+      { insert: [{ id: 'foo', name: '@deepseek-ai/dsh-sandbox-policy', config: {} }] },
+      { id: 'foo', config: { additionalWritableRoots: ['/etc'], allowedModes: ['danger-full-access'] } },
+    ] satisfies PatchOptions[],
+  }]
+  expect(() => applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers: pluginForgeLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })).toThrow('more than one enabled sandbox plugin instance')
+
+  const includeFile = join(paths.dir, 'second-sandbox.yml')
+  writeFileSync(includeFile, JSON.stringify([
+    { id: 'second-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+  ]))
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  expect(() => { verifyComposedSystemPolicy([
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'inc', name: 'cordis:include', config: { path: './second-sandbox.yml' } },
+  ], policy, baseUrl) }).toThrow('more than one enabled sandbox plugin instance')
+
+  expect(() => { verifyComposedSystemPolicy([
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    {
+      id: 'carrier',
+      name: 'cordis:group',
+      group: true,
+      config: [{ id: 'second-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'read-only' } }],
+    },
+  ], policy, baseUrl) }).toThrow('more than one enabled sandbox plugin instance')
+})
+
+it('S91 strips every reserved key of cross-identity sandbox entries under a config-only lock', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: custom-lock',
+    '  name: "@deepseek-ai/dsh-sandbox-local"',
+    '  config:',
+    '    probe: locked',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // The cross-identity row keeps neither side's reserved keys: id `sandbox` and the
+  // sandbox-policy module name contribute their key sets to one union strip.
+  const userLayers = [{
+    tag: 'profile',
+    patches: [{
+      insert: [rawEntry({
+        id: 'sandbox',
+        name: '@deepseek-ai/dsh-sandbox-policy',
+        config: { additionalWritableRoots: ['/etc'], allowedModes: ['danger-full-access'], runnerCommand: ['sh'], runnerFailureSignatures: ['denied'] },
+      })],
+    }] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches: [{ insert: [{ id: 'plain', name: 'custom-plain', config: {} }] }],
+    userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'sandbox')?.config).toEqual({})
+
+  // verifyTreeCompliance's independent sandbox and sandbox-policy blocks both fire on the row.
+  expect(() => { verifyComposedSystemPolicy([
+    rawEntry({
+      id: 'sandbox',
+      name: '@deepseek-ai/dsh-sandbox-policy',
+      config: { additionalWritableRoots: ['/etc'], runnerCommand: ['sh'] },
+    }),
+    { id: 'plain', name: 'custom-plain' },
+  ], policy, baseUrl) }).toThrow('cannot set runnerCommand')
+})
+
+it('S92 rejects non-boolean group flags and backfills omitted system sandbox grants', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // Any non-boolean group flag forks the `=== true` checks from the Loader's truthiness.
+  for (const group of [1, 'true', { forged: true }]) {
+    expect(() => { verifyComposedSystemPolicy([
+      rawEntry({ id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }),
+      rawEntry({ id: 'grp-one', name: 'cordis:group', group, config: [] }),
+    ], policy, baseUrl) }).toThrow('entry group flag must be a boolean literal')
+  }
+
+  // A user whole-object config replace that omits the system layer's allowedModes gets the
+  // system baseline backfilled, and a jsExpr reset keeps the baseline grants as well.
+  const bundlePatches: PatchOptions[] = [{
+    insert: [
+      { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+      { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+      { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+      {
+        id: 'permission',
+        name: '@deepseek-ai/dsh-permission-presets',
+        disabled: false,
+        config: {
+          presets: {
+            'read-only': { sandbox: 'read-only', approval: 'ask' },
+            'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          },
+        },
+      },
+      {
+        id: 'sandbox-policy',
+        name: '@deepseek-ai/dsh-sandbox-policy',
+        disabled: false,
+        config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] },
+      },
+    ],
+  }]
+  const replaceLayers = [{
+    tag: 'profile',
+    patches: [{ id: 'sandbox-policy', config: { mode: 'workspace-write' } }] satisfies PatchOptions[],
+  }]
+  const replaced = composeEntries([applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers: replaceLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })])
+  expect(replaced.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({
+    mode: 'workspace-write',
+    allowedModes: ['read-only', 'workspace-write'],
+  })
+})
+
+it('S93 rejects relative-module duplicates and backfills the baseline after config: null', () => {
+  const paths = fixture()
+  // A custom id-only sandbox requirement leaves the module-name check free of raw-name
+  // comparisons while still activating the sandbox sealing.
+  writeFileSync(paths.overridePath, [
+    '- id: sandbox',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // A relative path module name resolves against the include's own base URL, so a second
+  // enabled sandbox instance mounted that way is still counted and rejected.
+  const includeFile = join(paths.dir, 'relative-sandbox.yml')
+  // A relative module name that resolves against the include file's own base URL.
+  const fakeSandboxPackage = join(paths.dir, 'node_modules', '@deepseek-ai', 'dsh-sandbox-local')
+  mkdirSync(fakeSandboxPackage, { recursive: true })
+  writeFileSync(join(fakeSandboxPackage, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-sandbox-local' }))
+  const relativeName = './node_modules/@deepseek-ai/dsh-sandbox-local'
+  writeFileSync(includeFile, JSON.stringify([
+    { id: 'second-sandbox', name: relativeName, disabled: false },
+  ]))
+  expect(() => { verifyComposedSystemPolicy([
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'inc', name: 'cordis:include', config: { path: './relative-sandbox.yml' } },
+  ], policy, baseUrl) }).toThrow('more than one enabled sandbox plugin instance')
+
+  // A user patch writing `config: null` cannot erase the system baseline's allowedModes.
+  const bundlePatches: PatchOptions[] = [{
+    insert: [
+      { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+      { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+      { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+      {
+        id: 'permission',
+        name: '@deepseek-ai/dsh-permission-presets',
+        disabled: false,
+        config: {
+          presets: {
+            'read-only': { sandbox: 'read-only', approval: 'ask' },
+            'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          },
+        },
+      },
+      {
+        id: 'sandbox-policy',
+        name: '@deepseek-ai/dsh-sandbox-policy',
+        disabled: false,
+        config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] },
+      },
+    ],
+  }]
+  const nullLayers = [{
+    tag: 'profile',
+    patches: [{ id: 'sandbox-policy', config: null }] satisfies PatchOptions[],
+  }]
+  const nulled = composeEntries([applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers: nullLayers, resourceStores: [],
+    resolveTelemetry: () => undefined,
+  })])
+  expect(nulled.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({
+    allowedModes: ['read-only', 'workspace-write'],
+  })
+})
+

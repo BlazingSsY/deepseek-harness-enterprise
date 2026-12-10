@@ -326,7 +326,7 @@ it('T14 preserves systemPolicy locks without duplicate stacking across profile H
   expect(liveEntries.map(entry => ({
     id: entry.options.id,
     disabled: entry.options.disabled,
-    config: entry.options.config,
+    config: entry.options.config as unknown,
   }))).toEqual([
     { id: 'probe', disabled: undefined, config: { value: 'policy-locked', label: 'reloaded-home' } },
     { id: 'banned', disabled: true, config: undefined },

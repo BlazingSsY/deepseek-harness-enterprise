@@ -114,7 +114,12 @@ it('account-T40 launches the Web Host with system CAs through both workspace com
   }
   expect(manifest.scripts['start:web']).toBe('node --use-system-ca --import tsx/esm apps/cli/src/bin.ts web')
   const source = await readFile(new URL('./dev-web.ts', import.meta.url), 'utf8')
-  expect(source).toMatch(/spawnStage\(supervisor, 'dsh web', process\.execPath, \[\s*'--use-system-ca', '--import', 'tsx\/esm', 'apps\/cli\/src\/bin\.ts', 'web', \.\.\.options\.appArgs/u)
+  const spawnStagePattern = new RegExp(
+    'spawnStage\\(supervisor, \'dsh web\', process\\.execPath, \\[\\s*\'--use-system-ca\', \'--import\', '
+    + '\'tsx/esm\', \'apps/cli/src/bin.ts\', \'web\', \\.\\.\\.options\\.appArgs',
+    'u',
+  )
+  expect(source).toMatch(spawnStagePattern)
 })
 
 it('samples one local environment at startup without validating watcher outputs', async () => {

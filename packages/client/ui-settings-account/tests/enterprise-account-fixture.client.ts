@@ -74,8 +74,8 @@ export function accountFixture() {
     },
     revoke: () => { for (const stop of cleanup.splice(0).reverse()) stop() },
     push: (value: EnterpriseAccountView) => {
-      const accepted = Promise.withResolvers<void>()
-      send({ value, accept: accepted.resolve })
+      const accepted = Promise.withResolvers<undefined>()
+      send({ value, accept: () => { accepted.resolve(undefined) } })
       return accepted.promise
     },
     disconnect: () => { send(undefined) },

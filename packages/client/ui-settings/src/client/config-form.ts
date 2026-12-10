@@ -180,10 +180,12 @@ export class ConfigFormController<T> implements ConfigForm<T> {
 
   /** Reload Host state for the latest failed write; superseded failures leave recovery to it. */
   private async recover(generation: number, policyLockedError: string | null): Promise<void> {
-    if (this.disposed || generation !== this.writeGeneration) return
+    // A function read keeps the flag honest for flow analysis: the reload await can flip it.
+    const isDisposed = (): boolean => this.disposed
+    if (isDisposed() || generation !== this.writeGeneration) return
     this.pendingRevision = undefined
     await this.mirror.load()
-    if (this.disposed || generation !== this.writeGeneration) return
+    if (isDisposed() || generation !== this.writeGeneration) return
     this.store.update((draft) => {
       draft.policyLockedError = policyLockedError
     })

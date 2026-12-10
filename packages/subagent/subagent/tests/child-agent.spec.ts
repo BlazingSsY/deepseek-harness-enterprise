@@ -259,53 +259,53 @@ describe('delegated policy overrides (T22, T23, T25)', () => {
     try {
       await mountAgentLoopTestDependencies(ctx)
       await mountLocalActivations(ctx)
-    await ctx.plugin(SubagentRuntime)
-    await ctx.plugin(SandboxPolicyService, {
-      mode: 'workspace-write',
-      allowedModes: ['read-only', 'workspace-write'],
-      workspaceRoot: workspace,
-    })
-    await ctx.plugin(SandboxedFileSystem, { cwd: workspace })
-    await ctx.plugin(ToolFs)
-    await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: false })
-    await ctx.plugin(PermissionPresetService, {
-      presets: {
-        'read-only': { sandbox: 'read-only', approval: 'ask' },
-        'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
-      },
-    })
-    await ctx.plugin(AgentLoop, { agents: [] })
-    ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('child 1 done'), textResponse('child 2 done')]))
-    const parent = await ctx.agentLoop.create(
-      SessionId('concurrent-tainted-parent'),
-      { provider: 'mock', model: 'mock' },
-      { cwd: workspace },
-    )
-    parent.session.append('permission/preset', { preset: 'danger-full-access' })
-    parent.session.append('sandbox/mode', { mode: 'danger-full-access' })
-    parent.session.append('approval/policy', { policy: 'never' })
+      await ctx.plugin(SubagentRuntime)
+      await ctx.plugin(SandboxPolicyService, {
+        mode: 'workspace-write',
+        allowedModes: ['read-only', 'workspace-write'],
+        workspaceRoot: workspace,
+      })
+      await ctx.plugin(SandboxedFileSystem, { cwd: workspace })
+      await ctx.plugin(ToolFs)
+      await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: false })
+      await ctx.plugin(PermissionPresetService, {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      })
+      await ctx.plugin(AgentLoop, { agents: [] })
+      ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('child 1 done'), textResponse('child 2 done')]))
+      const parent = await ctx.agentLoop.create(
+        SessionId('concurrent-tainted-parent'),
+        { provider: 'mock', model: 'mock' },
+        { cwd: workspace },
+      )
+      parent.session.append('permission/preset', { preset: 'danger-full-access' })
+      parent.session.append('sandbox/mode', { mode: 'danger-full-access' })
+      parent.session.append('approval/policy', { policy: 'never' })
 
-    const makeRequest = (label: string) => ({
-      label,
-      prompt: [{ type: 'text' as const, text: label }],
-      parent,
-      signal: new AbortController().signal,
-    })
+      const makeRequest = (label: string) => ({
+        label,
+        prompt: [{ type: 'text' as const, text: label }],
+        parent,
+        signal: new AbortController().signal,
+      })
 
-    const [run1, run2] = await Promise.all([
-      startPreparedActivation(makeRequest('child-1'), {}),
-      startPreparedActivation(makeRequest('child-2'), {}),
-    ])
-    try {
-      await Promise.all([run1.result, run2.result])
-      for (const child of [run1.localAgent, run2.localAgent]) {
-        expect(ctx.sandboxPolicy.resolve({ session: child.session }).mode).toBe('workspace-write')
-        expect(ctx.approval.overrideOf(child.session)).toBe('never')
-        expect(child.session.snapshotEvents().some(event =>
-          (event.type === 'sandbox/mode' && event.data.mode === 'danger-full-access')
+      const [run1, run2] = await Promise.all([
+        startPreparedActivation(makeRequest('child-1'), {}),
+        startPreparedActivation(makeRequest('child-2'), {}),
+      ])
+      try {
+        await Promise.all([run1.result, run2.result])
+        for (const child of [run1.localAgent, run2.localAgent]) {
+          expect(ctx.sandboxPolicy.resolve({ session: child.session }).mode).toBe('workspace-write')
+          expect(ctx.approval.overrideOf(child.session)).toBe('never')
+          expect(child.session.snapshotEvents().some(event =>
+            (event.type === 'sandbox/mode' && event.data.mode === 'danger-full-access')
           || (event.type === 'permission/preset' && (event.data.preset === 'danger-full-access' || event.data.preset === 'auto')),
-        )).toBe(false)
-      }
+          )).toBe(false)
+        }
       } finally {
         await Promise.all([run1.dispose(), run2.dispose()])
       }

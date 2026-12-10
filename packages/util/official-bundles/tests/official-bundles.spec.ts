@@ -1,4 +1,4 @@
-/** Shipped profile templates, retired bundles, and the offline catalog that does not depend on installed provider packages or registry requests. */
+/** Shipped profile templates, retired bundles, and the offline catalog that avoids installed providers or registry requests. */
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'

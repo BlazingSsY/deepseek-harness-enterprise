@@ -27,9 +27,9 @@ export function DeveloperToolsRow({ useDeveloperTools, setEnabled, t, locked: lo
   PropsRuntime<'settings.general.item'> & PropsLocale<'settings'> & InjectFace<DeveloperToolsRowInjected>) {
   const enabled = useDeveloperTools(value => value)
   const locked = useSyncExternalStore(
-    lockedSource?.subscribe ?? NOOP_SUBSCRIBE,
-    lockedSource?.getSnapshot ?? FALSE_SNAPSHOT,
-    lockedSource?.getSnapshot ?? FALSE_SNAPSHOT,
+    lockedSource?.subscribe.bind(lockedSource) ?? NOOP_SUBSCRIBE,
+    lockedSource?.getSnapshot.bind(lockedSource) ?? FALSE_SNAPSHOT,
+    lockedSource?.getSnapshot.bind(lockedSource) ?? FALSE_SNAPSHOT,
   )
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<'generic' | 'policy-locked' | false>(false)

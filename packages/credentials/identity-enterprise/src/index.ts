@@ -222,10 +222,31 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     while (this.committing !== undefined) await this.committing
     if (this.closed || this.active !== undefined || this.session === undefined) return this.snapshot()
     const { oldPassword, newPassword } = input
+    if (this.session.status === 'signed-in') {
+      // A signed-in change must carry a live access token: complete the single-flight
+      // refresh first when the held token is stale, then re-read the session it committed.
+      const generation = this.sessionGeneration
+      await this.accessToken().catch(() => undefined)
+      if (!this.changePasswordMayProceed(generation)) return this.snapshot()
+    }
     const attempt = this.begin('change-password')
     if (oldPassword === '' || newPassword === '') return this.fail(attempt, new EnterpriseAuthError('protocol'))
     this.supersedeRefresh()
     return this.exchange(attempt, { oldPassword, newPassword }, this.session.accessToken)
+  }
+
+  /**
+   * Whether a password change can still start after an awaited refresh settled: a
+   * concurrent sign-out or sign-in supersedes the session generation or starts a removal, and
+   * neither the superseded change nor the revived session may reach the wire or disk.
+   */
+  private changePasswordMayProceed(generation: number): boolean {
+    return !this.closed
+      && this.active === undefined
+      && this.removing === undefined
+      && this.committing === undefined
+      && this.session?.status === 'signed-in'
+      && this.sessionGeneration === generation
   }
 
   override async cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView> {
@@ -341,7 +362,11 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     const generation = this.sessionGeneration
     try {
       await this.refreshTokenSingleFlight()
-    } catch {
+    } catch (error) {
+      // A transient auth-service outage keeps the saved refresh token and the signed-in
+      // session: `accessExpiresAt` is already zeroed, so the next `accessToken()` retries
+      // the single-flight refresh once the network recovers.
+      if (error instanceof EnterpriseIdentityError && error.code === 'network') return
       if (generation === this.sessionGeneration) await this.expireSession('expired')
     }
   }
@@ -462,7 +487,13 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       }
       return this.snapshot()
     } catch (error) {
-      return this.fail(attempt, error instanceof EnterpriseAuthError ? error : new EnterpriseAuthError('protocol'))
+      const failure = error instanceof EnterpriseAuthError ? error : new EnterpriseAuthError('protocol')
+      // An expired first-login challenge has no refresh token to recover with: clear the
+      // stale session so the account view returns to sign-in instead of a protocol error.
+      if (failure.code === 'session-expired' && this.session?.status === 'password-change-required') {
+        this.session = undefined
+      }
+      return this.fail(attempt, failure)
     }
   }
 

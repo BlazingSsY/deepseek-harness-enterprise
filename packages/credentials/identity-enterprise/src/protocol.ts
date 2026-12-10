@@ -92,6 +92,8 @@ function responseError(value: unknown): EnterpriseAuthError {
     case 'account_locked': return new EnterpriseAuthError('account-locked', retryAfterSeconds)
     case 'account_disabled': return new EnterpriseAuthError('account-disabled')
     case 'refresh_token_invalid': return new EnterpriseAuthError('session-expired')
+    case 'token_expired':
+    case 'unauthorized': return new EnterpriseAuthError('session-expired')
     case 'password_unchanged': return new EnterpriseAuthError('password-unchanged')
     default: return new EnterpriseAuthError('protocol')
   }

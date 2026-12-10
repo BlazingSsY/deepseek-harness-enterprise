@@ -244,6 +244,7 @@ function runBuildProbe(
             DSH_ENTERPRISE_GATEWAY_BASE: runEnv.DSH_ENTERPRISE_GATEWAY_BASE,
             DSH_ENTERPRISE_CLIENT_KEY: runEnv.DSH_ENTERPRISE_CLIENT_KEY,
             DSH_ENTERPRISE_MODELS_JSON: runEnv.DSH_ENTERPRISE_MODELS_JSON,
+            DSH_ENTERPRISE_MODELS_FILE: runEnv.DSH_ENTERPRISE_MODELS_FILE,
           },
         })
       },
@@ -299,6 +300,19 @@ it('desktop-app-T11 passes enterprise variables to packaging and masks the key i
   expect(packageCall!.env.DSH_ENTERPRISE_MODELS_JSON).toBe('[]')
   const vitestCall = ciResult.commands.find(call => call.args[0] === 'exec' && call.args[1] === 'vitest')
   expect(vitestCall?.args).toContain('scripts/kylin-package-workflow.spec.ts')
+  // Install, build, tests, checks, and doc-sync run without any plaintext enterprise secret.
+  const nonPackageCalls = ciResult.commands.filter(call =>
+    !(call.args[0] === 'run' && call.args[1] === 'package:kylin:x64'))
+  expect(nonPackageCalls.length).toBeGreaterThan(1)
+  for (const call of nonPackageCalls) {
+    expect(call.env.DSH_ENTERPRISE_AUTH_BASE).toBeUndefined()
+    expect(call.env.DSH_ENTERPRISE_GATEWAY_BASE).toBeUndefined()
+    expect(call.env.DSH_ENTERPRISE_CLIENT_KEY).toBeUndefined()
+    expect(call.env.DSH_ENTERPRISE_MODELS_JSON).toBeUndefined()
+    expect(call.env.DSH_ENTERPRISE_MODELS_FILE).toBeUndefined()
+  }
+  const installCall = ciResult.commands.find(call => call.args[0] === 'install')
+  expect(installCall?.env.DSH_ENTERPRISE_CLIENT_KEY).toBeUndefined()
 
   expect(ciResult.logs).toContain(`::add-mask::${fixtureKey}\n`)
   const visibleLogs = ciResult.logs.filter(line => !line.startsWith('::add-mask::')).join('')

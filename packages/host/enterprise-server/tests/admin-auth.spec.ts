@@ -109,7 +109,7 @@ async function expectAdminList(response: Response): Promise<void> {
   expect(users).toHaveLength(2)
   expect(users).toEqual(expect.arrayContaining([
     expect.objectContaining({
-      id: expect.stringMatching(/^usr_[0-9a-f]{32}$/u),
+      id: expect.stringMatching(/^usr_[0-9a-f]{32}$/u) as string,
       username: 'admin', displayName: 'admin', role: 'admin', status: 'active', mustChangePassword: false,
     }),
     expect.objectContaining({

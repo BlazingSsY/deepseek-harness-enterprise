@@ -164,7 +164,11 @@ describe('SettingsForm policy locking (client-ui-T6 to T10)', () => {
     }))
     const actions = model.actions()
     function Harness() {
-      const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+      const state = useSyncExternalStore(
+        (callback: () => void) => store.subscribe(callback),
+        () => store.getSnapshot(),
+        () => store.getSnapshot(),
+      )
       return (
         <SettingsForm labels={labels} state={state} onSave={actions.save} onDiscard={actions.discard}>
           <SettingsValueField
@@ -225,8 +229,8 @@ describe('SettingsForm policy locking (client-ui-T6 to T10)', () => {
       },
     })
 
-    expect((screen.getByLabelText('Command timeout') as HTMLInputElement).disabled).toBe(true)
-    expect((screen.getByLabelText('Output cap') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByLabelText('Command timeout').hasAttribute('disabled')).toBe(true)
+    expect(screen.getByLabelText('Output cap').hasAttribute('disabled')).toBe(true)
     expect(screen.getAllByText(fieldLabels.lockedLabel)).toHaveLength(2)
     const saveButton = screen.getByRole('button', { name: labels.save }) as HTMLButtonElement
     expect(saveButton.disabled).toBe(true)
@@ -271,7 +275,7 @@ describe('SettingsForm policy locking (client-ui-T6 to T10)', () => {
       fireEvent.change(timeoutInput, { target: { value: String(1000 * (i + 1)) } })
     }
     expect(timeoutInput.value).toBe('60000')
-    expect((screen.getByRole('button', { name: labels.save }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: labels.save }).hasAttribute('disabled')).toBe(true)
     expect(mutate).not.toHaveBeenCalled()
   })
 

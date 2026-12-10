@@ -395,7 +395,7 @@ process.on('message', message => {
       response.writeHead(204).end()
     })
     onTestFinished(() => new Promise<void>((resolve) => {
-      server.close(() => resolve())
+      server.close(() => { resolve() })
       server.closeAllConnections()
     }))
     await new Promise<void>((resolve, reject) => {
@@ -410,7 +410,7 @@ process.on('message', message => {
     const missingCaFile = join(emptyTrustDir, 'empty.pem')
     writeFileSync(missingCaFile, '')
 
-    const incompleteTrust = expect.stringMatching(/^UNABLE_TO_(?:GET_ISSUER_CERT(?:_LOCALLY)?|VERIFY_LEAF_SIGNATURE)$/u)
+    const incompleteTrust = expect.stringMatching(/^UNABLE_TO_(?:GET_ISSUER_CERT(?:_LOCALLY)?|VERIFY_LEAF_SIGNATURE)$/u) as string
     for (const [name, systemRoots, cert, hostname, expected] of [
       ['trusted chain', caFile, chain, 'localhost', 204],
       ['missing root', missingCaFile, chain, 'localhost', incompleteTrust],

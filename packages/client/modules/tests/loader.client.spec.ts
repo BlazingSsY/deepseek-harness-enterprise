@@ -945,7 +945,7 @@ it('rejects invalid revision URLs and keeps bootstrap exports pinned under inval
   const b = bench([row(MODULES_ID), row('a', { url: '/unrevisioned' })])
   b.loader.invalidate(MODULES_ID)
   expect(b.loader.loadCache.get(MODULES_ID)?.exports).toBe(bootstrapExports)
-  expect(() =>{  b.loader.invalidate('a', 'next') }).toThrow('has no revision')
+  expect(() => { b.loader.invalidate('a', 'next') }).toThrow('has no revision')
 })
 
 it('prefetch skips platform requests, cached dependencies and absent optional inject rows', async () => {

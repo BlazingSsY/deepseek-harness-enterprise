@@ -115,7 +115,7 @@ beforeEach(() => {
 
 describe('PiAiAdapter provider routing', () => {
 
-  it.each(['default', 'legacy route', 'legacy model'] as const)('retains standard OpenAI text/image_url blocks with %s settings', async placement => {
+  it.each(['default', 'legacy route', 'legacy model'] as const)('retains standard OpenAI text/image_url blocks with %s settings', async (placement) => {
     const server = await mockServer([
       { status: 400, body: JSON.stringify({ error: { message: 'content[].text is not provided; roles must alternate' } }) },
       { events: textEvents },
@@ -140,7 +140,7 @@ describe('PiAiAdapter provider routing', () => {
       const { messages } = body as { messages: { role: string; content: unknown }[] }
       expect(messages.map(message => message.role)).toEqual(['user', 'user'])
       expect(messages[1]?.content).toEqual([
-        { type: 'text', text: 'describe the image' }, { type: 'text', text: expect.stringContaining(IMAGE_REF.attachmentId) },
+        { type: 'text', text: 'describe the image' }, { type: 'text', text: expect.stringContaining(IMAGE_REF.attachmentId) as string },
         { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
       ])
     }
@@ -152,11 +152,11 @@ describe('PiAiAdapter provider routing', () => {
     const ctx = await harness(server.url)
     onTestFinished(() => ctx.fiber.dispose())
     const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
-    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'SERVER', message: expect.stringContaining('upstream_error') } })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'SERVER', message: expect.stringContaining('upstream_error') as string } })
     expect(JSON.stringify(result.finish)).not.toContain('private fixture detail')
   })
 
-  it.each(['\n', '\r\n', '\r'])('reads a fragmented multiline SSE error with %j line endings', async eol => {
+  it.each(['\n', '\r\n', '\r'])('reads a fragmented multiline SSE error with %j line endings', async (eol) => {
     const ctx = await harness('https://gateway.invalid')
     onTestFinished(() => ctx.fiber.dispose())
     const lines = [': heartbeat', '', 'data: {"error":', 'data: {"message":"私有详情","code":"token_expired"}}', '', 'data: [DONE]', '', '']

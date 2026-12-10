@@ -95,9 +95,13 @@ export class IntranetModels extends TypertRemoteService {
 }
 
 /** Fill missing model capabilities from the embedded configuration. */
-function configuredModels(discovered: readonly LlmDiscoveredModel[], embedded: readonly EnterpriseModelCapability[], defaultMaxTokens: number): PiAiModelProfile[] {
+function configuredModels(
+  discovered: readonly LlmDiscoveredModel[],
+  embedded: readonly EnterpriseModelCapability[],
+  defaultMaxTokens: number,
+): PiAiModelProfile[] {
   const capabilities = new Map(embedded.map(model => [model.id, model]))
-  return discovered.map(model => {
+  return discovered.map((model) => {
     const fallback = capabilities.get(model.id)
     const contextWindow = model.contextWindow ?? fallback?.contextLength
     const maxTokens = model.maxTokens ?? fallback?.maxOutputTokens ?? defaultMaxTokens
@@ -127,7 +131,7 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
   const policy = ctx.get('systemPolicy')
   const baseURL = gatewayBase(policy?.lockedGatewayBase ?? enterprise.gatewayBase)
   const allowedModels = policy?.allowedModelIds === undefined ? undefined : new Set(policy.allowedModelIds)
-  const requestHeaders = new Headers(Object.entries(config.headers ?? {}))
+  const requestHeaders = new Headers(Object.entries(config.headers))
   requestHeaders.delete('authorization')
   requestHeaders.delete('x-dsh-client-key')
   const headers = Object.fromEntries(requestHeaders)
@@ -136,7 +140,7 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
     signal => credentials.discover(token => probeIntranetModels({
       baseURL, accessToken: token, clientKey: enterprise.clientKey, headers,
       discoveryTimeoutMs: config.discoveryTimeoutMs,
-      onInvalidCapability: (id, field) => ctx.logger.warn(`intranet.capability.invalid ${id} ${field}`),
+      onInvalidCapability: (id, field) => { ctx.logger.warn(`intranet.capability.invalid ${id} ${field}`) },
     }, signal), signal),
     models => resolveProfiles({
       [config.providerId]: {
@@ -165,11 +169,11 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
       }
     },
   })
-  adapter.listModels = async provider => {
-    return (controller.profiles.get(provider)?.piProvider?.getModels() ?? []).map(model => ({
+  adapter.listModels = provider => Promise.resolve(
+    (controller.profiles.get(provider)?.piProvider?.getModels() ?? []).map(model => ({
       provider, id: model.id, name: model.name, inputModalities: [...model.input],
-    }))
-  }
+    })),
+  )
   adapter.providerInfo = () => ({ id: config.providerId, name: config.displayName })
   if (allowedModels !== undefined) {
     const assertAllowedModel = (model: string): void => {
@@ -184,13 +188,13 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
       const prepared = await basePrepareCall(provider, model, signal)
       return {
         model: prepared.model,
-        stream: options => {
+        stream: (options) => {
           assertAllowedModel(options.model)
           return prepared.stream(options)
         },
       }
     }
-    adapter.stream = options => {
+    adapter.stream = (options) => {
       assertAllowedModel(options.model)
       return baseStream(options)
     }

@@ -82,7 +82,13 @@ function installOtherBundle(dir: string, shared = false): void {
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
 }
 
-async function fixture(options: { live?: boolean; installed?: boolean; enabled?: boolean; shared?: boolean; systemPolicy?: SystemPolicy } = {}) {
+async function fixture(options: {
+  live?: boolean
+  installed?: boolean
+  enabled?: boolean
+  shared?: boolean
+  systemPolicy?: SystemPolicy
+} = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'manager-package-reload-')))
   let owner: Context | undefined
   onTestFinished(async () => {

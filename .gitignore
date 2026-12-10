@@ -1,5 +1,7 @@
 CLAUDE.local.md
 .env
+# Local agent scratch logs and evidence stay out of the split repository.
+.agent-local/
 apps/desktop/.env.windows
 apps/desktop/.env.macos
 apps/desktop/enterprise.local.json

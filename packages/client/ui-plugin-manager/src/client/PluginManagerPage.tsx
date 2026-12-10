@@ -606,7 +606,8 @@ function PackageCard({ pkg, t, resolveText, busy, highlighted, newer, onOpen, on
           </>
         )}
         description={description}
-        end={<EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked} readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />}
+        end={<EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked}
+          readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />}
       />
       <MetadataError error={pkg.meta?.error} t={t} />
       {pkg.error?.code === 'unsupported-platform' && <p className={css.reason} role="status">{managementText(pkg.error, t)}</p>}
@@ -814,7 +815,8 @@ function PackageDetail({
                 </Button>
               )
               : null}
-            <EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked} readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />
+            <EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked}
+              readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />
           </div>
         )}
       />

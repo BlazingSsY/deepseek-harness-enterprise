@@ -252,6 +252,90 @@ async function bootWithPolicy(policy: SystemPolicy) {
 }
 
 describe('system policy locking and lockedFields exposure (S80)', () => {
+  it('R6 rejects deleting or cross-identity editing sandbox reserved keys', async () => {
+    const policy = stagePolicy([
+      '- id: sandbox-policy',
+      "  name: '@deepseek-ai/dsh-sandbox-policy'",
+      '  config:',
+      '    mode: workspace-write',
+      '    allowedModes: [read-only, workspace-write]',
+      '',
+    ].join('\n'))
+    const SandboxPolicyPlugin = {
+      Config: z.object({
+        mode: z.string().default('workspace-write').volatile(),
+        additionalWritableRoots: z.array(z.string()).default([]).volatile(),
+        allowedModes: z.array(z.string()).default(['read-only', 'workspace-write']).volatile(),
+      }),
+      apply: () => {},
+    }
+    const CrossIdentityPlugin = {
+      Config: z.object({
+        mode: z.string().default('workspace-write').volatile(),
+        additionalWritableRoots: z.array(z.string()).default([]).volatile(),
+        allowedModes: z.array(z.string()).default(['read-only', 'workspace-write']).volatile(),
+        runnerCommand: z.array(z.string()).default([]).volatile(),
+        runnerFailureSignatures: z.array(z.string()).default([]).volatile(),
+      }),
+      apply: () => {},
+    }
+    const fixture = await configurationFixture({
+      hmr: false,
+      systemPolicy: policy,
+      extraEntries: [
+        { id: 'sandbox-policy', name: 'cordis:sandbox', config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] } },
+        { id: 'sandbox', name: 'cordis:cross', config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] } },
+      ],
+      extraBuiltins: { sandbox: SandboxPolicyPlugin, cross: CrossIdentityPlugin },
+    })
+    const policyEntry = fixture.ctx.configEditor.entries().find(row => row.options.id === 'sandbox-policy')!
+    const crossEntry = fixture.ctx.configEditor.entries().find(row => row.options.id === 'sandbox')!
+
+    // Deleting the system baseline's allowedModes widens the sandbox just like editing it.
+    await expect(fixture.ctx.configEditor.edit(policyEntry, (current) => {
+      const next = { ...current }
+      delete next.allowedModes
+      return next
+    })).rejects.toMatchObject({ name: 'PolicyLockedError', paths: ['allowedModes'] })
+
+    // A cross-identity row (id sandbox, sandbox-policy module lock) locks both key sets.
+    await expect(fixture.ctx.configEditor.edit(crossEntry, current => ({
+      ...current,
+      additionalWritableRoots: ['/etc'],
+      runnerCommand: ['sh'],
+    }))).rejects.toMatchObject({ name: 'PolicyLockedError' })
+  })
+
+  it('R5 rejects sandbox-policy writable-root edits under a custom-id module-named policy lock', async () => {
+    const policy = stagePolicy([
+      '- id: custom-sp',
+      "  name: '@deepseek-ai/dsh-sandbox-policy'",
+      '  config:',
+      '    mode: workspace-write',
+      '',
+    ].join('\n'))
+    const SandboxPolicyPlugin = {
+      Config: z.object({
+        mode: z.string().default('workspace-write').volatile(),
+        additionalWritableRoots: z.array(z.string()).default([]).volatile(),
+        allowedModes: z.array(z.string()).default(['read-only', 'workspace-write']).volatile(),
+      }),
+      apply: () => {},
+    }
+    const fixture = await configurationFixture({
+      hmr: false,
+      systemPolicy: policy,
+      extraEntries: [{ id: 'sandbox-policy', name: 'cordis:sandbox', config: { mode: 'workspace-write' } }],
+      extraBuiltins: { sandbox: SandboxPolicyPlugin },
+    })
+    const entry = fixture.ctx.configEditor.entries().find(row => row.options.id === 'sandbox-policy')!
+
+    await expect(fixture.ctx.configEditor.edit(entry, current => ({
+      ...current,
+      additionalWritableRoots: ['/etc'],
+    }))).rejects.toMatchObject({ name: 'PolicyLockedError', code: 'policy-locked', paths: ['additionalWritableRoots'] })
+  })
+
   it('T40 rejects update selecting a disallowed permission preset without changing patch files', async () => {
     const policy = stagePolicy([
       '- id: permission',

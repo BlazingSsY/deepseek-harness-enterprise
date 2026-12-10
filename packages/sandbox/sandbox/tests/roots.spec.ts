@@ -7,7 +7,7 @@
 
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalPath, workspaceWritableRoots, writableRoots } from '@deepseek-ai/dsh-sandbox'
 
@@ -61,6 +61,14 @@ describe('workspaceWritableRoots', () => {
       .toThrow('expected an existing directory')
     expect(() => workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: ws, additionalWritableRoots: [join(ws, 'missing')] }))
       .toThrow('cannot read the directory')
+  })
+
+  it('rejects the filesystem root itself as an additional writable directory', () => {
+    const root = parse(process.cwd()).root
+    expect(() => workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: process.cwd(), additionalWritableRoots: [root] }))
+      .toThrow('filesystem root cannot be granted as an additional writable directory')
+    expect(() => writableRoots({ mode: 'workspace-write', workspaceRoot: process.cwd(), additionalWritableRoots: [root] }))
+      .toThrow('filesystem root cannot be granted as an additional writable directory')
   })
 
   it('read-only grants nothing even when extra roots are carried on the policy', () => {

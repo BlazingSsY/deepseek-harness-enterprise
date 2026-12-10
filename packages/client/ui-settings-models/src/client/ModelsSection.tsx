@@ -321,7 +321,7 @@ function EnterpriseModelsView({
         <p className={styles['intro']}>{t('enterpriseIntro')}</p>
         <p className={styles['error']} role="alert">{`${t('enterpriseLoadFailed')}: ${errorText}`}</p>
         <div className={styles['enterpriseEmptyActions']}>
-          <Button variant="outline" onClick={() => { void controller.load() }}>
+          <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
             {t('retry')}
           </Button>
           <Button variant="primary" onClick={() => { openDiagnostics?.() }}>
@@ -371,7 +371,7 @@ function EnterpriseModelsView({
                 <div className={styles['enterpriseEmptyActions']}>
                   {status === 'never-fetched'
                     ? (
-                      <Button variant="outline" onClick={() => { void controller.load() }}>
+                      <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
                         {t('retry')}
                       </Button>
                     )

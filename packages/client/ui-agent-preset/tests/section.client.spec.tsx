@@ -81,7 +81,7 @@ it('reads the roster once and sets a default from the card body', async () => {
   expect(screen.queryByRole('switch')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: `${en.setDefault}: Mine` }))
   expect(actions.makeDefault).toHaveBeenCalledWith('mine')
-  await waitFor(() =>{  expect(actions.load).toHaveBeenCalledOnce() })
+  await waitFor(() => { expect(actions.load).toHaveBeenCalledOnce() })
   expect(screen.queryByRole('button', { name: /^Edit plugins/ })).toBeNull()
 })
 it('replaces the default preset group tag with its new-task default status', () => {

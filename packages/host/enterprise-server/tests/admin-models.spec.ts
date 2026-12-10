@@ -39,7 +39,10 @@ async function modelsFixture() {
   onTestFinished(async () => {
     if (!upstream.listening) return
     await new Promise<void>((resolve, reject) => {
-      upstream.close(error => error === undefined ? resolve() : reject(error))
+      upstream.close((error) => {
+        if (error === undefined) resolve()
+        else reject(error)
+      })
       upstream.closeAllConnections()
     })
   })
@@ -48,7 +51,7 @@ async function modelsFixture() {
   await listening
   const address = upstream.address()
   assert(address !== null && typeof address !== 'string')
-  const upstreamBaseUrl = 'http://127.0.0.1:' + address.port + '/v1'
+  const upstreamBaseUrl = 'http://127.0.0.1:' + String(address.port) + '/v1'
 
   function model(id: string, upstreamApiKey = credential()) {
     return {
@@ -83,13 +86,13 @@ async function modelsFixture() {
     origin: fixture.origin,
     adminToken: fixture.adminToken,
     logs: fixture.logs,
-    advance: fixture.advance,
+    advance: (ms: number) => { fixture.advance(ms) },
     model,
     manage,
     catalog,
     ask,
     upstreamCalls,
-    rows: fixture.rows,
+    rows: (sql: string) => fixture.rows(sql),
     async secondAdmin() {
       fixture.advance(1_000)
       const accessToken = await fixture.adminLogin()

@@ -70,9 +70,9 @@ async function boot() {
 async function readView(ctx: Context) {
   const updates = ctx.enterpriseIdentity.watch(new AbortController().signal)[Symbol.asyncIterator]()
   try {
-    const { done, value } = await updates.next()
-    if (done) throw new Error('Expected an account view')
-    return value
+    const step = await updates.next()
+    if (step.done) throw new Error('Expected an account view')
+    return step.value
   } finally {
     await updates.return?.()
   }
@@ -187,12 +187,36 @@ it.each(['unauthorized', 'account_disabled'] as const)(
   },
 )
 
+it('account-T14 keeps the saved refresh token when a gateway 401 refresh hits a transient outage', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(FIRST))
+    .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
+    .mockResolvedValueOnce(Response.json(ROTATED))
+  const { ctx, notifications } = await boot()
+  const token = await ctx.enterpriseIdentity.accessToken()
+
+  await ctx.enterpriseIdentity.invalidateAccessToken(token, 'unauthorized')
+
+  // A transient outage keeps the session and the persisted refresh token: no signed-out.
+  expect(ctx.enterpriseIdentity.getState()).toMatchObject({ status: 'signed-in', profile: PROFILE })
+  expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-first-refresh' } })
+  expect(notifications).toEqual([])
+
+  // Once the network recovers, accessToken() retries with the retained refresh token.
+  await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-rotated-access')
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
+    method: 'POST', body: '{"refreshToken":"fixture-first-refresh"}',
+  }))
+  expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-rotated-refresh' } })
+  expect(notifications).toEqual([['stored']])
+})
+
 it('account-T17 a failed refresh started by an old 401 cannot expire a newer login', async () => {
-  const started = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json(FIRST))
-    .mockImplementationOnce(() => { started.resolve(); return response.promise })
+    .mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
     .mockResolvedValueOnce(Response.json(OTHER))
   const { ctx, notifications } = await boot()
   const token = await ctx.enterpriseIdentity.accessToken()

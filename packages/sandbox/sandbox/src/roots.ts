@@ -15,7 +15,7 @@
 
 import { realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { resolve } from 'node:path'
+import { parse, resolve } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { SandboxExecutionPolicy } from './index.ts'
 
@@ -38,6 +38,9 @@ function additionalRoot(path: string): string {
     throw new SandboxInvalidRootError(path, `cannot read the directory: ${String(error)}`)
   }
   if (!directory) throw new SandboxInvalidRootError(path, 'expected an existing directory')
+  if (parse(physical).root === physical) {
+    throw new SandboxInvalidRootError(path, 'filesystem root cannot be granted as an additional writable directory')
+  }
   if (physical !== resolve(path)) {
     throw new SandboxInvalidRootError(path, `use the physical directory path ${JSON.stringify(physical)}; symlinked grants are not supported`)
   }

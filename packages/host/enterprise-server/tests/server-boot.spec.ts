@@ -73,13 +73,16 @@ async function bootFixture() {
   assert(address !== null && typeof address !== 'string')
   const { port } = address
   await new Promise<void>((resolve, reject) => {
-    reservation.close(error => error === undefined ? resolve() : reject(error))
+    reservation.close((error) => {
+      if (error === undefined) resolve()
+      else reject(error)
+    })
   })
 
   return {
     root,
     dbPath,
-    url: 'http://' + host + ':' + port + '/healthz',
+    url: 'http://' + host + ':' + String(port) + '/healthz',
     start(settings: NodeJS.ProcessEnv = {}, home = 'home') {
       const child = launch(root, join(root, home), dbPath, port, {
         DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: bootstrapPassword,

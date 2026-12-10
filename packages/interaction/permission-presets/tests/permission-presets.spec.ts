@@ -516,7 +516,7 @@ describe('systemPolicy and release preset restrictions', () => {
     })
     expect(() => ctx.permissionPresets.resolve('danger-full-access')).toThrow(/unknown preset "danger-full-access"/)
     const session = freshSession('sess-policy-filter')
-    expect(() => ctx.permissionPresets.set(session, 'danger-full-access')).toThrow(/unknown preset/)
+    expect(() => { ctx.permissionPresets.set(session, 'danger-full-access') }).toThrow(/unknown preset/)
     expect(session.snapshotEvents()).toEqual([])
 
     const warnings: string[] = []

@@ -427,7 +427,7 @@ describe('gate graph validation', () => {
     })
   })
 
-  it.each(['ci-primary', 'ci-static'] as const)('blocks enterprise embed disclosures in %s', mode => {
+  it.each(['ci-primary', 'ci-static'] as const)('blocks enterprise embed disclosures in %s', (mode) => {
     const scripts = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       scripts: Record<string, string>
     }).scripts

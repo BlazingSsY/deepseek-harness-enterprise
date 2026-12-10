@@ -101,6 +101,8 @@ export class IntranetSyncController {
 
   /** Subscribe before initial discovery so a sign-out can invalidate a pending startup response. */
   async start(): Promise<void> {
+    // The dispatch contract awaits listener returns (parallel); the void event signature cannot express that.
+    // oxlint-disable-next-line typescript/no-misused-promises
     this.ctx.on('enterprise-identity/signed-in', profile => this.signIn(profile.userId, 'sign-in'))
     this.ctx.on('enterprise-identity/signed-out', () => {
       if (this.account) {
@@ -145,7 +147,7 @@ export class IntranetSyncController {
     if (this.account) signals.push(this.account.lifetime.signal)
     if (signal) signals.push(signal)
     const operation = AbortSignal.any(signals)
-    const run = this.probe(operation).then(models => {
+    const run = this.probe(operation).then((models) => {
       if (operation.aborted) throw new LlmError('intranet model discovery cancelled', 'ABORTED')
       return models
     })
@@ -204,13 +206,13 @@ export class IntranetSyncController {
       }
       signal.addEventListener('abort', onAbort, { once: true })
       inflight.promise.then(
-        outcome => {
+        (outcome) => {
           release()
           resolve(outcome)
         },
-        error => {
+        (error: unknown) => {
           release()
-          reject(error)
+          reject(error instanceof Error ? error : new Error(String(error)))
         },
       )
     })

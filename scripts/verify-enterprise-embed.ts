@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { JSON_SCHEMA, loadAll, Type, YAMLException } from 'js-yaml'
+import { JSON_SCHEMA, loadAll, type Mark, Type, YAMLException } from 'js-yaml'
 import ts from 'typescript'
 
 const keyFields = new Map([
@@ -28,7 +28,7 @@ function safeLiteral(field: string, raw: string, example: boolean): boolean {
   if (!value || value === '<REDACTED>' || value === env) return true
   if (/^\$(?:\w+|\{\w+\}|env:\w+)$/iu.test(value)) return true
   // A secret reference may have an edition guard and an empty fallback in the shared workflow.
-  if (/^\$\{\{\s*(?:inputs\.edition\s*===?\s*'enterprise'\s*&&\s*)?(?:secrets|env|vars|inputs)\.\w+(?:\s*\|\|\s*'')?\s*\}\}$/u.test(value)) return true
+  if (SECRET_REFERENCE.test(value)) return true
   if (env === 'DSH_ENTERPRISE_CLIENT_KEY') return example && /^k-[\w.-]+$/u.test(value)
   if (!URL.canParse(value)) return example && !/[.:/@]/u.test(value)
   const host = new URL(value).hostname.toLowerCase()
@@ -94,6 +94,13 @@ function inspectScript(file: string, text: string, inspect: Inspect): void {
 
 interface YamlNode { start: number; line: number; value?: unknown; children: YamlNode[] }
 
+// A secret reference may have an edition guard and an empty fallback in the shared workflow.
+const SECRET_REFERENCE = new RegExp('^\\$\\{\\{\\s*'
+  + "(?:inputs\\.edition\\s*===?\\s*'enterprise'\\s*&&\\s*)?"
+  + '(?:secrets|env|vars|inputs)\\.\\w+'
+  + "(?:\\s*\\|\\|\\s*'')?"
+  + '\\s*\\}\\}$', 'u')
+
 function inspectYaml(text: string, inspect: Inspect, lines: Set<number>): void {
   const stack: YamlNode[] = []
   try {
@@ -102,16 +109,18 @@ function inspectYaml(text: string, inspect: Inspect, lines: Set<number>): void {
         stack.push({ start: state.position, line: state.line + 1, children: [] })
         return
       }
-      const node = stack.pop()!
+      const node = stack.pop()
+      if (node === undefined) throw new Error('YAML listener closed a node that was never opened')
       node.value = state.result
       if (state.kind === 'mapping') {
         for (let i = 0; i + 1 < node.children.length; i += 2) {
-          const field = node.children[i]!.value
-          const child = node.children[i + 1]!
-          if (typeof field !== 'string' || !names.includes(field)) continue
+          const fieldNode = node.children[i]
+          const child = node.children[i + 1]
+          if (fieldNode === undefined || child === undefined) continue
+          if (typeof fieldNode.value !== 'string' || !names.includes(fieldNode.value)) continue
           if (typeof child.value !== 'string' && typeof child.value !== 'number') continue
           const prefix = /^[ \t]*(?:[|>][^\n]*\n)?\s*/u.exec(text.slice(child.start))?.[0] ?? ''
-          inspect(field, String(child.value), child.line + prefix.split('\n').length - 1)
+          inspect(fieldNode.value, String(child.value), child.line + prefix.split('\n').length - 1)
         }
       }
       node.children = []
@@ -120,16 +129,22 @@ function inspectYaml(text: string, inspect: Inspect, lines: Set<number>): void {
   } catch (error) {
     // YAMLException.message and .mark.snippet contain the original configuration.
     if (!(error instanceof YAMLException)) throw error
-    lines.add((error.mark?.line ?? 0) + 1)
+    // The declared mark type is required, but js-yaml leaves it unset for non-parse errors.
+    const mark = error.mark as Mark | undefined
+    lines.add((mark?.line ?? 0) + 1)
   }
 }
 
 function inspectAssignments(text: string, yaml: boolean, inspect: Inspect): void {
-  const pattern = /(?<![\w$])["']?(authBase|gatewayBase|clientKey|DSH_ENTERPRISE_(?:AUTH_BASE|GATEWAY_BASE|CLIENT_KEY))["']?\s*([:=])(?!=)\s*(?:"([^"]*)"|'([^']*)'|(\$\{\w+\}|[^\s#,;}]+))/gu
+  const pattern = new RegExp('(?<![\\w$])["\']?(authBase|gatewayBase|clientKey|DSH_ENTERPRISE_(?:AUTH_BASE|GATEWAY_BASE|CLIENT_KEY))'
+    + '["\']?\\s*([:=])(?!=)\\s*(?:"([^"]*)"|\'([^\']*)\'|(\\$\\{\\w+\\}|[^\\s#,;}]+))', 'gu')
   for (const [index, line] of text.split(/\r?\n/u).entries()) {
     if (/^\s*(?:#|\/\/)/u.test(line)) continue
     for (const match of line.matchAll(pattern)) {
-      if (!yaml || match[2] === '=') inspect(match[1]!, match[3] ?? match[4] ?? match[5]!, index + 1)
+      const field = match[1]
+      const value = match[3] ?? match[4] ?? match[5]
+      if (field === undefined || value === undefined) continue
+      if (!yaml || match[2] === '=') inspect(field, value, index + 1)
     }
   }
 }
@@ -139,7 +154,8 @@ function findings(file: string, bytes: Buffer): number[] {
   const text = bytes.toString('utf8')
   if (!names.some(name => text.includes(name))) return []
   const lines = new Set<number>()
-  const example = fixtureDirectory.test(file) || /(?:^|\/)(?:tests?|__tests__|examples?)\/|\.(?:example|sample|spec|test|e2e)(?:\.|$)/u.test(file)
+  const example = fixtureDirectory.test(file)
+    || /(?:^|\/)(?:tests?|__tests__|examples?)\/|\.(?:example|sample|spec|test|e2e)(?:\.|$)/u.test(file)
   const inspect: Inspect = (field, value, line) => {
     if (!safeLiteral(field, value, example)) lines.add(line)
   }
@@ -231,9 +247,10 @@ export function verifyEnterpriseEmbed(cwd: string): string[] {
     const bytes = workingFile(root, file)
     if (bytes) add(file, findings(file, bytes))
   }
-  return [...hits.keys()].sort().flatMap(file => {
+  return [...hits.keys()].sort().flatMap((file) => {
     const printable = file.replace(/[\u0000-\u001f\u007f]/gu, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
-    return [...hits.get(file)!].sort((a, b) => a - b).map(line => printable + ':' + line)
+    const lines = hits.get(file)
+    return lines === undefined ? [] : [...lines].sort((a, b) => a - b).map(line => printable + ':' + String(line))
   })
 }
 

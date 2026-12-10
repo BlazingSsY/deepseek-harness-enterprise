@@ -241,6 +241,19 @@ export class ModelsSettingsStore {
     return pending.promise
   }
 
+  /**
+   * Retry the enterprise catalog: ask the Host to re-fetch the intranet gateway's model
+   * list, then reload the session catalog either way. Non-enterprise mode reloads only.
+   * @returns resolution after the current snapshot is published.
+   */
+  async retryEnterpriseCatalog(): Promise<void> {
+    if (this.enterpriseMode) {
+      const remote: Partial<Pick<typeof this.ctx.remote, 'intranetModels'>> = this.ctx.remote
+      if (remote.intranetModels !== undefined) await remote.intranetModels.refresh()
+    }
+    await this.load()
+  }
+
   /** Publish one joined answer; stale answers leave the current refresh in charge. */
   private async read(generation: number): Promise<void> {
     this.store.update((s) => { s.status = 'loading'; s.error = null })

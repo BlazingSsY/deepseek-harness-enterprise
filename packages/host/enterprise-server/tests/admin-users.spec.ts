@@ -85,6 +85,26 @@ describe('administrator user management', () => {
     await fullToken(await fixture.login())
   })
 
+  it('T63 invalidates access tokens issued before a disable and re-enable cycle', async () => {
+    const fixture = await userAdminFixture()
+    const previous = await fullToken(await fixture.login())
+    expect((await fixture.models(previous.accessToken)).status).toBe(200)
+
+    const disable = await fixture.user('POST', MEMBER + '/status', { status: 'disabled' })
+    expect(disable.status).toBe(200)
+    await disable.json()
+    const enable = await fixture.user('POST', MEMBER + '/status', { status: 'active' })
+    expect(enable.status).toBe(200)
+    await enable.json()
+
+    // The pre-disable access token stays rejected: disabling advanced its token version.
+    await expectApiError(await fixture.models(previous.accessToken), 401, 'unauthorized')
+    await expectApiError(await fixture.chat(previous.accessToken), 401, 'unauthorized')
+    expect(fixture.rows("SELECT token_version FROM users WHERE username = 'u1001'")).toEqual([{ token_version: 1 }])
+    const fresh = await fullToken(await fixture.login())
+    expect((await fixture.models(fresh.accessToken)).status).toBe(200)
+  })
+
   it('T59 clears the existing lock so correct credentials work immediately', async () => {
     const fixture = await userAdminFixture()
     const wrong = credential()

@@ -11,6 +11,8 @@ import { assertHttpsAuthBase, EnterpriseAuthError } from './protocol.ts'
  */
 export async function revokeInBackground(authBase: string, refreshToken: string, signal: AbortSignal): Promise<void> {
   const url = assertHttpsAuthBase(authBase) + '/logout'
+  // A function read keeps the flag honest for flow analysis: awaits inside the loop can flip it.
+  const aborted = (): boolean => signal.aborted
   let delay = 1_000
   while (!signal.aborted) {
     let response: Response | undefined
@@ -24,14 +26,14 @@ export async function revokeInBackground(authBase: string, refreshToken: string,
       })
     } catch {
       // Transport failures are retried until the provider stops.
-      if (signal.aborted) return
+      if (aborted()) return
     }
     if (response !== undefined) {
       if (response.status === 204) return
       void response.body?.cancel().catch(() => undefined)
       if (response.status < 500 || response.status >= 600) throw new EnterpriseAuthError('protocol')
     }
-    if (signal.aborted) return
+    if (aborted()) return
     await new Promise<void>((resolve) => {
       const finish = (): void => {
         globalThis.clearTimeout(timer)

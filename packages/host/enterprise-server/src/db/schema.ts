@@ -101,8 +101,8 @@ function readSupportedVersion(db: DatabaseSync): number {
   if (version !== 0 && version !== ENTERPRISE_SERVER_SCHEMA_VERSION) {
     throw new EnterpriseDbError(
       'schema-version-mismatch',
-      'Enterprise database schema version ' + version
-        + ' is incompatible with supported version ' + ENTERPRISE_SERVER_SCHEMA_VERSION + '.',
+      'Enterprise database schema version ' + String(version)
+        + ' is incompatible with supported version ' + String(ENTERPRISE_SERVER_SCHEMA_VERSION) + '.',
     )
   }
   return version
@@ -153,7 +153,7 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
     }
     db.exec(SCHEMA_V1)
     seedEnterpriseDb(db, bootstrapAdminUsername, bootstrapAdminPassword)
-    db.exec('PRAGMA user_version = ' + ENTERPRISE_SERVER_SCHEMA_VERSION)
+    db.exec('PRAGMA user_version = ' + String(ENTERPRISE_SERVER_SCHEMA_VERSION))
   }
   db.exec('COMMIT')
 }

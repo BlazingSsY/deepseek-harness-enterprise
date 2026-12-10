@@ -40,7 +40,9 @@ export function apply(ctx: Context): void {
   const update = (view: EnterpriseAccountView): void => {
     const previous = snapshot.view
     if (previous === undefined && view.status === 'signed-out' && enterpriseAttemptBusy(view.attempt)) return
-    if (view.status !== previous?.status || view.profile?.userId !== previous?.profile?.userId) {
+    const currentUserId = view.profile?.userId
+    const previousUserId = previous?.profile?.userId
+    if (view.status !== previous?.status || currentUserId !== previousUserId) {
       revision++
       pending = undefined
       publish({ view })
@@ -75,7 +77,7 @@ export function apply(ctx: Context): void {
       subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     } },
     refreshAccount,
-    subscribeSessionExpired: (listener) => ctx.remote.$on('enterprise-identity/session-expired', listener),
+    subscribeSessionExpired: listener => ctx.remote.$on('enterprise-identity/session-expired', listener),
     async hasRunningAccountTasks() {
       const result = await ctx.remote.account.hasRunningAccountTasks()
       if (!result.ok) throw result.error
@@ -114,6 +116,8 @@ export function apply(ctx: Context): void {
       name: 'account', open: signal => ctx.remote.account.watch(signal), ended: () => new Error('account stream ended'),
     })
     let disposed = false
+    // A function read keeps the flag honest for flow analysis: it flips while the loop awaits.
+    const isDisposed = (): boolean => disposed
     let connected = ctx.remote.$host.home !== undefined
     yield () => {
       disposed = true
@@ -128,7 +132,7 @@ export function apply(ctx: Context): void {
     })
     void (async () => {
       for await (const frame of stream) {
-        if (disposed) return
+        if (isDisposed()) return
         update(frame.value)
         frame.accept()
       }

@@ -74,8 +74,7 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
   const ctx = new Context()
   const calls: UpstreamCall[] = []
   const upstreamKey = randomBytes(32).toString('base64url')
-  let upstreamOrigin: string
-  const respond: Reply = options.reply ?? (response => replyJson(response, 200, COMPLETION))
+  const respond: Reply = options.reply ?? ((response) => { replyJson(response, 200, COMPLETION) })
   const upstream = createServer((request, response) => {
     const receive = async (): Promise<void> => {
       const chunks: Buffer[] = []
@@ -93,7 +92,10 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
   async function stopUpstream(): Promise<void> {
     if (!upstream.listening) return
     await new Promise<void>((resolve, reject) => {
-      upstream.close(error => error === undefined ? resolve() : reject(error))
+      upstream.close((error) => {
+        if (error === undefined) resolve()
+        else reject(error)
+      })
       upstream.closeAllConnections()
     })
   }
@@ -113,7 +115,7 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
   await listening
   const address = upstream.address()
   assert(address !== null && typeof address !== 'string')
-  upstreamOrigin = 'http://127.0.0.1:' + address.port
+  const upstreamOrigin = 'http://127.0.0.1:' + String(address.port)
 
   const clientKey = randomBytes(32).toString('base64url')
   const cookie = 'fixture=' + randomBytes(24).toString('base64url')
@@ -296,7 +298,7 @@ const IMAGE_REQUEST = {
 
 describe('POST /v1/chat/completions proxy', () => {
   it('T40 delivers the first SSE event before the upstream can write its second event', async () => {
-    const release = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<undefined>()
     const first = chunk('一段')
     const second = chunk('二段')
     const third = chunk('三段', 'stop')
@@ -325,7 +327,7 @@ describe('POST /v1/chat/completions proxy', () => {
         assert(!head.done)
         expect(parseFrame(head.value)).toEqual(first)
         expect(sentRest).toBe(false)
-        release.resolve()
+        release.resolve(undefined)
         const rest = await remainingFrames(frames)
         expect(rest.map(parseFrame)).toEqual([second, third, '[DONE]'])
         expectSafeWire(fixture, response, [head.value, ...rest].join('\n'))
@@ -334,7 +336,7 @@ describe('POST /v1/chat/completions proxy', () => {
         await frames.return(undefined)
       }
     } finally {
-      release.resolve()
+      release.resolve(undefined)
     }
   }, 10_000)
 
@@ -490,6 +492,46 @@ describe('POST /v1/chat/completions proxy', () => {
     expect(data.map(parseFrame)).toEqual([first, UPSTREAM_ERROR, '[DONE]'])
   })
 
+  it('T44 re-arms the streaming timeout on every chunk so slow but steady streams complete', async () => {
+    const parts = [chunk('第一段'), chunk('第二段'), chunk('第三段'), chunk('完成', 'stop')]
+    const fixture = await chatFixture({
+      upstreamTimeoutMs: 100,
+      async reply(response) {
+        startSse(response)
+        for (const part of parts) {
+          response.write(sse(part))
+          // Each gap stays under the 100ms idle timeout while the total exceeds it.
+          await delay(45)
+        }
+        response.end(sse('[DONE]'))
+      },
+    })
+    const response = await fixture.chat(await fixture.login(), { ...TEXT_REQUEST, stream: true })
+    expectSse(response)
+    const data = await remainingFrames(readSse(response))
+    expectSafeWire(fixture, response, data.join('\n'))
+    expect(data.map(parseFrame)).toEqual([...parts, '[DONE]'])
+  })
+
+  it('T44 aborts a stream whose upstream falls silent past the idle timeout', async () => {
+    const first = chunk('静默前的首段')
+    const fixture = await chatFixture({
+      upstreamTimeoutMs: 100,
+      async reply(response) {
+        startSse(response)
+        response.write(sse(first))
+        await delay(300)
+        response.write(sse(chunk('迟到的段落')))
+        response.end(sse('[DONE]'))
+      },
+    })
+    const response = await fixture.chat(await fixture.login(), { ...TEXT_REQUEST, stream: true })
+    expectSse(response)
+    const data = await remainingFrames(readSse(response))
+    expectSafeWire(fixture, response, data.join('\n'))
+    expect(data.map(parseFrame)).toEqual([first, UPSTREAM_ERROR, '[DONE]'])
+  })
+
   it('T44 rejects JSON error bodies and empty 204 bodies returned to streaming requests with 502', async () => {
     let mode: 'json-error' | 'empty-204' = 'json-error'
     const fixture = await chatFixture({
@@ -572,7 +614,7 @@ describe('POST /v1/chat/completions proxy', () => {
   })
 
   it('T44 finishes an interrupted upstream stream with the same safe error frame', async () => {
-    const release = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<undefined>()
     const first = chunk('断流前的片段')
     const fixture = await chatFixture({
       async reply(response) {
@@ -590,7 +632,7 @@ describe('POST /v1/chat/completions proxy', () => {
         const head = await frames.next()
         assert(!head.done)
         expect(parseFrame(head.value)).toEqual(first)
-        release.resolve()
+        release.resolve(undefined)
         const rest = await remainingFrames(frames)
         expectSafeWire(fixture, response, rest.join('\n'))
         expect(rest.map(parseFrame)).toEqual([UPSTREAM_ERROR, '[DONE]'])
@@ -598,7 +640,7 @@ describe('POST /v1/chat/completions proxy', () => {
         await frames.return(undefined)
       }
     } finally {
-      release.resolve()
+      release.resolve(undefined)
     }
   }, 10_000)
 
@@ -625,7 +667,7 @@ describe('POST /v1/chat/completions proxy', () => {
     const text = await ordinary.text()
     expectSafeWire(fixture, ordinary, text)
     expect(JSON.parse(text)).toMatchObject({
-      choices: [{ message: { content: expect.stringContaining('公开内容') } }],
+      choices: [{ message: { content: expect.stringContaining('公开内容') as string } }],
     })
 
     const streamed = await fixture.chat(token, { ...TEXT_REQUEST, stream: true })
@@ -633,7 +675,7 @@ describe('POST /v1/chat/completions proxy', () => {
     const data = await remainingFrames(readSse(streamed))
     expectSafeWire(fixture, streamed, data.join('\n'))
     expect(data.map(parseFrame)).toEqual([
-      expect.objectContaining({ choices: [expect.objectContaining({ delta: { content: expect.stringContaining('公开内容') } })] }),
+      expect.objectContaining({ choices: [expect.objectContaining({ delta: { content: expect.stringContaining('公开内容') as string } })] }),
       '[DONE]',
     ])
 
@@ -641,7 +683,7 @@ describe('POST /v1/chat/completions proxy', () => {
     const emptyKey = await fixture.chat(token, TEXT_REQUEST)
     expect(emptyKey.status).toBe(200)
     expect(JSON.parse(await emptyKey.text())).toMatchObject({
-      choices: [{ message: { content: expect.stringContaining('公开内容') } }],
+      choices: [{ message: { content: expect.stringContaining('公开内容') as string } }],
     })
   })
 
@@ -708,14 +750,14 @@ describe('POST /v1/chat/completions proxy', () => {
   it('cancels the upstream connection when the downstream client disconnects mid-stream or before headers', async () => {
     const closed = Promise.withResolvers<boolean>()
     let holdBeforeHeaders = false
-    const beforeHeadersReached = Promise.withResolvers<void>()
+    const beforeHeadersReached = Promise.withResolvers<undefined>()
     const beforeHeadersClosed = Promise.withResolvers<boolean>()
     const first = chunk('等待客户端断开')
     const fixture = await chatFixture({
       reply(response) {
         if (holdBeforeHeaders) {
           response.once('close', () => { beforeHeadersClosed.resolve(!response.writableFinished) })
-          beforeHeadersReached.resolve()
+          beforeHeadersReached.resolve(undefined)
           return
         }
         response.once('close', () => { closed.resolve(!response.writableFinished) })
@@ -754,7 +796,7 @@ describe('POST /v1/chat/completions proxy', () => {
   }, 10_000)
 
   it('T48 keeps simultaneous streams for the same account isolated until DONE', async () => {
-    const bothStarted = Promise.withResolvers<void>()
+    const bothStarted = Promise.withResolvers<undefined>()
     let started = 0
     const fixture = await chatFixture({
       async reply(response, call) {
@@ -764,7 +806,7 @@ describe('POST /v1/chat/completions proxy', () => {
         startSse(response)
         response.write(sse(chunk(prompt.content + '-1')))
         started += 1
-        if (started === 2) bothStarted.resolve()
+        if (started === 2) bothStarted.resolve(undefined)
         await bothStarted.promise
         if (!response.destroyed) {
           response.end(sse(chunk(prompt.content + '-2')) + sse(chunk(prompt.content + '-3', 'stop')) + sse('[DONE]'))
@@ -788,7 +830,7 @@ describe('POST /v1/chat/completions proxy', () => {
       ])
       expect(fixture.calls).toHaveLength(2)
     } finally {
-      bothStarted.resolve()
+      bothStarted.resolve(undefined)
     }
   }, 10_000)
 
@@ -804,7 +846,10 @@ describe('POST /v1/chat/completions proxy', () => {
     onTestFinished(async () => {
       if (!upstream.listening) return
       await new Promise<void>((resolve, reject) => {
-        upstream.close(error => error === undefined ? resolve() : reject(error))
+        upstream.close((error) => {
+          if (error === undefined) resolve()
+          else reject(error)
+        })
         upstream.closeAllConnections()
       })
     })
@@ -832,7 +877,7 @@ describe('POST /v1/chat/completions proxy', () => {
         id, upstream_base_url, upstream_api_key, upstream_model, context_length,
         supports_tools, supports_image, supports_reasoning, status, visibility, updated_at
       ) VALUES ('A', ?, 'sk-close-test', 'fixture-a', 64000, 1, 0, 0, 'online', 'all', ?)
-    `).run('http://127.0.0.1:' + address.port + '/v1', START)
+    `).run('http://127.0.0.1:' + String(address.port) + '/v1', START)
 
     const auth = new AuthService(db, () => START)
     const proxy = new ProxyService(db, 30_000, ctx.logger)

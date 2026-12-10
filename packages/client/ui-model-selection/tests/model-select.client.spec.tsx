@@ -1136,7 +1136,7 @@ function WiredModelSelect({ directory }: { directory: ModelDirectory }) {
       locked={false}
       available
       directory={directory.store}
-      load={() => directory.load()}
+      load={() => { void directory.load() } }
       resolveText={resolveText}
       select={selection => directory.select(selection)}
       t={t}
@@ -1163,7 +1163,10 @@ it('model-access-T14: clears the sole selected model when gateway returns empty 
     next: { provider: 'intranet', model: 'B' },
   })
   const directory = new ModelDirectory(
-    { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+    {
+      selectModel: vi.fn(async (req: { provider: string; model: string }) =>
+        ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })),
+    },
     SessionId('sess-t14'),
     () => true,
     catalogDir,
@@ -1183,7 +1186,7 @@ it('model-access-T14: clears the sole selected model when gateway returns empty 
     catalogStatus: 'ok',
     clearedSelection: { provider: 'intranet', model: 'B', seq: 1 },
   }
-  act(() => { catalogDir.refresh() })
+  act(() => { void catalogDir.refresh() })
 
   await waitFor(() => {
     expect(directory.store.getSnapshot().current).toBeNull()
@@ -1232,7 +1235,10 @@ describe('ModelSelect enterprise refresh and empty states', () => {
       next: { provider: 'intranet', model: 'A' },
     })
     const directory = new ModelDirectory(
-      { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+      {
+        selectModel: vi.fn(async (req: { provider: string; model: string }) =>
+          ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })),
+      },
       SessionId('sess-t22'),
       () => true,
       catalogDir,
@@ -1370,7 +1376,7 @@ describe('ModelSelect enterprise refresh and empty states', () => {
   })
 
   it('model-access-T25: disables refresh and prevents duplicate calls while refresh is in flight', async () => {
-    const deferred = Promise.withResolvers<void>()
+    const deferred = Promise.withResolvers<undefined>()
     const refresh = vi.fn(() => deferred.promise)
     const directory = createSnapshotStore(state({
       current: null,
@@ -1408,7 +1414,7 @@ describe('ModelSelect enterprise refresh and empty states', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
 
     await act(async () => {
-      deferred.resolve()
+      deferred.resolve(undefined)
       await Promise.resolve()
     })
     expect(refreshButton.hasAttribute('disabled')).toBe(false)

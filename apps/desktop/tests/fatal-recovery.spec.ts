@@ -40,7 +40,7 @@ afterEach(() => { vi.restoreAllMocks() })
 
 it('T18 keeps malformed configuration text out of the native dialog and saved report', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-enterprise-recovery-'))
-  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  onTestFinished(() => { rmSync(directory, { recursive: true, force: true }) })
   const embeddedPath = join(directory, 'enterprise.json')
   writeFileSync(embeddedPath, '{"clientKey":k-N7q-s63-fixture}')
   const messages = resolveDesktopLocale('en').messages

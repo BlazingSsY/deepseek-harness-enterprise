@@ -296,16 +296,15 @@ describe('PermissionSelect', () => {
         { value: 'workspace-write', name: 'workspace-write' },
       ],
     }
-    const gate = Promise.withResolvers<void>()
-    const selectDone = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<undefined>()
+    const selectDone = Promise.withResolvers<undefined>()
     let currentPreset = 'workspace-write'
-    let selectionStore: ReturnType<typeof createSnapshotStore<{ value: PermissionSelection | undefined }>> | undefined
     const dispatchSwitch = async (preset: string): Promise<{ ok: boolean; error?: string }> => {
       if (!releaseCatalog.options.some(option => option.value === preset)) {
         return { ok: false, error: `unknown preset "${preset}"` }
       }
       currentPreset = preset
-      selectionStore?.set({ value: { currentValue: preset } })
+      selectionStore.set({ value: { currentValue: preset } })
       return { ok: true }
     }
     const { selection } = setup({
@@ -317,11 +316,11 @@ describe('PermissionSelect', () => {
           const outcome = await dispatchSwitch(preset)
           return outcome.ok
         } finally {
-          selectDone.resolve()
+          selectDone.resolve(undefined)
         }
       },
     })
-    selectionStore = selection
+    const selectionStore = selection
 
     fireEvent.click(trigger())
     const menuLabels = screen.getAllByRole('menuitem').map(item => item.textContent)
@@ -331,7 +330,7 @@ describe('PermissionSelect', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '仅可查看' }))
     const concurrentRejectedSwitch = dispatchSwitch('danger-full-access')
 
-    gate.resolve()
+    gate.resolve(undefined)
     const [rejectedOutcome] = await act(async () => Promise.all([concurrentRejectedSwitch, selectDone.promise]))
     expect(rejectedOutcome).toEqual({
       ok: false,
@@ -395,16 +394,15 @@ describe('PermissionSelect', () => {
       ],
       lockedByPolicy: true,
     }
-    let catalogStore: ReturnType<typeof createSnapshotStore<PermissionCatalogState>> | undefined
     const refreshCatalog = vi.fn(async () => {
-      catalogStore?.set({ value: lockedCatalog })
+      catalogStore.set({ value: lockedCatalog })
     })
     const { catalog, select } = setup({
       selection: { currentValue: 'workspace-write' },
       select: () => Promise.reject(new Error('permission switch rejected by policy')),
       refreshCatalog,
     })
-    catalogStore = catalog
+    const catalogStore = catalog
 
     fireEvent.click(trigger())
     fireEvent.click(screen.getByRole('menuitem', { name: '仅可查看' }))

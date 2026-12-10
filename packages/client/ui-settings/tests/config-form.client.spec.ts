@@ -98,7 +98,7 @@ describe('ConfigFormController', () => {
       revision: undefined,
       writable: false,
       lockedFields: {},
-      isFieldLocked: expect.any(Function),
+      isFieldLocked: expect.any(Function) as (field: string) => boolean,
       policyLockedError: null,
     })
     await mirror.load()
@@ -110,7 +110,7 @@ describe('ConfigFormController', () => {
       revision: 3,
       writable: true,
       lockedFields: {},
-      isFieldLocked: expect.any(Function),
+      isFieldLocked: expect.any(Function) as (field: string) => boolean,
       policyLockedError: null,
     })
   })
@@ -638,7 +638,7 @@ describe('ConfigFormController', () => {
       }))
     const ctx = new Context()
     const remote = new TestRemote(ctx, { settings: { describe: describeCall, mutate: vi.fn() } })
-    const mirror = new SettingsDescribeMirror(ctx as never)
+    const mirror = new SettingsDescribeMirror(ctx)
     ctx.remote.$on('settings/document-updated', () => { void mirror.load() })
     const controller = new ConfigFormController<{ timeoutMs: number; maxOutputBytes: number }>(
       ctx, { namespace: 'ui-dual' }, mirror, settingsSchema,
@@ -650,7 +650,7 @@ describe('ConfigFormController', () => {
 
     await mirror.load()
     model.actions().edit('maxOutputBytes', '2048')
-    remote.emit('settings/document-updated', ['ui-dual' as never, 2])
+    remote.emit('settings/document-updated', ['ui-dual', 2])
     await vi.waitFor(() => {
       expect(controller.getSnapshot().revision).toBe(2)
     })

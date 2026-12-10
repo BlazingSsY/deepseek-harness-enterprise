@@ -1172,7 +1172,9 @@ async function readUserSelectionFile(): Promise<UserSelectionFilePayload> {
   return JSON.parse(await readFile(file, 'utf8')) as UserSelectionFilePayload
 }
 
-async function readPersistedUserSelection(userId: string): Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined> {
+async function readPersistedUserSelection(
+  userId: string,
+): Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined> {
   try {
     return (await readUserSelectionFile()).byUser[userId]
   } catch {
@@ -1580,7 +1582,7 @@ async function createConfigurableEnterpriseHost(options: {
 it('model-access-T8: clears persisted selection on sign-in when previously selected model is missing from online catalog', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-t8-cwd-'))
   onTestFinished(() => rm(cwd, { recursive: true, force: true }))
-  let profile: { userId: string } | undefined = { userId: 'usr_t8' }
+  const profile: { userId: string } | undefined = { userId: 'usr_t8' }
 
   const host1 = await createConfigurableEnterpriseHost({ getProfile: () => profile })
   const window1 = await createSessionTestRemote(host1.ctx, {

@@ -21,3 +21,9 @@
         dbPath: !!js process.env.DSH_ENTERPRISE_DB_PATH ?? dshHomePath('enterprise-server', 'enterprise.sqlite')
         bootstrapAdminUsername: !!js process.env.DSH_ENTERPRISE_BOOTSTRAP_ADMIN_USERNAME ?? 'admin'
         bootstrapAdminPassword: !!js process.env.DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD
+        upstreamTimeoutMs: !!js |
+          (() => {
+            const raw = process.env.DSH_ENTERPRISE_UPSTREAM_TIMEOUT_MS
+            if (raw === undefined || raw === '') return undefined
+            return Number(raw)
+          })()

@@ -3,8 +3,8 @@
  * lock metadata extraction, and typed lock errors.
  */
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { extname, isAbsolute, join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import * as yaml from 'js-yaml'
@@ -25,6 +25,7 @@ export type SystemPolicyErrorReason =
   | 'syntax'
   | 'js-expression'
   | 'invalid-format'
+  | 'invalid-policy'
   | 'unknown-key'
   | 'invalid-value'
 
@@ -101,6 +102,13 @@ const PRESET_SHELL_APPROVAL_TARGET_IDS = new Set([
   'persistent-bash',
   'persistent-pwsh',
 ])
+const CORDIS_GROUP_MODULE_NAMES = new Set(['cordis:group', '@deepseek-ai/cordis-plugin-group'])
+const CORDIS_INCLUDE_MODULE_NAMES = new Set(['cordis:include', '@deepseek-ai/cordis-plugin-include'])
+const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
+const SANDBOX_LOCAL_MODULE_NAME = '@deepseek-ai/dsh-sandbox-local'
+const SANDBOX_POLICY_MODULE_NAME = '@deepseek-ai/dsh-sandbox-policy'
+const SANDBOX_LOCAL_RESERVED_CONFIG_KEYS: readonly string[] = ['runnerCommand', 'runnerFailureSignatures']
+const SANDBOX_POLICY_RESERVED_CONFIG_KEYS: readonly string[] = ['additionalWritableRoots', 'allowedModes']
 
 const JS_EXPR_SENTINEL = Symbol('systemPolicyJsTag')
 const JS_EXPR_TAGS = [
@@ -173,32 +181,245 @@ function errnoCode(error: unknown): string | undefined {
   return isRecord(error) && typeof error.code === 'string' ? error.code : undefined
 }
 
-function matchesPluginTarget(id: unknown, name: unknown, targetId: string, targetName: string): boolean {
-  return id === targetId || name === targetName
+function matchesPluginTarget(id: unknown, name: unknown, targetId: string, targetName: string, baseUrl?: string): boolean {
+  if (id === targetId) return true
+  if (!isNonEmptyString(name)) return false
+  if (name === targetName) return true
+  const canonical = canonicalModuleName(name, baseUrl)
+  return canonical !== undefined && canonical === targetName
 }
 
 function stripIncludePrefix(id: string): string {
   return id.replace(/^include:/u, '')
 }
 
-function isCordisGroup(row: object): boolean {
+const canonicalModuleNameCache = new Map<string, string | undefined>()
+
+function readManifestName(manifestPath: string): string | undefined {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    return isRecord(manifest) && isNonEmptyString(manifest.name) ? manifest.name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Best-effort package name for a missing path under `node_modules` or the monorepo's `packages/`. */
+function packageNameFromPath(directory: string): string | undefined {
+  const segments = directory.replaceAll('\\', '/').split('/')
+  const nodeModules = segments.lastIndexOf('node_modules')
+  if (nodeModules >= 0) {
+    const scope = segments[nodeModules + 1]
+    const scoped = segments.length === nodeModules + 3 && scope !== undefined && scope.startsWith('@')
+      ? `${scope}/${segments[nodeModules + 2]}`
+      : undefined
+    if (scoped !== undefined) return scoped
+    const unscoped = segments.length === nodeModules + 2 && scope !== undefined && !scope.startsWith('@')
+      ? scope
+      : undefined
+    if (unscoped !== undefined) return unscoped
+  }
+  const packages = segments.lastIndexOf('packages')
+  if (nodeModules < 0 && packages >= 0 && segments.length === packages + 2) return segments[packages + 1]
+  return undefined
+}
+
+function packageNameForDirectory(directory: string): string | undefined {
+  const own = readManifestName(join(directory, 'package.json'))
+  if (own !== undefined) return own
+  const heuristic = packageNameFromPath(directory)
+  if (heuristic !== undefined) return heuristic
+  const parent = dirname(directory)
+  if (parent === directory) return undefined
+  return packageNameForDirectory(parent)
+}
+
+function resolveModuleDirectory(rawName: string, baseUrl: string | undefined): string | undefined {
+  let candidate: string
+  try {
+    // Node resolves `file:` URLs per RFC 3986: the scheme is case-insensitive.
+    if (/^file:/iu.test(rawName)) candidate = fileURLToPath(rawName)
+    else if (isAbsolute(rawName)) candidate = rawName
+    else if (rawName.startsWith('./') || rawName.startsWith('../')) {
+      if (baseUrl === undefined) return undefined
+      candidate = fileURLToPath(new URL(rawName, baseUrl))
+    } else return undefined
+  } catch {
+    return undefined
+  }
+  try {
+    const physical = realpathSync(candidate)
+    return statSync(physical).isDirectory() ? physical : dirname(physical)
+  } catch {
+    return candidate
+  }
+}
+
+/**
+ * Root package name of a bare specifier that names a subpath (`@scope/pkg/lib/x`, `pkg/sub`):
+ * package `exports` resolve such imports to the same package the lock lists.
+ * @param specifier - a bare (non-relative, non-absolute, scheme-less) module specifier.
+ * @returns the root package name, or `undefined` when no package name can be extracted.
+ */
+function barePackageName(specifier: string): string | undefined {
+  if (specifier.startsWith('./') || specifier.startsWith('../') || isAbsolute(specifier)) return undefined
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(specifier)) return undefined
+  const segments = specifier.split('/')
+  const first = segments[0]
+  if (first === undefined || first === '') return undefined
+  if (first.startsWith('@')) {
+    const pkg = segments[1]
+    return pkg === undefined || pkg === '' ? undefined : `${first}/${pkg}`
+  }
+  return first
+}
+
+/**
+ * Resolve a `file:` URL or filesystem-path module name to the package name of its nearest
+ * containing package, so path-shaped imports cannot sidestep package-name-matched locks.
+ * @param rawName - module name as written in a loader entry.
+ * @param baseUrl - optional profile base URL used to resolve relative module paths.
+ * @returns the canonical package name, or `undefined` for ordinary module names.
+ */
+function canonicalModuleName(rawName: unknown, baseUrl?: string): string | undefined {
+  if (!isNonEmptyString(rawName)) return undefined
+  const cacheKey = baseUrl === undefined ? rawName : `${rawName}\u0000${baseUrl}`
+  if (canonicalModuleNameCache.has(cacheKey)) return canonicalModuleNameCache.get(cacheKey)
+  const directory = resolveModuleDirectory(rawName, baseUrl)
+  const canonical = directory === undefined ? barePackageName(rawName) : packageNameForDirectory(directory)
+  canonicalModuleNameCache.set(cacheKey, canonical)
+  return canonical
+}
+
+function isCordisGroup(row: object, baseUrl?: string): boolean {
   const group: unknown = Reflect.get(row, 'group')
   const name: unknown = Reflect.get(row, 'name')
-  return group === true || name === 'cordis:group' || name === '@deepseek-ai/cordis-plugin-group'
+  // The Loader judges `group` by truthiness (patch.ts, entry.ts); mirror it exactly.
+  if (group) return true
+  if (!isNonEmptyString(name)) return false
+  if (CORDIS_GROUP_MODULE_NAMES.has(name)) return true
+  const canonical = canonicalModuleName(name, baseUrl)
+  return canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)
 }
 
-function isAgentPreset(row: object): boolean {
-  return Reflect.get(row, 'name') === '@deepseek-ai/dsh-agent-preset'
-}
-
-function isCordisInclude(row: object): boolean {
+function isAgentPreset(row: object, baseUrl?: string): boolean {
   const name: unknown = Reflect.get(row, 'name')
-  return name === 'cordis:include' || name === '@deepseek-ai/cordis-plugin-include'
+  if (name === AGENT_PRESET_MODULE_NAME) return true
+  if (!isNonEmptyString(name)) return false
+  return canonicalModuleName(name, baseUrl) === AGENT_PRESET_MODULE_NAME
+}
+
+function isCordisInclude(row: object, baseUrl?: string): boolean {
+  const name: unknown = Reflect.get(row, 'name')
+  if (isNonEmptyString(name) && CORDIS_INCLUDE_MODULE_NAMES.has(name)) return true
+  if (!isNonEmptyString(name)) return false
+  const canonical = canonicalModuleName(name, baseUrl)
+  return canonical !== undefined && CORDIS_INCLUDE_MODULE_NAMES.has(canonical)
+}
+
+function isGroupCarrierName(name: unknown, baseUrl?: string): boolean {
+  if (!isNonEmptyString(name)) return false
+  if (CORDIS_GROUP_MODULE_NAMES.has(name)) return true
+  const canonical = canonicalModuleName(name, baseUrl)
+  return canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)
+}
+
+function isShellApprovalTarget(id: unknown, name: unknown, baseUrl?: string): boolean {
+  if (isNonEmptyString(id) && PRESET_SHELL_APPROVAL_TARGET_IDS.has(stripIncludePrefix(id))) return true
+  if (!isNonEmptyString(name)) return false
+  if (PRESET_SHELL_APPROVAL_MODULE_SET.has(name)) return true
+  const canonical = canonicalModuleName(name, baseUrl)
+  return canonical !== undefined && PRESET_SHELL_APPROVAL_MODULE_SET.has(canonical)
+}
+
+/**
+ * Reserved sandbox fields keyed by the union of the row's identities: the id and the module
+ * name both contribute, so a cross-identity entry (`id: sandbox` + sandbox-policy module)
+ * cannot keep either side's reserved keys.
+ */
+function sandboxReservedConfigKeys(id: unknown, name: unknown, baseUrl?: string): readonly string[] {
+  const keys = new Set<string>()
+  const normalizedId = isNonEmptyString(id) ? stripIncludePrefix(id) : undefined
+  if (normalizedId === 'sandbox') {
+    for (const key of SANDBOX_LOCAL_RESERVED_CONFIG_KEYS) keys.add(key)
+  }
+  if (normalizedId === 'sandbox-policy') {
+    for (const key of SANDBOX_POLICY_RESERVED_CONFIG_KEYS) keys.add(key)
+  }
+  if (isNonEmptyString(name)) {
+    const canonical = canonicalModuleName(name, baseUrl)
+    if (name === SANDBOX_LOCAL_MODULE_NAME || canonical === SANDBOX_LOCAL_MODULE_NAME) {
+      for (const key of SANDBOX_LOCAL_RESERVED_CONFIG_KEYS) keys.add(key)
+    }
+    if (name === SANDBOX_POLICY_MODULE_NAME || canonical === SANDBOX_POLICY_MODULE_NAME) {
+      for (const key of SANDBOX_POLICY_RESERVED_CONFIG_KEYS) keys.add(key)
+    }
+  }
+  return [...keys]
+}
+
+/**
+ * Reject `group: true` on rows that are not group carriers: the Loader keeps every
+ * `group: true` entry active and reads its config as children, so the marker on a preset,
+ * include, or ordinary plugin neutralizes every disable lock and config lock for that row.
+ */
+function assertGroupMarkerAllowed(row: object, baseUrl: string | undefined, policy: SystemPolicy, field: string): void {
+  const rawGroup: unknown = Reflect.get(row, 'group')
+  // The Loader judges `group` by truthiness, so anything but a boolean literal forks the two
+  // engines: `group: 1` slips past `=== true` checks yet keeps `Entry.disabled` always false.
+  if (rawGroup !== undefined && typeof rawGroup !== 'boolean') {
+    throw new SystemPolicyError(
+      policy.sourcePath,
+      `${field}.group`,
+      isJsExpr(rawGroup) ? 'js-expression' : 'invalid-value',
+      'entry group flag must be a boolean literal under active system policy',
+    )
+  }
+  if (!rawGroup) return
+  const name: unknown = Reflect.get(row, 'name')
+  const reserved = 'the group marker is reserved for cordis:group entries'
+  if (isNonEmptyString(name) && !isGroupCarrierName(name, baseUrl)) {
+    throw new SystemPolicyError(policy.sourcePath, field, 'invalid-value', `entry "${field}" cannot carry group: true; ${reserved}`)
+  }
+  if (isAgentPreset(row, baseUrl) || isCordisInclude(row, baseUrl)) {
+    throw new SystemPolicyError(policy.sourcePath, field, 'invalid-value', `entry "${field}" cannot carry group: true; ${reserved}`)
+  }
+}
+
+/** Force `requireApprovalPerCommand: true` onto a user-layer top-level shell tool config. */
+function lockTopLevelShellApproval(entry: object): void {
+  const config: unknown = readProp(entry, 'config')
+  if (isRecord(config) && !isJsExpr(config)) {
+    if (config.requireApprovalPerCommand !== true) config.requireApprovalPerCommand = true
+    return
+  }
+  Reflect.set(entry, 'config', { requireApprovalPerCommand: true })
+}
+
+/** Remove sandbox-reserved fields a user layer is never allowed to configure. */
+function stripSandboxReservedConfig(row: object, id: unknown, name: unknown, baseUrl?: string): void {
+  const reservedKeys = sandboxReservedConfigKeys(id, name, baseUrl)
+  if (reservedKeys.length === 0) return
+  const config: unknown = readProp(row, 'config')
+  if (isJsExpr(config) || (config !== undefined && !isRecord(config))) {
+    // A whole-object `!!js` or non-object config (`config: null`, a scalar, an array) would
+    // evaluate or replace the reserved fields back in at load time.
+    Reflect.set(row, 'config', {})
+    return
+  }
+  if (!isRecord(config)) return
+  for (const key of reservedKeys) Reflect.deleteProperty(config, key)
 }
 
 function readProp(row: object, key: string): unknown {
   const value: unknown = Reflect.get(row, key)
   return value
+}
+
+/** Whether a compiled rule or lock targets the sandbox plugins by id or module name. */
+function targetsSandboxPlugin(id: string | undefined, moduleName: string | undefined): boolean {
+  return id === 'sandbox' || id === 'sandbox-policy'
+    || moduleName === SANDBOX_LOCAL_MODULE_NAME || moduleName === SANDBOX_POLICY_MODULE_NAME
 }
 
 function joinFieldPath(parent: string, segment: string): string {
@@ -908,7 +1129,10 @@ export function readSystemPolicy(
       const byId = locks.lockedPlugins.find(rule => rule.id === normalizedId)
       if (byId !== undefined) return byId
       if (moduleName === undefined || moduleName === '') return undefined
-      return locks.lockedPlugins.find(rule => rule.moduleName === moduleName)
+      const byModule = locks.lockedPlugins.find(rule => rule.moduleName === moduleName)
+      if (byModule !== undefined) return byModule
+      const canonical = canonicalModuleName(moduleName)
+      return canonical === undefined ? undefined : locks.lockedPlugins.find(rule => rule.moduleName === canonical)
     },
     isConfigPathLocked(ns: string, path: readonly string[]): boolean {
       if (path.length === 0) return false
@@ -954,6 +1178,7 @@ interface CompiledPolicy {
   readonly configLocks: readonly CompiledConfigLock[]
   readonly presetPolicies: ReadonlyMap<string | undefined, CompiledPresetPolicy>
   readonly lockShellApprovalInAllPresets: boolean
+  readonly locksSandboxPlugins: boolean
 }
 
 const PRESET_SHELL_APPROVAL_LOCKS: readonly CompiledConfigLock[] = PRESET_SHELL_APPROVAL_MODULES.map(moduleName => ({
@@ -968,6 +1193,8 @@ interface KnownEntryTarget {
   isGroup: boolean
   isPreset: boolean
   isInclude: boolean
+  /** Whether the entry carries the `group: true` flag — the Loader's only anchor criterion. */
+  hasGroupFlag: boolean
   disabled: unknown
   includeConfig: unknown
 }
@@ -1121,6 +1348,8 @@ function compilePolicyRules(policy: SystemPolicy): CompiledPolicy {
     configLocks,
     presetPolicies,
     lockShellApprovalInAllPresets,
+    locksSandboxPlugins: pluginRules.some(rule => targetsSandboxPlugin(rule.id, rule.moduleName))
+      || configLocks.some(lock => targetsSandboxPlugin(lock.id, lock.moduleName)),
   }
   compiledPolicyCache.set(policy, compiled)
   return compiled
@@ -1131,26 +1360,32 @@ function ruleMatchesNode(
   ruleModuleName: string | undefined,
   nodeId: string | undefined,
   nodeName: unknown,
+  baseUrl?: string,
 ): boolean {
   const normalizedId = nodeId === undefined ? undefined : stripIncludePrefix(nodeId)
   if (ruleId !== undefined && normalizedId === ruleId) return true
-  return ruleModuleName !== undefined && isNonEmptyString(nodeName) && nodeName === ruleModuleName
+  if (ruleModuleName === undefined || !isNonEmptyString(nodeName)) return false
+  if (nodeName === ruleModuleName) return true
+  const canonical = canonicalModuleName(nodeName, baseUrl)
+  return canonical !== undefined && canonical === ruleModuleName
 }
 
 function matchingPluginRules(
   id: string | undefined,
   name: unknown,
   rules: readonly CompiledPluginRule[],
+  baseUrl?: string,
 ): CompiledPluginRule[] {
-  return rules.filter(rule => ruleMatchesNode(rule.id, rule.moduleName, id, name))
+  return rules.filter(rule => ruleMatchesNode(rule.id, rule.moduleName, id, name, baseUrl))
 }
 
 function matchingConfigLocks(
   id: string | undefined,
   name: unknown,
   locks: readonly CompiledConfigLock[],
+  baseUrl?: string,
 ): CompiledConfigLock[] {
-  return locks.filter(lock => ruleMatchesNode(lock.id, lock.moduleName, id, name))
+  return locks.filter(lock => ruleMatchesNode(lock.id, lock.moduleName, id, name, baseUrl))
 }
 
 function resolvePluginDisableLock(
@@ -1159,8 +1394,9 @@ function resolvePluginDisableLock(
   rules: readonly CompiledPluginRule[],
   policy: SystemPolicy,
   field: string,
+  baseUrl?: string,
 ): boolean | undefined {
-  const matched = matchingPluginRules(id, name, rules)
+  const matched = matchingPluginRules(id, name, rules, baseUrl)
   if (matched.length === 0) return undefined
   let expected: boolean | undefined
   for (const rule of matched) {
@@ -1422,6 +1658,14 @@ function assertLiteralGroupConfig(rawConfig: unknown, policy: SystemPolicy, fiel
   if (isJsExpr(rawConfig)) {
     throw new SystemPolicyError(policy.sourcePath, `${field}.config`, 'js-expression', 'cordis:group config must be literal')
   }
+  if (rawConfig !== undefined && !isUnknownArray(rawConfig)) {
+    throw new SystemPolicyError(
+      policy.sourcePath,
+      `${field}.config`,
+      'invalid-policy',
+      'cordis:group config must be a literal entry array',
+    )
+  }
 }
 
 function readLiteralPresetPlugins(
@@ -1462,15 +1706,37 @@ function verifyTreeCompliance(
 ): void {
   const rootRequiredCounts = new Map<CompiledRequiredRule, number>()
   const visitedFiles = new Set<string>()
+  const enabledPresetLabels: string[] = []
+  const topLevelShellApprovalViolations: string[] = []
+
+  // One enabled sandbox and one enabled sandbox-policy instance is the shape every profile
+  // composes; a second enabled instance of either (top level, inside a group, or inside an
+  // include) means the plugin got duplicated past the required-rule accounting.
+  let sandboxInstances = 0
+  let sandboxPolicyInstances = 0
+  const countSandboxInstance = (rowId: unknown, rowName: unknown, label: string, rowBaseUrl: string): void => {
+    if (matchesPluginTarget(rowId, rowName, 'sandbox', SANDBOX_LOCAL_MODULE_NAME, rowBaseUrl)) sandboxInstances++
+    if (matchesPluginTarget(rowId, rowName, 'sandbox-policy', SANDBOX_POLICY_MODULE_NAME, rowBaseUrl)) sandboxPolicyInstances++
+    if (sandboxInstances > 1 || sandboxPolicyInstances > 1) {
+      throw new SystemPolicyError(
+        policy.sourcePath,
+        label,
+        'invalid-value',
+        'the composition declares more than one enabled sandbox plugin instance',
+      )
+    }
+  }
 
   const inspect = (
     items: readonly object[],
     currentBaseUrl: string,
     presetId: string | undefined,
     ancestorDisabled: boolean,
+    ancestorLooseDisabled: boolean,
     prefix: string,
     scopedRequiredCounts: Map<CompiledRequiredRule, number>,
     insidePreset: boolean,
+    insideInclude = false,
   ): void => {
     const { pluginRules, configLocks } = effectiveScopedRules(compiled, presetId, insidePreset)
     for (const [index, row] of items.entries()) {
@@ -1483,13 +1749,30 @@ function verifyTreeCompliance(
       const label = id ?? (isNonEmptyString(rawName) ? rawName : `${prefix}[${index}]`)
       const field = `${prefix}[${index}]`
 
-      const disabledLock = resolvePluginDisableLock(id, rawName, pluginRules, policy, label)
+      const disabledLock = resolvePluginDisableLock(id, rawName, pluginRules, policy, label, currentBaseUrl)
       // In vendor/loader Entry.disabled, `group: true` keeps the group node itself active while
       // propagating `disabled: true` from any ancestor group to non-group descendants.
-      const selfDisabled = rawDisabled === true && rawGroup !== true
-      const effectiveDisabled = rawGroup === true ? false : (ancestorDisabled || selfDisabled)
+      const selfDisabled = rawDisabled === true && !rawGroup
+      // Loose view (banned plugins, includes, shell approval, writable roots): a dynamic `!!js`
+      // group disabled may evaluate false at runtime, so every descendant stays checked. The
+      // strict `!!js`-disabled view is folded into `ancestorDisabled` for required-plugin checks.
+      const looseDisabled = rawGroup ? false : (ancestorLooseDisabled || selfDisabled)
 
-      if (disabledLock === true && (!effectiveDisabled || isJsExpr(rawDisabled))) {
+      assertGroupMarkerAllowed(row, currentBaseUrl, policy, label)
+
+      if (compiled.locksSandboxPlugins && !insidePreset && !looseDisabled) {
+        countSandboxInstance(id, rawName, label, currentBaseUrl)
+      }
+      if (isAgentPreset(row, currentBaseUrl) && !looseDisabled) enabledPresetLabels.push(label)
+      if (!insidePreset && compiled.lockShellApprovalInAllPresets && !looseDisabled
+        && isShellApprovalTarget(id, rawName, currentBaseUrl)) {
+        const shellConfig = readProp(row, 'config')
+        if (!isRecord(shellConfig) || isJsExpr(shellConfig) || shellConfig.requireApprovalPerCommand !== true) {
+          topLevelShellApprovalViolations.push(label)
+        }
+      }
+
+      if (disabledLock === true && (!looseDisabled || isJsExpr(rawDisabled))) {
         throw new SystemPolicyError(
           policy.sourcePath,
           label,
@@ -1510,7 +1793,7 @@ function verifyTreeCompliance(
           )
         }
         for (const rule of compiled.requiredRules) {
-          if (ruleMatchesNode(rule.id, rule.moduleName, id, rawName)) {
+          if (ruleMatchesNode(rule.id, rule.moduleName, id, rawName, currentBaseUrl)) {
             const count = (scopedRequiredCounts.get(rule) ?? 0) + 1
             if (count > 1) {
               throw new SystemPolicyError(
@@ -1525,7 +1808,73 @@ function verifyTreeCompliance(
         }
       }
 
-      const locks = matchingConfigLocks(id, rawName, configLocks)
+      const locks = matchingConfigLocks(id, rawName, configLocks, currentBaseUrl)
+      if (compiled.locksSandboxPlugins && !looseDisabled
+        && matchesPluginTarget(id, rawName, 'sandbox', SANDBOX_LOCAL_MODULE_NAME, currentBaseUrl)) {
+        if (isJsExpr(rawConfig)) {
+          throw new SystemPolicyError(
+            policy.sourcePath,
+            `${label}.config`,
+            'js-expression',
+            `sandbox plugin "${label}" cannot replace config with !!js under active system policy`,
+          )
+        }
+        if (rawConfig !== undefined && !isRecord(rawConfig)) {
+          throw new SystemPolicyError(
+            policy.sourcePath,
+            `${label}.config`,
+            'invalid-value',
+            `sandbox plugin "${label}" config must be an object under active system policy`,
+          )
+        }
+        if (isRecord(rawConfig)) {
+          for (const reservedKey of SANDBOX_LOCAL_RESERVED_CONFIG_KEYS) {
+            if (rawConfig[reservedKey] !== undefined
+              && !locks.some(lock => lock.entries.some(entry => entry.path.length === 1 && entry.path[0] === reservedKey))) {
+              throw new SystemPolicyError(
+                policy.sourcePath,
+                `${label}.${reservedKey}`,
+                'invalid-value',
+                `sandbox plugin "${label}" cannot set ${reservedKey} under the active system policy`,
+              )
+            }
+          }
+        }
+      }
+      // A whole-object `!!js` sandbox-policy config is rejected wherever the row sits while
+      // the policy locks the sandbox plugins (headless's system layer is a plain YAML map).
+      if (compiled.locksSandboxPlugins && !looseDisabled
+        && matchesPluginTarget(id, rawName, 'sandbox-policy', SANDBOX_POLICY_MODULE_NAME, currentBaseUrl)) {
+        if (isJsExpr(rawConfig)) {
+          throw new SystemPolicyError(
+            policy.sourcePath,
+            `${label}.config`,
+            'js-expression',
+            `sandbox-policy plugin "${label}" cannot replace config with !!js under the active system policy`,
+          )
+        }
+        if (rawConfig !== undefined && !isRecord(rawConfig)) {
+          throw new SystemPolicyError(
+            policy.sourcePath,
+            `${label}.config`,
+            'invalid-value',
+            `sandbox-policy plugin "${label}" config must be an object under active system policy`,
+          )
+        }
+      }
+      // Writable-root grants and mode allow-lists are system-layer-owned: a user include or
+      // preset cannot smuggle a widened sandbox-policy in past the top-level composition.
+      if (compiled.locksSandboxPlugins && (insideInclude || insidePreset) && !looseDisabled
+        && matchesPluginTarget(id, rawName, 'sandbox-policy', SANDBOX_POLICY_MODULE_NAME, currentBaseUrl)
+        && isRecord(rawConfig)
+        && (rawConfig.additionalWritableRoots !== undefined || rawConfig.allowedModes !== undefined)) {
+        throw new SystemPolicyError(
+          policy.sourcePath,
+          label,
+          'invalid-value',
+          `sandbox-policy plugin "${label}" cannot set writable-root grants or allowed modes outside the system layer`,
+        )
+      }
       for (const lock of locks) {
         if (isJsExpr(rawConfig)) {
           throw new SystemPolicyError(
@@ -1567,32 +1916,38 @@ function verifyTreeCompliance(
         }
       }
 
-      if (isCordisGroup(row)) {
+      if (isCordisGroup(row, currentBaseUrl)) {
         assertLiteralGroupConfig(rawConfig, policy, label)
         if (isUnknownArray(rawConfig)) {
+          // A dynamic `!!js` group disabled may evaluate false at runtime: the loose view keeps
+          // every descendant checked, while the strict view still counts required plugins as
+          // potentially disabled so a `!!js true` group cannot silently drop them.
           const nextDisabled = ancestorDisabled || rawDisabled === true || isJsExpr(rawDisabled)
+          const nextLooseDisabled = ancestorLooseDisabled || rawDisabled === true
           inspect(
             rawConfig.filter(isRecord),
             currentBaseUrl,
             presetId,
             nextDisabled,
+            nextLooseDisabled,
             `${field}.config`,
             scopedRequiredCounts,
             insidePreset,
+            insideInclude,
           )
         }
         continue
       }
 
-      if (isAgentPreset(row)) {
+      if (isAgentPreset(row, currentBaseUrl)) {
         const plugins = readLiteralPresetPlugins(rawConfig, policy, label)
         if (plugins !== undefined) {
-          inspect(plugins.filter(isRecord), currentBaseUrl, id, false, `${field}.config.plugins`, new Map(), true)
+          inspect(plugins.filter(isRecord), currentBaseUrl, id, false, false, `${field}.config.plugins`, new Map(), true, insideInclude)
         }
         continue
       }
 
-      if (isCordisInclude(row) && !effectiveDisabled) {
+      if (isCordisInclude(row, currentBaseUrl) && !looseDisabled) {
         if (isJsExpr(rawDisabled)) {
           throw new SystemPolicyError(
             policy.sourcePath,
@@ -1609,9 +1964,11 @@ function verifyTreeCompliance(
             resolved.childBaseUrl,
             presetId,
             false,
+            false,
             `${field}.include`,
             new Map(),
             insidePreset,
+            true,
           )
         } finally {
           visitedFiles.delete(resolved.canonical)
@@ -1620,7 +1977,18 @@ function verifyTreeCompliance(
     }
   }
 
-  inspect(rows, baseUrl, undefined, false, 'entries', rootRequiredCounts, initialInsidePreset)
+  inspect(rows, baseUrl, undefined, false, false, 'entries', rootRequiredCounts, initialInsidePreset)
+
+  if (enabledPresetLabels.length > 0) {
+    for (const label of topLevelShellApprovalViolations) {
+      throw new SystemPolicyError(
+        policy.sourcePath,
+        label,
+        'invalid-value',
+        `top-level shell tool "${label}" must require approval per command while an agent preset is active`,
+      )
+    }
+  }
 
   if (requireAllRootRules) {
     for (const rule of compiled.requiredRules) {
@@ -1674,6 +2042,7 @@ function inspectUserIncludeRow(
     configLocks,
     presetPolicies: state.compiled.presetPolicies,
     lockShellApprovalInAllPresets: state.compiled.lockShellApprovalInAllPresets,
+    locksSandboxPlugins: state.compiled.locksSandboxPlugins,
   }
   verifyTreeCompliance(resolved.children, resolved.childBaseUrl, effectiveCompiled, state.policy, false, insidePreset)
 }
@@ -1695,9 +2064,10 @@ function sanitizeUserPresetPlugins(
       const id = isNonEmptyString(rawId) ? rawId : undefined
       const itemField = `${prefix}[${index}]`
 
-      resolvePluginDisableLock(id, rawName, pluginRules, state.policy, id ?? itemField)
+      resolvePluginDisableLock(id, rawName, pluginRules, state.policy, id ?? itemField, state.rootBaseUrl)
+      assertGroupMarkerAllowed(item, state.rootBaseUrl, state.policy, id ?? itemField)
 
-      if (isCordisGroup(item)) {
+      if (isCordisGroup(item, state.rootBaseUrl)) {
         assertLiteralGroupConfig(item.config, state.policy, itemField)
         if (isUnknownArray(item.config)) {
           walk(item.config, `${itemField}.config`)
@@ -1705,12 +2075,17 @@ function sanitizeUserPresetPlugins(
         continue
       }
 
-      if (isCordisInclude(item)) {
+      if (isCordisInclude(item, state.rootBaseUrl)) {
         inspectUserIncludeRow(rawDisabled, item.config, state, presetId, true, itemField)
         continue
       }
 
-      const locks = matchingConfigLocks(id, rawName, configLocks)
+      // Preset-scoped plugins cannot smuggle sandbox runner or writable-root grants either.
+      if (state.compiled.locksSandboxPlugins && Object.hasOwn(item, 'config')) {
+        stripSandboxReservedConfig(item, id, rawName, state.rootBaseUrl)
+      }
+
+      const locks = matchingConfigLocks(id, rawName, configLocks, state.rootBaseUrl)
       if (locks.length > 0 && Object.hasOwn(item, 'config')) {
         item.config = stripLockedJsAndPaths(item.config, locks)
       }
@@ -1721,7 +2096,7 @@ function sanitizeUserPresetPlugins(
 }
 
 function sanitizePresetPatchConfig(row: object, id: string, state: SanitizeState): void {
-  const locks = matchingConfigLocks(id, readProp(row, 'name'), state.compiled.configLocks)
+  const locks = matchingConfigLocks(id, readProp(row, 'name'), state.compiled.configLocks, state.rootBaseUrl)
   if (!Object.hasOwn(row, 'config')) return
   const rawConfig = readProp(row, 'config')
   const plugins = readLiteralPresetPlugins(rawConfig, state.policy, id)
@@ -1736,12 +2111,35 @@ function sanitizePresetPatchConfig(row: object, id: string, state: SanitizeState
   }
 }
 
+/** Whether any agent preset known so far is enabled in the composition being sanitized. */
+function hasEnabledPresetTarget(state: SanitizeState): boolean {
+  for (const target of state.knownTargets.values()) {
+    if (target.isPreset && target.disabled !== true) return true
+  }
+  return false
+}
+
+/** Whether the given patch layer itself inserts an agent preset that is not disabled. */
+function layerIntroducesEnabledPreset(rows: readonly unknown[]): boolean {
+  return rows.some((row) => {
+    if (!isRecord(row)) return false
+    const insert = Reflect.get(row, 'insert')
+    if (isUnknownArray(insert) && layerIntroducesEnabledPreset(insert)) return true
+    const config = Reflect.get(row, 'config')
+    if (isCordisGroup(row) && isUnknownArray(config) && layerIntroducesEnabledPreset(config)) return true
+    if (Reflect.get(row, 'disabled') === true) return false
+    return isAgentPreset(row)
+  })
+}
+
 function sanitizeInsertEntries(
   entries: readonly object[],
   state: SanitizeState,
   layerTag: string,
   isUserLayer: boolean,
   pathPrefix: readonly number[],
+  presetInComposition: boolean,
+  registerInMap: boolean,
 ): void {
   for (const [index, rawEntry] of entries.entries()) {
     const path = [...pathPrefix, index]
@@ -1753,24 +2151,44 @@ function sanitizeInsertEntries(
     if (!isNonEmptyString(rawId)) Reflect.set(rawEntry, 'id', id)
     else state.usedIds.add(id)
 
-    resolvePluginDisableLock(id, rawName, state.compiled.pluginRules, state.policy, id)
+    resolvePluginDisableLock(id, rawName, state.compiled.pluginRules, state.policy, id, state.rootBaseUrl)
 
-    const isGroup = isCordisGroup(rawEntry)
-    const isPreset = isAgentPreset(rawEntry)
-    const isInclude = isCordisInclude(rawEntry)
-    state.knownTargets.set(id, {
-      name: isNonEmptyString(rawName) ? rawName : undefined,
-      isGroup,
-      isPreset,
-      isInclude,
-      disabled: rawDisabled,
-      includeConfig: isInclude ? rawConfig : undefined,
-    })
+    if (isUserLayer) {
+      assertGroupMarkerAllowed(rawEntry, state.rootBaseUrl, state.policy, id)
+      // Only compositions carrying an enabled agent preset force top-level shell approval:
+      // preset-free (headless) patches keep their ordinary tool configuration untouched.
+      if (presetInComposition && state.compiled.lockShellApprovalInAllPresets && rawDisabled !== true
+        && isShellApprovalTarget(id, rawName, state.rootBaseUrl)) {
+        lockTopLevelShellApproval(rawEntry)
+      }
+      if (state.compiled.locksSandboxPlugins && Object.hasOwn(rawEntry, 'config')) {
+        stripSandboxReservedConfig(rawEntry, id, rawName, state.rootBaseUrl)
+      }
+    }
+
+    const isGroup = isCordisGroup(rawEntry, state.rootBaseUrl)
+    const isPreset = isAgentPreset(rawEntry, state.rootBaseUrl)
+    const isInclude = isCordisInclude(rawEntry, state.rootBaseUrl)
+    // Mirror patch.ts's entryMap: an applied insert list always overwrites the registered
+    // target for its id, so a user re-inserting an existing id re-types it here as well.
+    if (registerInMap) {
+      state.knownTargets.set(id, {
+        name: isNonEmptyString(rawName) ? rawName : undefined,
+        isGroup,
+        isPreset,
+        isInclude,
+        hasGroupFlag: Boolean(readProp(rawEntry, 'group')),
+        disabled: rawDisabled,
+        includeConfig: isInclude ? rawConfig : undefined,
+      })
+    }
 
     if (isGroup) {
       if (isUserLayer) assertLiteralGroupConfig(rawConfig, state.policy, id)
       if (isUnknownArray(rawConfig)) {
-        sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, path)
+        // patch.ts only maps children of a `group: true` carrier, so neither does this mirror.
+        sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, path, presetInComposition,
+          registerInMap && Boolean(readProp(rawEntry, 'group')))
       }
       continue
     }
@@ -1786,7 +2204,7 @@ function sanitizeInsertEntries(
     }
 
     if (isUserLayer && Object.hasOwn(rawEntry, 'config')) {
-      const locks = matchingConfigLocks(id, rawName, state.compiled.configLocks)
+      const locks = matchingConfigLocks(id, rawName, state.compiled.configLocks, state.rootBaseUrl)
       if (locks.length > 0) Reflect.set(rawEntry, 'config', stripLockedJsAndPaths(rawConfig, locks))
     }
   }
@@ -1798,6 +2216,9 @@ function sanitizeLayerPatches(
   layerTag: string,
   isUserLayer: boolean,
 ): PatchOptions[] {
+  // Top-level shell approval is forced only when this layer's composition carries an enabled
+  // agent preset: known targets from earlier layers, or one this layer inserts itself.
+  const presetInComposition = hasEnabledPresetTarget(state) || layerIntroducesEnabledPreset(rawPatches)
   const patches = structuredClone([...rawPatches])
   for (const [index, patch] of patches.entries()) {
     const rawId = readProp(patch, 'id')
@@ -1815,7 +2236,14 @@ function sanitizeLayerPatches(
           'insert list must be a literal array under active system policy',
         )
       }
-      sanitizeInsertEntries(rawInsert.filter(isRecord), state, layerTag, isUserLayer, [index])
+      // Mirror patch.ts: an anchored insert list only applies to a registered `group: true`
+      // target. Lists the Loader would skip are cleared so no dead rows linger in the patch.
+      const anchor = id === undefined ? undefined : state.knownTargets.get(id)
+      if (id === undefined || anchor?.hasGroupFlag === true) {
+        sanitizeInsertEntries(rawInsert.filter(isRecord), state, layerTag, isUserLayer, [index], presetInComposition, true)
+      } else {
+        Reflect.set(patch, 'insert', [])
+      }
       continue
     }
 
@@ -1824,16 +2252,42 @@ function sanitizeLayerPatches(
     const targetName = isNonEmptyString(rawName) ? rawName : known?.name
     if (isNonEmptyString(rawName) && known?.name !== undefined && rawName !== known.name) continue
 
-    const isGroup = isCordisGroup(patch) || known?.isGroup === true
-    const isPreset = isAgentPreset(patch) || known?.isPreset === true
-    const isInclude = isCordisInclude(patch) || known?.isInclude === true
+    if (isUserLayer) {
+      assertGroupMarkerAllowed(patch, state.rootBaseUrl, state.policy, id)
+      const entryDisabled = Object.hasOwn(patch, 'disabled') ? rawDisabled : known?.disabled
+      if (presetInComposition && state.compiled.lockShellApprovalInAllPresets && entryDisabled !== true
+        && isShellApprovalTarget(id, targetName, state.rootBaseUrl)) {
+        lockTopLevelShellApproval(patch)
+      }
+      if (state.compiled.locksSandboxPlugins && Object.hasOwn(patch, 'config')) {
+        stripSandboxReservedConfig(patch, id, targetName, state.rootBaseUrl)
+      }
+    }
+
+    const isGroup = isCordisGroup(patch, state.rootBaseUrl) || known?.isGroup === true
+    const isPreset = isAgentPreset(patch, state.rootBaseUrl) || known?.isPreset === true
+    const isInclude = isCordisInclude(patch, state.rootBaseUrl) || known?.isInclude === true
+
+    // patch.ts writes override keys straight onto the target, so mirror the registration.
+    if (known !== undefined) {
+      state.knownTargets.set(id, {
+        name: isNonEmptyString(rawName) ? rawName : known.name,
+        isGroup,
+        isPreset,
+        isInclude,
+        hasGroupFlag: Object.hasOwn(patch, 'group') ? Boolean(readProp(patch, 'group')) : known.hasGroupFlag,
+        disabled: Object.hasOwn(patch, 'disabled') ? rawDisabled : known.disabled,
+        includeConfig: Object.hasOwn(patch, 'config') ? readProp(patch, 'config') : known.includeConfig,
+      })
+    }
 
     if (isGroup) {
       if (Object.hasOwn(patch, 'config')) {
         const rawConfig = readProp(patch, 'config')
         if (isUserLayer) assertLiteralGroupConfig(rawConfig, state.policy, id)
         if (isUnknownArray(rawConfig)) {
-          sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, [index])
+          // A replaced group config is written by override; patch.ts never maps its children.
+          sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, [index], presetInComposition, false)
         }
       }
       continue
@@ -1848,16 +2302,12 @@ function sanitizeLayerPatches(
       const effectiveDisabled = Object.hasOwn(patch, 'disabled') ? rawDisabled : known?.disabled
       const rawPatchConfig = readProp(patch, 'config')
       const effectiveConfig = Object.hasOwn(patch, 'config') ? rawPatchConfig : known?.includeConfig
-      if (known !== undefined) {
-        if (Object.hasOwn(patch, 'disabled')) known.disabled = rawDisabled
-        if (Object.hasOwn(patch, 'config')) known.includeConfig = rawPatchConfig
-      }
       if (isUserLayer) inspectUserIncludeRow(effectiveDisabled, effectiveConfig, state, undefined, false, id)
       continue
     }
 
     if (isUserLayer && Object.hasOwn(patch, 'config')) {
-      const locks = matchingConfigLocks(id, targetName, state.compiled.configLocks)
+      const locks = matchingConfigLocks(id, targetName, state.compiled.configLocks, state.rootBaseUrl)
       if (locks.length > 0) Reflect.set(patch, 'config', stripLockedJsAndPaths(readProp(patch, 'config'), locks))
     }
   }
@@ -1899,7 +2349,7 @@ function enforceEntryList(
     if (isDuplicate) hasDuplicateId = true
     seenScopeIds.add(id)
 
-    const disabledLock = resolvePluginDisableLock(id, rawName, pluginRules, policy, id)
+    const disabledLock = resolvePluginDisableLock(id, rawName, pluginRules, policy, id, baseUrl)
     if (disabledLock === false) hasRequiredDescendant = true
 
     let updatedDisabled: boolean | undefined
@@ -1910,7 +2360,7 @@ function enforceEntryList(
       updatedDisabled = disabledLock
     }
 
-    if (isCordisGroup(entry) && isUnknownArray(rawConfig)) {
+    if (isCordisGroup(entry, baseUrl) && isUnknownArray(rawConfig)) {
       const childResult = enforceEntryList(
         rawConfig.filter(isRecord),
         compiled,
@@ -1925,7 +2375,7 @@ function enforceEntryList(
       if (childResult.hasRequiredDescendant) {
         hasRequiredDescendant = true
         const currentDisabled = readProp(entry, 'disabled')
-        const clearsAncestorDisable = rawGroup === true
+        const clearsAncestorDisable = Boolean(rawGroup)
           ? currentDisabled !== undefined && currentDisabled !== null && currentDisabled !== false
           : currentDisabled !== false
         if (clearsAncestorDisable) {
@@ -1933,14 +2383,14 @@ function enforceEntryList(
           updatedDisabled = false
         }
       }
-      if (rawGroup === true) {
+      if (rawGroup) {
         patches.push(...childResult.patches)
         if (childResult.changed) anyChanged = true
       } else if (childResult.changed) {
         configChanged = true
       }
-    } else if (isAgentPreset(entry)) {
-      const locks = matchingConfigLocks(id, rawName, configLocks)
+    } else if (isAgentPreset(entry, baseUrl)) {
+      const locks = matchingConfigLocks(id, rawName, configLocks, baseUrl)
       let nextConfig = locks.length > 0 ? applyConfigLocksToValue(rawConfig, locks) : rawConfig
       if (isRecord(nextConfig)) {
         const rawPlugins = nextConfig.plugins
@@ -1956,7 +2406,7 @@ function enforceEntryList(
         Reflect.set(entry, 'config', nextConfig)
         configChanged = true
       }
-    } else if (isCordisInclude(entry) && rawDisabled !== true) {
+    } else if (isCordisInclude(entry, baseUrl) && rawDisabled !== true) {
       const visited = new Set<string>()
       const resolved = resolveIncludeChildren(rawConfig, baseUrl, policy, `${id}.config`, visited)
       visited.add(resolved.canonical)
@@ -1989,7 +2439,7 @@ function enforceEntryList(
         configChanged = true
       }
     } else {
-      const locks = matchingConfigLocks(id, rawName, configLocks)
+      const locks = matchingConfigLocks(id, rawName, configLocks, baseUrl)
       if (locks.length > 0) {
         const nextConfig = applyConfigLocksToValue(rawConfig, locks)
         if (!isDeepStrictEqual(rawConfig, nextConfig)) {
@@ -2039,6 +2489,116 @@ export function verifyComposedSystemPolicy(
  * @throws {SystemPolicyError} When any layer bypasses policy via `!!js`, duplicate core-plugin
  * `id`, external `cordis:include`, or misses a required core plugin.
  */
+/** Whether any compiled lock pins one reserved sandbox key for the row's identity. */
+function policyPinsSandboxKey(
+  compiled: CompiledPolicy,
+  id: unknown,
+  name: unknown,
+  key: string,
+  baseUrl?: string,
+): boolean {
+  const locks = [...compiled.configLocks, ...[...compiled.presetPolicies.values()].flatMap(preset => preset.configLocks)]
+  return locks.some(lock => ruleMatchesNode(lock.id, lock.moduleName, isNonEmptyString(id) ? id : undefined, name, baseUrl)
+    && lock.entries.some(entry => entry.path.length === 1 && entry.path[0] === key))
+}
+
+/** Collect the system layer's own reserved sandbox values, keyed by entry id. */
+function collectSandboxBaseline(rows: readonly object[], baseline: Map<string, Record<string, unknown>>, rootBaseUrl?: string): void {
+  for (const row of rows) {
+    if (!isRecord(row)) continue
+    const id = readProp(row, 'id')
+    const config = readProp(row, 'config')
+    if (isNonEmptyString(id) && sandboxReservedConfigKeys(id, readProp(row, 'name'), rootBaseUrl).length > 0) {
+      const values: Record<string, unknown> = {}
+      if (isRecord(config) && !isJsExpr(config)) {
+        for (const key of [...SANDBOX_LOCAL_RESERVED_CONFIG_KEYS, ...SANDBOX_POLICY_RESERVED_CONFIG_KEYS]) {
+          if (Object.hasOwn(config, key)) values[key] = structuredClone(config[key])
+        }
+      }
+      baseline.set(id, values)
+    }
+    if (isCordisGroup(row, rootBaseUrl) && isUnknownArray(config)) {
+      collectSandboxBaseline(config.filter(isRecord), baseline, rootBaseUrl)
+    }
+    if (isAgentPreset(row, rootBaseUrl) && isRecord(config) && isUnknownArray(config.plugins)) {
+      collectSandboxBaseline(config.plugins.filter(isRecord), baseline, rootBaseUrl)
+    }
+  }
+}
+
+/**
+ * Clamp every composed sandbox entry back to the system layer's own values: reset whole-object
+ * `!!js` configs, drop runner fields the system layer never declared, and restore (or delete)
+ * writable-root grants that drifted from the system baseline, unless the policy pins the key.
+ * @returns whether any row changed (the caller then flattens the patch layer to the tree).
+ */
+function reconcileSandboxReservedToSystemTree(
+  rows: readonly object[],
+  baseline: ReadonlyMap<string, Record<string, unknown>>,
+  compiled: CompiledPolicy,
+  baseUrl: string,
+): boolean {
+  let changed = false
+  for (const row of rows) {
+    if (!isRecord(row)) continue
+    const id = readProp(row, 'id')
+    const name = readProp(row, 'name')
+    const config = readProp(row, 'config')
+    const keys = sandboxReservedConfigKeys(id, name, baseUrl)
+    if (keys.length > 0 && isNonEmptyString(id)) {
+      const systemValues = baseline.get(id)
+      const systemValueOf = (key: string): unknown => systemValues === undefined ? undefined
+        : Object.hasOwn(systemValues, key) ? systemValues[key] : undefined
+      if (!isRecord(config) || isJsExpr(config)) {
+        // A non-object or whole-object `!!js` config (null, scalars, arrays) would drop the
+        // system layer's own sandbox-policy grants; backfill them unless the policy pins them.
+        const restored: Record<string, unknown> = {}
+        let restoredAny = false
+        for (const key of SANDBOX_POLICY_RESERVED_CONFIG_KEYS) {
+          const systemValue = systemValueOf(key)
+          if (systemValue !== undefined && !policyPinsSandboxKey(compiled, id, name, key, baseUrl)) {
+            restored[key] = structuredClone(systemValue)
+            restoredAny = true
+          }
+        }
+        if (restoredAny) {
+          Reflect.set(row, 'config', restored)
+          changed = true
+        } else if (config !== undefined) {
+          Reflect.set(row, 'config', {})
+          changed = true
+        }
+      } else {
+        for (const key of keys) {
+          if (policyPinsSandboxKey(compiled, id, name, key, baseUrl)) continue
+          const systemValue = systemValueOf(key)
+          if (SANDBOX_LOCAL_RESERVED_CONFIG_KEYS.includes(key)) {
+            if (Object.hasOwn(config, key) && (systemValue === undefined || !isDeepStrictEqual(config[key], systemValue))) {
+              Reflect.deleteProperty(config, key)
+              changed = true
+            }
+          } else if (systemValue === undefined) {
+            if (Object.hasOwn(config, key)) {
+              Reflect.deleteProperty(config, key)
+              changed = true
+            }
+          } else if (!Object.hasOwn(config, key) || !isDeepStrictEqual(config[key], systemValue)) {
+            config[key] = structuredClone(systemValue)
+            changed = true
+          }
+        }
+      }
+    }
+    if (isCordisGroup(row, baseUrl) && isUnknownArray(config)) {
+      if (reconcileSandboxReservedToSystemTree(config.filter(isRecord), baseline, compiled, baseUrl)) changed = true
+    }
+    if (isAgentPreset(row, baseUrl) && isRecord(config) && isUnknownArray(config.plugins)) {
+      if (reconcileSandboxReservedToSystemTree(config.plugins.filter(isRecord), baseline, compiled, baseUrl)) changed = true
+    }
+  }
+  return changed
+}
+
 export function applySystemPolicyToProfile(options: ApplySystemPolicyOptions): PatchOptions[] {
   const { policy, profileDir, bundlePatches, userLayers, resourceStores, resolveTelemetry } = options
   const compiled = compilePolicyRules(policy)
@@ -2066,8 +2626,8 @@ export function applySystemPolicyToProfile(options: ApplySystemPolicyOptions): P
     anonCounter: 0,
   }
 
-  const sanitizedPatches: PatchOptions[] = []
-  sanitizedPatches.push(...sanitizeLayerPatches(bundlePatches, state, 'bundle', false))
+  const sanitizedBundlePatches = sanitizeLayerPatches(bundlePatches, state, 'bundle', false)
+  const sanitizedPatches: PatchOptions[] = [...sanitizedBundlePatches]
   for (const layer of userLayers) {
     sanitizedPatches.push(...sanitizeLayerPatches(layer.patches, state, layer.tag, true))
   }
@@ -2083,8 +2643,18 @@ export function applySystemPolicyToProfile(options: ApplySystemPolicyOptions): P
   }
 
   const composed = applyEntryPatches([], structuredClone(sanitizedPatches), () => {})
+  // Final backstop: clamp the composed tree's sandbox reserved fields to the system layer's
+  // own values, immunizing the composition against any patch-combination trick the
+  // layer-by-layer sanitization could not see.
+  let sandboxReconciled = false
+  if (compiled.locksSandboxPlugins) {
+    const systemComposed = applyEntryPatches([], structuredClone(sanitizedBundlePatches), () => {})
+    const baseline = new Map<string, Record<string, unknown>>()
+    collectSandboxBaseline(systemComposed, baseline, rootBaseUrl)
+    sandboxReconciled = reconcileSandboxReservedToSystemTree(composed, baseline, compiled, rootBaseUrl)
+  }
   const enforced = enforceEntryList(composed, compiled, policy, rootBaseUrl, undefined, new Set())
-  const finalPatches: PatchOptions[] = enforced.hasDuplicateId
+  const finalPatches: PatchOptions[] = enforced.hasDuplicateId || sandboxReconciled
     ? [{ insert: composed }]
     : [...sanitizedPatches, ...enforced.patches]
 

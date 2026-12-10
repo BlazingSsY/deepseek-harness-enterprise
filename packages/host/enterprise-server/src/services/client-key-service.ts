@@ -46,7 +46,7 @@ export class ClientKeyService {
       const status = readClientKeyStatus(this.db, id)
       const result = status === undefined ? 'not_found'
         : status === 'active' && countActiveClientKeys(this.db) <= 1 ? 'last_client_key'
-        : 'success'
+          : 'success'
       if (result === 'success' && status === 'active') disableClientKey(this.db, id)
       this.db.exec('COMMIT')
       return result

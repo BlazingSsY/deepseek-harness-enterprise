@@ -573,7 +573,10 @@ it('removes the account row after sign-out and restores it after sign-in', async
 })
 
 describe('ModelsSettingsStore in enterprise mode', () => {
-  function enterpriseApi(modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>) {
+  function enterpriseApi(
+    modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>,
+    intranetModels?: { refresh: () => Promise<{ ok: true; value: { modelCount: number } } | { ok: false; error: RemoteError }> },
+  ) {
     const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
     const listProviders = vi.fn(() => Promise.resolve(remoteOk([])))
     const listConfigurableProviders = vi.fn(() => Promise.resolve(remoteOk([])))
@@ -585,6 +588,7 @@ describe('ModelsSettingsStore in enterprise mode', () => {
         llm: { discoverModels, listProviders, listConfigurableProviders },
         settings: { describe: describeSettings, mutate: vi.fn() },
         credentials: { describe: describeCredentials, set: vi.fn(), unset: vi.fn() },
+        ...(intranetModels === undefined ? {} : { intranetModels }),
       },
     } as never
     return {
@@ -674,5 +678,55 @@ describe('ModelsSettingsStore in enterprise mode', () => {
       error: 'catalog service unavailable',
     })
     expect(discoverModels).not.toHaveBeenCalled()
+  })
+
+  it('retries the enterprise catalog through the Host intranetModels refresh before reloading', async () => {
+    let recovered = false
+    const modelCatalog = vi.fn(async () => remoteOk(recovered
+      ? {
+        default: null,
+        routableProviders: ['intranet'],
+        groups: [{ id: 'intranet', name: 'Enterprise Models', models: [{ id: 'model-a', name: 'Model A' }] }],
+        failures: [],
+        catalogStatus: 'ok' as const,
+      }
+      : { default: null, routableProviders: [], groups: [], failures: [], catalogStatus: 'never-fetched' as const }))
+    const refresh = vi.fn(async () => {
+      recovered = true
+      return { ok: true as const, value: { modelCount: 1 } }
+    })
+    const { ctx, mirror } = enterpriseApi(modelCatalog, { refresh })
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    await store.load()
+    expect(store.store.getSnapshot()).toMatchObject({
+      status: 'ready',
+      enterpriseCatalog: { catalogStatus: 'never-fetched', groups: [] },
+    })
+
+    await store.retryEnterpriseCatalog()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(store.store.getSnapshot().enterpriseCatalog).toMatchObject({ catalogStatus: 'ok' })
+    expect(store.store.getSnapshot().enterpriseCatalog?.groups[0]?.models[0]).toMatchObject({ id: 'model-a' })
+  })
+
+  it('skips the intranetModels refresh outside enterprise mode and reloads only', async () => {
+    const modelCatalog = vi.fn(async () => remoteOk({
+      default: null,
+      routableProviders: [],
+      groups: [],
+      failures: [],
+      catalogStatus: 'ok' as const,
+    }))
+    const refresh = vi.fn(async () => ({ ok: true as const, value: { modelCount: 0 } }))
+    const { ctx, mirror, listProviders } = enterpriseApi(modelCatalog, { refresh })
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror)
+
+    await store.retryEnterpriseCatalog()
+
+    expect(refresh).not.toHaveBeenCalled()
+    expect(listProviders).toHaveBeenCalledTimes(1)
+    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', rows: [] })
   })
 })

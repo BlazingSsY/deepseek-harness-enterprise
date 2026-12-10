@@ -99,7 +99,7 @@ async function accessToken(response: Response): Promise<string> {
 async function expectError(response: Response, status: number, code: string, field?: string): Promise<void> {
   expect(response.status).toBe(status)
   expect(await response.json()).toEqual({
-    error: { code, message: expect.any(String), ...(field === undefined ? {} : { field }) },
+    error: { code, message: expect.any(String) as string, ...(field === undefined ? {} : { field }) },
   })
 }
 
@@ -172,7 +172,7 @@ describe('enterprise client key administration', () => {
     const k1 = await create(server, admin, 'K1')
     const rejection = await server.request(disablePath(k1.id), 'POST', admin)
     expect(rejection.status).toBe(409)
-    expect(await rejection.json()).toMatchObject({ error: { code: 'last_client_key', message: expect.stringContaining('新增') } })
+    expect(await rejection.json()).toMatchObject({ error: { code: 'last_client_key', message: expect.stringContaining('新增') as string } })
     expect(server.readRows('SELECT status FROM client_keys')).toEqual([{ status: 'active' }])
     expect((await server.models(member, k1.key)).status).toBe(200)
   })

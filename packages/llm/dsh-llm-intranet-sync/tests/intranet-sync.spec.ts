@@ -54,7 +54,7 @@ async function settleTimed(work: Promise<unknown>): Promise<void> {
     try {
       await Promise.race([
         work.catch(() => undefined),
-        new Promise<void>(resolve => { timer = realSetTimeout(resolve, 1) }),
+        new Promise<void>((resolve) => { timer = realSetTimeout(resolve, 1) }),
       ])
     } finally {
       realClearTimeout(timer)
@@ -143,7 +143,7 @@ it.for([
   { field: 'context', change: { contextLength: 65536 }, info: { context: { contextWindow: 65536 } } },
   { field: 'output', change: { maxOutputTokens: 2048 }, info: { defaultMaxTokens: 2048 } },
   { field: 'image input', change: { capabilities: { image: true } }, info: { inputModalities: ['text', 'image'] } },
-  { field: 'reasoning', change: { capabilities: { reasoning: true } }, info: { reasoning: { efforts: expect.any(Array) } } },
+  { field: 'reasoning', change: { capabilities: { reasoning: true } }, info: { reasoning: { efforts: expect.any(Array) as unknown[] } } },
 ])('T17 publishes a changed $field for an existing model', async ({ change, info }, test) => {
   const { ctx, fetchSpy, updated } = await mountedCatalog(test)
   fetchSpy.mockResolvedValueOnce(Response.json({ data: [{ id: 'A', ...change }, { id: 'B' }] }))
@@ -208,7 +208,7 @@ function gatewayFailure(status: number, code: string): Response {
   return Response.json({ error: { code, message: 'private fixture response' } }, { status })
 }
 
-it('T21 adopts the successful recovery GET and returns to the normal interval', async test => {
+it('T21 adopts the successful recovery GET and returns to the normal interval', async (test) => {
   const { ctx, fetchSpy, updated } = await mountedCatalog(test)
   fetchSpy.mockRejectedValueOnce(new TypeError('fixture network failure'))
     .mockResolvedValueOnce(listing('A', 'B', 'C')).mockResolvedValueOnce(listing('C'))
@@ -266,7 +266,7 @@ it.for(['token_expired', 'unauthorized'] as const)('T23 renews %s once within th
   expect(fetchSpy).toHaveBeenCalledTimes(5)
 })
 
-it('T23 respects sign-out from the identity service when the refresh grant expires', async test => {
+it('T23 respects sign-out from the identity service when the refresh grant expires', async (test) => {
   const { ctx, fetchSpy, identity, updated, controller } = await mountedCatalog(test)
   identity.invalidateAccessToken.mockImplementation(async () => {
     identity.profile = undefined
@@ -283,7 +283,7 @@ it('T23 respects sign-out from the identity service when the refresh grant expir
   expect(fetchSpy).toHaveBeenCalledTimes(3)
 })
 
-it('T23 stops after client_key_invalid and reports the configuration error to the Host once', async test => {
+it('T23 stops after client_key_invalid and reports the configuration error to the Host once', async (test) => {
   const { ctx, fetchSpy, controller, identity, updated } = await mountedCatalog(test)
   expect(controller.catalogStatus()).toBe('ok')
   updated.mockImplementation(() => controller.catalogStatus())
@@ -307,7 +307,7 @@ it('T23 stops after client_key_invalid and reports the configuration error to th
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/fixture-access|k-fixture|gateway\.intra\.test|private fixture/)
 })
 
-it('T24 successive failed timer and manual fetches leave a single probe scheduled from settlement', async test => {
+it('T24 successive failed timer and manual fetches leave a single probe scheduled from settlement', async (test) => {
   const { ctx, fetchSpy, controller, updated } = await mountedCatalog(test, { probeMaxBackoffMs: 5000 })
   fetchSpy.mockImplementation(async () => gatewayFailure(503, 'service_unavailable'))
   await vi.advanceTimersByTimeAsync(60_000)
@@ -326,7 +326,7 @@ it('T24 successive failed timer and manual fetches leave a single probe schedule
   expect(updated.mock.calls).toEqual([['intranet']])
 })
 
-it('T25 drops a successful probe settling during sign-out and stops both schedules', async test => {
+it('T25 drops a successful probe settling during sign-out and stops both schedules', async (test) => {
   const { ctx, fetchSpy, controller, identity, updated } = await mountedCatalog(test)
   const response = Promise.withResolvers<Response>()
   fetchSpy.mockResolvedValueOnce(gatewayFailure(503, 'service_unavailable')).mockReturnValueOnce(response.promise)
@@ -348,7 +348,7 @@ it.for([['A', 'B'], []] as string[][])('T6 publishes the first successful startu
   const { ctx, fetchSpy } = await timedGateway(test)
   fetchSpy.mockResolvedValueOnce(listing(...ids))
   const published: Promise<string[]>[] = []
-  ctx.on('llm/models-updated', provider => {
+  ctx.on('llm/models-updated', (provider) => {
     expect(provider).toBe('intranet')
     published.push(modelIds(ctx))
   })
@@ -358,7 +358,7 @@ it.for([['A', 'B'], []] as string[][])('T6 publishes the first successful startu
   expect(await modelIds(ctx)).toEqual(ids)
 })
 
-it('T7 exposes an empty registered route while signed out without requesting a token', async test => {
+it('T7 exposes an empty registered route while signed out without requesting a token', async (test) => {
   const identity = signedIn()
   identity.profile = undefined
   const { ctx, fetchSpy } = await timedGateway(test, identity)
@@ -370,7 +370,7 @@ it('T7 exposes an empty registered route while signed out without requesting a t
   expect(identity.accessToken).not.toHaveBeenCalled()
 })
 
-it('T8 withdraws the catalog on sign-out and cancels its scheduled refresh', async test => {
+it('T8 withdraws the catalog on sign-out and cancels its scheduled refresh', async (test) => {
   const identity = signedIn()
   const { ctx, fetchSpy } = await timedGateway(test, identity)
   fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
@@ -387,7 +387,7 @@ it('T8 withdraws the catalog on sign-out and cancels its scheduled refresh', asy
   expect(identity.accessToken).toHaveBeenCalledTimes(1)
 })
 
-it('T9 coalesces duplicate sign-in events during and after the first listing', async test => {
+it('T9 coalesces duplicate sign-in events during and after the first listing', async (test) => {
   const identity = signedIn()
   const profile = identity.profile!
   identity.profile = undefined
@@ -468,7 +468,7 @@ for (const { field, config } of [
     const input = { refreshIntervalMs: 60_000, ...config }
     expect(() => IntranetSync.Config(input)).toThrow(`unknown field "${field}"`)
     expect(IntranetSync.Config['~standard'].validate(input)).toMatchObject({
-      issues: [{ message: expect.stringContaining(`unknown field "${field}"`), path: [field] }],
+      issues: [{ message: expect.stringContaining(`unknown field "${field}"`) as string, path: [field] }],
     })
     await expect(ctx.plugin(IntranetSync, input)).rejects.toThrow(`(at ${field})`)
     expect(ctx.llm.listProviders()).toEqual([])
@@ -652,7 +652,7 @@ async function route(test: TestContext) {
 
 const dual = (path: 'models' | 'chat/completions', token: string) => ['/v1/' + path, 'Bearer ' + token, 'k-fixture']
 
-it('T11–12 sends both credentials on discovery and reads the current token for every inference', async test => {
+it('T11–12 sends both credentials on discovery and reads the current token for every inference', async (test) => {
   const { identity, stream, discover, wire } = await route(test)
   await stream()
   identity.accessToken.mockResolvedValue('rotated')
@@ -696,7 +696,7 @@ it.for([{ status: 401, code: 'client_key_invalid' }, { status: 403, code: 'accou
   },
 )
 
-it('T14–15 resolves both headers for a later attempt and two concurrent sessions', async test => {
+it('T14–15 resolves both headers for a later attempt and two concurrent sessions', async (test) => {
   const { server, identity, stream, wire } = await route(test)
   server.chatErrors.push({ status: 503, code: 'service_unavailable' })
   expect((await stream()).finish.kind).toBe('error')
@@ -707,13 +707,13 @@ it('T14–15 resolves both headers for a later attempt and two concurrent sessio
   expect(identity.invalidateAccessToken).not.toHaveBeenCalled()
 })
 
-it('T15 renews parallel rejections with the token from each failed request', async test => {
+it('T15 renews parallel rejections with the token from each failed request', async (test) => {
   const { server, identity, stream, wire } = await route(test)
   identity.accessToken.mockResolvedValueOnce('first').mockResolvedValueOnce('second').mockResolvedValue('new')
   server.chatErrors.push({ status: 401, code: 'token_expired' }, { status: 401, code: 'token_expired' })
-  const bothRejected = Promise.withResolvers<void>()
+  const bothRejected = Promise.withResolvers<undefined>()
   identity.invalidateAccessToken.mockImplementation(async () => {
-    if (identity.invalidateAccessToken.mock.calls.length === 2) bothRejected.resolve()
+    if (identity.invalidateAccessToken.mock.calls.length === 2) bothRejected.resolve(undefined)
     await bothRejected.promise
   })
   const calls = await Promise.all([stream('one'), stream('two')])
@@ -724,12 +724,12 @@ it('T15 renews parallel rejections with the token from each failed request', asy
   expect(attempts.slice(2)).toEqual([dual('chat/completions', 'new'), dual('chat/completions', 'new')])
 })
 
-it('T13 checks the initiating account again after awaiting its replacement token', async test => {
+it('T13 checks the initiating account again after awaiting its replacement token', async (test) => {
   const { server, identity, stream, wire } = await route(test)
-  const waiting = Promise.withResolvers<void>()
+  const waiting = Promise.withResolvers<undefined>()
   const replacement = Promise.withResolvers<string>()
   identity.accessToken.mockResolvedValueOnce('first').mockImplementationOnce(() => {
-    waiting.resolve()
+    waiting.resolve(undefined)
     return replacement.promise
   })
   server.chatErrors.push({ status: 401, code: 'token_expired' })
@@ -770,7 +770,7 @@ it.for(['early', 'after-text', 'after-tool'] as const)('handles a structured SSE
   expect(JSON.stringify(result.finish)).not.toContain('private fixture detail')
 })
 
-it('T36–39 merges capabilities field by field, keeps the first id and warns only about invalid fields', async test => {
+it('T36–39 merges capabilities field by field, keeps the first id and warns only about invalid fields', async (test) => {
   const server = await gateway(test)
   server.listing = { data: [
     { id: 'A', displayName: 'Gateway A', contextLength: 32768, maxOutputTokens: 512, capabilities: { image: false, reasoning: false } },
@@ -823,14 +823,14 @@ async function catalogWithModels(test: TestContext, ids: readonly string[], refr
 
 function holdRefreshFetch(test: TestContext, baseUrl: string) {
   const realFetch = globalThis.fetch
-  const started = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
   let calls = 0
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = input instanceof Request ? input.url : input.toString()
     if (url !== `${baseUrl}/v1/models`) return realFetch(input, init)
     calls += 1
-    started.resolve()
+    started.resolve(undefined)
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     signal?.addEventListener('abort', () => { response.reject(new Error('aborted')) }, { once: true })
     return response.promise
@@ -842,8 +842,8 @@ function holdRefreshFetch(test: TestContext, baseUrl: string) {
 type TestGateway = Awaited<ReturnType<typeof gateway>>
 
 function nextModelUpdate(ctx: Context): Promise<void> {
-  const refreshed = Promise.withResolvers<void>()
-  ctx.on('llm/models-updated', () => { refreshed.resolve() })
+  const refreshed = Promise.withResolvers<undefined>()
+  ctx.on('llm/models-updated', () => { refreshed.resolve(undefined) })
   return refreshed.promise
 }
 
@@ -941,11 +941,11 @@ it('T28 does not re-fetch on 5xx, timeout or non-model 403 responses', async (te
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const realFetch = globalThis.fetch
-  const requested = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<undefined>()
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = input instanceof Request ? input.url : input.toString()
     if (url !== `${server.baseUrl}/v1/chat/completions`) return realFetch(input, init)
-    requested.resolve()
+    requested.resolve(undefined)
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     return new Promise<Response>((_resolve, reject) => {
       signal?.addEventListener('abort', () => { reject(new Error('fixture idle timeout')) }, { once: true })
@@ -1096,7 +1096,7 @@ it('T31 falls back to the user cache on offline startup with full capabilities a
     context: { contextWindow: 32768 },
     defaultMaxTokens: 2048,
     inputModalities: ['text', 'image'],
-    reasoning: { efforts: expect.any(Array) },
+    reasoning: { efforts: expect.any(Array) as unknown[] },
   })
   expect(identity2.accessToken).toHaveBeenCalledTimes(1)
 
@@ -1184,25 +1184,26 @@ it('T35 isolates per-user caches when sign-out and another user sign-in overlap 
   const profile2 = { ...identity.profile, userId: u2, username: 'u2' }
   identity.profile = profile1
 
-  const realWrite = UserModelCache.prototype.write
   const fallbackCache = new UserModelCache()
-  const u1WriteStarted = Promise.withResolvers<void>()
-  const releaseU1Write = Promise.withResolvers<void>()
-  const u1WriteFinished = Promise.withResolvers<void>()
-  const u2WriteFinished = Promise.withResolvers<void>()
+  // Capture the real method before the spy replaces it; bound to the same receiver the original used.
+  const realWrite = UserModelCache.prototype.write.bind(fallbackCache)
+  const u1WriteStarted = Promise.withResolvers<undefined>()
+  const releaseU1Write = Promise.withResolvers<undefined>()
+  const u1WriteFinished = Promise.withResolvers<undefined>()
+  const u2WriteFinished = Promise.withResolvers<undefined>()
   const writeSpy = vi.spyOn(UserModelCache.prototype, 'write').mockImplementation(async (userId, models) => {
     if (userId === u1) {
-      u1WriteStarted.resolve()
+      u1WriteStarted.resolve(undefined)
       await releaseU1Write.promise
       try {
-        await realWrite.call(fallbackCache, userId, models)
+        await realWrite(userId, models)
       } finally {
-        u1WriteFinished.resolve()
+        u1WriteFinished.resolve(undefined)
       }
       return
     }
-    await realWrite.call(fallbackCache, userId, models)
-    u2WriteFinished.resolve()
+    await realWrite(userId, models)
+    u2WriteFinished.resolve(undefined)
   })
   const fetchSpy = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(listing('A'))
@@ -1222,7 +1223,7 @@ it('T35 isolates per-user caches when sign-out and another user sign-in overlap 
   await ctx.parallel('enterprise-identity/signed-in', profile2)
   await u2WriteFinished.promise
 
-  releaseU1Write.resolve()
+  releaseU1Write.resolve(undefined)
   await Promise.all([boot, u1WriteFinished.promise])
 
   const file1: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_one.json'), 'utf8'))
@@ -1369,10 +1370,10 @@ it('T43 rejects with redacted intranet/refresh-failed and retains current catalo
 
 it('T44 deduplicates concurrent intranetModels.refresh calls onto a single GET /v1/models request', async (test) => {
   const { ctx, fetchSpy, updated } = await mountedCatalog(test)
-  const started = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<undefined>()
   const deferred = Promise.withResolvers<Response>()
   fetchSpy.mockImplementationOnce(() => {
-    started.resolve()
+    started.resolve(undefined)
     return deferred.promise
   })
 
@@ -1388,10 +1389,10 @@ it('T44 deduplicates concurrent intranetModels.refresh calls onto a single GET /
   expect(updated.mock.calls).toEqual([['intranet']])
 
   updated.mockClear()
-  const failureStarted = Promise.withResolvers<void>()
+  const failureStarted = Promise.withResolvers<undefined>()
   const failureDeferred = Promise.withResolvers<Response>()
   fetchSpy.mockImplementationOnce(() => {
-    failureStarted.resolve()
+    failureStarted.resolve(undefined)
     return failureDeferred.promise
   })
 
@@ -1413,10 +1414,10 @@ it('T45 serves concurrent callers sharing one GET /v1/models and isolates caller
   const warn = vi.spyOn(ctx.logger, 'warn')
   test.onTestFinished(() => { warn.mockRestore() })
 
-  const firstStarted = Promise.withResolvers<void>()
+  const firstStarted = Promise.withResolvers<undefined>()
   const firstBatch = Promise.withResolvers<Response>()
   fetchSpy.mockImplementationOnce(() => {
-    firstStarted.resolve()
+    firstStarted.resolve(undefined)
     return firstBatch.promise
   })
 
@@ -1435,11 +1436,11 @@ it('T45 serves concurrent callers sharing one GET /v1/models and isolates caller
 
   updated.mockClear()
   let sharedSignal: AbortSignal | undefined
-  const secondStarted = Promise.withResolvers<void>()
+  const secondStarted = Promise.withResolvers<undefined>()
   const secondBatch = Promise.withResolvers<Response>()
   fetchSpy.mockImplementationOnce((_input, init) => {
     sharedSignal = init?.signal ?? undefined
-    secondStarted.resolve()
+    secondStarted.resolve(undefined)
     return secondBatch.promise
   })
 
@@ -1461,19 +1462,19 @@ it('T45 serves concurrent callers sharing one GET /v1/models and isolates caller
   expect(updated.mock.calls).toEqual([['intranet']])
 
   let lonelySignal: AbortSignal | undefined
-  const thirdStarted = Promise.withResolvers<void>()
-  const thirdSettled = Promise.withResolvers<void>()
+  const thirdStarted = Promise.withResolvers<undefined>()
+  const thirdSettled = Promise.withResolvers<undefined>()
   fetchSpy.mockImplementationOnce((_input, init) => {
     lonelySignal = init?.signal ?? undefined
-    thirdStarted.resolve()
+    thirdStarted.resolve(undefined)
     return new Promise<Response>((_resolve, reject) => {
       if (init?.signal?.aborted) {
-        thirdSettled.resolve()
+        thirdSettled.resolve(undefined)
         reject(new DOMException('Aborted', 'AbortError'))
         return
       }
       init?.signal?.addEventListener('abort', () => {
-        thirdSettled.resolve()
+        thirdSettled.resolve(undefined)
         reject(new DOMException('Aborted', 'AbortError'))
       }, { once: true })
     })
@@ -1613,9 +1614,9 @@ it('model-access-T21: discards a late previous-user response even when fetch ign
   identity.profile = profile1
 
   const staleU1 = Promise.withResolvers<Response>()
-  const fetchStarted = Promise.withResolvers<void>()
+  const fetchStarted = Promise.withResolvers<undefined>()
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => {
-    fetchStarted.resolve()
+    fetchStarted.resolve(undefined)
     return staleU1.promise
   })
   test.onTestFinished(() => { fetchSpy.mockRestore() })

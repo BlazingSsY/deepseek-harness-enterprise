@@ -82,7 +82,7 @@ describe('ModelCatalogDirectory', () => {
     const subject = directory(models)
     await subject.load()
 
-    subject.refresh()
+    void subject.refresh()
     await vi.waitFor(() => {
       expect(subject.store.getSnapshot()).toEqual({
         value: catalog('old'), status: 'error', error: 'refresh failed',
@@ -110,10 +110,10 @@ function enterpriseCatalog(
     groups: modelIds.length === 0
       ? []
       : [{
-          id: 'intranet',
-          name: 'Intranet',
-          models: modelIds.map(id => ({ id, name: id })),
-        }],
+        id: 'intranet',
+        name: 'Intranet',
+        models: modelIds.map(id => ({ id, name: id })),
+      }],
     failures: [],
     catalogStatus,
     ...clearedSelection === undefined ? {} : { clearedSelection },
@@ -174,7 +174,7 @@ describe('ModelDirectory enterprise offline model clearing', () => {
     })
 
     first.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
-    first.catalogDir.refresh()
+    void first.catalogDir.refresh()
 
     await vi.waitFor(() => {
       expect(first.dir.store.getSnapshot()).toMatchObject({
@@ -199,7 +199,7 @@ describe('ModelDirectory enterprise offline model clearing', () => {
     })
     expect(blankSession.dir.store.getSnapshot().current).toEqual({ provider: 'intranet', model: 'B' })
     blankSession.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
-    blankSession.catalogDir.refresh()
+    void blankSession.catalogDir.refresh()
     await vi.waitFor(() => {
       expect(blankSession.dir.store.getSnapshot()).toMatchObject({
         current: null,
@@ -216,7 +216,7 @@ describe('ModelDirectory enterprise offline model clearing', () => {
     })
 
     setup.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
-    setup.catalogDir.refresh()
+    void setup.catalogDir.refresh()
     await vi.waitFor(() => {
       expect(setup.dir.store.getSnapshot()).toMatchObject({
         current: null,
@@ -227,7 +227,7 @@ describe('ModelDirectory enterprise offline model clearing', () => {
 
     // Model B returns while the session's durable projection still holds B and the user has not reselected.
     setup.setCatalog(enterpriseCatalog(['A', 'B'], null, { provider: 'intranet', model: 'B', seq: 1 }))
-    setup.catalogDir.refresh()
+    void setup.catalogDir.refresh()
     await vi.waitFor(() => {
       expect(setup.catalogRpc).toHaveBeenCalledTimes(3)
     })
@@ -262,13 +262,13 @@ describe('ModelDirectory enterprise offline model clearing', () => {
     })
 
     setup.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
-    setup.catalogDir.refresh()
+    void setup.catalogDir.refresh()
     await vi.waitFor(() => {
       expect(setup.dir.store.getSnapshot().unavailableNotice).toBe('B 已不可用，请重新选择模型')
     })
 
     // Manual and scheduled refreshes both observe the same cleared outage.
-    setup.catalogDir.refresh()
+    void setup.catalogDir.refresh()
     await vi.waitFor(() => {
       expect(setup.catalogRpc).toHaveBeenCalledTimes(3)
     })
@@ -304,7 +304,10 @@ describe('ModelCatalogDirectory coalesced refresh and status propagation', () =>
       next: { provider: 'intranet', model: 'A' },
     })
     const dir = new ModelDirectory(
-      { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+      {
+        selectModel: vi.fn(async (req: { provider: string; model: string }) =>
+          ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })),
+      },
       'sess-t26' as SessionId,
       () => true,
       catalogDir,

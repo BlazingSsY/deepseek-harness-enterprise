@@ -265,7 +265,9 @@ export type EnterpriseAccountSectionProps =
  * @param props - localized copy, account view and actions.
  * @returns the account section, or null outside an authenticated session.
  */
-export function EnterpriseAccountSection({ t, useAccount, refreshAccount, hasRunningAccountTasks, signOut }: EnterpriseAccountSectionProps) {
+export function EnterpriseAccountSection(
+  { t, useAccount, refreshAccount, hasRunningAccountTasks, signOut }: EnterpriseAccountSectionProps,
+) {
   const { view, profile } = useAccount(value => value)
   const [busy, setBusy] = useState(false)
   const [impact, setImpact] = useState<boolean | 'unknown'>()

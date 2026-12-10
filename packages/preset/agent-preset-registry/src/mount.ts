@@ -205,7 +205,7 @@ export async function mountPreset(ctx: Context, id: string, plugins: PresetDefin
   if (scopeOf(ctx) === undefined) throw new Error('agent-preset: mounting requires a scope')
   await ctx.fiber.await()
   const tree = new PresetTree(ctx)
-  ctx.effect(() => () =>{  tree.root.stop() }, 'agent-preset.tree')
+  ctx.effect(() => () => { tree.root.stop() }, 'agent-preset.tree')
   await tree.root.update(prepareProfileEntries(ctx, plugins as EntryOptions[], ctx.baseUrl))
   const audit = await auditRows(tree)
   const leaked = leakedServices(ctx, ctx.fiber)

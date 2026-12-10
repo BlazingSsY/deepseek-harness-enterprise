@@ -1,4 +1,4 @@
-/** Verification that web-app removes telemetry/feedback/public-search rows, disables probe defaults, and turns off web_search in presets. */
+/** Verification that web-app removes telemetry rows, disables probe defaults, and turns off web_search in presets. */
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'

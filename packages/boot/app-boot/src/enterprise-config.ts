@@ -39,7 +39,7 @@ export class EnterpriseConfigError extends Error {
   constructor(
     readonly code: EnterpriseConfigErrorCode,
     readonly path: string,
-    readonly field: string | undefined = undefined,
+    readonly field?: string  ,
   ) {
     super(`Enterprise configuration ${code} in ${path}${field === undefined ? '' : ` (${field})`}`)
     this.name = 'EnterpriseConfigError'

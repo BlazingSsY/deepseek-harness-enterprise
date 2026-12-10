@@ -1760,7 +1760,7 @@ describe('readProfilePatches with systemPolicy', () => {
     const dir = resolveProfileDir('test', home)
     initProfile(dir, ['base', 'extra'])
     writeFileSync(join(dir, 'clean-bundle.yml'), '- id: clean-b\n  name: custom-clean-b\n')
-    writeFileSync(join(dir, 'user-ok.yml'), '- id: sandbox\n  name: "@deepseek-ai/dsh-sandbox-local"\n  disabled: false\n')
+    writeFileSync(join(dir, 'user-ok.yml'), '- id: include-helper\n  name: custom-include-helper\n  disabled: false\n')
     const policyPath = join(home, 'policy.yml')
     writeFileSync(policyPath, corePolicy)
     const policy = readSystemPolicy({ overridePath: policyPath })
@@ -1771,9 +1771,6 @@ describe('readProfilePatches with systemPolicy', () => {
       '    - id: __policy_anon_profile_0_1_0',
       '      name: custom-collision-seed',
       '    - name: "@deepseek-ai/dsh-deepseek-account-platform"',
-      '    - id: user-grp-non-array',
-      '      name: cordis:group',
-      '      config: not-an-array',
       '    - id: user-grp',
       '      name: cordis:group',
       '      config:',
@@ -1804,9 +1801,6 @@ describe('readProfilePatches with systemPolicy', () => {
       '  config:',
       '    plugins:',
       '      - ignored-primitive',
-      '      - id: inner-grp-non-array',
-      '        name: cordis:group',
-      '        config: not-an-array',
       '',
     ].join('\n'))
 
@@ -1842,6 +1836,11 @@ describe('readProfilePatches with systemPolicy', () => {
     // Omitted-name user patches targeting agent-preset carriers and invalid insert shapes reject cleanly
     for (const [overlay, reason, field] of [
       [{ insert: 'not-an-array' } as never, 'invalid-format', '.insert'],
+      [{ id: 'user-grp-non-array', name: 'cordis:group', config: 'not-an-array' }, 'invalid-policy', 'user-grp-non-array.config'],
+      [{
+        id: 'preset-unconstrained',
+        config: { plugins: [{ id: 'inner-grp-non-array', name: 'cordis:group', config: 'not-an-array' }] },
+      }, 'invalid-policy', 'plugins[0].config'],
       [{ id: 'preset-unconstrained', config: { __jsExpr: '({})' } }, 'js-expression', 'preset-unconstrained.config'],
       [{ id: 'preset-standard', config: { plugins: { __jsExpr: '[]' } } }, 'js-expression', 'preset-standard.config.plugins'],
       [{ id: 'preset-standard', config: { plugins: 'bad' } }, 'invalid-format', 'preset-standard.config.plugins'],

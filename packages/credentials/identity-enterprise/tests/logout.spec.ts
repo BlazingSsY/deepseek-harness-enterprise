@@ -88,13 +88,13 @@ async function boot(tasks: ReturnType<typeof task>[] = []) {
 
 it('account-T23 signs out locally and account-T24 cancels running turns before remote revocation settles', async () => {
   const reply = Promise.withResolvers<Response>()
-  const requested = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<undefined>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockImplementationOnce((_url, init) => {
       const signal = init?.signal
-      signal?.addEventListener('abort', () => reply.reject(signal.reason), { once: true })
-      requested.resolve()
+      signal?.addEventListener('abort', () => { reply.reject(signal.reason) }, { once: true })
+      requested.resolve(undefined)
       return reply.promise
     })
   const intranet = task('running', 'intranet')

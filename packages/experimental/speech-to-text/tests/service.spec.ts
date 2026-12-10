@@ -47,7 +47,7 @@ it('shares Host preparation across observers and does not cancel work when obser
     expect(cancel).toHaveBeenCalledOnce()
     await remove()
     expect(unsubscribe).toHaveBeenCalledOnce()
-    expect(() =>{  service.prepare(id) }).toThrow('unavailable')
+    expect(() => { service.prepare(id) }).toThrow('unavailable')
     await expect(service.cancelPreparation(id)).rejects.toThrow('unavailable')
     await expect(service.follow(lifetime.signal)[Symbol.asyncIterator]().next()).rejects.toThrow()
   } finally { await base.dispose() }

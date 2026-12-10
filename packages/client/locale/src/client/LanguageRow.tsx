@@ -38,9 +38,9 @@ export function LanguageRow({ t, setLocale, useStore, locked: lockedSource }: La
   const active = useStore(s => s.active)
   const options = useStore(s => s.options)
   const locked = useSyncExternalStore(
-    lockedSource?.subscribe ?? NOOP_SUBSCRIBE,
-    lockedSource?.getSnapshot ?? FALSE_SNAPSHOT,
-    lockedSource?.getSnapshot ?? FALSE_SNAPSHOT,
+    lockedSource?.subscribe.bind(lockedSource) ?? NOOP_SUBSCRIBE,
+    lockedSource?.getSnapshot.bind(lockedSource) ?? FALSE_SNAPSHOT,
+    lockedSource?.getSnapshot.bind(lockedSource) ?? FALSE_SNAPSHOT,
   )
   const [open, setOpen] = useState(false)
   useEffect(() => {

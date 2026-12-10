@@ -51,7 +51,7 @@ it('boots the profile through the image app-boot and answers the queued boot req
       '@deepseek-ai/cordis': () => ({ Logger: {} }),
     },
     requestListener: () => Promise.reject(new Error('fixture has no HTTP listener')),
-    channel: { postMessage: frame => { frames.push(frame) } },
+    channel: { postMessage: (frame) => { frames.push(frame) } },
   })
 
   vi.stubGlobal('process', globalThis.process)

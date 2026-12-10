@@ -53,7 +53,7 @@ describe('enterprise SQLite schema v1', () => {
     expect(db.prepare('SELECT id FROM models').all()).toEqual([])
     expect(db.prepare('SELECT key, value FROM settings ORDER BY key').all()).toEqual([
       { key: 'access_ttl_seconds', value: '900' },
-      { key: 'jwt_secret', value: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+      { key: 'jwt_secret', value: expect.stringMatching(/^[0-9a-f]{64}$/u) as string },
       { key: 'lock_seconds', value: '900' },
       { key: 'lock_threshold', value: '5' },
       { key: 'refresh_ttl_seconds', value: '2592000' },
@@ -63,9 +63,9 @@ describe('enterprise SQLite schema v1', () => {
       'SELECT id, username, password_hash, role, status, must_change_password, failed_attempts, locked_until, token_version FROM users',
     ).all()
     expect(users).toEqual([{
-      id: expect.stringMatching(/^usr_[0-9a-f]{32}$/u),
+      id: expect.stringMatching(/^usr_[0-9a-f]{32}$/u) as string,
       username: config.bootstrapAdminUsername,
-      password_hash: expect.stringMatching(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/u),
+      password_hash: expect.stringMatching(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/u) as string,
       role: 'admin',
       status: 'active',
       must_change_password: 1,
@@ -151,7 +151,7 @@ describe('enterprise SQLite schema v1', () => {
     await mkdir(dataDir, { mode: 0o755 })
     await chmod(dataDir, 0o755)
 
-    await expect(openEnterpriseDb(bootstrapConfig(dbPath)).then(db => db.close()))
+    await expect(openEnterpriseDb(bootstrapConfig(dbPath)).then((db) => { db.close() }))
       .rejects.toMatchObject({ code: 'unsafe-database-permissions' })
 
     expect((await stat(dataDir)).mode & 0o777).toBe(0o755)
@@ -168,7 +168,7 @@ describe('enterprise SQLite schema v1', () => {
     await chmod(dbPath, 0o644)
     const before = await readFile(dbPath)
 
-    await expect(openEnterpriseDb(bootstrapConfig(dbPath)).then(db => db.close()))
+    await expect(openEnterpriseDb(bootstrapConfig(dbPath)).then((db) => { db.close() }))
       .rejects.toMatchObject({ code: 'unsafe-database-permissions' })
 
     expect((await stat(dbPath)).mode & 0o777).toBe(0o644)
@@ -213,7 +213,7 @@ describe('enterprise HTTP errors', () => {
     expect(response.status).toBe(status)
     expect(response.headers.get('content-type')).toMatch(/^application\/json(?:;|$)/iu)
     expect(JSON.parse(body)).toEqual({
-      error: { code, message: expect.stringMatching(/[\u3400-\u9fff]/u), ...fields },
+      error: { code, message: expect.stringMatching(/[\u3400-\u9fff]/u) as string, ...fields },
     })
     const headers = JSON.stringify([...response.headers])
     for (const detail of internalDetails) {

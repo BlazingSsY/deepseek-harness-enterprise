@@ -28,7 +28,10 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
     } finally {
       try {
         if (upstream.listening) await new Promise<void>((resolve, reject) => {
-          upstream.close(error => error === undefined ? resolve() : reject(error))
+          upstream.close((error) => {
+            if (error === undefined) resolve()
+            else reject(error)
+          })
           upstream.closeAllConnections()
         })
       } finally {
@@ -41,7 +44,7 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
   await listening
   const upstreamAddress = upstream.address()
   assert(upstreamAddress !== null && typeof upstreamAddress !== 'string')
-  const upstreamOrigin = 'http://127.0.0.1:' + upstreamAddress.port
+  const upstreamOrigin = 'http://127.0.0.1:' + String(upstreamAddress.port)
   const upstreamModel = 'fixture-private-upstream-model'
   const upstreamKey = randomBytes(32).toString('base64url')
   const clientKey = randomBytes(32).toString('base64url')
@@ -92,7 +95,8 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
     expect(wire.includes(upstreamModel), endpoint + ' upstream model name').toBe(false)
     expect(wire.includes(passphrase), endpoint + ' submitted credential').toBe(false)
     expect(wire.includes(clientKey), endpoint + ' client key').toBe(false)
-    const privateField = /"(?:password|password_hash|token_hash|jwt_secret|upstream_base_url|upstream_api_key|upstream_model|upstreamBaseUrl|upstreamApiKey|upstreamModel)"\s*:/u
+    const privateField = new RegExp('(?:password|password_hash|token_hash|jwt_secret|upstream_base_url|upstream_api_key|upstream_model'
+      + '|upstreamBaseUrl|upstreamApiKey|upstreamModel)\\s*:', 'u')
     expect(privateField.test(body), endpoint + ' private response field').toBe(false)
     expect(localCredentials.some(credential => wire.includes(credential)), endpoint + ' account tokens').toBe(false)
     return JSON.parse(body)
@@ -110,7 +114,7 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
   const accountTokens = [login.accessToken, login.refreshToken, refreshed.accessToken, refreshed.refreshToken]
   const rejected = await fetch(origin + '/v1/models', { headers: { authorization: 'Bearer ' + refreshed.accessToken } })
   expect(await readSafeResponse(rejected, 'model list with missing client key', 401, accountTokens)).toEqual({
-    error: { code: 'client_key_invalid', message: expect.any(String) },
+    error: { code: 'client_key_invalid', message: expect.any(String) as string },
   })
   const models = await fetch(origin + '/v1/models', {
     headers: { authorization: 'Bearer ' + refreshed.accessToken, 'x-dsh-client-key': clientKey },
@@ -167,7 +171,10 @@ it('T35 excludes upstream credentials and prompt payloads from streaming, nonstr
     } finally {
       try {
         if (upstream.listening) await new Promise<void>((resolve, reject) => {
-          upstream.close(error => error === undefined ? resolve() : reject(error))
+          upstream.close((error) => {
+            if (error === undefined) resolve()
+            else reject(error)
+          })
           upstream.closeAllConnections()
         })
       } finally {
@@ -180,7 +187,7 @@ it('T35 excludes upstream credentials and prompt payloads from streaming, nonstr
   await listening
   const address = upstream.address()
   assert(address !== null && typeof address !== 'string')
-  upstreamOrigin = 'http://127.0.0.1:' + address.port
+  upstreamOrigin = 'http://127.0.0.1:' + String(address.port)
 
   const clientKey = randomBytes(32).toString('base64url')
   const passphrase = randomBytes(24).toString('base64url')
@@ -227,13 +234,14 @@ it('T35 excludes upstream credentials and prompt payloads from streaming, nonstr
   const loginBody: unknown = await loginResponse.json()
   assert(typeof loginBody === 'object' && loginBody !== null && 'accessToken' in loginBody && typeof loginBody.accessToken === 'string')
   assert('refreshToken' in loginBody && typeof loginBody.refreshToken === 'string')
-  const tokens = [loginBody.accessToken, loginBody.refreshToken]
+  const login = loginBody as { accessToken: string; refreshToken: string }
+  const tokens = [login.accessToken, login.refreshToken]
 
   const callChat = (stream: boolean) => fetch(origin + '/v1/chat/completions', {
     method: 'POST',
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      authorization: 'Bearer ' + loginBody.accessToken,
+      authorization: 'Bearer ' + login.accessToken,
       'x-dsh-client-key': clientKey,
     },
     body: JSON.stringify({ model: 'A', stream, messages: [{ role: 'user', content: promptMarker }] }),

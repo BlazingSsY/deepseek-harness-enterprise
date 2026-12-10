@@ -25,8 +25,8 @@
  */
 import { setActiveModuleLoader, WorkerModuleLoader, type StaticModuleFactory } from './module-system/module-loader.ts'
 import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
-import type { TypertGateway } from '@deepseek-ai/dsh-api-gateway'
-import type { HostConnectionHandle, PeerScope } from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-api-gateway'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type { AlsCausality } from './polyfill/async-context/als-runtime.ts'
 import { join } from './module-system/posix-path.ts'
 import { installProcessGlobal } from './node/globals/process.ts'
@@ -259,9 +259,9 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
       })
       context = ctx
 
-      const connection = ctx.get('connection') as HostConnectionHandle | undefined
+      const connection = ctx.get('connection')
       if (connection === undefined) throw new Error('webworker host: the tree activated without a Connection service')
-      const typertGateway = ctx.get('typertGateway') as TypertGateway | undefined
+      const typertGateway = ctx.get('typertGateway')
       if (typertGateway === undefined) {
         throw new Error('webworker host: the tree activated without a typertGateway service')
       }

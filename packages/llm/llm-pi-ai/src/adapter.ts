@@ -471,14 +471,18 @@ export class PiAiAdapter extends LlmAdapter {
       const providerErrors = model.api === 'openai-completions' ? observeOpenAIErrors(credential !== undefined) : undefined
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
-        ...providerErrors === undefined ? {} : { fetch: providerErrors.fetch, onProviderStreamEvent: providerErrors.onProviderStreamEvent },
+        ...providerErrors === undefined ? {} : {
+          fetch: providerErrors.fetch,
+          onProviderStreamEvent: (frame: unknown) => { providerErrors.onProviderStreamEvent(frame) },
+        },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, () => providerErrors?.failure)[Symbol.asyncIterator]()
+      const failureOf = () => providerErrors?.failure
+      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, failureOf)[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

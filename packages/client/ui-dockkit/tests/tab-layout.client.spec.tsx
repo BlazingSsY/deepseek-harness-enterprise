@@ -277,7 +277,7 @@ it('renders an empty pane and rejects unsupported docked trees', () => {
   }
   window.addEventListener('error', suppress)
   try {
-    expect(() =>{  h.redraw({ state: { ...state, nodes: { ...state.nodes, [root.id]: { ...root, axis: 'column' } } } }) })
+    expect(() => { h.redraw({ state: { ...state, nodes: { ...state.nodes, [root.id]: { ...root, axis: 'column' } } } }) })
       .toThrow('two horizontally split panes')
   } finally {
     window.removeEventListener('error', suppress)

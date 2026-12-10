@@ -192,7 +192,7 @@ it.each([
   expect(fiber.state).toBe(FiberState.FAILED)
   await expect(fiber.await()).rejects.toMatchObject({
     name: 'ValidationError',
-    message: expect.stringContaining(`unknown field "${field}" (at ${field})`),
+    message: expect.stringContaining(`unknown field "${field}" (at ${field})`) as string,
   })
   expect(ctx.llm.listProviders()).toEqual([])
   expect(fetchSpy).not.toHaveBeenCalled()
@@ -353,7 +353,7 @@ it('mounts intranet sync and aligns diagnostics in the desktop and web compositi
     for (const id of ['identity-enterprise', 'account-controller', 'llm-intranet-sync', 'ui-settings-intranet']) {
       expect(requireEntry(ctx, id).fiber?.state).toBe(FiberState.ACTIVE)
     }
-    const controller = ctx.get('accountController')
+    const controller = ctx.get('accountController') as AccountController | undefined
     expect(controller).toBeDefined()
     if (controller !== undefined) expect(await controller.getState()).toMatchObject({ status: 'signed-out' })
     expect(ctx.get('enterpriseIdentity')).toBeInstanceOf(LocalEnterpriseIdentity)

@@ -101,7 +101,8 @@ export class ProxyService {
 
   /**
    * @param db - Open enterprise database.
-   * @param upstreamTimeoutMs - Upstream request timeout in milliseconds.
+   * @param upstreamTimeoutMs - Upstream request timeout in milliseconds; for streaming
+   *   replies, the maximum upstream silence between chunks.
    * @param logger - Logger for gateway audit events.
    */
   constructor(
@@ -208,7 +209,14 @@ export class ProxyService {
       controller.abort('client')
     }
     res.once('close', onClientClose)
-    const timer = setTimeout(() => { controller.abort('timeout') }, this.upstreamTimeoutMs)
+    // Streaming requests measure upstream silence, not total duration: every received
+    // chunk re-arms the timer, so a long stream never times out while data keeps arriving.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const armTimeout = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { controller.abort('timeout') }, this.upstreamTimeoutMs)
+    }
+    armTimeout()
 
     const replyUpstreamError = (ttfbMs?: number): Promise<void> => this.writeError(res, 'upstream_error', {
       modelId,
@@ -267,7 +275,7 @@ export class ProxyService {
         return
       }
 
-      const outcome = await this.forwardStreaming(res, upstreamBody, secrets, controller.signal)
+      const outcome = await this.forwardStreaming(res, upstreamBody, secrets, controller.signal, armTimeout)
       logGatewayRequest(this.logger, {
         route: '/v1/chat/completions',
         modelId,
@@ -329,6 +337,7 @@ export class ProxyService {
     body: ReadableStream<Uint8Array>,
     secrets: readonly string[],
     signal: AbortSignal,
+    armIdleTimeout: () => void,
   ): Promise<{ status: number; code?: EnterpriseErrorCode }> {
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -336,11 +345,14 @@ export class ProxyService {
       'x-accel-buffering': 'no',
     })
     res.flushHeaders()
+    armIdleTimeout()
 
     const reader = body.getReader()
     const decoder = new TextDecoder()
     let pending = ''
     let atEventBoundary = true
+    // A function read keeps the flag honest for flow analysis: processLine flips it per line.
+    const isAtEventBoundary = (): boolean => atEventBoundary
 
     const terminateWithError = (): void => {
       const prefix = atEventBoundary ? '' : '\n'
@@ -366,6 +378,7 @@ export class ProxyService {
       while (true) {
         const part = await reader.read()
         if (part.done) break
+        if (part.value.byteLength > 0) armIdleTimeout()
         pending += decoder.decode(part.value, { stream: true })
         let newline = pending.indexOf('\n')
         while (newline !== -1) {
@@ -379,7 +392,7 @@ export class ProxyService {
       if (pending.length > 0 && !processLine(pending)) {
         return { status: 502, code: 'upstream_error' }
       }
-      if (!atEventBoundary) {
+      if (!isAtEventBoundary()) {
         res.write('\n')
       }
       return { status: 200 }

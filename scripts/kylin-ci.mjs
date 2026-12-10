@@ -14,6 +14,13 @@ const ENTERPRISE_ENV_KEYS = {
   gatewayBase: 'DSH_ENTERPRISE_GATEWAY_BASE',
   clientKey: 'DSH_ENTERPRISE_CLIENT_KEY',
 }
+const ENTERPRISE_ENV_NAMES = [
+  'DSH_ENTERPRISE_AUTH_BASE',
+  'DSH_ENTERPRISE_GATEWAY_BASE',
+  'DSH_ENTERPRISE_CLIENT_KEY',
+  'DSH_ENTERPRISE_MODELS_FILE',
+  'DSH_ENTERPRISE_MODELS_JSON',
+]
 const ENTERPRISE_TOP_FIELDS = ['schema', 'authBase', 'gatewayBase', 'clientKey', 'models']
 const ENTERPRISE_MODEL_FIELDS = ['id', 'displayName', 'contextLength', 'maxOutputTokens', 'capabilities']
 const ENTERPRISE_CAPABILITY_FIELDS = ['tools', 'image', 'reasoning']
@@ -323,12 +330,19 @@ export async function build(inputs, options = {}) {
 
   const { arch, version, names, directory } = resolveBuildTarget(inputs, sourceEnv)
   const lockfileSha256 = readLockfileDigest()
+  // Enterprise embed secrets (clientKey, models) reach only the packaging step that
+  // embeds them; install, build, tests, checks, and doc-sync never see them.
   const env = {
-    ...sourceEnv,
+    ...Object.fromEntries(Object.entries(sourceEnv).filter(([key]) => !ENTERPRISE_ENV_NAMES.includes(key))),
     DSH_DESKTOP_BUILD_COMMIT: inputs.sourceCommit,
     DSH_DESKTOP_BUILD_DIRTY: '0',
     DSH_TELEMETRY_DISABLED: '1',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
+  }
+  const packageEnv = {
+    ...env,
+    ...Object.fromEntries(ENTERPRISE_ENV_NAMES.flatMap(name =>
+      sourceEnv[name] === undefined ? [] : [[name, sourceEnv[name]]])),
   }
   runCommand(['install', '--frozen-lockfile'], env)
   runCommand(['run', 'build:official', '--scope', 'artifacts'], env)
@@ -371,7 +385,7 @@ export async function build(inputs, options = {}) {
   ], env)
   runCommand(['run', 'test:expected', 'apps/cli/tests/profiles/acp/tests/stdout.expected.e2e.ts'], env)
   verifyBuildSource(inputs.sourceCommit)
-  runCommand(['run', `package:kylin:${arch}`, '--', '--skip-build'], env)
+  runCommand(['run', `package:kylin:${arch}`, '--', '--skip-build'], packageEnv)
   runCommand(['run', 'build:check'], env)
   if (arch === 'x64') runCommand(['run', 'doc-sync'], env)
   verifyBuildSource(inputs.sourceCommit)

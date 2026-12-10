@@ -2443,6 +2443,7 @@ describe('ModelsSection in enterprise mode', () => {
     modelCatalog?: () => Promise<RemoteResult<ModelCatalog>>
     openDiagnostics?: () => void
     resolveText?: ModelsSectionInjected['resolveText']
+    intranetModels?: { refresh: () => Promise<RemoteResult<{ modelCount: number }>> }
   } = {}) {
     const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
     const modelCatalog = vi.fn(options.modelCatalog ?? (async () => remoteOk({
@@ -2488,6 +2489,7 @@ describe('ModelsSection in enterprise mode', () => {
           set: vi.fn(() => Promise.resolve(remoteFail('read-only'))),
           unset: vi.fn(() => Promise.resolve(remoteFail('read-only'))),
         },
+        ...(options.intranetModels === undefined ? {} : { intranetModels: options.intranetModels }),
       },
     })
     const mirror = new SettingsDescribeMirror(ctx)
@@ -2608,6 +2610,36 @@ describe('ModelsSection in enterprise mode', () => {
       expect(screen.getByText(en.enterpriseEmptyInvalidConfig)).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+  })
+
+  it('retries the never-fetched enterprise catalog through intranetModels.refresh and shows the recovered list', async () => {
+    let recovered = false
+    const refresh = vi.fn(async () => {
+      recovered = true
+      return remoteOk({ modelCount: 1 })
+    })
+    const { modelCatalog, discoverModels, renderView } = mountEnterprise({
+      intranetModels: { refresh },
+      modelCatalog: async () => remoteOk(recovered
+        ? {
+          default: null,
+          routableProviders: ['intranet'],
+          groups: [{ id: 'intranet', name: 'Enterprise Intranet', models: [{ id: 'model-a', name: 'Model A' }] }],
+          failures: [],
+          catalogStatus: 'ok' as const,
+        }
+        : { default: null, routableProviders: [], groups: [], failures: [], catalogStatus: 'never-fetched' as const }),
+    })
+
+    renderView()
+    await waitFor(() => { expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await waitFor(() => { expect(screen.getByText('Model A')).toBeTruthy() })
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(discoverModels).not.toHaveBeenCalled()
   })
 
   it('renders error and partial-failure states with retry and diagnostics actions', async () => {

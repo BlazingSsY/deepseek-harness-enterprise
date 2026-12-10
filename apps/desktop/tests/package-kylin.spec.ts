@@ -99,7 +99,7 @@ describe('enterprise packaging inputs', () => {
 
   function setup() {
     const root = fs.mkdtempSync(join(tmpdir(), 's60-embed-'))
-    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))
+    onTestFinished(() => { fs.rmSync(root, { recursive: true, force: true }) })
     const workspace = join(root, 'checkout')
     fs.mkdirSync(workspace)
     const localPath = join(workspace, 'enterprise.local.json')
@@ -114,7 +114,7 @@ describe('enterprise packaging inputs', () => {
     const file = join(workspace, 'models.json')
     const env = { DSH_ENTERPRISE_GATEWAY_BASE: 'https://ci.intra.test/v1', DSH_ENTERPRISE_AUTH_BASE: '  ',
       DSH_ENTERPRISE_MODELS_JSON: JSON.stringify([model('inline')]), DSH_ENTERPRISE_MODELS_FILE: file }
-    const read = () => JSON.parse(fs.readFileSync(output, 'utf8'))
+    const read = () => JSON.parse(fs.readFileSync(output, 'utf8')) as Record<string, unknown>
     await writeEnterpriseEmbedResources(runtime, env, localPath)
     expect(read()).toEqual({ ...local, gatewayBase: env.DSH_ENTERPRISE_GATEWAY_BASE, models: [model('inline')] })
     fs.writeFileSync(file, JSON.stringify([model('file')]))
@@ -211,7 +211,7 @@ describe('enterprise packaging inputs', () => {
 
 it('T1–T4 uses the current inputs for fresh and reused targets before both smoke runs and the builder', () => {
   const repo = fs.mkdtempSync(join(tmpdir(), 's60-assembly-'))
-  onTestFinished(() => fs.rmSync(repo, { recursive: true, force: true }))
+  onTestFinished(() => { fs.rmSync(repo, { recursive: true, force: true }) })
   function put(file: string, text: string) {
     const path = join(repo, file)
     fs.mkdirSync(dirname(path), { recursive: true })
@@ -235,19 +235,19 @@ it('T1–T4 uses the current inputs for fresh and reused targets before both smo
     "  const target = join(process.cwd(), '.desktop-build/targets/linux-x64')",
     "  cpSync(join(target, 'runtime'), join(target, 'artifacts/linux-unpacked/resources/runtime'), {recursive:true})",
     "  console.log('BUILDER_CALLED')",
-    "}",
+    '}',
   ].join('\n'))
   put('apps/desktop/scripts/smoke-prepared-runtime.ts', [
     "import { readFileSync } from 'node:fs'",
     "import { join } from 'node:path'",
-    "export async function smokePreparedRuntime(root, node, runtime) {",
+    'export async function smokePreparedRuntime(root, node, runtime) {',
     "  const input = JSON.parse(readFileSync(join(runtime, 'enterprise/enterprise.json'), 'utf8'))",
     "  if (input.gatewayBase !== process.env.DSH_ENTERPRISE_GATEWAY_BASE) throw Error('wrong smoke resource')",
     "  const policy = readFileSync(join(runtime, 'enterprise/policy.yml'), 'utf8')",
     "  const expectedPolicy = readFileSync(new URL('../../../packages/boot/app-boot/resources/default-policy.yml', import.meta.url), 'utf8')",
     "  if (policy !== expectedPolicy) throw Error('wrong smoke policy resource')",
     "  console.log('SMOKE_OK')",
-    "}",
+    '}',
   ].join('\n'))
   for (const name of ['package-kylin.ts', 'enterprise-embed.mjs', 'desktop-build-paths.mjs']) {
     fs.copyFileSync(new URL('../scripts/' + name, import.meta.url), join(repo, 'apps/desktop/scripts', name))

@@ -215,7 +215,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
   if (signal === undefined) return promise
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      reject(signal.reason)
+      reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)))
     }
     signal.addEventListener('abort', onAbort, { once: true })
     promise.then(
@@ -225,7 +225,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort)
-        reject(error)
+        reject(error instanceof Error ? error : new Error(String(error)))
       },
     )
   })

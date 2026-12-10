@@ -14,7 +14,7 @@ export async function serveEnterpriseConfigError(args: readonly string[]): Promi
   const ctx = new Context()
   const shutdown = createProcessShutdown(() => ctx.fiber.dispose())
   try {
-    provideCmdline(ctx, { args, exit: code => { process.exitCode = code } })
+    provideCmdline(ctx, { args, exit: (code) => { process.exitCode = code } })
     await ctx.plugin(webStartup)
     const flags = ctx.get(webStartup.WEB_STARTUP_SERVICE) as webStartup.WebStartupValues | undefined
     if (flags === undefined) {

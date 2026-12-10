@@ -225,7 +225,7 @@ it.skipIf(process.platform === 'win32')('verifies every installed runtime file a
   await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow('integrity verification failed')
 })
 
-it.each(['beforePack', 'afterPack'] as const)('T3 %s rejects missing and damaged enterprise resources at its own root', async stage => {
+it.each(['beforePack', 'afterPack'] as const)('T3 %s rejects missing and damaged enterprise resources at its own root', async (stage) => {
   const input = await fixture(true)
   const file = join(stage === 'beforePack' ? input.target : input.resources, 'runtime/enterprise/enterprise.json')
   const run = () => stage === 'beforePack' ? input.config.beforePack() : input.config.afterPack({ appOutDir: input.appOutDir })
@@ -245,7 +245,7 @@ it('T4 rejects a valid installed configuration that differs from the prepared by
   await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/enterprise\.json.*differs/u)
 })
 
-it.each(['beforePack', 'afterPack'] as const)('S78 %s rejects missing, blank, or unsafe policy.yml at its own root', async stage => {
+it.each(['beforePack', 'afterPack'] as const)('S78 %s rejects missing, blank, or unsafe policy.yml at its own root', async (stage) => {
   const input = await fixture(true)
   const file = join(stage === 'beforePack' ? input.target : input.resources, 'runtime/enterprise/policy.yml')
   const run = () => stage === 'beforePack' ? input.config.beforePack() : input.config.afterPack({ appOutDir: input.appOutDir })
@@ -265,7 +265,7 @@ it('S78 rejects a valid installed policy.yml that differs from the prepared byte
   await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/policy\.yml.*differs/u)
 })
 
-it.each(['prepared', 'installed'] as const)('T2 smoke passes the %s enterprise resource to the Host and CLI', async stage => {
+it.each(['prepared', 'installed'] as const)('T2 smoke passes the %s enterprise resource to the Host and CLI', async (stage) => {
   const input = await fixture(true)
   const dsh = stage === 'prepared' ? join(input.target, 'dsh') : join(input.resources, 'app/dsh')
   const runtime = join(stage === 'prepared' ? input.target : input.resources, 'runtime')
@@ -275,13 +275,13 @@ it.each(['prepared', 'installed'] as const)('T2 smoke passes the %s enterprise r
   const cli = join(dsh, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')
   await writeFile(cli, [
     "void import('node:fs').then(({ readFileSync, writeFileSync }) => {",
-    "  const path = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG",
-    "  const policyPath = process.env.DSH_DESKTOP_SYSTEM_POLICY",
+    '  const path = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG',
+    '  const policyPath = process.env.DSH_DESKTOP_SYSTEM_POLICY',
     "  const config = JSON.parse(readFileSync(path, 'utf8'))",
-    "  writeFileSync(process.env.S60_TRACE, JSON.stringify({ path, schema: config.schema, deploy: process.env.DSH_ENTERPRISE_DEPLOY_PATH, policyPath, policyOverride: process.env.DSH_SYSTEM_POLICY_OVERRIDE }))",
+    '  writeFileSync(process.env.S60_TRACE, JSON.stringify({ path, schema: config.schema, deploy: process.env.DSH_ENTERPRISE_DEPLOY_PATH, policyPath, policyOverride: process.env.DSH_SYSTEM_POLICY_OVERRIDE }))',
     "  process.stderr.write('S60 captured CLI inputs')",
-    "  process.exitCode = 42",
-    "})",
+    '  process.exitCode = 42',
+    '})',
   ].join('\n'))
   const environment = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, S60_TRACE: trace,
     DSH_DESKTOP_ENTERPRISE_CONFIG: join(input.root, 'decoy.json'), DSH_ENTERPRISE_DEPLOY_PATH: join(input.root, 'decoy.yml'),
@@ -292,7 +292,7 @@ it.each(['prepared', 'installed'] as const)('T2 smoke passes the %s enterprise r
   expect(host?.DSH_DESKTOP_ENTERPRISE_CONFIG).toBe(expected)
   expect(host?.DSH_DESKTOP_SYSTEM_POLICY).toBe(expectedPolicy)
   expect(host?.DSH_SYSTEM_POLICY_OVERRIDE).toBe(join(host!.DSH_HOME!, 'policy.yml'))
-  const observation = JSON.parse(await readFile(trace, 'utf8'))
+  const observation = JSON.parse(await readFile(trace, 'utf8')) as Record<string, string>
   expect(observation).toEqual({
     path: expected,
     schema: 1,

@@ -521,14 +521,17 @@ export function updateAdminUserProfile(db: DatabaseSync, current: AdminUser, pat
 }
 
 /**
- * Write account status and revoke its refresh tokens when disabling it.
+ * Write account status and revoke its refresh tokens when disabling it. Disabling also
+ * advances the access-token version so tokens issued before the disable stay invalid
+ * after the account is re-enabled.
  * @param db - Open enterprise database in the caller's write transaction.
  * @param id - The target account.
  * @param status - The requested status.
  * @param now - Update and revocation time in Unix milliseconds.
  */
 export function updateAdminUserStatus(db: DatabaseSync, id: EnterpriseUserId, status: AdminUser['status'], now: number): void {
-  db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id)
+  db.prepare('UPDATE users SET status = ?, token_version = token_version + ?, updated_at = ? WHERE id = ?')
+    .run(status, Number(status === 'disabled'), now, id)
   if (status === 'disabled') revokeUserRefreshTokens(db, id, now)
 }
 

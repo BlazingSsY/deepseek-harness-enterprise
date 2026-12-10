@@ -98,7 +98,7 @@ async function accessToken(response: Response): Promise<string> {
 async function expectError(response: Response, status: number, code: string, field?: string): Promise<void> {
   expect(response.status).toBe(status)
   expect(await response.json()).toEqual({
-    error: { code, message: expect.any(String), ...(field === undefined ? {} : { field }) },
+    error: { code, message: expect.any(String) as string, ...(field === undefined ? {} : { field }) },
   })
 }
 
@@ -118,7 +118,7 @@ async function checkLock(server: Awaited<ReturnType<typeof fixture>>, failures: 
   const locked = await server.login('u1001', 'client')
   expect(locked.status).toBe(423)
   expect(await locked.json()).toEqual({
-    error: { code: 'account_locked', message: expect.any(String), retryAfterSeconds },
+    error: { code: 'account_locked', message: expect.any(String) as string, retryAfterSeconds },
   })
 }
 
@@ -162,7 +162,7 @@ describe('enterprise security settings administration', () => {
     expect(rejected.status).toBe(400)
     const wire = await rejected.text()
     expect(wire.includes(signingKey)).toBe(false)
-    expect(JSON.parse(wire)).toEqual({ error: { code: 'invalid_request', message: expect.any(String) } })
+    expect(JSON.parse(wire)).toEqual({ error: { code: 'invalid_request', message: expect.any(String) as string } })
     expect(server.readRows("SELECT value FROM settings WHERE key = 'jwt_secret'")[0]?.['value'] === signingKey).toBe(true)
     expect(await readSettings(await server.request(PATH, 'GET', admin))).toEqual(DEFAULTS)
   })

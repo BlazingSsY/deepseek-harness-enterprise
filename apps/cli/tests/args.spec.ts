@@ -360,7 +360,11 @@ describe('formatConfigDump and collectConfigDumpLayers with systemPolicy (T19)',
     expect(first).toContain('# allowedModelIds: model-a, model-b')
     expect(first).toContain('customNote: keep-me')
 
-    const parsed = yaml.load(first, { schema: entryListSchema }) as Array<{ id?: string; disabled?: boolean; config?: { mode?: string; customNote?: string } }>
+    const parsed = yaml.load(first, { schema: entryListSchema }) as Array<{
+      id?: string
+      disabled?: boolean
+      config?: { mode?: string; customNote?: string }
+    }>
     expect(parsed.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({
       mode: 'workspace-write',
       customNote: 'keep-me',

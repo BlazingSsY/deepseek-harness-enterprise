@@ -16,7 +16,7 @@ const workflowPath = '.github/workflows/kylin-package.yml'
 
 function fixture(nested = true) {
   const root = mkdtempSync(join(tmpdir(), 's61-git-'))
-  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true, maxRetries: 5 }) })
   const edition = nested ? join(root, 'enterprise') : root
   mkdirSync(edition, { recursive: true })
   const gitConfig = join(root, '.gitconfig-fixture')
@@ -45,7 +45,7 @@ function fixture(nested = true) {
 }
 
 describe('enterprise embed publication gate', () => {
-  it.each([true, false])('T6 admits examples and CI secret references in a nested or standalone edition (%s)', nested => {
+  it.each([true, false])('T6 admits examples and CI secret references in a nested or standalone edition (%s)', (nested) => {
     const { git, put, run } = fixture(nested)
     const prefix = nested ? 'enterprise/' : ''
     const example = { schema: 1, authBase: 'https://sso.example.test/auth', gatewayBase: 'https://gw.intra.test/v1', clientKey: placeholder }
@@ -55,7 +55,7 @@ describe('enterprise embed publication gate', () => {
       '  DSH_ENTERPRISE_CLIENT_KEY: "' + '$' + '{{ secrets.DSH_ENTERPRISE_CLIENT_KEY }}"',
       '  DSH_ENTERPRISE_GATEWAY_BASE: ' + '$' + "{{ inputs.edition == 'enterprise' && secrets.DSH_ENTERPRISE_GATEWAY_BASE || '' }}",
       'run: docker run --env DSH_ENTERPRISE_CLIENT_KEY builder'].join('\n'))
-    put(prefix + 'src/settings.ts', "const settings = { clientKey: process.env.DSH_ENTERPRISE_CLIENT_KEY, authBase: inputs.authBase }\n")
+    put(prefix + 'src/settings.ts', 'const settings = { clientKey: process.env.DSH_ENTERPRISE_CLIENT_KEY, authBase: inputs.authBase }\n')
     git('add', '--', '.')
     expect(run().status).toBe(0)
   })
@@ -89,7 +89,7 @@ describe('enterprise embed publication gate', () => {
     const staged = 'enterprise/config.json'
     const changed = 'enterprise/src/build.ts'
     put(staged, JSON.stringify({ clientKey: testKey }, undefined, 2))
-    put(changed, "export const config = { gatewayBase: env.gatewayBase }\n")
+    put(changed, 'export const config = { gatewayBase: env.gatewayBase }\n')
     git('add', '--', '.')
     put(staged, JSON.stringify({ clientKey: placeholder }))
     put(changed, 'export const config = {\n  gatewayBase: ' + JSON.stringify(testAddress) + '\n}\n')

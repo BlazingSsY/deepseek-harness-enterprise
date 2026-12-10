@@ -92,7 +92,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string))
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim()
   if (!raw) return {}
@@ -333,7 +333,7 @@ async function startEnterpriseAuthAndGatewayStub(
     getChatRequests: () => [...chatRequests],
     close: async () => {
       await new Promise<void>((resolve) => {
-        server.close(() => resolve())
+        server.close(() => { resolve() })
       })
     },
   }
@@ -357,7 +357,7 @@ function buildIsolatedChildEnv(options: {
     'DSH_API_KEY',
     'DSH_MODEL',
   ]) {
-    delete env[key]
+    Reflect.deleteProperty(env, key)
   }
   return {
     ...env,
@@ -573,7 +573,7 @@ describe('enterprise web login, force password change, model discovery & session
       const loginDialog = page.getByRole('dialog', { name: '企业登录' })
       await loginDialog.waitFor({ state: 'visible', timeout: 20_000 })
       await expect
-        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
 
       expect(await page.getByRole('button', { name: /DeepSeek|API Key|API 密钥/i }).count()).toBe(0)
@@ -587,7 +587,7 @@ describe('enterprise web login, force password change, model discovery & session
       const changePasswordDialog = page.getByRole('dialog', { name: '修改密码' })
       await changePasswordDialog.waitFor({ state: 'visible', timeout: 15_000 })
       await expect
-        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
       expect(stub.getLoginRequests()).toHaveLength(1)
       const preChangeCreds = await readCredentialsFileIfPresent(credentialsPath)
@@ -600,7 +600,7 @@ describe('enterprise web login, force password change, model discovery & session
 
       await changePasswordDialog.waitFor({ state: 'hidden', timeout: 15_000 })
       await expect
-        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(false)
 
       expect(stub.getChangePasswordRequests()).toHaveLength(1)
@@ -635,7 +635,7 @@ describe('enterprise web login, force password change, model discovery & session
       }
 
       await expect.poll(() => stub.getModelRequests().length).toBeGreaterThanOrEqual(1)
-      const firstModelReq = stub.getModelRequests().find((item) => item.authorization === 'Bearer at-1')
+      const firstModelReq = stub.getModelRequests().find(item => item.authorization === 'Bearer at-1')
       expect(firstModelReq?.clientKey).toBe(CLIENT_KEY_FIXTURE)
 
       expect(consoleErrors).toEqual([])
@@ -724,12 +724,12 @@ describe('enterprise web login, force password change, model discovery & session
         timeout: 20_000,
       })
       await expect
-        .poll(() => pageAfterRestart.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .poll(() => pageAfterRestart.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(false)
       expect(await pageAfterRestart.getByRole('dialog', { name: '企业登录' }).count()).toBe(0)
 
       await expect
-        .poll(() => stub.getRefreshRequests().some((item) => item.body?.refreshToken === 'rt-1'))
+        .poll(() => stub.getRefreshRequests().some(item => item.body?.refreshToken === 'rt-1'))
         .toBe(true)
       await expect
         .poll(async () => {
@@ -782,7 +782,7 @@ describe('enterprise web login, force password change, model discovery & session
       await reAuthDialog.waitFor({ state: 'visible', timeout: 15_000 })
       expect(stub.getChatRequests().slice(chatCountBeforeDisable).length).toBeGreaterThanOrEqual(1)
       await expect
-        .poll(() => pageAfterRestart.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .poll(() => pageAfterRestart.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
       await expect
         .poll(async () => (await reAuthDialog.getByRole('alert').textContent()) ?? '', { timeout: 10_000 })

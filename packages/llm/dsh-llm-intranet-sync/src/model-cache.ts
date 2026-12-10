@@ -74,7 +74,7 @@ function sanitizeModel(value: unknown): LlmDiscoveredModel | undefined {
     if (!Array.isArray(rawModalities)) return undefined
     const validated: ModelModality[] = []
     for (const item of rawModalities) {
-      if (item !== 'text' && item !== 'image') return undefined
+      if (typeof item !== 'string' || (item !== 'text' && item !== 'image')) return undefined
       validated.push(item)
     }
     inputModalities = validated

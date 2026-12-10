@@ -3,7 +3,7 @@ import { remoteDefaultResponses } from '../src/assembly/remote-default-responses
 
 it('provides the enterprise signed-out account snapshot without commerce endpoints', () => {
   const push = vi.fn()
-  remoteDefaultResponses.stream?.['account/watch']?.([], { push } as never)
+  void remoteDefaultResponses.stream?.['account/watch']?.([], { push } as never)
   expect(push).toHaveBeenCalledExactlyOnceWith({ status: 'signed-out', attempt: null, profile: null })
   expect(remoteDefaultResponses.unary).not.toHaveProperty('account/getBalance')
   expect(remoteDefaultResponses.unary).not.toHaveProperty('account/getUnnotifiedBonuses')

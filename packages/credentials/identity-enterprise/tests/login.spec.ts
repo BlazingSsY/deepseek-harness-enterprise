@@ -278,6 +278,49 @@ it.each(['cancel', 'new login'])('account-T51 ignores an old password change res
   }
 })
 
+it('account-T52 refreshes a stale access token before submitting a signed-in password change', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...FULL, accessExpiresAt: Date.now() - 1 }))
+    .mockResolvedValueOnce(Response.json({
+      ...FULL, accessToken: 'fixture-rotated-access', refreshToken: 'fixture-rotated-refresh',
+    }))
+    .mockResolvedValueOnce(Response.json({ ...FULL, refreshToken: 'fixture-next-refresh' }))
+  const ctx = await boot()
+  await ctx.enterpriseIdentity.startSignIn(LOGIN)
+
+  await expect(ctx.enterpriseIdentity.changePassword(CHANGE)).resolves.toMatchObject({
+    status: 'signed-in', attempt: { phase: 'succeeded' },
+  })
+
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/refresh', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ refreshToken: 'fixture-refresh' }),
+  }))
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/change-password', expect.objectContaining({
+    method: 'POST', body: JSON.stringify(CHANGE),
+  }))
+  expect(new Headers(fetcher.mock.calls[2]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-rotated-access')
+  expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-next-refresh' } })
+})
+
+it('account-T52 clears an expired first-login challenge instead of reporting a protocol error', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...LIMITED, accessExpiresAt: Date.now() - 1 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'token_expired' } }, { status: 401 }))
+  const ctx = await boot()
+  await ctx.enterpriseIdentity.startSignIn(LOGIN)
+  expect(ctx.enterpriseIdentity.getState().status).toBe('password-change-required')
+
+  const changed = await ctx.enterpriseIdentity.changePassword(CHANGE)
+  expect(changed).toMatchObject({
+    status: 'signed-out', profile: null, attempt: { phase: 'failed', errorCode: 'session-expired' },
+  })
+  expect(ctx.enterpriseIdentity.profile).toBeUndefined()
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
+  expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
 it('account-T36 ignores legacy DeepSeek credentials and leaves them intact', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FULL))
   const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-legacy-'))
@@ -302,4 +345,30 @@ it('account-T36 ignores legacy DeepSeek credentials and leaves them intact', asy
   await expect(ctx.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({ status: 'signed-in', profile: PROFILE })
   await ctx.enterpriseIdentity.signOut()
   expect(await ctx.credentials.readRecord(legacyKey)).toEqual(legacyRecord)
+})
+
+it('account-T53 a concurrent sign-out during the pre-change refresh cannot revive the session', async () => {
+  const started = Promise.withResolvers<undefined>()
+  const refreshResponse = Promise.withResolvers<Response>()
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...FULL, accessExpiresAt: Date.now() - 1 }))
+    .mockImplementationOnce(() => { started.resolve(undefined); return refreshResponse.promise })
+  const ctx = await boot()
+  const signedOut = vi.fn()
+  ctx.on('enterprise-identity/signed-out', signedOut)
+  await ctx.enterpriseIdentity.startSignIn(LOGIN)
+
+  const changed = ctx.enterpriseIdentity.changePassword(CHANGE)
+  await started.promise
+  await ctx.enterpriseIdentity.signOut()
+  refreshResponse.resolve(Response.json(FULL))
+  await expect(changed).resolves.toMatchObject({ status: 'signed-out', profile: null })
+
+  // The change request never left, and the signed-out state stays authoritative on disk and wire.
+  // (The third call is sign-out's background revocation of the removed refresh token.)
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher.mock.calls.some(call => typeof call[0] === 'string' && call[0].includes('change-password'))).toBe(false)
+  expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
+  expect(signedOut).toHaveBeenCalledOnce()
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
 })

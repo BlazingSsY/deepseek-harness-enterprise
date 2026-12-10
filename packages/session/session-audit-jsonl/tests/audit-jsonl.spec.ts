@@ -156,7 +156,7 @@ function registerTestTools(ctx: Context): void {
         },
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-      presentationMeta: (args) => ({ operation: 'create', path: args.file_path }),
+      presentationMeta: args => ({ operation: 'create', path: args.file_path }),
     },
     async execute(args) {
       return { path: args.file_path }
@@ -605,7 +605,7 @@ describe('session-audit-jsonl', () => {
     expect(warnings).toHaveLength(2)
     expect(warnings[0]).toEqual([
       'audit.write.failed',
-      expect.objectContaining({ filePath, kind: 'model_call', errorCode: expect.any(String) }),
+      expect.objectContaining({ filePath, kind: 'model_call', errorCode: expect.any(String) as string }),
     ])
     const serializedWarnings = JSON.stringify(warnings)
     expect(serializedWarnings).not.toContain('SENSITIVE_USER_PROMPT')
@@ -779,6 +779,26 @@ describe('session-audit-jsonl', () => {
     }
     expect(redactCommandCredentials('PASSWORD=abc ls')).toBe('PASSWORD=*** ls')
     expect(redactCommandCredentials('https://bob:pass123@example.com')).toBe('https://bob:***@example.com')
+  })
+
+  it('T14: redacts PowerShell assignments, single-dash secrets, curl user credentials, and HTTP headers', () => {
+    expect(redactCommandCredentials('$env:API_KEY = "secret"')).toBe('$env:API_KEY=***')
+    expect(redactCommandCredentials("$env:SECRET_TOKEN='abc'")).toBe('$env:SECRET_TOKEN=***')
+    expect(redactCommandCredentials('API_KEY = "secret"')).toBe('API_KEY=***')
+    expect(redactCommandCredentials('-Token secret')).toBe('-Token ***')
+    expect(redactCommandCredentials('-password "p"')).toBe('-password ***')
+    expect(redactCommandCredentials("-ApiKey 'k'")).toBe('-ApiKey ***')
+    expect(redactCommandCredentials('-Secret s')).toBe('-Secret ***')
+    expect(redactCommandCredentials('-ClientSecret s')).toBe('-ClientSecret ***')
+    expect(redactCommandCredentials('curl -u user:pass123 https://api.example.com')).toBe('curl -u *** https://api.example.com')
+    expect(redactCommandCredentials('curl --user user:pass123 https://api.example.com')).toBe('curl --user *** https://api.example.com')
+    expect(redactCommandCredentials('curl --user=user:pass123 https://api.example.com')).toBe('curl --user=*** https://api.example.com')
+    expect(redactCommandCredentials('curl -u "admin:p@ss!" https://api.example.com')).toBe('curl -u *** https://api.example.com')
+    expect(redactCommandCredentials("curl --user='u:p' https://api.example.com")).toBe('curl --user=*** https://api.example.com')
+    expect(redactCommandCredentials('curl -H "X-API-Key: secret" https://api.example.com')).toBe('curl -H "X-API-Key: ***" https://api.example.com')
+    expect(redactCommandCredentials('curl -H "X-Auth-Token: secret" https://api.example.com')).toBe('curl -H "X-Auth-Token: ***" https://api.example.com')
+    expect(redactCommandCredentials('curl -H "Cookie: session=abc; token=xyz" https://api.example.com')).toBe('curl -H "Cookie: ***" https://api.example.com')
+    expect(redactCommandCredentials('curl -H "Set-Cookie: a=1; Path=/" https://api.example.com')).toBe('curl -H "Set-Cookie: ***" https://api.example.com')
   })
 
   it('T12: resolves default audit path under dshHomePath and tightens directory/file permissions on POSIX', async () => {

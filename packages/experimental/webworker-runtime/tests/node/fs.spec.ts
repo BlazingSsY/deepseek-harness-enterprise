@@ -99,7 +99,7 @@ check('mkdtempSync unique', fs.mkdtempSync('/dsh/tmp/run-') === temporary, false
 
 throws('readFileSync missing', () => fs.readFileSync('/dsh/missing'), 'ENOENT')
 throws('statSync missing', () => fs.statSync('/dsh/missing'), 'ENOENT')
-throws('accessSync missing', () =>{  fs.accessSync('/dsh/missing') }, 'ENOENT')
+throws('accessSync missing', () => { fs.accessSync('/dsh/missing') }, 'ENOENT')
 throws('readdirSync missing', () => fs.readdirSync('/dsh/missing'), 'ENOENT')
 const appendFd = fs.openSync('/dsh/log.jsonl', 'a')
 fs.writeSync(appendFd, '{"a":1}\n')

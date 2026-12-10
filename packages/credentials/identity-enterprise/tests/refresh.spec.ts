@@ -190,13 +190,13 @@ it.each(['success', 'rejection'])('account-T11 ignores an old refresh %s after a
 })
 
 it('account-T12 parallel accessToken calls share one rotation and both receive the new token', async () => {
-  const started = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json({
       ...ROTATED, accessExpiresAt: Date.now() - 1, refreshToken: 'fixture-refresh-1',
     }))
-    .mockImplementationOnce(() => { started.resolve(); return response.promise })
+    .mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
   const { ctx } = await boot()
   await ctx.enterpriseIdentity.startSignIn(INPUT)
 

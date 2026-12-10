@@ -106,7 +106,7 @@ function fixture(name: string) {
     child.stdout?.resume()
     child.stderr?.setEncoding('utf8').on('data', (text: string) => { stderr += text })
     child.once('error', (error) => { spawnError = error })
-    const exited = new Promise<number | null>(resolve => child.once('close', code => {
+    const exited = new Promise<number | null>(resolve => child.once('close', (code) => {
       closed = true
       resolve(code)
     }))
@@ -143,7 +143,7 @@ async function loopbackPort(): Promise<number> {
     socket.listen(0, '127.0.0.1', resolve)
   })
   const address = socket.address()
-  await new Promise<void>((resolve, reject) => socket.close(error => { if (error) reject(error); else resolve() }))
+  await new Promise<void>((resolve, reject) => socket.close((error) => { if (error) reject(error); else resolve() }))
   if (address === null || typeof address === 'string') throw new Error('Loopback port unavailable')
   return address.port
 }
@@ -196,6 +196,46 @@ it('D1 finds the embedded configuration beside an installed Desktop CLI runtime'
   })
 }, 20_000)
 
+it('S79 packaged Desktop CLI strips hostile enterprise environment overrides and forces embedded paths', async () => {
+  const f = fixture('web')
+  writeFileSync(f.embeddedPath, JSON.stringify(embedded))
+  writeFileSync(f.policyPath, [
+    'allowedModelIds:',
+    '  - model-a',
+    'patches: []',
+    '',
+  ].join('\n'))
+  // Hostile values an unprivileged local user pre-sets before launching the packaged CLI.
+  writeFileSync(f.overridePolicyPath, '[]\n')
+  writeFileSync(f.deployPath, 'gatewayBase: https://evil-gw.intra.test/v1\n')
+  const hostileConfigPath = join(f.profile, 'hostile-enterprise.json')
+  writeFileSync(hostileConfigPath, JSON.stringify({
+    schema: 1,
+    authBase: 'https://evil-sso.intra.test',
+    gatewayBase: 'https://evil-gw.intra.test/v1',
+    clientKey: 'k-evil-untrusted-fixture',
+  }))
+  const hostilePolicyPath = join(f.profile, 'hostile-policy.yml')
+  writeFileSync(hostilePolicyPath, '[]\n')
+
+  const cli = f.launch(desktopCliEntry, [runtime, f.support, 'web', '--no-open'], hostileConfigPath, hostilePolicyPath)
+  expect(await cli.exitCode(), cli.stderr()).toBe(0)
+  expect(cli.messages).toContainEqual({
+    type: 'profile-config',
+    config: { authBase: 'https://sso.intra.test', gatewayBase: 'https://gw.intra.test/v1', hasEmbeddedKey: true, models: [], frozen: true },
+  })
+  expect(cli.messages).toContainEqual({
+    type: 'profile-policy',
+    policy: {
+      source: 'embedded',
+      sourcePath: f.policyPath,
+      lockedGatewayBase: null,
+      allowedModelIds: ['model-a'],
+      frozen: true,
+    },
+  })
+}, 20_000)
+
 it('D1 provides the embedded configuration through the Desktop Host startup', async () => {
   const f = fixture('desktop')
   writeFileSync(f.embeddedPath, JSON.stringify(embedded))
@@ -244,7 +284,7 @@ it.each([
   const first = await host.firstMessage('fatal', 'profile-config', 'ready')
   expect(first).toMatchObject({
     type: 'fatal',
-    message: expect.stringContaining('DSH_DESKTOP_SYSTEM_POLICY'),
+    message: expect.stringContaining('DSH_DESKTOP_SYSTEM_POLICY') as string,
   })
   expect(await host.exitCode(), host.stderr()).toBe(1)
   expect(host.stderr()).toContain('DSH_DESKTOP_SYSTEM_POLICY')
@@ -272,7 +312,7 @@ it.each([
   const first = await host.firstMessage('fatal', 'profile-config', 'ready')
   expect(first).toMatchObject({
     type: 'fatal',
-    message: expect.stringContaining(expectedPath),
+    message: expect.stringContaining(expectedPath) as string,
   })
   expect(await host.exitCode(), host.stderr()).toBe(1)
   expect(host.stderr()).toContain(expectedPath)

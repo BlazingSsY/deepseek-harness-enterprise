@@ -192,7 +192,7 @@ describe.skipIf(process.platform === 'win32')('Web sidebar terminal', () => {
     await expect.poll(async () => (await cursorColors()).background).toBe('rgb(0, 0, 0)')
     await page.addStyleTag({ content: '.xterm-cursor { animation-delay: -0.6s !important; }' })
     await expect.poll(async () => (await cursorColors()).background).toBe('rgb(255, 255, 255)')
-    await page.locator('.xterm-helper-textarea:visible').evaluate((element) =>{  element.blur() })
+    await page.locator('.xterm-helper-textarea:visible').evaluate((element) => { element.blur() })
     await expect.poll(async () => (await cursorColors()).outline).toBe('rgb(0, 0, 0)')
     await compareOrRefreshGolden(fileURLToPath(new URL('./expected/sidebar-terminal/colors.expected.md', import.meta.url)),
       JSON.stringify({ lightText, customLight, ronLight, whiteInDark }, null, 2), webSnapshotMode())

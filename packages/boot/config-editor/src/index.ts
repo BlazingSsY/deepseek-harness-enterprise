@@ -26,6 +26,60 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const INTRANET_LOCKED_KEYS = ['baseUrl', 'gatewayBase', 'allowedModelIds'] as const
+const SANDBOX_LOCAL_MODULE_NAME = '@deepseek-ai/dsh-sandbox-local'
+const SANDBOX_POLICY_MODULE_NAME = '@deepseek-ai/dsh-sandbox-policy'
+const SANDBOX_LOCAL_LOCKED_KEYS = ['runnerCommand', 'runnerFailureSignatures'] as const
+const SANDBOX_POLICY_LOCKED_KEYS = ['additionalWritableRoots', 'allowedModes'] as const
+const SHELL_APPROVAL_LOCKED_IDS = new Set(['tool-bash', 'tool-pwsh', 'persistent-bash', 'persistent-pwsh'])
+const SHELL_APPROVAL_LOCKED_MODULES = new Set([
+  '@deepseek-ai/dsh-tool-bash',
+  '@deepseek-ai/dsh-tool-pwsh',
+  '@deepseek-ai/dsh-tool-bash-persistent',
+  '@deepseek-ai/dsh-tool-pwsh-persistent',
+])
+const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
+
+/**
+ * Whether any policy patch row locks a sandbox plugin by id or module name (with a declared
+ * `disabled` or non-empty `config`), mirroring app-boot's compiled `locksSandboxPlugins`.
+ */
+function policyLocksSandboxPlugins(policy: SystemPolicy): boolean {
+  const isSandboxRow = (row: Record<string, unknown>): boolean => {
+    const id = typeof row.id === 'string' && row.id !== '' ? stripIncludePrefix(row.id) : undefined
+    return id === 'sandbox' || id === 'sandbox-policy'
+      || row.name === SANDBOX_LOCAL_MODULE_NAME || row.name === SANDBOX_POLICY_MODULE_NAME
+  }
+  const declares = (row: Record<string, unknown>): boolean =>
+    Object.hasOwn(row, 'disabled') || (isPlainRecord(row.config) && Object.keys(row.config).length > 0)
+  const walk = (rows: readonly unknown[]): boolean => rows.some((row) => {
+    if (!isPlainRecord(row)) return false
+    if (Array.isArray(row.insert) && walk(row.insert)) return true
+    if (isGroupRow(row) && Array.isArray(row.config) && walk(row.config)) return true
+    return isSandboxRow(row) && declares(row)
+  })
+  return walk(policy.patches)
+}
+
+/** Whether the active policy pins per-command approval on shell tools inside every agent preset. */
+function policyLocksShellApprovalInPresets(policy: SystemPolicy): boolean {
+  const isShellApprovalRow = (row: Record<string, unknown>): boolean => isPlainRecord(row.config)
+    && row.config.requireApprovalPerCommand === true
+    && ((typeof row.name === 'string' && SHELL_APPROVAL_LOCKED_MODULES.has(row.name))
+      || (typeof row.id === 'string' && SHELL_APPROVAL_LOCKED_IDS.has(stripIncludePrefix(row.id))))
+  const walkShellRows = (rows: readonly unknown[]): boolean => rows.some((row) => {
+    if (!isPlainRecord(row)) return false
+    if (isGroupRow(row) && Array.isArray(row.config)) return walkShellRows(row.config)
+    return isShellApprovalRow(row)
+  })
+  const walkPatchRows = (rows: readonly unknown[]): boolean => rows.some((row) => {
+    if (!isPlainRecord(row)) return false
+    if (Array.isArray(row.insert) && walkPatchRows(row.insert)) return true
+    if (isGroupRow(row) && Array.isArray(row.config)) return walkPatchRows(row.config)
+    if (row.name !== AGENT_PRESET_MODULE_NAME || !isPlainRecord(row.config)) return false
+    return Array.isArray(row.config.plugins) && walkShellRows(row.config.plugins)
+  })
+  return walkPatchRows(policy.patches)
+}
 
 function flatten(rows: EntryOptions[]): EntryOptions[] {
   return rows.flatMap(row => [row, ...row.group && Array.isArray(row.config) ? flatten(row.config as EntryOptions[]) : []])
@@ -206,6 +260,7 @@ function findPolicyViolations(
   entryName: string,
   current: Record<string, unknown>,
   next: Record<string, unknown>,
+  options: { readonly shellApprovalLocked?: boolean; readonly entryDisabled?: boolean } = {},
 ): string[] {
   const normalizedId = stripIncludePrefix(entryId)
   const isPermission = normalizedId === 'permission' || entryName === '@deepseek-ai/dsh-permission-presets'
@@ -228,6 +283,39 @@ function findPolicyViolations(
       forbiddenKeys.add(key)
       if (Object.hasOwn(next, key) && next[key] !== undefined) violations.push(key)
     }
+  }
+
+  // The sandbox runner and writable-root grants are operator-owned: a profile edit can never
+  // introduce or change them while the system policy pins the sandbox plugins.
+  const isSandbox = normalizedId === 'sandbox' || entryName === SANDBOX_LOCAL_MODULE_NAME
+  const isSandboxPolicy = normalizedId === 'sandbox-policy' || entryName === SANDBOX_POLICY_MODULE_NAME
+  if (isSandbox || isSandboxPolicy) {
+    const sandboxLocked = policyLocksSandboxPlugins(policy)
+      || policy.lockedPlugins.some(rule => rule.id === 'sandbox' || rule.id === 'sandbox-policy'
+        || rule.moduleName === SANDBOX_LOCAL_MODULE_NAME || rule.moduleName === SANDBOX_POLICY_MODULE_NAME)
+      || policy.lockedConfigPaths['sandbox-policy'] !== undefined
+      || policy.lockedConfigPaths['sandbox'] !== undefined
+    if (sandboxLocked) {
+      // Cross-identity rows (id `sandbox` with the sandbox-policy module name) lock both sets.
+      const lockedSandboxKeys = [...(isSandbox ? SANDBOX_LOCAL_LOCKED_KEYS : []), ...(isSandboxPolicy ? SANDBOX_POLICY_LOCKED_KEYS : [])]
+      for (const key of lockedSandboxKeys) {
+        if (hasPathInTree(expectedTree, [key], wholeObjectKeys)) continue
+        const curVal = readValueAtPath(current, [key])
+        const nextVal = readValueAtPath(next, [key])
+        if (nextVal.present && (isJsExpressionObject(nextVal.value)
+          || !curVal.present || !isDeepStrictEqual(curVal.value, nextVal.value))) {
+          violations.push(key)
+        }
+        // Deleting a reserved key the entry already carries is just as much a widening.
+        if (curVal.present && !nextVal.present) violations.push(key)
+      }
+    }
+  }
+
+  // With an agent preset active, a top-level shell tool must keep per-command approval.
+  if (options.shellApprovalLocked === true && options.entryDisabled !== true
+    && (SHELL_APPROVAL_LOCKED_IDS.has(normalizedId) || SHELL_APPROVAL_LOCKED_MODULES.has(entryName))) {
+    if (next.requireApprovalPerCommand !== true) violations.push('requireApprovalPerCommand')
   }
 
   if (isPermission && policy.allowedPermissionPresets !== undefined) {
@@ -350,7 +438,12 @@ export class ConfigEditor extends Service {
         if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
         const policy = profile.systemPolicy ?? this.ownerContext.get('systemPolicy')
         if (policy !== undefined) {
-          const violations = findPolicyViolations(policy, entry.options.id, entry.options.name, current, next)
+          const violations = findPolicyViolations(policy, entry.options.id, entry.options.name, current, next, {
+            shellApprovalLocked: policyLocksShellApprovalInPresets(policy)
+              && [...this.ownerContext.loader.entries()].some(candidate =>
+                candidate.options.name === AGENT_PRESET_MODULE_NAME && !candidate.disabled),
+            entryDisabled: entry.disabled,
+          })
           if (violations.length > 0) {
             throw new PolicyLockedError(entry.options.id, violations, policy.source, policy.sourcePath)
           }

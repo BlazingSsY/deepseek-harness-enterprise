@@ -87,9 +87,9 @@ function unwrapPolicyRows(patches: readonly unknown[]): Record<string, unknown>[
     const item = queue.shift()
     if (!isPlainObject(item)) continue
     if (Array.isArray(item.insert)) {
-      queue.unshift(...item.insert)
+      queue.unshift(...(item.insert as unknown[]))
     } else if (item.group === true || item.name === 'cordis:group' || item.name === '@deepseek-ai/cordis-plugin-group') {
-      if (Array.isArray(item.config)) queue.unshift(...item.config)
+      if (Array.isArray(item.config)) queue.unshift(...(item.config as unknown[]))
     } else {
       result.push(item)
     }
@@ -735,13 +735,13 @@ interface PolicyLockedFailure {
 function policyLockedOf(error: unknown): PolicyLockedFailure | undefined {
   if (typeof error !== 'object' || error === null) return undefined
   if (Reflect.get(error, 'code') !== 'policy-locked') return undefined
-  const message = Reflect.get(error, 'message')
-  const target = Reflect.get(error, 'target')
-  const paths = Reflect.get(error, 'paths')
-  const source = Reflect.get(error, 'source')
+  const message: unknown = Reflect.get(error, 'message')
+  const target: unknown = Reflect.get(error, 'target')
+  const paths: unknown = Reflect.get(error, 'paths')
+  const source: unknown = Reflect.get(error, 'source')
   if (typeof message !== 'string' || typeof target !== 'string' || !Array.isArray(paths)) return undefined
   if (source !== 'embedded' && source !== 'override') return undefined
-  if (!paths.every((item): item is string => typeof item === 'string')) return undefined
+  if (!paths.every((item: unknown): item is string => typeof item === 'string')) return undefined
   return { code: 'policy-locked', message, target, paths, source }
 }
 
