@@ -1,3 +1,5 @@
+import type { EnterpriseSignInAttemptView } from '@deepseek-ai/dsh-identity-enterprise/types'
+import type { AccountKey } from './locales.ts'
 /** Resumable desktop onboarding and preference application over Host settings. */
 import type { TranscriptViewMode } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { createSnapshotStore, shallowEqual } from '@deepseek-ai/dsh-client-store'
@@ -243,4 +245,42 @@ export class DesktopOnboardingController {
       })
     }
   }
+}
+
+
+/** Whether the Host is still settling the current authentication operation.
+ * @param attempt - latest account attempt, when available.
+ * @returns whether submitting the same form again should wait.
+ */
+export function enterpriseAttemptBusy(attempt: EnterpriseSignInAttemptView | null | undefined): boolean {
+  return attempt?.phase === 'initializing' || attempt?.phase === 'exchanging' || attempt?.phase === 'committing'
+}
+
+const enterpriseFailureKey = {
+  'invalid-credentials': 'enterpriseInvalidCredentials',
+  'account-locked': 'enterpriseAccountLocked',
+  'account-disabled': 'enterpriseAccountDisabled',
+  'password-unchanged': 'enterprisePasswordUnchanged',
+  'session-expired': 'enterpriseSessionExpired',
+  'session-revoked': 'enterpriseSessionRevoked',
+  'insecure-auth-url': 'enterpriseInsecureUrl',
+  'tls-cert-error': 'enterpriseCertificateError',
+  'auth-unreachable': 'enterpriseUnreachable',
+  protocol: 'enterpriseProtocolError',
+} as const
+
+/**
+ * Localize the latest failed attempt, including a lock's remaining whole minutes.
+ * @param attempt - current Host attempt.
+ * @param t - account locale binding.
+ * @returns an actionable error message for a failed attempt.
+ */
+export function enterpriseAttemptMessage(
+  attempt: EnterpriseSignInAttemptView | null | undefined, t: (key: AccountKey) => string,
+): string | undefined {
+  if (attempt?.errorCode === undefined) return undefined
+  const message = t(enterpriseFailureKey[attempt.errorCode])
+  return attempt.errorCode === 'account-locked'
+    ? message.replace('{minutes}', String(Math.ceil((attempt.retryAfterSeconds ?? 900) / 60)))
+    : message
 }

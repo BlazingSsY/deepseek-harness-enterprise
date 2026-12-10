@@ -4,23 +4,14 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3`/`shared-D6` 落实；本模块审计日志不记录任何 key）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3` 落实，本模块不发网关请求）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（由 `account` 与 `shared-D5` 落实；本模块审计日志仅记录登录状态与用户名，绝不记录密码或令牌，落实：`sessions-D2`）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3` 落实，本模块仅被动记录已发生的模型调用事件）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（由 `desktop-app`、`app-boot` 与 `shared-D4` 落实，本模块不存部署配置）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（由 `model-access`、`app-boot` 与 `shared-D4` 落实，本模块不提供 UI）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（由 `app-boot` 与 `shared-D4`/`shared-D7` 落实；本模块审计日志只写本机 `$DSH_HOME`，不发起任何网络上报）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（由 `tool-execution` 落实，本模块仅记录策略变更事件）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（由 `app-boot` 落实；本模块审计插件配置项同样受系统策略约束）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：`sessions-D1`、`shared-D8`；验证：`sessions-T1`、`sessions-T2`、`sessions-T3`、`sessions-T4`、`sessions-T5`、`sessions-T16`）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
 - 这个模块管：保持现有会话格式 v4 与历史迁移链（v3 → v4）零破坏兼容（R100）；新增本地 JSONL 审计日志插件，订阅已有 Cordis 与会话事件并逐条追加写入 `$DSH_HOME` 下的独立 JSONL 文件（R95）；提供默认关闭的对话正文记录配置开关及启动期类型校验（R96）。
 - 这个模块不管：远程审计上报与内网审计系统对接（一期暂不做，Q23）；身份登录/退出事件的生产（归 `account` 与 `shared-D5`）；系统策略文件加载与锁定（归 `app-boot`）；会话遥测与产品统计插件的移除（归 `app-boot`，R62）。
-- 允许依赖：现有只读事件源（`session/event`、`tools/result`、`fs/observed`、`authorization/settled`、`plugin-manager/operation`、`settings/document-updated`、`app-boot/config-reload` 以及 `shared-D5` 新增的 `enterprise-identity/signed-in`、`enterprise-identity/signed-out`）；可选只读服务 `ctx.get('enterpriseIdentity')`（仅读取当前 `profile.username`）；路径解析 `dshHomePath`（`packages/util/home-paths/src/index.ts:160`）。
-- 这些改动要触发下游复查：新增产品包 `@deepseek-ai/dsh-session-audit-jsonl` 需登记在 `scripts/product-package-policy.ts` 并挂载进发布组合（触发 `app-boot` 与 `verify-product-use` 门禁复查）；不改 `SessionEventMap`，无需改 TS/Python SDK，但需通过 `sessions-T16` 快照比对确认无意外回归。
+- 允许依赖：现有只读事件源（`session/event`、`tools/result`、`authorization/settled`、`plugin-manager/operation`、`settings/document-updated`、`app-boot/config-reload` 以及 `shared-D5` 新增的 `enterprise-identity/signed-in`、`enterprise-identity/signed-out`）；可选只读服务 `ctx.get('enterpriseIdentity')`（仅读取当前 `profile.username`）；路径解析 `dshHomePath`（`packages/util/home-paths/src/index.ts:160`）。
+- 这些改动要触发下游复查：新增默认发布组合包 `@deepseek-ai/dsh-session-audit-jsonl` 直接挂载在 `packages/bundle/web-app/cordis.patch.yml`（同时覆盖桌面与 Web）与 `packages/bundle/headless/cordis.patch.yml`（不挂载进 `base` 以免污染 `sdk`/`acp` 自动化组合，且因已被默认 `PROFILE_TEMPLATES` 挂载而**不写入** `scripts/product-package-policy.ts`，遵守 `verify-product-use` 门禁）；不改 `SessionEventMap`，无需改 TS/Python SDK，但需通过 `sessions-T16` 快照比对确认无意外回归。
 
 ## sessions-D1 会话格式 v4 兼容与只读回归保障
 
@@ -68,22 +59,22 @@
 ### 改什么
 
 1. **新增独立插件包 `packages/session/session-audit-jsonl`（`@deepseek-ai/dsh-session-audit-jsonl`）**：
-   - 登记到 `scripts/product-package-policy.ts`，并在企业桌面与 Web 发布组合中挂载；所有事件监听通过 `ctx.on(...)` 注册，使插件重载或卸载时自动释放旧监听器，避免同一事件重复写两条（验证 `sessions-T9`）。
-2. **事件采集映射（全部只读订阅既有事件，不改动事件源行为）**：
+   - 在 `tsconfig.base.json`（路径映射）与 `tsconfig.host.json`（项目引用）注册该包，并挂载于企业发布组合 `packages/bundle/web-app/cordis.patch.yml`（覆盖桌面与 Web）和 `packages/bundle/headless/cordis.patch.yml`（同步声明在两个 bundle 的 `package.json#dependencies` 中；**不挂载到 `base`** 以避免污染 `sdk`/`acp`，且**不写入** `scripts/product-package-policy.ts` 以满足 `verify-product-use` 门禁）。所有事件监听通过 `ctx.on(...)` 注册，使插件重载或卸载时自动释放旧监听器，避免同一事件重复写两条（验证 `sessions-T9`）。
+2. **事件采集映射与脱敏规则（全部只读订阅既有事件，不改动事件源行为）**：
 
-| 审计种类 `kind` | 订阅事件与来源（`path:line`） | 记录字段（不含密码、令牌、上游 key） |
+| 审计种类 `kind` | 订阅事件与来源（`path:line`） | 记录字段与脱敏白名单（严禁含密码、令牌、上游 key） |
 |---|---|---|
-| `auth` | `enterprise-identity/signed-in`、`enterprise-identity/signed-out`（`shared-D5`）；`authorization/settled`（`packages/credentials/authorization/src/index.ts:57`） | `action`（`signed-in`/`signed-out`/`settled`）、`reason?`、`outcome?` |
-| `model_call` | `session/event`（`packages/core/session/src/index.ts:76`）中 `request/header`（`packages/core/session/src/types.ts:398`）与 `assistant/message`（`packages/core/session/src/types.ts:349,355`） | `sessionId`、`turn`、`step`、`provider`、`model`、`usage`（token 计数）、`interrupted?`（正文受 `sessions-D3` 开关控制） |
-| `shell_command` | `tools/result`（`packages/core/tools/src/events.ts:49`），按工具名筛选 `bash`/`pwsh` | `sessionId?`、`callId`、`toolName`、`command`（请求命令字符串）、`isError` |
-| `file_write` | `fs/observed`（`packages/fs/fs/src/index.ts:92`）的写入结果或 `tools/result` 中的文件写/改/删工具结果 | `sessionId?`、`callId?`、`operation`（`write`/`edit`/`delete`）、`path`、`isError`（不记录文件内容） |
+| `auth` | `enterprise-identity/signed-in`、`enterprise-identity/signed-out`（`shared-D5`）；`authorization/settled`（`packages/credentials/authorization/src/index.ts:57`） | `signed-in` 取 `payload.profile.username`；**`signed-out` 优先取事件载荷 `payload.previousUsername`**（避免状态已置 `null` 丢失退出工号）；`authorization/settled` 严格按白名单仅记录 `{ action: 'settled', provider, credentialRef, outcome }`，绝不记录解析后的凭据值 |
+| `model_call` | `session/event`（`packages/core/session/src/index.ts:76`）中 `request/header`（`packages/core/session/src/types.ts:398`）、`assistant/message`（`:349,355`）与异常结束的 `turn/end` | 针对稀疏写入的 `request/header`，首次遇到某 `session` 时**逆向回扫 `session.events` 补齐最近一条 `request/header` 的 `{ provider, model }`**（续聊或 HMR 重载后不丢模型名）；正常完成写 `{ sessionId, turn, step, provider, model, usage, interrupted? }`，LLM 报错未产出 `assistant/message` 而结束的回合在 `turn/end` 补记 `{ sessionId, turn, provider, model, isError: true, errorCode? }` |
+| `shell_command` | `tools/result`（`packages/core/tools/src/events.ts:49`），按工具名筛选 `bash`/`pwsh` | `sessionId?`、`callId`、`toolName`、**经 `redactCommandCredentials` 脱敏后的 `command`**（掩码 `Bearer`、`--password/--token/--api-key`、`PASSWORD=/TOKEN=/KEY=`、URL `user:pass@`、`sk-...`、JWT，遵守 R13/R23）、`isError` |
+| `file_write` | **仅从 `tools/result` 提取文件变更工具**（`write`、`edit`、`apply_patch`、`str_replace_editor` 的写操作；**不订阅 `fs/observed`** 以免将大量文件读取误记为 `file_write`） | `sessionId?`、`callId`、`operation`（`write`/`edit`/`patch`）、`path`、`isError`（不记录文件内容） |
 | `approval` | `session/event` 中 `approval/asked` 与 `approval/decided`（`packages/interaction/user-approval/src/types.ts:44,55`） | `sessionId`、`approvalId`、`toolName`、`callId?`、`outcome` |
 | `plugin_change` | `plugin-manager/operation`（`packages/boot/plugin-manager/src/types.ts:424`）中 `phase === 'settled'` | `reason`（`install`/`remove`/`plugin`/`bundle`）、`target`、`enabled?`、`version?`、`changed`、`errorCode?` |
 | `policy_change` | `session/event` 中 `permission/preset`（`packages/interaction/permission-presets/src/index.ts:53`）；`settings/document-updated`（`packages/settings/settings/src/types.ts:75`）；`app-boot/config-reload`（`packages/boot/app-boot/src/index.ts:55`） | `source`（`permission-preset`/`settings`/`config-reload`）、`field`/`preset`/`ns` |
 
-3. **文件路径、权限与串行写入**：
-   - 默认输出路径通过 `dshHomePath('audit', 'audit.jsonl')` 解析（`packages/util/home-paths/src/index.ts:160`），首次写入前以 `mode: 0o700` 确保目录存在，文件以 `mode: 0o600` 追加写入。
-   - 每行 JSON 必填顶层字段：`ts`（ISO 8601 UTC 字符串）、`username`（优先取事件携带或 `ctx.get('enterpriseIdentity')?.profile?.username ?? null`）、`kind`、`detail`。
+3. **文件路径、显式 `chmod` 权限收紧与串行写入**：
+   - 默认输出路径通过 `dshHomePath('audit', 'audit.jsonl')` 解析（`packages/util/home-paths/src/index.ts:160`）。首次初始化写入器时，先执行 `fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })` 并显式 `fs.promises.chmod(dir, 0o700)`；追加打开/创建 `audit.jsonl` 后显式执行一次 `fs.promises.chmod(filePath, 0o600)`（因为 `appendFile(..., { mode: 0o600 })` 对已存在的宽松权限文件不会自动收紧权限）。
+   - 每行 JSON 必填顶层字段：`ts`（ISO 8601 UTC 字符串）、`username`（优先取事件携带如 `previousUsername` 或 `ctx.get('enterpriseIdentity')?.profile?.username ?? null`）、`kind`、`detail`。
    - 插件内部维护单条 Promise 串行追加队列（`writeChain`），所有回调同步入队、按序 `appendFile`，确保两个会话同一时刻触发事件时写出两条完整可解析的 JSON 行、绝不交错（验证 `sessions-T6`、`sessions-T7`、`sessions-T10`）。
    - 插件卸载（`Service.dispose`）时等待队列中已入队记录刷盘完成再退出。
 4. **失败隔离（不中断对话）**：
@@ -121,11 +112,11 @@ Cordis Loader 加载 @deepseek-ai/dsh-session-audit-jsonl
    - `filePath: z.string()`（可选）：允许部署覆盖默认 `$DSH_HOME/audit/audit.jsonl` 路径（便于测试隔离与运维定制）。
 2. **默认不记录对话正文（`includeConversationBody = false`）**：
    - `model_call` 记录仅含 `provider`、`model`、`usage`、`sessionId`、`turn`、`step`、`interrupted?`，绝不包含用户输入提示词与助手回复正文（验证 `sessions-T11`）。
-3. **开启后记录正文（`includeConversationBody = true`）**：
-   - 从同轮次 `user/message`（仅在开关为 `true` 时按 `sessionId + turn` 暂存内存摘要，turn 结束即释放）和 `assistant/message` 提取文本内容，写入 `detail.prompt` 与 `detail.response`（验证 `sessions-T12`）。
-4. **重载与运行中切换语义**：
-   - 开关在插件重载时生效，旧实例 `ctx.on` 监听随 `dispose` 释放，来回切换开关不会造成重复记录（验证 `sessions-T14`）。
-   - 单次模型调用在开始时捕获当前开关值，避免半程状态撕裂（验证 `sessions-T15`）。
+3. **开启后仅记录真实用户正文（`includeConversationBody = true`）**：
+   - 仅从 `source?.kind === 'user'` 的真实用户 `user/message`（排除系统钩子、`user-approval`、子 agent 回注等合成消息；按 `sessionId + turn` 暂存内存，turn 结束即释放）和 `assistant/message` 提取文本内容，写入 `detail.prompt` 与 `detail.response`（验证 `sessions-T12`）。
+4. **HMR 热重载与对话进行中切换语义（`SettingsForms` `applies: 'live'`）**：
+   - 开关变更触发 Cordis 插件热重载时，旧实例在 `Service.dispose` 中立即解绑 `ctx.on` 监听并排空已入队 `writeChain` 后再交接给新实例，来回切换开关不会造成重复记录（验证 `sessions-T14`）。
+   - 当一次对话回合进行中途触发配置热重载（旧实例以 `includeConversationBody: false` 接收了 `user/message` 并卸载、新实例以 `includeConversationBody: true` 挂载或并发写同一文件）时，已按旧配置开始的该次调用不补录未捕获的用户提示词且新旧实例写入链串行排空、不交错、不重记（必跑单测验证 `sessions-T15`）。
 
 ### 契约
 

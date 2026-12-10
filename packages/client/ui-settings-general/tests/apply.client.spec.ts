@@ -9,10 +9,14 @@ import { describe, expect, onTestFinished, vi } from 'vitest'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import type { SettingsNamespaceView } from '@deepseek-ai/dsh-settings/types'
+import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { graphFromRoster } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/roster.ts'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { LOCALE_SETTINGS_NAMESPACE, LocaleSettingsSchema } from '@deepseek-ai/dsh-client-locale/src/locale-settings.ts'
+import {
+  DEVELOPER_TOOLS_NAMESPACE, DeveloperToolsSettingsSchema,
+} from '@deepseek-ai/dsh-client-ui-settings/src/developer-tools-settings.ts'
 import { inject } from '../src/client/index.ts'
 import type { DeveloperToolsRowInjected } from '../src/client/DeveloperToolsRow.tsx'
 import { HostReleasePrompt, type HostReleasePromptInjected } from '../src/client/HostReleasePrompt.tsx'
@@ -48,6 +52,23 @@ function localeView(preference: string, revision = 0): SettingsNamespaceView {
     autoGenerate: true, applies: 'live',
     secrets: [],
     revision,
+  }
+}
+
+/** One Host view of the developer-tools preference, including optional field locks. */
+function uiSettingsView(
+  enabled: boolean,
+  lockedFields?: SettingsNamespaceView['lockedFields'],
+  revision = 0,
+): SettingsNamespaceView {
+  return {
+    ns: DEVELOPER_TOOLS_NAMESPACE,
+    schema: JSON.parse(JSON.stringify(DeveloperToolsSettingsSchema.toJSON())) as SettingsNamespaceView['schema'],
+    value: { enabled },
+    autoGenerate: true, applies: 'live',
+    secrets: [],
+    revision,
+    ...(lockedFields === undefined ? {} : { lockedFields }),
   }
 }
 
@@ -368,5 +389,70 @@ describe('ui-settings-general apply', () => {
     await c.unload(SELF)
     await c.flush()
     expect(overlay()).toBeUndefined()
+  })
+
+  it('tracks ui-settings.enabled locks and policyLockedError across document updates and rejected writes', async ({ mock, start }) => {
+    const settings = mock.remote.settings
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(false, undefined, 0)],
+    }))
+    const c = await start()
+    await c.ctx.configForms.describe().ensure()
+
+    const row = developerToolsRowOf(c)
+    const lockListener = vi.fn()
+    const errorListener = vi.fn()
+    onTestFinished(row.locked!.subscribe(lockListener))
+    onTestFinished(row.policyLockedError!.subscribe(errorListener))
+
+    expect(row.locked?.getSnapshot()).toBe(false)
+    expect(row.policyLockedError?.getSnapshot()).toBeNull()
+
+    // An unlocked value update emits no redundant lock/error notifications.
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(true, undefined, 1)],
+    }))
+    await c.mock.streams.opened('$events', 1)
+    c.mock.streams.push('$events', {
+      type: 'emit', event: 'settings/document-updated', args: [DEVELOPER_TOOLS_NAMESPACE, 1],
+    })
+    await vi.waitFor(() => { expect(row.hooks.developerTools.getSnapshot()).toBe(true) })
+    expect(lockListener).not.toHaveBeenCalled()
+    expect(errorListener).not.toHaveBeenCalled()
+
+    // A policy-locked rejection refreshes the mirror into a locked state and surfaces policyLockedError.
+    settings.mutate.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError('settings/policy-locked', 'locked by policy', {
+        ns: DEVELOPER_TOOLS_NAMESPACE,
+        fields: ['enabled'],
+        reason: 'policy-locked',
+        source: 'override',
+      }),
+    })
+    settings.describe.mockResolvedValue(ok({
+      writable: true,
+      hasDocument: true,
+      namespaces: [localeView('zh'), uiSettingsView(true, { enabled: { value: true, source: 'embedded' } }, 2)],
+    }))
+
+    await expect(row.setEnabled(false)).rejects.toThrow('Developer tools preference was not saved')
+    expect(row.locked?.getSnapshot()).toBe(true)
+    expect(typeof row.policyLockedError?.getSnapshot()).toBe('string')
+    expect(row.policyLockedError?.getSnapshot()?.length).toBeGreaterThan(0)
+    expect(lockListener).toHaveBeenCalledOnce()
+    expect(errorListener).toHaveBeenCalledOnce()
+
+    // Once unlocked and written cleanly, both reactive indicators settle back to unlocked / null.
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(true, undefined, 3)],
+    }))
+    c.mock.streams.push('$events', {
+      type: 'emit', event: 'settings/document-updated', args: [DEVELOPER_TOOLS_NAMESPACE, 3],
+    })
+    await vi.waitFor(() => { expect(row.locked?.getSnapshot()).toBe(false) })
+    settings.mutate.mockResolvedValueOnce(ok(uiSettingsView(false, undefined, 4)))
+    await row.setEnabled(false)
+    expect(row.policyLockedError?.getSnapshot()).toBeNull()
   })
 })

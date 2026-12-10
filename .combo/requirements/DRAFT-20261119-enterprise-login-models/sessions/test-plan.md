@@ -87,7 +87,7 @@
 
 ## 入口：本地审计日志写入
 
-新增审计插件，只监听已有事件，逐条追加写入 `$DSH_HOME` 下的 JSONL 文件，每行带时间和用户名。代码：new（`packages/session/` 下新包；路径取自 `packages/util/home-paths/src/index.ts:160`；登记在 `scripts/product-package-policy.ts`）
+新增审计插件，只监听已有事件，逐条追加写入 `$DSH_HOME` 下的 JSONL 文件，每行带时间和用户名。代码：new（`packages/session/session-audit-jsonl`；路径取自 `packages/util/home-paths/src/index.ts:160`；挂载于 `packages/bundle/web-app/cordis.patch.yml` 与 `packages/bundle/headless/cordis.patch.yml`）
 
 ### sessions-T6 正常：登录、对话、Shell、文件写入、审批各记一条
 
@@ -183,16 +183,15 @@
 - 当 把开关打开再关闭，然后完成一次对话
 - 那么 审计文件只新增 1 条模型调用记录，且不含正文
 
-### sessions-T15 并发：对话进行中切换开关
+### sessions-T15 并发：对话进行中切换开关触发插件热重载
 
 - 类型：并发
 - 需求：R96
 - 优先级：P3
-- 怎么验：单测（新增审计插件测试）
-- 不跑：开关是重载插件时生效的配置，对话进行中切换没有中间状态可测；若实现改为热更新再补
-- 给定 默认配置
-- 当 一次对话进行中把开关打开
-- 那么 已开始的那次模型调用记录按开始时的配置处理，不含正文
+- 怎么验：单测（`packages/session/session-audit-jsonl/tests/audit-jsonl.spec.ts`，模拟活跃回合中途插件 `dispose` 排空并以新配置重挂载）
+- 给定 默认配置（`includeConversationBody: false`），一轮对话已发出 `user/message` 正在等待回复
+- 当 对话进行中将开关切换为 `true` 触发审计插件热重载，随后该轮产出 `assistant/message` 并紧接着发起下一轮对话
+- 那么 进行中的第一轮调用不混入旧提示词且不产生重复或交错的 JSON 行，热重载完成后的下一轮对话按新配置完整记录提示词与回复正文
 
 ## 受影响的老代码
 
@@ -200,5 +199,5 @@
 |---|---|---|
 | 会话格式版本常量（`packages/core/session/src/types.ts:90`） | R100 要求保持为 4，任何改动都会破坏旧会话 | `packages/core/session/tests/session.spec.ts`、`packages/core/session/tests/canonical-envelopes.spec.ts` |
 | 格式迁移（`packages/session/session-format-v3-to-v4`） | 旧会话打开时经过它 | `packages/session/session-format-v3-to-v4/tests/migration.spec.ts` |
-| 产品打包清单（`scripts/product-package-policy.ts`） | 新增审计插件登记 | `scripts/verify-product-use.spec.ts` |
+| 发布组合挂载（`packages/bundle/web-app/cordis.patch.yml`、`packages/bundle/headless/cordis.patch.yml`） | 新增默认发布组合审计插件挂载（不污染 `base`/`sdk`/`acp`） | `scripts/verify-product-use.spec.ts`、`packages/util/official-bundles/tests/official-bundles.spec.ts` |
 | 插件管理事件（`packages/boot/plugin-manager/src/types.ts:424,432`） | 审计插件新增监听者 | `packages/boot/plugin-manager/tests/operations.spec.ts` |

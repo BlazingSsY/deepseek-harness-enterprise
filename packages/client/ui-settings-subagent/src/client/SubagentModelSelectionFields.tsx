@@ -1,6 +1,6 @@
 /** User control for model-selectable subagent delegation in new sessions. */
 
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { AdminLockedBadge, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   SubagentModelCandidate,
@@ -41,13 +41,15 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
       group.candidates.push(candidate)
     }
   }
+  const enabledLocked = state.enabledLocked === true
+  const allowedModelsLocked = state.allowedModelsLocked === true
   const renderCandidate = (candidate: SubagentModelCandidate) => (
     <label key={candidate.key} className={css.model}>
       <input
         type="checkbox"
         checked={candidate.selected}
-        disabled={!state.writable || state.saving}
-        onChange={() => { props.toggleModel(candidate.key) }}
+        disabled={!state.writable || state.saving || allowedModelsLocked}
+        onChange={() => { if (!allowedModelsLocked) props.toggleModel(candidate.key) }}
       />
       <span>
         <span className={css.modelName}>{candidate.modelName}</span>
@@ -62,12 +64,15 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
     <>
       <div className={css.permission}>
         <div className={css.toggleRow}>
-          <span className={css.toggleLabel}>{t('subagentModelSelectionToggle')}</span>
+          <span className={css.toggleLabel}>
+            <span>{t('subagentModelSelectionToggle')}</span>
+            {enabledLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+          </span>
           <Switch
             checked={state.enabled}
             label={t('subagentModelSelectionToggle')}
-            disabled={!state.writable || state.saving}
-            onChange={props.toggleEnabled}
+            disabled={!state.writable || state.saving || enabledLocked}
+            onChange={() => { if (!enabledLocked) props.toggleEnabled() }}
           />
         </div>
         <p className={css.hint}>
@@ -96,7 +101,10 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
             {state.candidates.length > 0
               ? (
                 <fieldset className={css.models}>
-                  <legend>{t('subagentModelSelectionAllowed')}</legend>
+                  <legend>
+                    <span>{t('subagentModelSelectionAllowed')}</span>
+                    {allowedModelsLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+                  </legend>
                   {[...availableGroups].map(([provider, group]) => (
                     <div key={provider} className={css.modelGroup}>
                       <div className={css.providerName}>{group.providerName}</div>

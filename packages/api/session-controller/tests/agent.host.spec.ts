@@ -1,3 +1,5 @@
+import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +13,7 @@ import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiSessionAgentController,
   ApiSessionCwdConflict,
@@ -23,8 +25,22 @@ const roots: Context[] = []
 /** Session cwd roots created per test, removed after their context settles. */
 const tempDirs: string[] = []
 
+const originalDshHome = process.env['DSH_HOME']
+let testDshHome = ''
+
+beforeEach(() => {
+  testDshHome = mkdtempSync(join(tmpdir(), 'dsh-agent-host-'))
+  process.env['DSH_HOME'] = testDshHome
+})
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map(ctx => ctx.fiber.dispose()))
+  if (originalDshHome === undefined) delete process.env['DSH_HOME']
+  else process.env['DSH_HOME'] = originalDshHome
+  if (testDshHome.length > 0) {
+    rmSync(testDshHome, { recursive: true, force: true })
+    testDshHome = ''
+  }
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -40,6 +56,7 @@ async function harness(): Promise<{ ctx: Context; agents: ApiSessionAgentControl
   ctx.provide('agentDefaultModel', {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     saveSelection: () => Promise.resolve(),
+    clearSelection: () => Promise.resolve(),
   } as never)
   const agents = new ApiSessionAgentController(ctx)
   agents.initialize()
@@ -261,5 +278,124 @@ describe('ApiSession creation', () => {
     writeFileSync(file, 'not a directory')
     await expect(agents.createSession({ cwd: join(file, 'child'), reusable: () => true }))
       .rejects.toThrow('failed to ensure project directory')
+  })
+
+  it('tracks per-user agentDefaultModel selections across createSession, sign-out, switch, and restart', async () => {
+    const mountEnterpriseAgents = async (getProfile: () => { userId: string } | undefined) => {
+      const ctx = new Context()
+      roots.push(ctx)
+      await ctx.plugin(TypertRegistry)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(AgentRegistry)
+      installSessionReadTestServices(ctx)
+      await ctx.sessionProjections.register(agentPresetProjectionDefinition)
+      ctx.provide('enterpriseIdentity', { get profile() { return getProfile() } } as never)
+      await ctx.plugin(DefaultModel, { provider: 'legacy', model: 'legacy-model' })
+
+      const capturedOptions: Array<{
+        provider: string | undefined
+        model: string | undefined
+        reasoningEffort: string | undefined
+      }> = []
+      ctx.agents.setFactory({
+        async createAgent(ownerCtx, createOptions) {
+          capturedOptions.push({
+            provider: createOptions.agentOptions?.provider,
+            model: createOptions.agentOptions?.model,
+            reasoningEffort: createOptions.agentOptions?.reasoningEffort,
+          })
+          const session = ctx.sessions.create(createOptions.sessionId, {
+            ...(createOptions.meta === undefined ? {} : { meta: createOptions.meta }),
+          })
+          const created = {
+            id: session.id,
+            session,
+            options: createOptions.agentOptions ?? {},
+            status: 'idle',
+            ctx: ownerCtx,
+          } as Agent
+          await createOptions.setup?.(ownerCtx, created)
+          await ctx.agents.register(created)
+          return { agent: created, dispose: () => Promise.resolve() }
+        },
+        async resume() { throw new Error('unexpected resume') },
+      })
+      const agents = new ApiSessionAgentController(ctx)
+      agents.initialize()
+      return { ctx, agents, capturedOptions }
+    }
+
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-agent-per-user-'))
+    tempDirs.push(cwd)
+    let profile: { userId: string } | undefined
+    const host1 = await mountEnterpriseAgents(() => profile)
+
+    const signedOutCreated = await host1.agents.createSession({ cwd, reusable: () => false })
+    expect(host1.capturedOptions.at(-1)).toEqual({
+      provider: undefined,
+      model: undefined,
+      reasoningEffort: undefined,
+    })
+
+    profile = { userId: 'usr_u1' }
+    host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+    await host1.ctx.agentDefaultModel.saveSelection({
+      provider: 'p-u1',
+      model: 'm-u1',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+    expect(signedOutCreated.agent.options.provider).toBe('p-u1')
+    expect(signedOutCreated.agent.options.model).toBe('m-u1')
+    await host1.agents.createSession({ cwd, reusable: () => false })
+    expect(host1.capturedOptions.at(-1)).toEqual({
+      provider: 'p-u1',
+      model: 'm-u1',
+      reasoningEffort: 'high',
+    })
+
+    profile = undefined
+    host1.ctx.emit('enterprise-identity/signed-out', 'user')
+    await host1.agents.createSession({ cwd, reusable: () => false })
+    expect(host1.capturedOptions.at(-1)).toEqual({
+      provider: undefined,
+      model: undefined,
+      reasoningEffort: undefined,
+    })
+
+    profile = { userId: 'usr_u2' }
+    host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+    await host1.agents.createSession({ cwd, reusable: () => false })
+    expect(host1.capturedOptions.at(-1)).toEqual({
+      provider: undefined,
+      model: undefined,
+      reasoningEffort: undefined,
+    })
+    await host1.ctx.agentDefaultModel.saveSelection({ provider: 'p-u2', model: 'm-u2' })
+    await host1.agents.createSession({ cwd, reusable: () => false })
+    expect(host1.capturedOptions.at(-1)).toEqual({
+      provider: 'p-u2',
+      model: 'm-u2',
+      reasoningEffort: undefined,
+    })
+    await host1.ctx.fiber.dispose()
+
+    profile = { userId: 'usr_u1' }
+    const host2 = await mountEnterpriseAgents(() => profile)
+    await host2.agents.createSession({ cwd, reusable: () => false })
+    expect(host2.capturedOptions.at(-1)).toEqual({
+      provider: 'p-u1',
+      model: 'm-u1',
+      reasoningEffort: 'high',
+    })
+
+    profile = { userId: 'usr_u2' }
+    host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+    await host2.agents.createSession({ cwd, reusable: () => false })
+    expect(host2.capturedOptions.at(-1)).toEqual({
+      provider: 'p-u2',
+      model: 'm-u2',
+      reasoningEffort: undefined,
+    })
   })
 })

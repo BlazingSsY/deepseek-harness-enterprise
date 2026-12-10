@@ -3,14 +3,23 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Browser, Locator, Page } from 'playwright'
 import { expect, vi, type MockInstance } from 'vitest'
 
 /** The built page under test; `pnpm run test:web` rebuilds it before running. */
 export const DIST_INDEX = fileURLToPath(new URL('../dist/index.html', import.meta.url))
 
-export const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+const webManifest = createRequire(import.meta.url).resolve('@deepseek-ai/dsh-web-frontend/package.json')
+export const REPO_ROOT = fileURLToPath(new URL('../../', pathToFileURL(webManifest)))
+
+const loaderSmokeFixtures = join(REPO_ROOT, 'packages/test-support/loader-smoke/tests/fixtures')
+
+/** Synthetic installation settings for ordinary Web startup against the workspace CLI. */
+export const enterpriseClientEnv = {
+  DSH_DESKTOP_ENTERPRISE_CONFIG: join(loaderSmokeFixtures, 'enterprise-client.json'),
+  DSH_ENTERPRISE_DEPLOY_PATH: join(loaderSmokeFixtures, 'absent-deploy.yml'),
+}
 
 /**
  * Read the `meta.description` an experimental bundle's plugin page shows for one locale.

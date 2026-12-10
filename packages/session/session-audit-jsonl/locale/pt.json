@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Log de auditoria JSONL local",
+    "description": "Registra eventos de identidade, modelo, shell, escrita de arquivos, aprovações, plugins e políticas com credenciais ocultadas em um arquivo JSONL local."
+  }
+}

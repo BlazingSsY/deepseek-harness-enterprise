@@ -848,6 +848,23 @@ type SessionLogUploadExclusion = (request: SessionLogUploadRequest) => boolean
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxsessionauditjsonl--sessionauditjsonlservice"></a>
+
+### `ctx.sessionAuditJsonl` — `SessionAuditJsonlService`
+
+Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.
+
+```ts cordis-catalog
+/**
+ * Wait for every queued JSONL write emitted by this instance to finish.
+ *
+ * @returns promise resolving once all pending writes settle.
+ */
+async drain(): Promise<void>
+```
+
+Source: [`packages/session/session-audit-jsonl/src/index.ts`](../../packages/session/session-audit-jsonl/src/index.ts)
+
 <a id="ctxsessioncontroller--sessioncontroller"></a>
 
 ### `ctx.sessionController` — `SessionController`
@@ -895,8 +912,8 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote('selectModel') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
 
 /**
- * Select the first available account model after login when no provider API key is configured.
- * @returns after saving the first available model or retaining the existing default.
+ * Deprecated post-login initializer retained for Remote compatibility; default selection stays empty until selected.
+ * @returns fulfilled immediately without storing a fallback model.
  */
 @Remote async initializeDefaultModel(): Promise<void>
 
@@ -904,7 +921,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * Describe every currently routable model for Host-generation selectors.
  * @returns provider-grouped models, the deployment default, and isolated provider failures.
  */
-@Remote('modelCatalog') modelCatalog(): Promise<ModelCatalog>
+@Remote('modelCatalog') async modelCatalog(): Promise<ModelCatalog>
 
 /**
  * Report whether this deployment can hand a Session workspace path to a native desktop.

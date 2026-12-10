@@ -1801,6 +1801,14 @@ describe('Host registry response recommendation', () => {
     expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
   })
 
+  it('keeps the offered default when Host probing is disabled by default', async () => {
+    const { face, state, probe } = bench()
+    face.openInstall()
+    await vi.waitFor(() => { expect(probe.fastest).toHaveBeenCalledOnce() })
+    expect(state().install.registries).toEqual(REGISTRIES)
+    expect(state().install.registry).toEqual({ kind: 'offered', registry: null })
+  })
+
   it('keeps the default when the Host lookup is unavailable', async () => {
     const { face, state, probe } = bench({ fastest: vi.fn(() => Promise.resolve(refused('gateway/internal', 'offline'))) })
     face.openInstall()

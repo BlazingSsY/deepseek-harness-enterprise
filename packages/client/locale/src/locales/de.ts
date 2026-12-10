@@ -34,7 +34,7 @@ export const de = {
   'collapse': 'Einklappen',
   'expand': 'Ausklappen',
   'back': 'Zurück',
-  'brand.localBuild': 'Lokaler DSH-Build',
+  'brand.localBuild': 'JZ_Harness_Assistant',
   'workspace.defaultName': 'Standardarbeitsbereich',
   'unknown': 'Unbekannt',
   'none': 'Keine',
@@ -44,4 +44,6 @@ export const de = {
   'markdown.truncatedCharacters': '… nach {total} Zeichen abgeschnitten',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
+  'settings.configuredByAdmin': 'Vom Administrator konfiguriert',
+  'settings.policyLocked': 'Vom Administrator konfiguriert; diese Einstellung kann nicht geändert werden.',
 } satisfies Record<keyof typeof en, string>

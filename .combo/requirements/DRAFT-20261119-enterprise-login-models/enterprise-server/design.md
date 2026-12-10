@@ -4,16 +4,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（落实：`enterprise-server-D3`、`enterprise-server-D5`、`shared-D3`、`shared-D6`；验证：`enterprise-server-T35`、`enterprise-server-T40`、`enterprise-server-T44`、`enterprise-server-T69`、`enterprise-server-T76`）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（落实：`enterprise-server-D3`、`shared-D3`；验证：`enterprise-server-T33`、`enterprise-server-T43`）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（本模块不负责客户端本机存储，由 `account` 模块与 `shared-D5` 落实；服务端侧不保存、不记录明文密码由 `enterprise-server-D2` 落实，`enterprise-server-T14` 验证）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（落实：`enterprise-server-D3`、`enterprise-server-D5`、`shared-D3`、`shared-D6`；验证：`enterprise-server-T34`、`enterprise-server-T37`、`enterprise-server-T42`、`enterprise-server-T46`、`enterprise-server-T60`、`enterprise-server-T68`）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（本模块不负责安装包注入，由 `desktop-app` 模块与 `shared-D4` 落实；本模块提交的 `deploy/enterprise-server/enterprise-server.env.example` 只含占位示例）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（本模块不负责客户端设置界面，由 `model-access` 模块与 `shared-D4` 落实）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（本模块不负责客户端打包组合，由 `app-boot` 模块落实；本模块同端口管理网页在 `enterprise-server-D6` 保证静态资源全本地打包、零公网外链）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（属于第二批 `tool-execution` 模块；本模块服务端 profile 不挂载任何工具或权限预设）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（属于第二批 `app-boot` 模块；本模块为服务端 profile，不适用客户端系统策略）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（本模块不挂载也不修改 `agent-loop` 与 `session`，见 `enterprise-server-D1`、`shared-D8`）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -52,21 +43,21 @@ systemd (dsh-enterprise-server.service)
      - `maxJsonBodyBytes: number`（默认 `2097152`，2 MiB）
      - `maxCsvBodyBytes: number`（默认 `10485760`，10 MiB）
      - `cleanupIntervalMs: number`（默认 `3600000`，1 小时）
-     - `adminStaticDir?: string`（默认指向本包内置的 `dist-admin/`）
+     - `adminStaticDir?: string`（默认指向本包内置免编译的原生浏览器 ESM 目录 `static/`，列入 `package.json#files`）
      - `clock?: () => number`（可选，仅用于测试注入可调时钟，默认 `Date.now`）
-   - 生命周期：在 `ctx.effect` 内打开数据库、注册全部路由与 fallback、启动 `refresh_tokens` 过期清理定时器；卸载时按反序停止定时器、摘除路由、关闭 `DatabaseSync`。
+   - 生命周期：在 `ctx.effect` 内打开数据库、注册 `GET /healthz`（执行 `SELECT 1` 探活并返回 `200 {"ok":true}`）及全部业务路由与静态 fallback、启动 `refresh_tokens` 过期清理定时器；卸载时按反序停止定时器、摘除路由、关闭 `DatabaseSync`。
 2. **新建独立 bundle 包 `packages/bundle/enterprise-server`（`@deepseek-ai/dsh-enterprise-server-bundle`）**：
    - 参照 `packages/bundle/sdk-minimal/cordis.patch.yml:1-3`，不叠加 `dsh-base`，只插入 3 行：`@deepseek-ai/cordis-plugin-timer`、`@deepseek-ai/dsh-host-webserver`、`@deepseek-ai/dsh-enterprise-server`。
    - `webserver` 配置从环境变量读取 `DSH_ENTERPRISE_HOST`（默认 `127.0.0.1`；注意 `WebServer.Config` 在 `packages/host/webserver/src/index.ts:358-366` 拒绝 `0.0.0.0`/`::` 通配地址，部署时填本机内网网卡 IP 或 `127.0.0.1` 配反代）、`DSH_ENTERPRISE_PORT`（默认 `8443`）、可选 `DSH_ENTERPRISE_TLS_CERT` 与 `DSH_ENTERPRISE_TLS_KEY`（两者都提供时启用原生 HTTPS，见 `packages/host/webserver/src/index.ts:89-94,369-372`）。
 3. **注册 shipped profile 与门禁同步**：
    - `packages/util/official-bundles/src/bundles.ts:10` 的 `PROFILE_TEMPLATES` 新增 `'enterprise-server': { bundles: ['@deepseek-ai/dsh-enterprise-server-bundle'] }`。
-   - `apps/cli/package.json:23` 的 `dependencies` 新增 `@deepseek-ai/dsh-enterprise-server-bundle`。
-   - `docs/architecture.md:43` 的 shipped profiles 列表补充 `enterprise-server`。
-   - `scripts/product-package-policy.ts:18` 的 `PRODUCT_PACKAGE_POLICY` 登记 `packages/host/enterprise-server` 与 `packages/bundle/enterprise-server`（`category: 'optional'`，原因：仅由 `enterprise-server` 服务端 profile 挂载）。
+   - `apps/cli/package.json:23` 的 `dependencies` 新增 `@deepseek-ai/dsh-enterprise-server-bundle`，同步注册 `tsconfig.base.json` 与 `tsconfig.host.json`。
+   - 同步更新双语架构文档 `docs/architecture.md:43`、`docs/architecture.zh.md` 与 `docs/architecture.i18n.yaml`（通过 `verify-translation-pairing`）。
+   - 因 `PROFILE_TEMPLATES` 已包含 `enterprise-server`，按 `scripts/verify-product-use.ts:239-241` 规则**不得**写入 `scripts/product-package-policy.ts`。
    - 不新增任何 `package.json#bin` 或 `#!` 可执行脚本，`scripts/verify-application-entrypoints.ts:182` 的门禁直接通过。
-4. **systemd unit 模板与环境文件示例**：
-   - 新建 `deploy/enterprise-server/dsh-enterprise-server.service`：`Type=simple`、`User=dsh-server`、`UMask=0077`、`WorkingDirectory=/var/lib/dsh-enterprise-server`、`EnvironmentFile=/etc/dsh-enterprise-server/env`、`ExecStart=/usr/bin/env dsh --profile enterprise-server`、`Restart=always`、`RestartSec=3`、`WantedBy=multi-user.target`。
-   - 新建 `deploy/enterprise-server/enterprise-server.env.example`：仅含变量名与占位说明（不含真实地址、密码或 key，满足 R33）。
+4. **systemd unit 模板与环境文件示例（R1、R114）**：
+   - 新建 `deploy/enterprise-server/dsh-enterprise-server.service`：`Type=simple`、`User=dsh-server`、`UMask=0077`、`WorkingDirectory=/var/lib/dsh-enterprise-server`、`Environment="NODE_OPTIONS=--use-system-ca"`（使后台通过 `fetch` 访问内网 CA 签发的 HTTPS 上游推理服务时自动信任系统证书库）、`EnvironmentFile=/etc/dsh-enterprise-server/env`、`ExecStart=/usr/bin/env dsh --profile enterprise-server`、`Restart=always`、`RestartSec=3`、`WantedBy=multi-user.target`。
+   - 新建 `deploy/enterprise-server/enterprise-server.env.example`：仅含变量名与占位说明（含 `NODE_OPTIONS=--use-system-ca` 说明，不含真实地址、密码或 key，满足 R33）。
 5. **没动的相关模块和原因**：`packages/host/webserver` 和 `packages/storage/storage-sqlite` 不做任何修改，前者直接复用，后者只支持 KV 单元存储、不适合本服务的关系表与事务更新。
 
 ### 契约
@@ -103,9 +94,10 @@ POST /auth/{login,refresh,logout,change-password}
    - 用户名不存在时仍执行一次固定哑哈希的 `scrypt`，避免时间侧信道区分用户名是否存在（`enterprise-server-T7`）。
    - 请求体解析后不打印请求体或密码字段；任何日志器均屏蔽 `password`、`oldPassword`、`newPassword`、`refreshToken`、`accessToken` 字段（`enterprise-server-T14`、`enterprise-server-T20`）。
 3. **登录与失败锁定（R7、R8、R5、R6）**：
-   - 校验次序：先解析 JSON 校验 `username`、`password` 非空（否则 400 `invalid_request`）→ 查 `users` → 用户不存在返回 401 `invalid_credentials` 且不写库 → `status === 'disabled'` 返回 403 `account_disabled` → 检查 `locked_until !== null && locked_until > now`，在锁定期内返回 423 `account_locked` 与 `retryAfterSeconds = Math.ceil((locked_until - now) / 1000)` → 校验密码。
-   - 密码错误：在 `BEGIN IMMEDIATE` 事务中执行 `failed_attempts = failed_attempts + 1`，读当前 `settings.lock_threshold` 和 `settings.lock_seconds`，达到上限则写 `locked_until = now + lock_seconds * 1000`（防止并发登录丢失失败计数，`enterprise-server-T13`、`enterprise-server-T53`），返回 401 `invalid_credentials`。
-   - 密码正确：在 `BEGIN IMMEDIATE` 事务中清零 `failed_attempts = 0, locked_until = NULL`。若 `must_change_password === 1`，只签发 `scope: 'password-change'` 的 JWT，不写 `refresh_tokens`，响应不含 `refreshToken`（`enterprise-server-T11`）；否则签发 `scope: 'full'` JWT + 新 `refresh_tokens` 行，返回完整 `TokenSet`（`shared-D2`）。
+   - 校验次序：先解析 JSON 校验 `username`、`password` 非空（否则 400 `invalid_request`）→ 查 `users` → 用户不存在时执行一次哑哈希 `scrypt` 后返回 401 `invalid_credentials` 且不写库 → 检查 `locked_until !== null && locked_until > now`，在锁定期内返回 423 `account_locked` 与 `retryAfterSeconds = Math.ceil((locked_until - now) / 1000)` → 执行 `scrypt` 校验密码（在检查 `disabled` 前统一完成慢哈希验密，防止未持密码者通过 403 或时差枚举停用工号）。
+   - 密码错误：在 `BEGIN IMMEDIATE` 事务中（若 `status === 'active'`）执行 `failed_attempts = failed_attempts + 1`，读当前 `settings.lock_threshold` 和 `settings.lock_seconds`，达到上限则写 `locked_until = now + lock_seconds * 1000`（`enterprise-server-T13`、`enterprise-server-T53`），统一返回 401 `invalid_credentials`。
+   - 密码正确但 `status === 'disabled'`：返回 403 `account_disabled`（`enterprise-server-T10`）。
+   - 密码正确且 `status === 'active'`：在 `BEGIN IMMEDIATE` 事务中清零 `failed_attempts = 0, locked_until = NULL`。若 `must_change_password === 1`，只签发 `scope: 'password-change'` 的 JWT，不写 `refresh_tokens`，响应含 `userId` 但不含 `refreshToken`（`enterprise-server-T11`）；否则签发 `scope: 'full'` JWT + 新 `refresh_tokens` 行，返回含 `userId` 的完整 `TokenSet`（`shared-D2`）。
 4. **刷新轮换与并发保护（R9、R5、R105）**：
    - 计算提交 `refreshToken` 的 SHA-256 哈希；在 `BEGIN IMMEDIATE` 事务内查 `refresh_tokens` 关联 `users`：
      - 不存在或 `revoked_at !== null` → 401 `refresh_token_invalid`（`enterprise-server-T16`、`T20`）。
@@ -115,10 +107,10 @@ POST /auth/{login,refresh,logout,change-password}
 5. **退出吊销与并发退出/刷新（R10）**：
    - `POST /auth/logout` 校验 `refreshToken` 非空字符串（缺字段 400 `invalid_request`，`enterprise-server-T25`）。
    - 在 `BEGIN IMMEDIATE` 事务内按 `token_hash` 查找：若不存在或已吊销直接 204（幂等，`enterprise-server-T23`、`T24`）；若存在，将本行及沿 `replaced_by` 链派生的后继行一并标记 `revoked_at = now`，确保并发 `logout` 与 `refresh` 结束后不存在仍可用的刷新令牌（`enterprise-server-T26`），且只影响本设备、不影响同一用户其他行（`enterprise-server-T22`）。
-6. **强制改密与主动改密（R6）**：
-   - 校验 `Authorization: Bearer <jwt>`（允许 `scope` 为 `password-change` 或 `full`），比对 `status === 'active'` 和 `tv === user.token_version`。
-   - `oldPassword === newPassword` 返回 400 `password_unchanged`（`enterprise-server-T28`）；`oldPassword` 校验失败按登录规则计一次 `failed_attempts` 并返回 401 `invalid_credentials`（`enterprise-server-T29`）。
-   - 在 `BEGIN IMMEDIATE` 事务内二次核对 `user.token_version === claims.tv`（并发改密时后到方返回 409 `conflict`，`enterprise-server-T31`），更新 `password_hash`、`must_change_password = 0`、`token_version = token_version + 1`，吊销该用户既有 `refresh_tokens`，签发新的 `scope: 'full'` `TokenSet`（`enterprise-server-T27`、`T30`）。
+6. **强制改密与主动改密（R6、R7）**：
+   - 校验 `Authorization: Bearer {jwt}`（允许 `scope` 为 `password-change` 或 `full`），比对 `status === 'active'`（否则 403 `account_disabled`）、`tv === user.token_version`（否则 401 `unauthorized`），并检查 `locked_until !== null && locked_until > now`（锁定期内直接返回 423 `account_locked` 与 `retryAfterSeconds`，防止持令牌绕过锁定持续爆破旧密码）。
+   - `oldPassword === newPassword` 返回 400 `password_unchanged`（`enterprise-server-T28`）；`oldPassword` 校验失败按登录规则计一次 `failed_attempts`（达上限同样写 `locked_until`）并返回 401 `invalid_credentials`（`enterprise-server-T29`）。
+   - 在 `BEGIN IMMEDIATE` 事务内二次核对 `user.token_version === claims.tv`（并发改密时后到方返回 409 `conflict`，`enterprise-server-T31`），更新 `password_hash`、`must_change_password = 0`、`failed_attempts = 0`、`locked_until = NULL`、`token_version = token_version + 1`，吊销该用户既有 `refresh_tokens`，签发含 `userId` 的新 `scope: 'full'` `TokenSet`（`enterprise-server-T27`、`T30`）。
 
 ### 契约
 
@@ -151,7 +143,7 @@ GET /v1/models | POST /v1/chat/completions
 2. **双重鉴权中间件（R11、R5、R104）**：
    - 第一步校验 `X-DSH-Client-Key`：缺头或查 `client_keys WHERE key_hash = sha256(key) AND status = 'active'` 无命中 → 401 `client_key_invalid`，直接中止（`enterprise-server-T33`、`T75`）。
    - 第二步校验 `Authorization: Bearer <jwt>`：缺头或签名无效 → 401 `unauthorized`；`exp <= now` → 401 `token_expired`；查 `users`：`status !== 'active'` → 403 `account_disabled`（`enterprise-server-T43`、`T58`）；`token_version !== tv` → 401 `unauthorized`；`scope !== 'full'` → 403 `password_change_required`（`enterprise-server-T11`）。
-   - 保持 `GET /v1/models` 严格只读：不在此路由更新 `client_keys.last_used_at`（满足 `enterprise-server-T38` 不写任何数据的要求）；`last_used_at` 仅在 `POST /v1/chat/completions` 鉴权通过后按节流（每把 key 至少间隔 60 秒）更新。
+   - 鉴权通过后用普通 SQL 更新 `client_keys.last_used_at`；模型列表读取不修改模型或授权配置。不额外维护节流缓存（`enterprise-server-T38`）。
 3. **模型列表 `GET /v1/models`（R12、R15、R16、R13）**：
    - 单条只读 SQL 查询 `models`：`status = 'online'` 且满足三选一可见范围：`visibility = 'all'`，或 `visibility = 'departments'` 且 `model_grants` 存在 `(model_id, 'department', user.department)`，或 `visibility = 'users'` 且 `model_grants` 存在 `(model_id, 'user', user.id)`；按 `models.id ASC` 排序。
    - 序列化为 `shared-D3` 规定的 OpenAI list 响应，仅输出 `id`、`object`、`displayName`（非空时）、`contextLength`、`maxOutputTokens`（非空时）、`capabilities`；绝不输出 `default`、`upstream_base_url`、`upstream_api_key`、`upstream_model`（`enterprise-server-T32`、`T35`、`T37`）。
@@ -161,8 +153,8 @@ GET /v1/models | POST /v1/chat/completions
    - 每次请求现读该模型行的 `upstream_base_url`、`upstream_api_key`、`upstream_model`（不缓存上游 key，管理员改 key 后下一次请求立即生效，`enterprise-server-T45`）。
    - 构造上游请求：目标地址 `${upstream_base_url.replace(/\/+$/, '')}/chat/completions`，请求体原样保留仅将 `model` 替换为 `upstream_model`；请求头只发 `Content-Type: application/json`、`Accept`（透传或按 `stream` 设为 `text/event-stream`）和 `Authorization: Bearer ${upstream_api_key}`，不透传客户端的 `Authorization`、`X-DSH-Client-Key`、`Cookie`。
    - 超时与取消：绑定 `req.on('close', ...)` 与 `upstreamTimeoutMs` 到同一个 `AbortController`，客户端断开立即取消上游请求，避免资源泄漏。
-   - **流式转发（`stream: true`）**：上游返回 2xx 后立即写 `200` 与 `Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache`、`X-Accel-Buffering: no`，调用 `res.flushHeaders()`；循环 `reader.read()` 收到一块立刻 `res.write(chunk)` 并在返回 `false` 时等待 `drain`，全程不缓冲整段响应（`packages/host/webserver/src/index.ts:248` 的 gzip 过滤器已跳过 `text/event-stream`；`enterprise-server-T40`、`T48`）。若流式输出已开始后上游中断或报错，写 `data: {"error":{"code":"upstream_error","message":"上游模型服务异常"}}\n\ndata: [DONE]\n\n` 后结束响应。
-   - **非流式转发（`stream: false` 或缺省）**：上游 2xx 时透传状态码 `200` 与 JSON 响应体（`enterprise-server-T41`）。
+   - **流式转发（`stream: true`）**：上游返回 2xx 后立即写 `200` 与 `Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache`、`X-Accel-Buffering: no`，调用 `res.flushHeaders()`；使用 `TextDecoder` 按 UTF-8 换行符（`\n`）做逐行流式缓冲（不缓冲整段响应，`packages/host/webserver/src/index.ts:248` 的 gzip 过滤器已跳过 `text/event-stream`；`enterprise-server-T40`、`T48`）。对每条 `data:` 行：若解析出顶层含 `"error"` 的 JSON 帧（或读流中途抛异常、超时），立即拦截丢弃上游原始错误内容，改写标准脱敏帧 `data: {"error":{"code":"upstream_error","message":"上游模型服务异常"}}\n\ndata: [DONE]\n\n` 后关闭响应；同时对所有写出帧执行当前模型 `upstream_api_key` 子串擦除兜底，严防上游在流内回显密钥（R13，`enterprise-server-T44`）。
+   - **非流式转发（`stream: false` 或缺省）**：上游 2xx 时检查响应 JSON 顶层是否含 `"error"`（含则按 502 `upstream_error` 脱敏返回），否则透传 `200` 并擦除任何 `upstream_api_key` 子串（`enterprise-server-T41`）。
    - **上游错误处理（R13）**：上游返回非 2xx、连接失败或超时，一律返回 502 `upstream_error`（`shared-D1`），响应头与响应体绝不包含上游原始错误体、上游地址或上游 key（`enterprise-server-T44`）。
 
 ### 契约
@@ -171,7 +163,7 @@ GET /v1/models | POST /v1/chat/completions
 
 ### 数据与迁移
 
-只读 `models`、`model_grants`、`users`、`client_keys`（仅 `POST /v1/chat/completions` 节流更新 `client_keys.last_used_at`），表结构见 `shared-D6`。
+读取 `models`、`model_grants`、`users`、`client_keys`，更新密钥访问时间；表结构见 `shared-D6`。
 
 ## enterprise-server-D4 `packages/host/enterprise-server`：管理后台接口——管理员登录、用户管理与 CSV 批量导入
 
@@ -191,14 +183,15 @@ POST /admin/api/login | /admin/api/users/*
 
 ### 改什么
 
-1. **管理员登录与鉴权（R2）**：
-   - `POST /admin/api/login`：复用 `AuthService#login` 的密码校验与锁定逻辑（管理员同样受失败锁定保护，`enterprise-server-T53`），额外要求 `user.role === 'admin'`；普通用户提交正确密码返回 403 `admin_required` 且不签发令牌（`enterprise-server-T50`）。支持同一管理员多端并发登录（`enterprise-server-T52`）。
-   - 其余 `/admin/api/*` 路由统一过 `authenticateAdminRequest`：要求 `Authorization: Bearer <jwt>`，`scope === 'full'`、`status === 'active'`、`token_version === tv` 且 `role === 'admin'`；过期返回 401 `token_expired`（`enterprise-server-T51`），非管理员返回 403 `admin_required`（`enterprise-server-T50`）。
+1. **管理员登录、首次改密与鉴权（R2、R6、R7）**：
+   - `POST /admin/api/login`：复用密码校验与锁定逻辑（管理员同样受失败锁定保护，`enterprise-server-T53`），额外要求 `user.role === 'admin'`（普通用户返回 403 `admin_required` 且不签发令牌，`enterprise-server-T50`）。当初始管理员 `must_change_password === 1` 时只签发短期 `scope: 'password-change'` `accessToken` 与 `mustChangePassword: true`（不写 `refresh_tokens`）；`must_change_password === 0` 时签发短期 `scope: 'full'` `accessToken` 与管理员资料（管理端不落库 `refresh_tokens`）。支持同一管理员多端并发登录（`enterprise-server-T52`）。
+   - `POST /admin/api/change-password`：接受 `scope` 为 `password-change` 或 `full` 且 `role === 'admin'` 的 Bearer 令牌，复用改密锁定与 `token_version + 1` 校验，成功后仅返回新的 `scope: 'full'` `accessToken`、`accessExpiresAt` 与管理员资料，不签发 `refreshToken`。
+   - 其余 `/admin/api/*` 路由统一过 `authenticateAdminRequest`：要求 `Authorization: Bearer {jwt}`，`scope === 'full'`、`status === 'active'`、`token_version === tv` 且 `role === 'admin'`；过期返回 401 `token_expired`（`enterprise-server-T51`），受限令牌返回 403 `password_change_required`，非管理员返回 403 `admin_required`（`enterprise-server-T50`）。
 2. **用户 CRUD、重置密码、停用启用与解锁（R3、R4、R5、R6、R7）**：
    - `GET /admin/api/users`：返回用户列表（支持 `?q=` 按用户名/账户名/公司/部门过滤），字段含 `id`、`username`、`displayName`、`company`、`department`、`role`、`status`、`mustChangePassword`、`lockedUntil`、`createdAt`、`updatedAt`，不含 `password_hash`。
    - `POST /admin/api/users`：校验 `username`、`displayName`、`company`、`department`、`password` 五个必填非空字符串（缺任一项返回 400 `invalid_request` 与对应 `field`，`enterprise-server-T55`），`role` 可选默认 `'user'`；哈希密码后以 `must_change_password = 1` 写入，捕获 `UNIQUE` 冲突返回 409 `username_taken`（`enterprise-server-T54`、`T56`、`T62`），成功返回 201。
-   - `PATCH /admin/api/users/:id`：可修改 `displayName`、`company`、`department`、`role`；用户不存在返回 404 `not_found`；改部门后该用户下次请求 `/v1/models` 即按新部门生效（`enterprise-server-T60`）。
-   - `POST /admin/api/users/:id/reset-password`：校验新 `password` 非空；在 `BEGIN IMMEDIATE` 事务内写入新哈希、`must_change_password = 1`、`token_version = token_version + 1`、`failed_attempts = 0`、`locked_until = NULL`，并吊销该用户全部 `refresh_tokens`（`enterprise-server-T57`）。
+   - `PATCH /admin/api/users/:id`：可修改 `displayName`、`company`、`department`、`role`；用户不存在返回 404 `not_found`。在 `BEGIN IMMEDIATE` 事务内：若将 `role` 从 `'admin'` 降为 `'user'` 且该用户处于 `'active'`，同样校验当前 `status='active' AND role='admin'` 数量 `<= 1` 时拒绝并返回 409 `last_admin`（防止降级唯一活跃管理员锁死后台，`enterprise-server-T61`）；发生 `role` 变更时同步递增 `token_version = token_version + 1` 使旧角色令牌立即失效；改公司/部门/账户名后下次请求即按新资料生效（`enterprise-server-T60`）。
+   - `POST /admin/api/users/:id/reset-password`：校验新 `password` 非空，可选 `mustChangePassword?: boolean`（默认 `true`）；在 `BEGIN IMMEDIATE` 事务内写入新哈希、`must_change_password`、`token_version = token_version + 1`、`failed_attempts = 0`、`locked_until = NULL`，并吊销该用户全部 `refresh_tokens`（`enterprise-server-T57`）。
    - `POST /admin/api/users/:id/status`：请求体 `{"status":"active"|"disabled"}`。停用时在 `BEGIN IMMEDIATE` 事务内检查：若目标是管理员且当前 `status='active' AND role='admin'` 的数量 `<= 1`，拒绝并返回 409 `last_admin`（`enterprise-server-T61`）；否则更新 `status='disabled'` 并吊销该用户全部 `refresh_tokens`（`enterprise-server-T58`）。
    - `POST /admin/api/users/:id/unlock`：清零 `failed_attempts = 0, locked_until = NULL`（`enterprise-server-T59`）。
 3. **CSV 批量导入（R102）**：
@@ -270,11 +263,11 @@ GET / | GET /admin/* | GET /assets/*
 
 ### 改什么
 
-1. **静态资源托管**：在 `ctx.effect` 内通过 `webServer.registerFallback`（`packages/host/webserver/src/index.ts:477`）托管编译后的管理后台静态目录（`dist-admin/`）。
+1. **静态资源托管**：在 `ctx.effect` 内通过 `webServer.registerFallback`（`packages/host/webserver/src/index.ts:477`）直接托管免编译的原生浏览器 ESM 静态目录（`packages/host/enterprise-server/static/`，随 `package.json#files` 发布，无需独立前端 TS 构建管线，`vitest` 源码态与构建产物态均可直接读取）。
    - 不复用 `packages/host/frontend-static`，因为该插件在 `packages/host/frontend-static/src/index.ts:31` 强依赖 Web GUI 的 `connection` 服务（Typert 浏览器会话连接），而服务端 profile 不挂载 `connection`。
-   - 安全与缓存：仅受理 `GET`/`HEAD`（其余 405）；路径归一后校验严格位于 `adminStaticDir` 之内，越界返回 403；静态资源带 `Cache-Control: no-cache` 与弱 ETag；非静态扩展名路径回退返回 `index.html`（SPA 路由）；所有 JS/CSS/字体均打包在 `dist-admin/` 内，不加载任何外部 CDN（满足 R61）。
-2. **管理后台页面功能（纯中文，轻量前端源码位于 `packages/host/enterprise-server/admin-ui/`）**：
-   - **登录与首次改密**：表单调用 `POST /admin/api/login`，令牌仅存浏览器 `sessionStorage`；返回 `mustChangePassword: true` 时弹出强制改密表单调用 `POST /auth/change-password`；任何管理接口返回 401 时清掉 `sessionStorage` 并跳回登录页（`enterprise-server-T49`、`T51`）。
+   - 安全与缓存：仅受理 `GET`/`HEAD`（其余 405）；`/auth/*`、`/v1/*`、`/admin/api/*`、`/healthz` 均由精确或前缀路由优先处理，绝不落入 SPA fallback；路径归一后校验严格位于 `adminStaticDir` 之内，越界返回 403；静态资源带 `Cache-Control: no-cache` 与弱 ETag；非静态扩展名路径回退返回 `index.html`（SPA 路由）；所有 `.js`/`.css` 均内置于 `static/`，不加载任何外部 CDN（满足 R61）。
+2. **管理后台页面功能（纯中文，原生浏览器 ESM 位于 `packages/host/enterprise-server/static/`）**：
+   - **登录与首次改密**：表单调用 `POST /admin/api/login`，令牌仅存浏览器 `sessionStorage`；返回 `mustChangePassword: true` 时弹出强制改密表单调用 `POST /admin/api/change-password`；任何管理接口返回 401 时清掉 `sessionStorage` 并跳回登录页（`enterprise-server-T49`、`T51`）。
    - **用户管理**：列表、搜索、新增用户（五字段表单）、编辑资料、重置密码、停用/启用、手动解锁、CSV 文件上传导入并按行展示 `errors`（行号与原因）。
    - **模型管理**：列表、新增/编辑（模型 ID、显示名、上游地址、上游模型名、只写不回显的上游 key 输入框并提示"留空保持原 key"、上下文长度、最大输出、tools/image/reasoning 开关、在线/下线状态、可见范围三选一及部门/用户列表编辑器）；界面无默认模型开关。
    - **内置 key 管理**：列表（名称、末 4 位、状态、最近使用时间）、新增 key（弹窗一次性展示明文与复制按钮，关闭后不可再查）、停用按钮。
@@ -296,7 +289,6 @@ GET / | GET /admin/* | GET /assets/*
 | SQLite 数据访问层 | A 复用 `packages/storage/storage-sqlite` 的 KV 单元存储；B 在插件内直接使用 Node 内置 `node:sqlite`（`DatabaseSync`）建关系表 | B | `storage-sqlite` 仅提供文档 KV 单元且无版本迁移（`packages/storage/storage-sqlite/src/schema.ts:15-20`）；本服务需要关系连接（`model_grants`）、唯一索引和 `BEGIN IMMEDIATE` 原子计数与令牌轮换，直接用 `node:sqlite` 无额外依赖且接口更浅 | R1、R7、R9、R15 |
 | JWT 与密码哈希实现 | A 引入 `jsonwebtoken`、`bcrypt`/`argon2` 等第三方依赖；B 全部使用 Node 内置 `node:crypto`（HS256 HMAC-SHA256 + `scrypt` + `timingSafeEqual`） | B | 零新增供应链依赖与原生编译风险（避免麒麟 Linux x64/arm64 交叉编译原生 addon）；HS256 签验与 `scrypt` 逻辑不超过 120 行，可控且易单测 | R8、R17、R105 |
 | 同端口管理网页托管 | A 复用 `packages/host/frontend-static`；B 在 `enterprise-server` 内注册轻量静态 fallback 到 `webServer.registerFallback` | B | `frontend-static` 硬注入 Web GUI 的 `connection` 服务（`packages/host/frontend-static/src/index.ts:31`），引入它会拉进整套客户端远程连接协议；自写 ~60 行静态托管直接挂 `webServer.registerFallback` 更小且无冗余依赖 | R2 |
-| `client_keys.last_used_at` 更新时机 | A 每次网关请求都写库更新；B 仅在 `POST /v1/chat/completions` 上按 60 秒节流更新，`GET /v1/models` 严格只读 | B | 满足 `enterprise-server-T38`（`GET /v1/models` 不写任何数据），同时减少高频模型轮询对 SQLite 的写锁竞争 | R16、R104 |
 
 ## 复用清单
 
@@ -326,14 +318,11 @@ GET / | GET /admin/* | GET /assets/*
 | `enterprise.auth.event`（含 `action`: `login`/`refresh`/`logout`/`change_password`、`result`: `ok`/`rejected`/`error`、`code`、`userId`；绝不含密码与令牌原文） | 日志 | 问题 1、2、4 | `AuthService`（`packages/host/enterprise-server/src/services/auth-service.ts`） | R7、R8、R9、R10、R17 |
 | `enterprise.gateway.request`（含 `route`、`modelId`、`userId`、`clientKeyId`、`status`、`code`、`stream`、`durationMs`、`ttfbMs`；绝不含请求正文、上游地址与上游 key） | 日志 | 问题 1、2、3、4 | `GatewayRouter` / `ProxyService`（`packages/host/enterprise-server/src/services/proxy-service.ts`） | R11、R13、R15、R103 |
 | `enterprise.admin.audit`（含 `adminUserId`、`action`、`targetId`、`result`、`code`；绝不含密码与上游 key） | 日志 | 问题 2 | `AdminRouter`（`packages/host/enterprise-server/src/http/admin-routes.ts`） | R2、R4、R5、R12、R102、R104 |
-| `enterprise_http_requests_total{surface,result,code}`（`surface` 为 `auth`/`gateway`/`admin`，`result` 为 `ok`/`rejected`/`error`） | 指标 | 问题 1、2 | `EnterpriseServer` 路由包装层 | R8、R11、R103 |
-| `enterprise_upstream_ttfb_ms`、`enterprise_upstream_duration_ms`（按 `modelId` 分桶直方图） | 指标 | 问题 3 | `ProxyService#proxyChatCompletion` | R103 |
-| `enterprise_auth_lockouts_total`（触发账号锁定的计数） | 指标 | 问题 4 | `AuthService#login` | R7 |
-| `enterprise_gateway_5xx_ratio`：连续 5 分钟 `surface="gateway"` 的 502/5xx 占比高于 5%（且样本数 >= 20） | 告警 | 问题 1、2、3 | 运维监控规则（基于 `/metrics` 或结构化日志采集） | R103、R14 |
-| `enterprise_auth_lockout_spike`：5 分钟内 `enterprise_auth_lockouts_total` 增量超过 20 次 | 告警 | 问题 4 | 运维监控规则 | R7 |
+| `enterprise_gateway_5xx_ratio`：连续 5 分钟 `enterprise.gateway.request` 结构化日志中 502/5xx 占比高于 5%（且样本数 >= 20） | 告警 | 问题 1、2、3 | 运维日志监控规则 | R103、R14 |
+| `enterprise_auth_lockout_spike`：5 分钟内 `enterprise.auth.event` 中 `code="account_locked"` 超过 20 次 | 告警 | 问题 4 | 运维日志监控规则 | R7 |
 | `enterprise_server_down`：systemd 进程非 `active` 或本地健康探针 `GET /healthz` 连续 3 次非 200 | 告警 | 问题 1 | systemd + 运维探针 | R1 |
 
-> 说明：新增匿名只读健康检查端点 `GET /healthz`（返回 `200 {"ok":true}`，执行一次轻量的 `SELECT 1` 确认 SQLite 可读，不返回任何业务数据或版本细节），供 systemd/反代/监控探活。
+> 说明：不手写无暴露端点的进程内指标直方图（避免未消费死代码与覆盖率负担）；在 `S3` 直接实现匿名只读健康检查端点 `GET /healthz`（执行 `SELECT 1` 确认 SQLite 可读后返回 `200 {"ok":true}`，异常返回 503，不返回任何业务数据或版本细节），供 systemd/反代/监控探活。
 
 ### 告警：`enterprise_gateway_5xx_ratio`
 

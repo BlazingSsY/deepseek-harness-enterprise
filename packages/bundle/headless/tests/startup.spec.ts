@@ -12,12 +12,18 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import { internals as cmdlineInternals, provideCmdline } from '@deepseek-ai/dsh-cmdline'
-import { afterEach, describe, expect, it } from 'vitest'
+import type { SystemPolicy } from '@deepseek-ai/dsh-app-boot'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
+import { apply as applyRunner } from '../src/index.ts'
 import {
   apply,
   HEADLESS_STARTUP_SERVICE,
   type HeadlessStartupValues,
 } from '../src/startup.ts'
+import { internals as runnerInternals } from '../src/runner-internals.ts'
 import { internals as startupInternals } from '../src/startup-internals.ts'
 
 /** What one boot of the fixture tree observed. */
@@ -32,6 +38,7 @@ const disposers: (() => Promise<void>)[] = []
 
 /** The real process facts captured before any test substitutes them. */
 const originalInternals = { ...startupInternals }
+const originalRunnerInternals = { ...runnerInternals }
 
 /** Fixture tree roots, removed after their booted tree has been disposed. */
 const tempDirs: string[] = []
@@ -43,6 +50,8 @@ afterEach(async () => {
   cmdlineInternals.stderr = process.stderr
   startupInternals.stdinIsTty = () => process.stdin.isTTY
   startupInternals.stdout = process.stdout
+  runnerInternals.stdout = originalRunnerInternals.stdout
+  runnerInternals.stderr = originalRunnerInternals.stderr
 })
 
 /**
@@ -53,7 +62,7 @@ afterEach(async () => {
  */
 async function bootStartup(
   args: string[],
-  options: { stdinIsTty?: boolean } = {},
+  options: { stdinIsTty?: boolean; systemPolicy?: SystemPolicy } = {},
 ): Promise<{ task: HeadlessStartupValues | undefined; observed: Observed }> {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-headless-startup-'))
   tempDirs.push(dir)
@@ -75,6 +84,8 @@ export const apply = ctx => globalThis.__headlessStartupApply(ctx)
     '    task: !!js ctx.headlessStartup.task',
     '    sessionId: !!js ctx.headlessStartup.sessionId',
     '    json: !!js ctx.headlessStartup.json',
+    '    permissionMode: !!js ctx.headlessStartup.permissionMode',
+    '    approvalPolicy: !!js ctx.headlessStartup.approvalPolicy',
     '- id: headless-startup',
     `  name: ${pathToFileURL(join(dir, 'startup.mjs')).href}`,
     '',
@@ -103,6 +114,7 @@ export const apply = ctx => globalThis.__headlessStartupApply(ctx)
   const ctx = new Context()
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
+  if (options.systemPolicy !== undefined) ctx.provide('systemPolicy', options.systemPolicy)
   provideCmdline(ctx, { args, exit: code => void observed.exits.push(code) })
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
   await ctx.loader.await()
@@ -275,5 +287,159 @@ describe('headless command-line provider', () => {
     expect(task).toBeUndefined()
     expect(observed.runnerConfig).toBeUndefined()
     expect(observed.exits).toEqual([0])
+  })
+})
+
+function createLockedPolicy(): SystemPolicy {
+  return {
+    source: 'embedded',
+    sourcePath: '/etc/dsh-kylin/policy.yml',
+    patches: [],
+    lockedPlugins: [],
+    lockedConfigPaths: {},
+    allowedPermissionPresets: ['workspace-write'],
+    lockedApprovalPolicy: 'ask',
+    lockedGatewayBase: undefined,
+    allowedModelIds: undefined,
+    isPluginLocked: () => undefined,
+    isConfigPathLocked: () => false,
+  }
+}
+
+describe('systemPolicy enforcement for headless options (T35, T38)', () => {
+  it('T35 rejects disallowed --permission-mode and --approval-policy without falling back', async () => {
+    const systemPolicy = createLockedPolicy()
+
+    const badMode = await bootStartup(['--permission-mode', 'read-only', 'do it'], { systemPolicy })
+    expect(badMode.task).toBeUndefined()
+    expect(badMode.observed.runnerConfig).toBeUndefined()
+    expect(badMode.observed.exits).toEqual([1])
+    expect(badMode.observed.out).toContain('read-only')
+    expect(badMode.observed.out).toContain('system policy')
+
+    const badJsonMode = await bootStartup(['--json', '--permission-mode', 'read-only', 'do it'], { systemPolicy })
+    expect(badJsonMode.task).toBeUndefined()
+    expect(badJsonMode.observed.err).toBe('')
+    expect(badJsonMode.observed.exits).toEqual([1])
+    const event = JSON.parse(badJsonMode.observed.out.trim()) as { type: string; message: string }
+    expect(event.type).toBe('error')
+    expect(event.message).toContain('read-only')
+    expect(event.message).toContain('system policy')
+
+    const badApproval = await bootStartup(['--approval-policy', 'never', 'do it'], { systemPolicy })
+    expect(badApproval.task).toBeUndefined()
+    expect(badApproval.observed.exits).toEqual([1])
+    expect(badApproval.observed.out).toContain('never')
+    expect(badApproval.observed.out).toContain('system policy')
+
+    const allowed = await bootStartup(['--permission-mode', 'workspace-write', '--approval-policy', 'ask', 'do it'], { systemPolicy })
+    expect(allowed.observed.exits).toEqual([])
+    expect(allowed.task).toMatchObject({ permissionMode: 'workspace-write', approvalPolicy: 'ask' })
+    expect(allowed.observed.runnerConfig).toMatchObject({ permissionMode: 'workspace-write', approvalPolicy: 'ask' })
+  })
+
+  it('rejects danger-full-access in headless startup and runner without executing un-sandboxed (T8, T9)', async () => {
+    const systemPolicy: SystemPolicy = {
+      ...createLockedPolicy(),
+      allowedPermissionPresets: ['read-only', 'workspace-write'],
+    }
+    const previousEnv = process.env.DSH_PERMISSION_MODE
+    process.env.DSH_PERMISSION_MODE = 'danger-full-access'
+    try {
+      const cliResult = await bootStartup(['--permission-mode', 'danger-full-access', 'ls'], { systemPolicy })
+      expect(cliResult.task).toBeUndefined()
+      expect(cliResult.observed.runnerConfig).toBeUndefined()
+      expect(cliResult.observed.exits).toEqual([1])
+      expect(cliResult.observed.err.trim().split('\n').filter(Boolean)).toHaveLength(1)
+      expect(cliResult.observed.out).toContain('danger-full-access')
+    } finally {
+      if (previousEnv === undefined) delete process.env.DSH_PERMISSION_MODE
+      else process.env.DSH_PERMISSION_MODE = previousEnv
+    }
+
+    // Runner path without systemPolicy must still reject danger-full-access via
+    // permissionPresets.resolve() / sandbox check and never create an Agent.
+    let stdout = ''
+    let stderr = ''
+    const exits: number[] = []
+    runnerInternals.stdout = { write: (chunk: string) => { stdout += chunk; return true } }
+    runnerInternals.stderr = { write: (chunk: string) => { stderr += chunk; return true } }
+    const ctx = new Context()
+    try {
+      await mountAgentLoopTestDependencies(ctx)
+      const agentCreate = vi.spyOn(ctx.agents, 'create')
+      ctx.provide('appExit', (code: number) => void exits.push(code))
+      ctx.provide('agentDefaultModel', {} as never)
+      ctx.provide('shell', {
+        sandboxMode: 'workspace-write',
+        resolve() { throw new Error('unused') },
+        run() { throw new Error('unused') },
+        start() { throw new Error('unused') },
+      } as never)
+      await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: true })
+      await ctx.plugin(PermissionPresetService, {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      })
+      applyRunner(ctx, { task: 'ls', permissionMode: 'danger-full-access', json: true })
+      await vi.waitFor(() => { expect(exits).toEqual([1]) })
+      expect(agentCreate).not.toHaveBeenCalled()
+      const stdoutLines = stdout.trim().split('\n').filter(Boolean)
+      const stderrLines = stderr.trim().split('\n').filter(Boolean)
+      expect(stdoutLines).toHaveLength(1)
+      expect(stderrLines).toHaveLength(1)
+      expect(JSON.parse(stdoutLines[0]!)).toMatchObject({
+        type: 'error',
+        message: expect.stringContaining('danger-full-access') as string,
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('T38 rejects disallowed --permission-mode and --approval-policy when resuming via --session-id', async () => {
+    const systemPolicy = createLockedPolicy()
+
+    const cliResumedMode = await bootStartup(['--session-id', 'session-existing', '--permission-mode', 'read-only', 'continue'], { systemPolicy })
+    expect(cliResumedMode.task).toBeUndefined()
+    expect(cliResumedMode.observed.exits).toEqual([1])
+    expect(cliResumedMode.observed.out).toContain('read-only')
+    expect(cliResumedMode.observed.out).toContain('system policy')
+
+    const cliResumedApproval = await bootStartup(['--session-id', 'session-existing', '--approval-policy', 'never', 'continue'], { systemPolicy })
+    expect(cliResumedApproval.task).toBeUndefined()
+    expect(cliResumedApproval.observed.exits).toEqual([1])
+    expect(cliResumedApproval.observed.out).toContain('never')
+    expect(cliResumedApproval.observed.out).toContain('system policy')
+
+    for (const [label, config] of [
+      ['read-only', { task: 'continue', sessionId: 'session-existing', permissionMode: 'read-only', json: true }],
+      ['never', { task: 'continue', sessionId: 'session-existing', approvalPolicy: 'never', json: true }],
+    ] as const) {
+      let stdout = ''
+      let stderr = ''
+      const exits: number[] = []
+      runnerInternals.stdout = { write: (chunk: string) => { stdout += chunk; return true } }
+      runnerInternals.stderr = { write: (chunk: string) => { stderr += chunk; return true } }
+      const ctx = new Context()
+      ctx.provide('systemPolicy', systemPolicy)
+      ctx.provide('appExit', (code: number) => void exits.push(code))
+      ctx.provide('agents', {} as never)
+      ctx.provide('agentDefaultModel', {} as never)
+      ctx.provide('sessions', {} as never)
+      try {
+        applyRunner(ctx, config)
+        await vi.waitFor(() => { expect(exits).toEqual([1]) })
+        const event = JSON.parse(stdout.trim()) as { type: string; message: string }
+        expect(event.type).toBe('error')
+        expect(event.message).toContain(label)
+        expect(event.message).toContain('system policy')
+        expect(stderr).toContain(label)
+      } finally {
+        await ctx.fiber.dispose()
+      }
+    }
   })
 })

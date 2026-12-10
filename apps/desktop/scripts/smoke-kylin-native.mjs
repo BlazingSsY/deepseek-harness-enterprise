@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createReadStream, existsSync } from 'node:fs'
-import { access, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -146,10 +146,12 @@ async function main() {
     XDG_CONFIG_HOME: join(testHome, 'config'), XDG_CACHE_HOME: join(testHome, 'cache'),
     XDG_DATA_HOME: join(testHome, 'data'), TMPDIR: join(testHome, 'tmp') }
   for (const path of Object.values(directories)) await mkdir(path, { recursive: true, mode: 0o700 })
+  await writeFile(join(dshHome, 'cordis.patch.yml'), '- id: deepseek-account\n  disabled: false\n', { mode: 0o600 })
   result.privateTestHome = testHome // Kept for local diagnosis; never upload its raw application files.
   const environment = { ...directories, PATH: '/usr/local/bin:/usr/bin:/bin',
     USER: userInfo().username, LOGNAME: userInfo().username,
     DSH_LINUX_COMPATIBILITY: 'on', DSH_TELEMETRY_DISABLED: '1',
+    DSH_SYSTEM_POLICY_OVERRIDE: join(testHome, 'absent-system-policy.yml'),
     ...isAppImage ? { APPIMAGE_EXTRACT_AND_RUN: '1' } : {} }
   for (const key of ['DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'LC_ALL', 'TZ']) {
     if (process.env[key] !== undefined) environment[key] = process.env[key]
@@ -208,6 +210,21 @@ async function main() {
   check(entry === await readFile(new URL('./linux-launcher.sh', import.meta.url), 'utf8'),
     'The installed Linux entry differs from the source launcher')
   result.linuxEntrySha256 = createHash('sha256').update(entry).digest('hex')
+  const appRootDir = isAppImage ? runtime.appDir : dirname(executable)
+  const enterpriseResourcesDir = join(appRootDir, 'resources', 'runtime', 'enterprise')
+  const embeddedConfigPath = join(enterpriseResourcesDir, 'enterprise.json')
+  const embeddedConfigStat = await lstat(embeddedConfigPath)
+  check(embeddedConfigStat.isFile() && embeddedConfigStat.size > 0,
+    'The packaged enterprise configuration resource must be a nonempty regular file')
+  result.enterpriseConfig = { embeddedPresent: true, embeddedBytes: embeddedConfigStat.size }
+  const embeddedPolicyPath = join(enterpriseResourcesDir, 'policy.yml')
+  const embeddedPolicyStat = await lstat(embeddedPolicyPath)
+  check(embeddedPolicyStat.isFile() && embeddedPolicyStat.size > 0,
+    'The packaged enterprise system policy resource must be a nonempty regular file')
+  const embeddedPolicyText = await readFile(embeddedPolicyPath, 'utf8')
+  check(embeddedPolicyText.includes('deepseek-account') && embeddedPolicyText.includes('disabled: true'),
+    'The packaged enterprise system policy resource must lock deepseek-account disabled')
+  result.systemPolicy = { embeddedPresent: true, embeddedBytes: embeddedPolicyStat.size }
   const nativeNoSandbox = nativeArgv.some(arg => /^--no-sandbox(?:=|$)/.test(arg))
   result.sandbox.processSandboxDisabled = runtime.noSandbox
   check(runtime.noSandbox === expectedFallback && nativeNoSandbox === expectedFallback,
@@ -244,9 +261,23 @@ async function main() {
   }, 60_000, 'Visible application BrowserWindow')
   await visible.page.waitForFunction(() => document.readyState === 'complete'
     && document.body?.childElementCount > 0 && document.body.getBoundingClientRect().width > 0, undefined, { timeout: 30_000 })
-  await visible.page.locator('[data-conversation-content]').first().waitFor({ state: 'visible', timeout: 30_000 })
-  await visible.page.locator('button[aria-keyshortcuts="Control+N"]').first().waitFor({ state: 'visible', timeout: 30_000 })
-  result.phases.push('workspace-conversation-and-new-session-ready')
+  const signinGate = visible.page.locator(
+    '[data-enterprise-signin-gate], [role="dialog"][aria-modal="true"]:has(input[autocomplete="username"]):has(input[autocomplete="current-password"])',
+  ).first()
+  const conversation = visible.page.locator('[data-conversation-content]').first()
+  const newSession = visible.page.locator('button[aria-keyshortcuts="Control+N"]').first()
+  const readyPhase = await until(async () => {
+    if (await signinGate.isVisible()) {
+      const hasCustomGate = await visible.page.locator('[data-enterprise-signin-gate]').count() > 0
+      const rootInert = await visible.page.evaluate(() => document.getElementById('root')?.inert === true)
+      if (hasCustomGate || rootInert) return 'enterprise-signin-gate-ready'
+    }
+    if (await conversation.isVisible() && await newSession.isVisible()) {
+      return 'workspace-conversation-and-new-session-ready'
+    }
+    return undefined
+  }, 30_000, 'Visible enterprise sign-in gate or workspace')
+  result.phases.push(readyPhase)
   const sandbox = await visible.window.evaluate(win => win.webContents.getLastWebPreferences().sandbox)
   check(sandbox === true, 'The visible renderer does not request sandboxing')
   result.sandbox.rendererSandboxPreference = sandbox
@@ -272,7 +303,29 @@ async function main() {
     return typeof status.gpu_compositing === 'string' && status.gpu_compositing ? status : undefined
   }, 15_000, 'GPU feature status')
   check(/^(?:disabled|unavailable)/.test(result.gpu.gpu_compositing), 'GPU compositing is enabled or its state is unknown')
-  await until(async () => (await findHosts()).length > 0, 30_000, 'Private-home Desktop Host')
+  const activeHosts = await until(async () => {
+    const found = await findHosts()
+    return found.length > 0 ? found : undefined
+  }, 30_000, 'Private-home Desktop Host')
+  const hostEnvironment = (await readFile(`/proc/${activeHosts[0].pid}/environ`, 'utf8')).split('\0')
+  check(hostEnvironment.includes(`DSH_DESKTOP_SYSTEM_POLICY=${embeddedPolicyPath}`),
+    'The running Desktop Host did not receive DSH_DESKTOP_SYSTEM_POLICY')
+  const runtimeEntry = isAppImage ? join(appRootDir, 'deepseek-harness') : executable
+  const cliEntry = join(appRootDir, 'resources', 'app', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+  const dump = spawnSync(runtimeEntry, ['--expose-internals', cliEntry, '--profile', 'desktop', '--dump-config'], {
+    env: { ...environment, ELECTRON_RUN_AS_NODE: '1' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  check(dump.status === 0 && !dump.error, `Packaged desktop dump-config failed: ${redact(dump.stderr ?? '')}`)
+  check(dump.stdout.includes('# source: embedded') && dump.stdout.includes(`# sourcePath: ${embeddedPolicyPath}`),
+    'Packaged desktop profile dump-config did not apply embedded policy.yml')
+  const hasEnabledDeepseekAccount = dump.stdout
+    .split(/\r?\n(?=- )/u)
+    .some(block => /\bid:\s*['"]?deepseek-account['"]?\b/u.test(block) && !/\bdisabled:\s*true\b/u.test(block))
+  check(!hasEnabledDeepseekAccount,
+    'Packaged desktop profile must keep deepseek-account disabled despite user cordis.patch.yml override')
+  result.systemPolicy.hostPolicyApplied = true
   result.phases.push('visible-renderer-resized-and-gpu-compositing-disabled')
   await visible.window.dispose()
   await bounded(application.close(), 30_000, 'Normal Electron close')

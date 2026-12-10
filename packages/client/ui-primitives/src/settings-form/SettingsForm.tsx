@@ -22,6 +22,8 @@ export interface SettingsFormLabels {
   readOnly: string
   /** Shown beside the save after a save the Host did not accept. */
   saveFailed: string
+  /** Shown beside the save after a save was refused due to a system policy lock. */
+  policyLocked?: string | undefined
   /** The save control. */
   save: string
   /** The save control while a save is crossing the wire. */
@@ -53,13 +55,21 @@ export function SettingsForm(props: SettingsFormProps) {
   discard.current = props.onDiscard
   useEffect(() => () => { discard.current() }, [])
   if (!state.available) return <p className={css.unavailable} role="status">{labels.unavailable}</p>
-  const blocked = !state.dirty || state.invalid || state.saving
+  const blocked = !state.writable || state.allLocked === true || !state.dirty || state.invalid || state.saving
   return (
     <div className={css.form}>
       {!state.writable ? <p className={css.readOnly} role="status">{labels.readOnly}</p> : null}
       {props.children}
       <div className={css.footer}>
-        {state.failed ? <p className={css.failed} role="status">{labels.saveFailed}</p> : null}
+        {state.failed
+          ? (
+            <p className={css.failed} role="status">
+              {state.policyLocked === true
+                ? (labels.policyLocked ?? state.policyLockedMessage ?? labels.saveFailed)
+                : labels.saveFailed}
+            </p>
+          )
+          : null}
         <button
           type="button"
           className={css.save}

@@ -63,4 +63,21 @@ describe('AgentLoopCard', () => {
     expect(screen.getByRole('status').textContent).toBe(en.readOnly)
     expect(screen.getByLabelText(en.maxParallel)).toHaveProperty('disabled', true)
   })
+
+  it('renders the admin lock badge, disables the field and Save when locked, and shows policyLocked on failure', () => {
+    renderCard({
+      allLocked: true,
+      dirty: true,
+      maxParallelToolCalls: field('8', { locked: true, overridden: true }),
+    })
+
+    expect(screen.getByText(en.configuredByAdmin)).toBeTruthy()
+    expect(screen.getByLabelText(en.maxParallel)).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: en.reset })).toBeNull()
+    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', true)
+    cleanup()
+
+    renderCard({ dirty: true, failed: true, policyLocked: true })
+    expect(screen.getByText(en.policyLocked)).toBeTruthy()
+  })
 })

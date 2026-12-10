@@ -32,7 +32,16 @@ export const zh = {
   'search.clear': '清除搜索',
   'search.empty': '没有匹配的模型。',
   'empty.models': '暂无可用模型',
+  'empty.unreachable': '无法连接模型服务',
+  'empty.invalidClientConfig': '客户端配置无效，请联系管理员',
+  'empty.openDiagnostics': '打开内网诊断',
   'empty.efforts': '当前模型未提供推理等级。',
+  'refresh.button': '刷新',
+  'refresh.aria': '刷新模型列表',
+  'refresh.loading': '正在刷新…',
+  'refresh.failed': '刷新模型列表失败，请稍后重试',
+  'refresh.notSignedIn': '请先登录后再刷新模型列表',
+  'notice.modelUnavailable': '{model} 已不可用，请重新选择模型',
 } satisfies Record<string, string>
 
 /** The model namespace key union. */
@@ -62,7 +71,16 @@ export const en = {
   'search.clear': 'Clear search',
   'search.empty': 'No matching models.',
   'empty.models': 'No models available.',
+  'empty.unreachable': 'Unable to connect to the model service',
+  'empty.invalidClientConfig': 'Invalid client configuration. Please contact your administrator.',
+  'empty.openDiagnostics': 'Open intranet diagnostics',
   'empty.efforts': 'This model provides no reasoning effort levels.',
+  'refresh.button': 'Refresh',
+  'refresh.aria': 'Refresh model list',
+  'refresh.loading': 'Refreshing…',
+  'refresh.failed': 'Failed to refresh the model list. Please try again.',
+  'refresh.notSignedIn': 'Please sign in before refreshing the model list.',
+  'notice.modelUnavailable': '{model} is no longer available. Please select another model.',
 } satisfies Record<ModelKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -89,7 +107,16 @@ export const ja = {
   'search.clear': '検索をクリア',
   'search.empty': '一致するモデルがありません。',
   'empty.models': '利用可能なモデルがありません。',
+  'empty.unreachable': 'モデルサービスに接続できません',
+  'empty.invalidClientConfig': 'クライアント設定が無効です。管理者にお問い合わせください。',
+  'empty.openDiagnostics': 'イントラネット診断を開く',
   'empty.efforts': 'このモデルには推論強度の設定がありません。',
+  'refresh.button': '更新',
+  'refresh.aria': 'モデル一覧を更新',
+  'refresh.loading': '更新中…',
+  'refresh.failed': 'モデル一覧の更新に失敗しました。しばらくしてから再試行してください。',
+  'refresh.notSignedIn': 'モデル一覧を更新する前にログインしてください。',
+  'notice.modelUnavailable': '{model} は利用できなくなりました。別のモデルを選択してください。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -116,7 +143,16 @@ export const es = {
   'search.clear': 'Borrar búsqueda',
   'search.empty': 'No hay modelos coincidentes.',
   'empty.models': 'No hay modelos disponibles.',
+  'empty.unreachable': 'No se puede conectar con el servicio de modelos',
+  'empty.invalidClientConfig': 'Configuración de cliente no válida. Póngase en contacto con el administrador.',
+  'empty.openDiagnostics': 'Abrir diagnóstico de intranet',
   'empty.efforts': 'Este modelo no proporciona niveles de esfuerzo de razonamiento.',
+  'refresh.button': 'Actualizar',
+  'refresh.aria': 'Actualizar lista de modelos',
+  'refresh.loading': 'Actualizando…',
+  'refresh.failed': 'No se pudo actualizar la lista de modelos. Inténtalo de nuevo.',
+  'refresh.notSignedIn': 'Inicia sesión antes de actualizar la lista de modelos.',
+  'notice.modelUnavailable': '{model} ya no está disponible. Seleccione otro modelo.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -143,7 +179,16 @@ export const fr = {
   'search.clear': 'Effacer la recherche',
   'search.empty': 'Aucun modèle correspondant.',
   'empty.models': 'Aucun modèle disponible.',
+  'empty.unreachable': 'Impossible de se connecter au service de modèles',
+  'empty.invalidClientConfig': 'Configuration client invalide. Veuillez contacter votre administrateur.',
+  'empty.openDiagnostics': 'Ouvrir le diagnostic intranet',
   'empty.efforts': 'Ce modèle ne fournit aucun niveau d’effort de raisonnement.',
+  'refresh.button': 'Actualiser',
+  'refresh.aria': 'Actualiser la liste des modèles',
+  'refresh.loading': 'Actualisation…',
+  'refresh.failed': 'Échec de l’actualisation de la liste des modèles. Veuillez réessayer.',
+  'refresh.notSignedIn': 'Veuillez vous connecter avant d’actualiser la liste des modèles.',
+  'notice.modelUnavailable': '{model} n’est plus disponible. Veuillez sélectionner un autre modèle.',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -170,7 +215,16 @@ export const de = {
   'search.clear': 'Suche löschen',
   'search.empty': 'Keine passenden Modelle.',
   'empty.models': 'Keine Modelle verfügbar.',
+  'empty.unreachable': 'Verbindung zum Modelldienst nicht möglich',
+  'empty.invalidClientConfig': 'Ungültige Client-Konfiguration. Bitte wenden Sie sich an Ihren Administrator.',
+  'empty.openDiagnostics': 'Intranet-Diagnose öffnen',
   'empty.efforts': 'Dieses Modell liefert keine Argumentationsaufwandsstufen.',
+  'refresh.button': 'Aktualisieren',
+  'refresh.aria': 'Modellliste aktualisieren',
+  'refresh.loading': 'Wird aktualisiert…',
+  'refresh.failed': 'Die Modellliste konnte nicht aktualisiert werden. Bitte versuchen Sie es erneut.',
+  'refresh.notSignedIn': 'Bitte melden Sie sich an, bevor Sie die Modellliste aktualisieren.',
+  'notice.modelUnavailable': '{model} ist nicht mehr verfügbar. Bitte wählen Sie ein anderes Modell aus.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -197,7 +251,16 @@ export const ru = {
   'search.clear': 'Очистить поиск',
   'search.empty': 'Нет подходящих моделей.',
   'empty.models': 'Нет доступных моделей.',
+  'empty.unreachable': 'Не удается подключиться к сервису моделей',
+  'empty.invalidClientConfig': 'Недопустимая конфигурация клиента. Обратитесь к администратору.',
+  'empty.openDiagnostics': 'Открыть диагностику интрасети',
   'empty.efforts': 'Эта модель не обеспечивает обоснования уровней усилий.',
+  'refresh.button': 'Обновить',
+  'refresh.aria': 'Обновить список моделей',
+  'refresh.loading': 'Обновление…',
+  'refresh.failed': 'Не удалось обновить список моделей. Пожалуйста, повторите попытку.',
+  'refresh.notSignedIn': 'Пожалуйста, войдите в систему перед обновлением списка моделей.',
+  'notice.modelUnavailable': '{model} больше недоступна. Пожалуйста, выберите другую модель.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -224,5 +287,14 @@ export const pt = {
   'search.clear': 'Limpar pesquisa',
   'search.empty': 'Não há modelos correspondentes.',
   'empty.models': 'Nenhum modelo disponível.',
+  'empty.unreachable': 'Não foi possível conectar ao serviço de modelos',
+  'empty.invalidClientConfig': 'Configuração de cliente inválida. Entre em contato com o administrador.',
+  'empty.openDiagnostics': 'Abrir diagnóstico de intranet',
   'empty.efforts': 'Este modelo não fornece níveis de esforço de raciocínio.',
+  'refresh.button': 'Atualizar',
+  'refresh.aria': 'Atualizar lista de modelos',
+  'refresh.loading': 'Atualizando…',
+  'refresh.failed': 'Falha ao atualizar a lista de modelos. Tente novamente.',
+  'refresh.notSignedIn': 'Faça login antes de atualizar a lista de modelos.',
+  'notice.modelUnavailable': '{model} não está mais disponível. Selecione outro modelo.',
 } satisfies Record<keyof typeof en, string>

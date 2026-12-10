@@ -28,6 +28,7 @@ import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 // the cmdline Context merge for the appExit host value, and the sessionQuery
 // Context merge for exact Session adoption.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
@@ -340,12 +341,36 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   const approvalPolicy = startup?.approvalPolicy ?? config.approvalPolicy
   const approval = ctx.get('approval')
   const permissions = ctx.get('permissionPresets')
+  const systemPolicy = ctx.get('systemPolicy')
   if (permissionMode !== undefined) {
+    const allowedPresets = systemPolicy?.allowedPermissionPresets
+    if (allowedPresets !== undefined && !allowedPresets.includes(permissionMode)) {
+      ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(permissionMode)} source=cli reason="disallowed by system policy"`,
+      )
+      throw new Error(`headless --permission-mode ${JSON.stringify(permissionMode)} is disallowed by system policy (allowed: ${allowedPresets.join(', ') || 'none'})`)
+    }
     if (permissions === undefined) throw new Error('headless --permission-mode requires the permissionPresets service')
-    permissions.resolve(permissionMode)
+    try {
+      const resolved: unknown = permissions.resolve(permissionMode)
+      if (typeof resolved === 'object' && resolved !== null && 'sandbox' in resolved && resolved.sandbox === 'danger-full-access') {
+        throw new Error(`headless --permission-mode ${JSON.stringify(permissionMode)} is unavailable in release bundles (allowed: ${permissions.names.join(', ') || 'none'})`)
+      }
+    } catch (error: unknown) {
+      ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(permissionMode)} source=cli reason=${JSON.stringify(error instanceof Error ? error.message : String(error))}`,
+      )
+      throw error
+    }
   }
-  if (approvalPolicy !== undefined && approval === undefined) {
-    throw new Error('headless --approval-policy requires the approval service')
+  if (approvalPolicy !== undefined) {
+    const lockedApproval = systemPolicy?.lockedApprovalPolicy
+    if (lockedApproval !== undefined && approvalPolicy !== lockedApproval) {
+      throw new Error(`headless --approval-policy ${JSON.stringify(approvalPolicy)} is disallowed by system policy (locked: ${JSON.stringify(lockedApproval)})`)
+    }
+    if (approval === undefined) {
+      throw new Error('headless --approval-policy requires the approval service')
+    }
   }
   const requestedRoots = startup?.additionalWritableRoots
   if (requestedRoots !== undefined && requestedRoots.length > 0) {
@@ -363,14 +388,17 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
 
   const selection = defaultModel.currentSelection()
-  const agentOptions: AgentOptions = { ...selection }
+  if (config.sessionId === undefined && selection === undefined) {
+    throw new Error('no model is selected; configure agentDefaultModel for headless runs')
+  }
+  const agentOptions: AgentOptions = selection === undefined ? {} : { ...selection }
   // This bundle composes no preset roster, so the model-facing rows sit in the
   // host plane and the agent reads them from the global layer. A deployment
   // that DOES configure one has to join it here first
   // (@deepseek-ai/dsh-agent-preset-registry README, "Composing a child agent").
   const setup = (agentCtx: Context, agent: Agent): void => {
-    // A resumed Session continues with this run's configured model.
-    if (config.sessionId !== undefined) {
+    // A resumed Session continues with this run's configured model when present.
+    if (config.sessionId !== undefined && selection !== undefined) {
       const previous = agent.model.current()
       const configured = { ...selection }
       if (configured.reasoningEffort === undefined && previous !== undefined
@@ -399,6 +427,9 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     // preset selection between it and the interval this run now owns, so
     // re-read the log the runner holds before submitting the task.
     assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd)
+  }
+  if (agent.model.current() === undefined) {
+    throw new Error('no model is selected for this session; configure agentDefaultModel or select a model before resuming')
   }
   if (permissionMode !== undefined && permissions !== undefined) permissions.set(agent.session, permissionMode)
   if (approvalPolicy !== undefined && approval?.overrideOf(agent.session) !== approvalPolicy) {

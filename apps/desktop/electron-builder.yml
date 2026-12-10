@@ -11,8 +11,8 @@ linux:
   syncDesktopName: true
   icon: resources/icon-windows.png
   category: Development
-  synopsis: DeepSeek Harness 内网智能体桌面客户端
-  description: 专为企业内网定制的 DeepSeek 智能体桌面端
+  synopsis: JZ_Harness_Assistant 内网智能体桌面客户端
+  description: 专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端
   executableName: deepseek-harness
   artifactName: "deepseek-harness-${version}-${arch}.${ext}"
   target:

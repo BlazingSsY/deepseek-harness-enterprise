@@ -3,38 +3,32 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/client/ui-settings-account/README.md
 /:
-  en: e59ec54c2c49f668
-  zh: b909ea7217e41791
+  en: dcfb3088dd68077b
+  zh: d837ce5d70922e3d
 /deepseek-ai-dsh-client-ui-settings-account:
-  en: 9ff7ac2d70f70b59
-  zh: ded522c4cfd6e040
+  en: f4c9934dbb7d3bc8
+  zh: 0fd8e51031bbe4a3
 /deepseek-ai-dsh-client-ui-settings-account/summary:
-  en: ae0090baa8615dbe
-  zh: 223a32d227e7d0a1
+  en: 52532af624a18aad
+  zh: e836fdbce56a8576
 /deepseek-ai-dsh-client-ui-settings-account/table-of-contents:
-  en: c26f81e8adf0128b
-  zh: e11ab371f51f66bc
+  en: 7d1fcea122001e0e
+  zh: 3e9d9dfda6f1fb7c
 /deepseek-ai-dsh-client-ui-settings-account/use-this-package:
-  en: c4bd33cd6d5c9537
-  zh: 5da552f40f5aebe7
-/deepseek-ai-dsh-client-ui-settings-account/use-this-package/desktop-onboarding:
-  en: 7ae4e68f9491b068
-  zh: f7478269bf8d28b3
+  en: 71c45c89b772f512
+  zh: 07e5b293b0b536ea
+/deepseek-ai-dsh-client-ui-settings-account/use-this-package/desktop-sign-in:
+  en: bb5e4afdbd829eee
+  zh: 92e615d0eb656630
 /deepseek-ai-dsh-client-ui-settings-account/understand-the-implementation:
-  en: 4a1fc7bc1ed16c7f
-  zh: 1d7c7c2d1efd86a2
+  en: 984ff13d40a5fa1a
+  zh: da71c8f8a1c3fd88
 /deepseek-ai-dsh-client-ui-settings-account/further-exploration:
-  en: aa4460feaf9c45c5
-  zh: 58bb6e088ec9607c
+  en: 85d5e451f499dbc1
+  zh: b9551692c19ed5cc
 /deepseek-ai-dsh-client-ui-settings-account/model-experience:
-  en: ee1df7ca3467ee3f
-  zh: 84904a5148da3862
+  en: 108ab64341bfc2cf
+  zh: 14c8385bac49b63e
 /deepseek-ai-dsh-client-ui-settings-account/model-experience/kv-cache-effect:
-  en: ca3015e252db0114
-  zh: ebca9253cf15e8e9
-/deepseek-ai-dsh-client-ui-settings-account/known-limitations-and-deferred-work:
-  en: 7afbd3f7afc20bd8
-  zh: f54c57e3d6738c7c
-/deepseek-ai-dsh-client-ui-settings-account/known-limitations-and-deferred-work/dev-note:
-  en: ebc93259d9f494e2
-  zh: dcc679e43cdbd594
+  en: 764145eedd65b7f7
+  zh: 573c7cd119ca8687

@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
@@ -15,8 +15,14 @@ import SandboxPolicyService, { SANDBOX_MODES, setSandboxMode } from '@deepseek-a
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 
-async function mounted(config: { mode?: 'read-only' | 'workspace-write' | 'danger-full-access'; workspaceRoot?: string; additionalWritableRoots?: string[] } = {}) {
+async function mounted(config: {
+  mode?: 'read-only' | 'workspace-write' | 'danger-full-access'
+  allowedModes?: ('read-only' | 'workspace-write' | 'danger-full-access')[]
+  workspaceRoot?: string
+  additionalWritableRoots?: string[]
+} = {}, options: { systemPolicy?: Record<string, unknown> } = {}) {
   const ctx = new Context()
+  if (options.systemPolicy !== undefined) ctx.provide('systemPolicy', options.systemPolicy)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SandboxPolicyService, config)
   return ctx
@@ -291,5 +297,86 @@ describe('the sandbox/mode session kit', () => {
     const modeEvents = session.snapshotEvents().filter(e => e.type === 'sandbox/mode')
     expect(modeEvents).toHaveLength(1)
     expect(modeEvents[0]?.data).toEqual({ mode: 'danger-full-access' })
+  })
+})
+
+describe('allowedModes and source-of-execution clamping', () => {
+  it('defaults allowedModes to all modes as a mutable copy', async () => {
+    const ctx = await mounted()
+    const modes = ctx.sandboxPolicy.allowedModes()
+    expect(modes).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+    modes.pop()
+    expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+    await ctx.fiber.dispose()
+  })
+
+  it('clamps legacy session logs and requests outside allowedModes without mutating the log', async () => {
+    const ctx = await mounted({
+      mode: 'workspace-write',
+      allowedModes: ['read-only', 'workspace-write'],
+      workspaceRoot: '/fallback',
+    })
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      const legacy = session('sess-legacy-danger', '/projects/current')
+      setSandboxMode(legacy, 'danger-full-access')
+      const snapshotBefore = legacy.snapshotEvents()
+
+      expect(ctx.sandboxPolicy.resolve({ session: legacy })).toMatchObject({
+        mode: 'workspace-write',
+        workspaceRoot: '/projects/current',
+      })
+      expect(ctx.sandboxPolicy.resolve({ session: legacy, mode: 'danger-full-access' })).toMatchObject({
+        mode: 'workspace-write',
+      })
+      expect(ctx.sandboxPolicy.overrideOf(legacy)).toBe('danger-full-access')
+      expect(legacy.snapshotEvents()).toEqual(snapshotBefore)
+      expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('source=session-log'))).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('intersects allowedModes with systemPolicy allowedPermissionPresets', async () => {
+    const ctx = await mounted(
+      { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'], workspaceRoot: '/fallback' },
+      {
+        systemPolicy: {
+          allowedPermissionPresets: ['read-only'],
+          patches: [
+            {
+              id: 'permission',
+              config: { presets: { 'read-only': { sandbox: 'read-only', approval: 'ask' } } },
+            },
+          ],
+        },
+      },
+    )
+    try {
+      expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only'])
+      const active = session('sess-policy-readonly', '/projects/current')
+      setSandboxMode(active, 'workspace-write')
+      expect(ctx.sandboxPolicy.resolve({ session: active }).mode).toBe('read-only')
+      expect(ctx.sandboxPolicy.overrideOf(active)).toBe('workspace-write')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('derives allowed sandbox modes when systemPolicy specifies preset mode names without patches', async () => {
+    const ctx = await mounted(
+      { allowedModes: ['read-only', 'workspace-write'] },
+      { systemPolicy: { allowedPermissionPresets: ['read-only'] } },
+    )
+    try {
+      expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only'])
+      expect(ctx.sandboxPolicy.resolve().mode).toBe('read-only')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

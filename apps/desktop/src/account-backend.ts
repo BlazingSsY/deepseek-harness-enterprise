@@ -2,44 +2,109 @@
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { parseRemoteStreamServerMessage, REMOTE_STREAM_MUX_PATH } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
-import type { AccountClientMetadata, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { AccountClientMetadata, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+
+/** UI-safe login attempt projection without credentials. */
+export interface DesktopAccountAttempt {
+  readonly id: SignInAttemptId
+  readonly phase:
+    | 'initializing'
+    | 'waiting-browser'
+    | 'exchanging'
+    | 'committing'
+    | 'succeeded'
+    | 'cancelled'
+    | 'expired'
+    | 'failed'
+  readonly authorizeUrl?: string
+  readonly expiresAt?: number
+  readonly errorCode?:
+    | 'no-response'
+    | 'network'
+    | 'protocol'
+    | 'expired'
+    | 'storage'
+    | 'invalid-credentials'
+    | 'account-locked'
+    | 'account-disabled'
+    | 'password-unchanged'
+    | 'session-revoked'
+    | 'session-expired'
+    | 'insecure-auth-url'
+    | 'tls-cert-error'
+    | 'auth-unreachable'
+}
+
+/** UI-safe account projection without DeepSeek platform links or credentials. */
+export interface DesktopAccountView {
+  readonly status: 'signed-out' | 'credential-stored' | 'password-change-required' | 'signed-in'
+  readonly attempt: DesktopAccountAttempt | null
+}
+
+const ACCOUNT_STATUSES: readonly DesktopAccountView['status'][] = [
+  'signed-out', 'credential-stored', 'password-change-required', 'signed-in',
+]
+const ATTEMPT_PHASES: readonly DesktopAccountAttempt['phase'][] = [
+  'initializing', 'waiting-browser', 'exchanging', 'committing',
+  'succeeded', 'cancelled', 'expired', 'failed',
+]
+const ATTEMPT_ERROR_CODES: readonly NonNullable<DesktopAccountAttempt['errorCode']>[] = [
+  'no-response', 'network', 'protocol', 'expired', 'storage',
+  'invalid-credentials', 'account-locked', 'account-disabled', 'password-unchanged',
+  'session-revoked', 'session-expired', 'insecure-auth-url', 'tls-cert-error', 'auth-unreachable',
+]
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 /** Authenticated unary caller shared with native onboarding. */
 export type AccountInvoke = (request: { namespace: string; method: string; args: Record<string, unknown> }) => Promise<unknown>
 
-/** Decode the UI-safe state received across HTTP or WebSocket. @param value - wire value. @returns account projection. */
-export function accountView(value: unknown): AccountView {
-  if (typeof value !== 'object' || value === null || !('status' in value)
-    || !['signed-out', 'credential-stored'].includes(String(value.status)) || !('attempt' in value)) {
+/**
+ * Decode the UI-safe state received across HTTP or WebSocket without DeepSeek platform links.
+ * @param value - wire value.
+ * @returns account projection.
+ */
+export function accountView(value: unknown): DesktopAccountView {
+  if (!isRecord(value) || !('status' in value) || !('attempt' in value)) {
     throw new Error('desktop account: invalid state')
   }
-  if (!('links' in value) || typeof value.links !== 'object' || value.links === null
-    || !('usageUrl' in value.links) || typeof value.links.usageUrl !== 'string'
-    || !('topUpUrl' in value.links) || typeof value.links.topUpUrl !== 'string') {
-    throw new Error('desktop account: invalid platform links')
-  }
-  validateBrowserDestination(value.links.usageUrl)
-  validateBrowserDestination(value.links.topUpUrl)
-  const attempt = value.attempt
-  if (attempt !== null && (typeof attempt !== 'object' || !('id' in attempt) || typeof attempt.id !== 'string'
-    || !('phase' in attempt) || !['initializing', 'waiting-browser', 'exchanging', 'committing', 'succeeded', 'cancelled', 'expired', 'failed'].includes(String(attempt.phase))
-    || ('authorizeUrl' in attempt && typeof attempt.authorizeUrl !== 'string')
-    || ('expiresAt' in attempt && (typeof attempt.expiresAt !== 'number' || !Number.isFinite(attempt.expiresAt)))
-    || ('errorCode' in attempt && !['no-response', 'network', 'protocol', 'expired', 'storage'].includes(String(attempt.errorCode))))) {
+  const status = ACCOUNT_STATUSES.find(candidate => candidate === value.status)
+  if (status === undefined) throw new Error('desktop account: invalid state')
+  const rawAttempt = value.attempt
+  if (rawAttempt === null) return { status, attempt: null }
+  if (!isRecord(rawAttempt) || typeof rawAttempt.id !== 'string') {
     throw new Error('desktop account: invalid attempt')
   }
-  if (attempt !== null && 'authorizeUrl' in attempt) {
-    validateBrowserDestination(String(attempt.authorizeUrl))
+  const phase = ATTEMPT_PHASES.find(candidate => candidate === rawAttempt.phase)
+  if (phase === undefined) throw new Error('desktop account: invalid attempt')
+  let authorizeUrl: string | undefined
+  if ('authorizeUrl' in rawAttempt && rawAttempt.authorizeUrl !== undefined) {
+    if (typeof rawAttempt.authorizeUrl !== 'string') throw new Error('desktop account: invalid attempt')
+    validateBrowserDestination(rawAttempt.authorizeUrl)
+    authorizeUrl = rawAttempt.authorizeUrl
   }
-  const parsed = value as AccountView
+  let expiresAt: number | undefined
+  if ('expiresAt' in rawAttempt && rawAttempt.expiresAt !== undefined) {
+    if (typeof rawAttempt.expiresAt !== 'number' || !Number.isFinite(rawAttempt.expiresAt)) {
+      throw new Error('desktop account: invalid attempt')
+    }
+    expiresAt = rawAttempt.expiresAt
+  }
+  let errorCode: DesktopAccountAttempt['errorCode']
+  if ('errorCode' in rawAttempt && rawAttempt.errorCode !== undefined) {
+    errorCode = ATTEMPT_ERROR_CODES.find(candidate => candidate === rawAttempt.errorCode)
+    if (errorCode === undefined) throw new Error('desktop account: invalid attempt')
+  }
   return {
-    status: parsed.status,
-    links: { usageUrl: parsed.links.usageUrl, topUpUrl: parsed.links.topUpUrl },
-    attempt: parsed.attempt === null ? null : {
-      id: parsed.attempt.id, phase: parsed.attempt.phase,
-      ...parsed.attempt.authorizeUrl === undefined ? {} : { authorizeUrl: parsed.attempt.authorizeUrl },
-      ...parsed.attempt.expiresAt === undefined ? {} : { expiresAt: parsed.attempt.expiresAt },
-      ...parsed.attempt.errorCode === undefined ? {} : { errorCode: parsed.attempt.errorCode },
+    status,
+    attempt: {
+      id: rawAttempt.id as SignInAttemptId,
+      phase,
+      ...authorizeUrl === undefined ? {} : { authorizeUrl },
+      ...expiresAt === undefined ? {} : { expiresAt },
+      ...errorCode === undefined ? {} : { errorCode },
     },
   }
 }
@@ -56,13 +121,13 @@ function validateBrowserDestination(value: string): void {
 /** Native account operations and explicitly owned stream lifetime. */
 export interface DesktopAccountBackend {
   /** @returns current account snapshot. */
-  state(): Promise<AccountView>
+  state(): Promise<DesktopAccountView>
   /** @param client - this window's identity and current language. @returns new or already-running login attempt. */
-  start(client: AccountClientMetadata): Promise<AccountView>
+  start(client: AccountClientMetadata): Promise<DesktopAccountView>
   /** @param id - attempt to cancel. @returns cancellation or completed commit state. */
-  cancel(id: SignInAttemptId): Promise<AccountView>
+  cancel(id: SignInAttemptId): Promise<DesktopAccountView>
   /** @param client - this window's identity. @returns state after local sign-out. */
-  signOut(client: AccountClientMetadata): Promise<AccountView>
+  signOut(client: AccountClientMetadata): Promise<DesktopAccountView>
   /**
    * @param listener - state recipient.
    * @param failed - stream failure recipient.
@@ -71,7 +136,7 @@ export interface DesktopAccountBackend {
    * @returns stream disposer.
    */
   watch(
-    listener: (state: AccountView) => void, failed: () => void, expired: () => void,
+    listener: (state: DesktopAccountView) => void, failed: () => void, expired: () => void,
     onAnalyticsEnabledChanged?: (enabled: boolean) => void,
   ): () => void
 }
@@ -84,7 +149,7 @@ export interface DesktopAccountBackend {
  * @returns account operations; watch callers own their subscriptions.
  */
 export function desktopAccountBackend(origin: string, invoke: AccountInvoke, cookies: () => Promise<string>): DesktopAccountBackend {
-  const call = async (method: string, args: Record<string, unknown> = {}): Promise<AccountView> =>
+  const call = async (method: string, args: Record<string, unknown> = {}): Promise<DesktopAccountView> =>
     accountView(await invoke({ namespace: 'account', method, args }))
   return {
     state: () => call('getState'),

@@ -2,7 +2,7 @@
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GeneralSectionComponentProps } from '../src/client/GeneralSection.tsx'
 import { GeneralSection } from '../src/client/GeneralSection.tsx'
@@ -310,5 +310,58 @@ describe('Host release change confirmation', () => {
     cleanup()
     prompt({ page: { version: '0.2.1' }, previous: { version: '0.2.1' }, host: undefined })
     expect(screen.getByRole('dialog').textContent).toContain('Service0.2.1UnknownPage0.2.1Unknown')
+  })
+})
+
+describe('DeveloperToolsRow policy lock', () => {
+  it('renders AdminLockedBadge and disables the toggle when locked reacts to policy', () => {
+    const state = createSnapshotStore(false)
+    const locked = createSnapshotStore(false)
+    const policyLockedError = createSnapshotStore<string | null>(null)
+
+    render(<DeveloperToolsRow
+      {...kit}
+      t={t}
+      useDeveloperTools={bindSnapshotSelector(state)}
+      setEnabled={vi.fn(() => Promise.resolve())}
+      locked={locked}
+      policyLockedError={policyLockedError}
+    />)
+
+    const toggle = screen.getByRole('switch', { name: en['developerTools.title'] })
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByText(en.configuredByAdmin)).toBeNull()
+
+    act(() => { locked.set(true) })
+
+    expect(screen.getByText(en.configuredByAdmin)).toBeTruthy()
+    expect(toggle.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('shows policyLocked copy on policy-locked rejections and generic copy otherwise', async () => {
+    const state = createSnapshotStore(false)
+    const locked = createSnapshotStore(false)
+    const policyLockedError = createSnapshotStore<string | null>(null)
+    const setEnabled = vi.fn()
+      .mockRejectedValueOnce(new Error('policy locked'))
+      .mockRejectedValueOnce(new Error('generic failure'))
+
+    render(<DeveloperToolsRow
+      {...kit}
+      t={t}
+      useDeveloperTools={bindSnapshotSelector(state)}
+      setEnabled={setEnabled}
+      locked={locked}
+      policyLockedError={policyLockedError}
+    />)
+
+    const toggle = screen.getByRole('switch', { name: en['developerTools.title'] })
+    policyLockedError.set('Modified by admin policy')
+    fireEvent.click(toggle)
+    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(en.policyLocked) })
+
+    policyLockedError.set(null)
+    fireEvent.click(toggle)
+    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(en['developerTools.error']) })
   })
 })

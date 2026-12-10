@@ -83,13 +83,13 @@ export const VIEWER_ENDPOINT_CLASSES = {
   // owner-only. A plugin that intends to expose one reclassifies it as 'plugin-offered', which still
   // only makes it eligible for the declaration path; the owner's per-share selection is the grant.
   'intranetDiagnostics/report': 'owner-only', // local deployment facts and configured intranet probes
-  'account/ackBonusNotified': 'owner-only', // owner account and sign-in; the served page never reads it
+  'intranetModels/refresh': 'owner-only', // owner triggers manual intranet model discovery
   'account/cancelSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/getBalance': 'owner-only', // owner account and sign-in; the served page never reads it
+  'account/changePassword': 'owner-only',
   'account/getProfile': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/getState': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/getUnnotifiedBonuses': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/hasRunningAccountTasks': 'owner-only', // owner account and sign-in; the served page never reads it
+  'account/retryStartupRefresh': 'owner-only',
   'account/signOut': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/startSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it

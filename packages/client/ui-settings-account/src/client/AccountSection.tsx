@@ -1,5 +1,6 @@
 /** Account settings renders safe Host state and explicit login actions. */
 import { Big } from 'big.js'
+import type { EnterpriseAccountView, EnterpriseProfile } from '@deepseek-ai/dsh-identity-enterprise/types'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AccountDetails, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
@@ -238,4 +239,60 @@ export function AccountSection({
         close={() => { setSignOutImpact(undefined) }} t={t} />}
     </section>
   )
+}
+
+
+/** Enterprise account state and the settings page's latest profile request. */
+export interface EnterpriseAccountSnapshot {
+  readonly view: EnterpriseAccountView | undefined
+  readonly profile?: { readonly status: 'ready'; readonly value: EnterpriseProfile } | { readonly status: 'failed' }
+}
+
+/** Enterprise account operations injected into settings. */
+export interface EnterpriseAccountSectionInjected {
+  readonly hooks: { readonly account: HostObservable<EnterpriseAccountSnapshot> }
+  readonly refreshAccount: () => Promise<void>
+  readonly hasRunningAccountTasks: () => Promise<boolean>
+  readonly signOut: () => Promise<void>
+}
+
+/** Enterprise settings page supplied to the settings section slot. */
+export type EnterpriseAccountSectionProps =
+  PropsRuntime<'settings.section'> & PropsLocale<'settings.account'> & InjectFace<EnterpriseAccountSectionInjected>
+
+/**
+ * Show the enterprise profile and its sign-out action.
+ * @param props - localized copy, account view and actions.
+ * @returns the account section, or null outside an authenticated session.
+ */
+export function EnterpriseAccountSection({ t, useAccount, refreshAccount, hasRunningAccountTasks, signOut }: EnterpriseAccountSectionProps) {
+  const { view, profile } = useAccount(value => value)
+  const [busy, setBusy] = useState(false)
+  const [impact, setImpact] = useState<boolean | 'unknown'>()
+  const userId = view?.status === 'signed-in' ? view.profile?.userId : undefined
+  useEffect(() => {
+    if (userId !== undefined) void refreshAccount()
+  }, [refreshAccount, userId])
+  if (view?.status !== 'signed-in') return null
+  const requestSignOut = async () => {
+    setBusy(true)
+    try { setImpact(await hasRunningAccountTasks()) }
+    catch { setImpact('unknown') }
+    finally { setBusy(false) }
+  }
+  return <section className={css.section} aria-label={t('nav')}>
+    {profile?.status === 'ready' ? <dl className={css.profileCard}>
+      <div className={css.row}><dt>{t('enterpriseUsername')}</dt><dd>{profile.value.username}</dd></div>
+      <div className={css.row}><dt>{t('enterpriseDisplayName')}</dt><dd>{profile.value.displayName}</dd></div>
+      <div className={css.row}><dt>{t('enterpriseCompany')}</dt><dd>{profile.value.company}</dd></div>
+      <div className={css.row}><dt>{t('enterpriseDepartment')}</dt><dd>{profile.value.department || '—'}</dd></div>
+    </dl> : profile?.status === 'failed' ? <div>
+      <p role="alert">{t('enterpriseProfileFailed')}</p>
+      <Button variant="outline" onClick={() => { void refreshAccount() }}>{t('platformRetry')}</Button>
+    </div> : <p role="status">{t('loading')}</p>}
+    <div className={css.actions}>
+      <Button variant="outline" disabled={busy} onClick={() => { void requestSignOut() }}>{t('signOut')}</Button>
+    </div>
+    {impact !== undefined && <SignOutDialog t={t} running={impact} signOut={signOut} close={() => { setImpact(undefined) }} />}
+  </section>
 }

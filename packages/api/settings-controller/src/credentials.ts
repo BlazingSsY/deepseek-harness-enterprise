@@ -6,6 +6,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-app-boot'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
@@ -99,6 +100,7 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async set(ref: string, value: string): Promise<void> {
     const request = parseRequest('credentials.set', setRequestSchema, { ref, value })
+    this.guardEnterpriseWrite('set', request.ref)
     const branded = credentialRef(request.ref)
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.set(branded, request.value))
@@ -112,9 +114,21 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async unset(ref: string): Promise<void> {
     const request = parseRequest('credentials.unset', unsetRequestSchema, { ref })
+    this.guardEnterpriseWrite('unset', request.ref)
     const branded = credentialRef(request.ref)
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.unset(branded))
+  }
+
+  /** Reject remote credential mutations while enterprise deployment config owns credentials. */
+  private guardEnterpriseWrite(op: 'set' | 'unset', ref: string): void {
+    if (this.ctx.get('enterpriseConfig') === undefined) return
+    this.ctx.logger.warn(`model.config.write_rejected op=credentials.${op} ref=${ref}`)
+    throw new RemoteError(
+      'credential/rejected',
+      'Credentials are managed by the enterprise deployment',
+      { ref },
+    )
   }
 
   /** Resolve the optional provider or report how to supply it. */

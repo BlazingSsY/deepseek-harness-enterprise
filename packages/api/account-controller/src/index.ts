@@ -1,93 +1,87 @@
-/** Authenticated Remote operations for account UI consumers. */
+/** Authenticated Remote operations for enterprise account UI consumers. */
 import { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { isRunningAccountTask } from '@deepseek-ai/dsh-deepseek-account'
+import { isRunningEnterpriseTask } from '@deepseek-ai/dsh-identity-enterprise'
 import type {} from '@deepseek-ai/dsh-agent'
-import type { AccountBonusBatch, AccountBonusOrderId, AccountClientMetadata, AccountDetails, AccountUserId } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { AccountView, SignInAttemptId } from './types.ts'
+import type {
+  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseProfile,
+  EnterpriseSignInAttemptId, EnterpriseSignInInput,
+} from '@deepseek-ai/dsh-identity-enterprise/types'
 
 /** Account commands and reconnect-safe state stream. */
 export class AccountController extends TypertRemoteService {
-  static inject = ['deepseekAccount', 'agents']
-  /** @param ctx - Host with the account provider mounted. */
+  static inject = ['enterpriseIdentity', 'agents']
+
+  /** @param ctx - Host with the enterprise identity provider mounted. */
   constructor(ctx: Context) { super(ctx, 'accountController', { namespace: 'account' }) }
+
   /**
-   * Read the safe account projection.
-   * @returns current account and attempt state.
+   * Read the account snapshot.
+   * @returns the current account and attempt state.
    */
   @Remote
-  getState(): Promise<AccountView> { return this.ctx.deepseekAccount.getState() }
+  getState(): Promise<EnterpriseAccountView> { return Promise.resolve(this.ctx.enterpriseIdentity.getState()) }
+
   /**
-   * Query display-safe Platform profile data.
-   * @param client - identity of the requesting UI; the Host derives Platform request headers from it.
-   * @returns profile outcome, or null when the account grant is absent or changed.
+   * Read the latest public profile from the identity service.
+   * @returns the cached profile of the signed-in account, or null while signed out.
    */
   @Remote
-  getProfile(client: AccountClientMetadata): Promise<AccountDetails['profile'] | null> {
-    return this.ctx.deepseekAccount.getProfile(client)
+  getProfile(): Promise<EnterpriseProfile | null> {
+    return Promise.resolve(this.ctx.enterpriseIdentity.profile ?? null)
   }
+
   /**
-   * Query Platform recharge-wallet balances.
-   * @param client - identity of the requesting UI; the Host derives Platform request headers from it.
-   * @returns balance outcome, or null when the account grant is absent or changed.
+   * Authenticate an enterprise account.
+   * @param input - username and password for this attempt.
+   * @returns account state after the attempt settles.
    */
   @Remote
-  getBalance(client: AccountClientMetadata): Promise<AccountDetails['balance'] | null> {
-    return this.ctx.deepseekAccount.getBalance(client)
+  startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView> {
+    return this.ctx.enterpriseIdentity.startSignIn(input)
   }
+
   /**
-   * Query the granted bonuses Platform has not yet recorded as displayed.
-   * @param client - identity of the requesting UI; its language selects the server-authored message.
-   * @returns bonuses with their account, or null when the account grant is absent or changed.
+   * Change the current account's password.
+   * @param input - current and replacement passwords.
+   * @returns state after the password change attempt.
    */
   @Remote
-  getUnnotifiedBonuses(client: AccountClientMetadata): Promise<AccountBonusBatch | null> {
-    return this.ctx.deepseekAccount.getUnnotifiedBonuses(client)
+  changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView> {
+    return this.ctx.enterpriseIdentity.changePassword(input)
   }
-  /**
-   * Record one displayed bonus as notified for the account it belongs to.
-   * @param accountId - account the notification was read for.
-   * @param orderId - granted bonus order the user saw.
-   * @param client - identity of the requesting UI; the Host derives Platform request headers from it.
-   * @returns true once Platform records the acknowledgement; false when the account is absent or changed.
-   */
-  @Remote
-  ackBonusNotified(accountId: AccountUserId, orderId: AccountBonusOrderId, client: AccountClientMetadata): Promise<boolean> {
-    return this.ctx.deepseekAccount.ackBonusNotified(accountId, orderId, client)
-  }
-  /**
-   * Begin browser sign-in.
-   * @param client - identity of the requesting UI, captured by a new attempt.
-   * @param callbackOrigin - browser-accessible loopback HTTP origin.
-   * @param loginSource - initiating UI, used to return from a failed exchange.
-   * @returns a new or already-active login attempt.
-   */
-  @Remote
-  startSignIn(client: AccountClientMetadata, callbackOrigin: string, loginSource: 'web' | 'desktop'): Promise<AccountView> {
-    return this.ctx.deepseekAccount.startSignIn(client, callbackOrigin, loginSource)
-  }
+
   /**
    * Cancel the named local attempt.
    * @param attemptId - attempt to cancel.
    * @returns settled cancellation or commit state.
    */
   @Remote
-  cancelSignIn(attemptId: SignInAttemptId): Promise<AccountView> { return this.ctx.deepseekAccount.cancelSignIn(attemptId) }
-  /**
-   * Inspect the latest logged request providers of running tasks, including tools and retries.
-   * @returns whether running work has a latest request context on the account route.
-   */
-  @Remote
-  hasRunningAccountTasks(): boolean {
-    return this.ctx.agents.list().some(isRunningAccountTask)
+  cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView> {
+    return this.ctx.enterpriseIdentity.cancelSignIn(attemptId)
   }
+
   /**
-   * Remove the local account grant and revoke it through Platform in the background, without deleting API keys.
-   * @param client - identity of the requesting UI, captured for the background revocation retries.
-   * @returns state after removing the local account grant.
+   * Retry startup renewal with the retained grant.
+   * @returns account state after a retained startup grant is retried.
    */
   @Remote
-  signOut(client: AccountClientMetadata): Promise<AccountView> { return this.ctx.deepseekAccount.signOut(client) }
+  retryStartupRefresh(): Promise<EnterpriseAccountView> { return this.ctx.enterpriseIdentity.retryStartupRefresh() }
+
+  /**
+   * Check for active enterprise account tasks.
+   * @returns whether signing out will interrupt running workspace work.
+   */
+  @Remote
+  hasRunningAccountTasks(): boolean { return this.ctx.agents.list().some(isRunningEnterpriseTask) }
+
+  /**
+   * Sign out of the active enterprise account.
+   * @returns account state after the local grant is removed.
+   */
+  @Remote
+  signOut(): Promise<EnterpriseAccountView> { return this.ctx.enterpriseIdentity.signOut() }
+
   /**
    * Subscribe to credential expiry without replaying prior notifications.
    * @param signal - stream lifetime.
@@ -97,7 +91,7 @@ export class AccountController extends TypertRemoteService {
   async *watchExpiry(signal: AbortSignal): AsyncIterable<'session-expired'> {
     let pending = 0
     let wake: (() => void) | undefined
-    const stop = this.ctx.on('deepseek-account/session-expired', () => { pending++; wake?.() })
+    const stop = this.ctx.on('enterprise-identity/session-expired', () => { pending++; wake?.() })
     const abort = (): void => { wake?.() }
     signal.addEventListener('abort', abort, { once: true })
     try {
@@ -116,6 +110,6 @@ export class AccountController extends TypertRemoteService {
    * @returns initial snapshot and subsequent changes.
    */
   @Remote({ mode: 'stream' })
-  watch(signal: AbortSignal): AsyncIterable<AccountView> { return this.ctx.deepseekAccount.watch(signal) }
+  watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView> { return this.ctx.enterpriseIdentity.watch(signal) }
 }
 export default AccountController

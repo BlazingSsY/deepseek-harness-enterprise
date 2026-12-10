@@ -2,88 +2,199 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import { assertUsableApiKey, LlmError } from '@deepseek-ai/dsh-llm'
+import type { EnterpriseModelCapability } from '@deepseek-ai/dsh-app-boot'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-llm'
-import { createContextAdapter, resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
+import type {} from '@deepseek-ai/dsh-llm-pi-ai'
+import { createContextAdapter, MODEL_NOT_FOUND_CODE, resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
 import type { PiAiModelProfile } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 
 import { Config, gatewayBase } from './config.ts'
 import type { IntranetSyncConfig } from './config.ts'
 import { probeIntranetModels } from './discovery.ts'
+import { gatewayCredentials } from './gateway-credentials.ts'
+import { IntranetSyncController } from './sync-controller.ts'
 
 export { Config } from './config.ts'
 export type { IntranetSyncConfig } from './config.ts'
 
-/** Merge deployment capabilities with discovery while preserving reasoning-model defaults. */
-function configuredModels(discovered: readonly LlmDiscoveredModel[], overrides: readonly PiAiModelProfile[]): PiAiModelProfile[] {
-  const models = new Map<string, PiAiModelProfile>()
-  for (const model of discovered) {
-    const reasoning = /r1|reasoner/i.test(model.id)
-    models.set(model.id, {
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Host intranet model catalog status and manual refresh service. */
+    intranetModels: IntranetModels
+  }
+}
+
+/**
+ * Host Remote and catalog-status service for intranet model discovery.
+ * Exposes `intranetModels.refresh()` to clients and `catalogStatus()` to Host services.
+ */
+export class IntranetModels extends TypertRemoteService {
+  /**
+   * Register the `intranetModels` Cordis service and Typert Remote namespace.
+   * @param ctx - owning Host context for this intranet sync plugin instance.
+   * @param controller - sync controller backing manual refreshes and catalog status queries.
+   */
+  constructor(ctx: Context, private readonly controller: IntranetSyncController) {
+    super(ctx, 'intranetModels')
+  }
+
+  /**
+   * Trigger an immediate intranet model list refresh for the signed-in account.
+   * @param signal - caller cancellation; aborting stops waiting without interrupting other callers.
+   * @returns the refreshed model count visible to the signed-in account.
+   * @throws RemoteError with `intranet/not-signed-in`, `intranet/refresh-failed`, or `gateway/cancelled`.
+   */
+  @Remote
+  async refresh(signal: AbortSignal): Promise<{ modelCount: number }> {
+    if (signal.aborted) {
+      throw new RemoteError('gateway/cancelled', 'Intranet model refresh was cancelled', {})
+    }
+    const outcome = await this.controller.sync('manual', signal)
+    if (outcome.status === 'ok') {
+      return { modelCount: outcome.modelCount }
+    }
+    if (outcome.status === 'cancelled') {
+      throw new RemoteError('gateway/cancelled', 'Intranet model refresh was cancelled', {})
+    }
+    if (outcome.status === 'signed-out') {
+      throw new RemoteError('intranet/not-signed-in', 'Sign in before refreshing intranet models', {})
+    }
+    if (outcome.status === 'invalid-client-config') {
+      throw new RemoteError(
+        'intranet/refresh-failed',
+        'Intranet model refresh failed: invalid client configuration; contact your administrator',
+        { reason: 'invalid-client-config' },
+      )
+    }
+    if (outcome.status === 'superseded') {
+      if (this.controller.catalogStatus() === 'signed-out') {
+        throw new RemoteError('intranet/not-signed-in', 'Sign in before refreshing intranet models', {})
+      }
+      throw new RemoteError(
+        'intranet/refresh-failed',
+        'Intranet model refresh was interrupted by an account change',
+        { reason: 'superseded' },
+      )
+    }
+    throw new RemoteError(
+      'intranet/refresh-failed',
+      'Intranet model refresh failed: model gateway is unavailable',
+      { reason: 'unavailable' },
+    )
+  }
+
+  /**
+   * Read the active account's intranet catalog status without exposing credentials.
+   * @returns `'signed-out'` when logged out, otherwise the active account's catalog status.
+   */
+  catalogStatus(): 'signed-out' | 'never-fetched' | 'invalid-client-config' | 'ok' | 'cached' {
+    return this.controller.catalogStatus()
+  }
+}
+
+/** Fill missing model capabilities from the embedded configuration. */
+function configuredModels(discovered: readonly LlmDiscoveredModel[], embedded: readonly EnterpriseModelCapability[], defaultMaxTokens: number): PiAiModelProfile[] {
+  const capabilities = new Map(embedded.map(model => [model.id, model]))
+  return discovered.map(model => {
+    const fallback = capabilities.get(model.id)
+    const contextWindow = model.contextWindow ?? fallback?.contextLength
+    const maxTokens = model.maxTokens ?? fallback?.maxOutputTokens ?? defaultMaxTokens
+    const input = model.inputModalities ?? (fallback?.capabilities.image ? ['text', 'image'] as const : undefined)
+    const reasoning = model.reasoning ?? fallback?.capabilities.reasoning ?? /r1|reasoner/i.test(model.id)
+    return {
       id: model.id,
-      name: `内网 ${model.name ?? model.id}`,
-      ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
-      ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
-      ...model.inputModalities === undefined ? {} : { input: [...model.inputModalities] },
+      name: model.name ?? fallback?.displayName ?? model.id,
+      ...contextWindow === undefined ? {} : { contextWindow },
+      maxTokens,
+      ...input === undefined ? {} : { input: [...input] },
       ...reasoning ? { compat: { thinkingFormat: 'deepseek' }, reasoningEfforts: { off: null, high: 'high' } } : {},
-    })
-  }
-  const overridden = new Set<string>()
-  for (const override of overrides) {
-    if (overridden.has(override.id)) throw new LlmError('intranet models contains a duplicate model id', 'INVALID_CONFIG')
-    overridden.add(override.id)
-    const fields = Object.fromEntries(Object.entries(override).filter(([key, value]) =>
-      value !== undefined && !(key === 'input' && Array.isArray(value) && value.length === 0),
-    )) as Partial<PiAiModelProfile>
-    models.set(override.id, { ...models.get(override.id), ...fields, id: override.id })
-  }
-  return [...models.values()]
+    }
+  })
 }
 
 /**
  * Discover and register an intranet route with the shared pi-ai transport.
- * @param ctx - plugin context with the llm registry and optional Host services.
- * @param input - gateway connection, discovery budget, and capability overrides.
- * @returns after discovery and registration; unload cancels discovery and withdraws the route.
+ * @param ctx - plugin context with the LLM registry, embedded configuration, and enterprise identity.
+ * @param input - discovery timing and model defaults.
+ * @returns after initial discovery and registration; unload stops refresh and awaits active probes.
  */
 export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<void> {
   const config = Config(input)
-  const baseURL = gatewayBase(config.baseUrl)
-  const apiKey = assertUsableApiKey(config.apiKey, 'intranet', 'apiKey')
-  configuredModels([], config.models)
-  const lifetime = new AbortController()
-  const pending = new Set<Promise<readonly LlmDiscoveredModel[]>>()
-  ctx.effect(() => async () => {
-    lifetime.abort()
-    await Promise.allSettled(pending)
-  }, 'intranet discovery lifetime')
-  const probe = (input: IntranetSyncConfig, signal: AbortSignal): Promise<readonly LlmDiscoveredModel[]> => {
-    const operation = probeIntranetModels(input, signal)
-    pending.add(operation)
-    void operation.then(() => pending.delete(operation), () => pending.delete(operation))
-    return operation
-  }
-  let discovered: readonly LlmDiscoveredModel[]
-  try { discovered = await probe(config, lifetime.signal) }
-  catch (error) {
-    if (lifetime.signal.aborted) return
-    if (!(error instanceof LlmError) || error.code === 'INVALID_CONFIG' || error.code === 'INVALID_CREDENTIAL') throw error
-    ctx.logger.warn(`intranet model discovery failed (${error.code}${error.failure.status === undefined ? '' : `, HTTP ${error.failure.status}`}); using configured fallback names. Check the gateway and reload this plugin to refresh.`)
-    discovered = config.fallbackModels.map(id => ({ id, name: `${id} (离线兜底)` }))
-  }
-  if (lifetime.signal.aborted) return
-  const profiles = resolveProfiles({
-    [config.providerId]: {
-      displayName: config.displayName,
-      api: 'openai-completions',
-      baseURL,
-      headers: config.headers,
-      models: configuredModels(discovered, config.models),
-      defaultContextWindow: config.defaultContextWindow,
-      defaultMaxTokens: config.defaultMaxTokens,
+  const enterprise = ctx.enterpriseConfig
+  if (enterprise === undefined) throw new LlmError('intranet sync requires enterpriseConfig', 'INVALID_CONFIG')
+  const policy = ctx.get('systemPolicy')
+  const baseURL = gatewayBase(policy?.lockedGatewayBase ?? enterprise.gatewayBase)
+  const allowedModels = policy?.allowedModelIds === undefined ? undefined : new Set(policy.allowedModelIds)
+  const requestHeaders = new Headers(Object.entries(config.headers ?? {}))
+  requestHeaders.delete('authorization')
+  requestHeaders.delete('x-dsh-client-key')
+  const headers = Object.fromEntries(requestHeaders)
+  const credentials = gatewayCredentials(ctx.enterpriseIdentity)
+  const controller = new IntranetSyncController(ctx, config,
+    signal => credentials.discover(token => probeIntranetModels({
+      baseURL, accessToken: token, clientKey: enterprise.clientKey, headers,
+      discoveryTimeoutMs: config.discoveryTimeoutMs,
+      onInvalidCapability: (id, field) => ctx.logger.warn(`intranet.capability.invalid ${id} ${field}`),
+    }, signal), signal),
+    models => resolveProfiles({
+      [config.providerId]: {
+        displayName: config.displayName, api: 'openai-completions', baseURL, headers,
+        models: configuredModels(models, enterprise.models, config.defaultMaxTokens),
+        defaultContextWindow: config.defaultContextWindow, defaultMaxTokens: config.defaultMaxTokens,
+      },
+    }),
+  )
+  ctx.effect(() => () => controller.dispose(), 'intranet discovery lifetime')
+
+  ctx.on('llm-pi-ai/request-headers', (request, outgoing, next) => {
+    if (request.provider === config.providerId) outgoing.set('x-dsh-client-key', enterprise.clientKey)
+    return next()
+  })
+  const adapter = createContextAdapter(ctx, {
+    profiles: () => controller.profiles,
+    resolveApiKey: credentials.accessToken,
+    async * withStreamCredential(send, signal) {
+      for await (const chunk of credentials.stream(send, signal)) {
+        if (chunk.type === 'finish' && chunk.reason.kind === 'error'
+          && chunk.reason.failure.code === MODEL_NOT_FOUND_CODE) {
+          void controller.sync('model-rejected')
+        }
+        yield chunk
+      }
     },
   })
-  const adapter = createContextAdapter(ctx, { profiles: () => profiles, resolveApiKey: () => Promise.resolve(apiKey) })
+  adapter.listModels = async provider => {
+    return (controller.profiles.get(provider)?.piProvider?.getModels() ?? []).map(model => ({
+      provider, id: model.id, name: model.name, inputModalities: [...model.input],
+    }))
+  }
+  adapter.providerInfo = () => ({ id: config.providerId, name: config.displayName })
+  if (allowedModels !== undefined) {
+    const assertAllowedModel = (model: string): void => {
+      if (!allowedModels.has(model)) {
+        throw new LlmError(`model "${model}" is disallowed by system policy`, MODEL_NOT_FOUND_CODE)
+      }
+    }
+    const basePrepareCall = adapter.prepareCall.bind(adapter)
+    const baseStream = adapter.stream.bind(adapter)
+    adapter.prepareCall = async (provider, model, signal) => {
+      assertAllowedModel(model)
+      const prepared = await basePrepareCall(provider, model, signal)
+      return {
+        model: prepared.model,
+        stream: options => {
+          assertAllowedModel(options.model)
+          return prepared.stream(options)
+        },
+      }
+    }
+    adapter.stream = options => {
+      assertAllowedModel(options.model)
+      return baseStream(options)
+    }
+  }
   ctx.llm.registerAdapter([config.providerId], adapter)
   ctx.llm.registerModelDiscovery(ctx.fiber.entry?.options.id ?? name, (request, signal) => {
     if (request.api !== undefined && request.api !== 'openai-completions') {
@@ -93,14 +204,18 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
       throw new LlmError('model discovery requested a different intranet provider', 'INVALID_DISCOVERY')
     }
     if (request.baseURL !== undefined && gatewayBase(request.baseURL) !== baseURL) {
-      throw new LlmError('change the intranet plugin configuration before probing another endpoint', 'INVALID_DISCOVERY')
+      throw new LlmError('intranet discovery requires the embedded gateway endpoint', 'INVALID_DISCOVERY')
     }
-    return probe({ ...config, ...request.apiKey === undefined ? {} : { apiKey: request.apiKey } },
-      signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal]))
+    if (request.apiKey !== undefined) {
+      throw new LlmError('intranet discovery requires the enterprise access token', 'INVALID_DISCOVERY')
+    }
+    return controller.discover(signal)
   })
+  new IntranetModels(ctx, controller)
+  await controller.start()
 }
 
 /** Loader-facing plugin name and default discovery namespace. */
 export const name = 'dsh-llm-intranet-sync'
-/** Model registry required before discovery starts. */
-export const inject = ['llm']
+/** Services required before discovery starts. */
+export const inject = ['llm', 'enterpriseConfig', 'enterpriseIdentity']

@@ -140,10 +140,9 @@ export class SandboxUnavailableError extends HarnessError {
   constructor(mode: ConfinedSandboxMode, detail?: string) {
     super(
       `sandbox mode "${mode}" is requested but no sandbox backend is usable on this host; `
-      + 'refusing to run the command unconfined. Install bubblewrap or run a Landlock-enforcing '
+      + 'refusing to run the command unconfined. Install bubblewrap (bwrap) or enable a Landlock-enforcing '
       + 'kernel (Linux), ensure sandbox-exec is usable (macOS), or ensure the ACL '
-      + 'restricted-token runner can start (Windows) — otherwise switch the consumer to '
-      + 'danger-full-access.'
+      + 'restricted-token runner can start (Windows).'
       + (detail === undefined ? '' : ` Runner failure: ${detail}`),
       SANDBOX_UNAVAILABLE,
     )
@@ -164,6 +163,12 @@ declare module '@deepseek-ai/cordis' {
     sandbox: SandboxProvider
   }
 }
+
+/**
+ * Active confinement backend reported by {@link SandboxProvider.activeBackend},
+ * or `'unavailable'` when no usable backend exists on this host.
+ */
+export type SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'
 
 /**
  * Abstract process-sandbox service. {@link confine} must return enforcing argv
@@ -190,6 +195,21 @@ export abstract class SandboxProvider extends Service {
    *   the selected backend achieves for it.
    */
   abstract confine(argv: readonly string[], policy: SandboxPolicy, signal?: AbortSignal): Promise<ConfinedArgv>
+
+  /**
+   * Report the confinement backend currently active on this host, or
+   * `'unavailable'` when no usable backend exists.
+   * @param signal - cancellation while resolving or inspecting the active backend.
+   * @returns the active backend identifier, defaulting to `'unavailable'`.
+   */
+  activeBackend(signal?: AbortSignal): Promise<SandboxBackendName> {
+    try {
+      signal?.throwIfAborted()
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    return Promise.resolve('unavailable')
+  }
 }
 
 export default SandboxProvider

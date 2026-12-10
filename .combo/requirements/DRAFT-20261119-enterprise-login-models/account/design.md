@@ -6,16 +6,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3`、`shared-D6` 落实；本模块不接触上游 key）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3` 落实；本模块通过 `account-D2` 提供用户访问令牌，验证：`account-T8`、`account-T12`）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（落实：`account-D1`、`account-D2`、`shared-D5`；验证：`account-T5`）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3`、`shared-D6` 落实；本模块在退出与切号时立即清理旧会话并发出退出事件触发撤销模型：`account-D3`；验证：`account-T23`、`account-T28`）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（由 `desktop-app`、`app-boot` 与 `shared-D4` 落实；本模块运行时只从 `ctx.enterpriseConfig` 读取，不硬编码地址）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（落实：`account-D5`、`account-D6`、`shared-D4`；验证：`account-T1`、`account-T18`、`account-T29`）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（落实：`account-D1`、`account-D5`、`account-D6`、`account-D7`、`shared-D4`、`shared-D7`；验证：`account-T18`、`account-T35`、`account-T46`；公网插件卸载在第二批由 `app-boot` 落实）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（属于第二批，由 `tool-execution` 落实）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（属于第二批，由 `app-boot` 落实）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：`account-D1`、`account-D3`、`account-D7`、`shared-D5`、`shared-D8`；验证：`account-T24`、`account-T36`）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -26,7 +17,7 @@
 
 ## account-D1 `dsh-identity-enterprise`（新包）：登录、首次改密、HTTPS 校验与刷新令牌存储
 
-- 需求：R20、R21、R22、R23、R29
+- 需求：R6、R20、R21、R22、R23、R29
 
 ### 调用链
 
@@ -44,13 +35,13 @@ AccountController#startSignIn          packages/api/account-controller/src/index
 新建包 `packages/credentials/identity-enterprise`（包名 `@deepseek-ai/dsh-identity-enterprise`），导出 Cordis 服务 `EnterpriseIdentity`（注册名 `enterpriseIdentity`，定义与公共接口见 `shared-D5`）。`static inject = ['credentials', 'enterpriseConfig']`（`enterpriseConfig` 见 `shared-D4`）。不复用 `ctx.authorization`（`packages/credentials/authorization/src/index.ts:209`）和 `DeepSeekAccount`（`packages/credentials/deepseek-account/src/index.ts:32`），原有 `deepseek-account` 与 `deepseek-account-platform` 包留在仓库不动（`card-delta.md` 决定）。
 
 1. **HTTPS 校验（R29）**：在 `startSignIn`、`changePassword`、`refresh`、`logout` 发出网络请求前调用 `assertHttpsAuthBase(this.ctx.enterpriseConfig.authBase)`。校验 `url.protocol === 'https:'` 且不含 `username`/`password`/`search`/`hash`；若不满足（例如 `http://10.0.0.5:8443`），不发起任何 `fetch`，直接将本次尝试置为 `failed`（`errorCode: 'insecure-auth-url'`）。
-2. **登录与首次强制改密（R20、R21、shared-D2）**：
-   - `startSignIn({ username, password })` 去除 `username` 首尾空白，`password` 原样使用；任一为空直接拒绝。生成单调 `attemptId`（`SignInAttemptId`）和 `AbortController`，推进 `attempt.phase`: `initializing` → `exchanging` → `committing` → `succeeded`（或 `cancelled` / `failed`）。
+2. **登录与首次强制改密（R6、R20、R21、shared-D2）**：
+   - `startSignIn({ username, password })` 去除 `username` 首尾空白，`password` 原样使用；任一为空直接拒绝。生成单调 `attemptId`（`EnterpriseSignInAttemptId`，独立定义在 `identity-enterprise/src/types.ts`，不依赖 `dsh-deepseek-account`）和 `AbortController`，推进 `attempt.phase`: `initializing` → `exchanging` → `committing` → `succeeded`（或 `cancelled` / `failed`）。
    - 若正在进行另一次登录，先取消前一次的 `AbortController`；响应返回后比对 `attemptId` 是否仍是当前活跃尝试，过期/已取消的响应直接丢弃，不写凭据（`account-T7`）。
-   - 向 `POST {authBase}/login` 提交 `{"username","password"}`（`redirect: 'error'`，超时 15 s）。
-   - 响应 `mustChangePassword === true` 时：只在内存保存受限 `accessToken`（`scope: 'password-change'`）、`accessExpiresAt` 和 `profile`，不写磁盘，状态进入 `password-change-required`，通知 `watch` 订阅者显示改密界面。
+   - 向 `POST {authBase}/login` 提交 `{"username","password"}`（`redirect: 'error'`，超时 15 s），响应体直接包含 `userId`（`shared-D2`），无需解码 JWT。
+   - 响应 `mustChangePassword === true` 时：只在内存保存受限 `accessToken`（`scope: 'password-change'`）、`accessExpiresAt` 和 `profile`，不写磁盘，状态进入 `password-change-required`，通知 `watch` 订阅者显示改密界面（`account-T47`）。
    - 响应 `mustChangePassword === false` 时：将 `{ version: 1, authBase, refreshToken, refreshExpiresAt, profile }` 作为 `GrantRecord`（`packages/credentials/credentials/src/types.ts:52-57`）经 `ctx.credentials.modifyRecord(KEY, ...)` 写入 `$DSH_HOME/.credentials.yaml`，`KEY = 'identity-enterprise/default'`；在内存保存 `accessToken` 与 `accessExpiresAt`；状态切为 `signed-in`；发出 `enterprise-identity/signed-in`（`profile`）。
-   - `changePassword({ oldPassword, newPassword })` 使用内存中的受限（或正式）访问令牌调用 `POST {authBase}/change-password`，成功后按上述 `mustChangePassword === false` 路径落盘刷新令牌并进入 `signed-in`。
+   - `changePassword({ oldPassword, newPassword })` 校验两字段非空，使用内存中的受限（或正式）访问令牌调用 `POST {authBase}/change-password`；失败时将 `password_unchanged`、`invalid_credentials`、`account_locked` 等映射进 `attempt`（含 `retryAfterSeconds`）保持 `password-change-required`（`account-T49`）；成功后按上述 `mustChangePassword === false` 路径落盘刷新令牌并进入 `signed-in`（`account-T47`、`T50`）。
 3. **错误码到中文提示映射（R22、R29、R114、shared-D1）**：扩展 `EnterpriseSignInErrorCode`，按 `shared-D1` 的 `error.code` 与传输错误映射，客户端只读 `errorCode`（含可选 `retryAfterSeconds`）经 locale 字典渲染：
 
 | 服务端 `error.code` / 传输错误 | `errorCode` | 中文提示（`zh`） |
@@ -108,9 +99,8 @@ intranet-gateway 请求模型/推理
    - 续期遇到网络不可达或超时（`auth-unreachable` / `tls-cert-error`）：**保留本机刷新令牌不删除**，状态置为 `signed-out` 且标记 `canRetryStartupRefresh = true`，登录界面提示"无法连接认证服务，请检查网络后重试"并提供"重试"按钮；用户点击重试时调用 `retryStartupRefresh()` 用原刷新令牌再次续期，成功后直接进入工作区（`account-T10`）。
 2. **单飞互斥与防旧令牌重放覆盖（R24、R25）**：
    - `refreshInFlight: Promise<string> | undefined` 保证同一时刻最多发出 1 次 `POST {authBase}/refresh`。多个并行请求（例如同时拉模型列表和推理）在访问令牌过期或剩余有效期 ≤ 60 s 时调用 `accessToken()`，全部复用同一个 `refreshInFlight` 承诺（`account-T12`）。
-   - 维护内存中的 `sessionGeneration: number` 与当前 `storedRefreshToken` 指纹（SHA-256 前 8 字节，仅用于内存比对，不写日志）。每次续期开始前快照 `(gen, rtFingerprint)`：
-     - 续期成功写盘时，在 `modifyRecord` 回调内再次核对当前磁盘记录的 `refreshToken` 仍等于发起续期时的旧令牌且 `gen === this.sessionGeneration`；若已被更新或已退出，放弃覆盖。
-     - 续期返回 `refresh_token_invalid` 时，若当前磁盘记录已轮换为新令牌（`rt-2` ≠ 发起时的 `rt-1`），视为重放的旧请求，直接忽略不删盘、不退出（`account-T11`）。
+   - 每次请求捕获当前 `sessionGeneration`；退出或重新登录时递增它，旧请求成功或失败都不再修改当前凭据（`account-T11`、`account-T17`）。同一 Host 的凭据写入复用现有 `modifyRecord`，不另建令牌指纹或跨进程比较交换协议。
+   - 当前会话收到 `refresh_token_invalid` 就清除凭据并要求重新登录。服务端已轮换但响应丢失时也按此恢复，不尝试取回已签发的令牌（见 `shared/design.md` 的实施复杂度边界）。
 
 ### 契约
 
@@ -142,7 +132,7 @@ AccountController#signOut              packages/api/account-controller/src/index
     -> ctx.emit('enterprise-identity/signed-out', 'user')
       -> installEnterpriseTaskCancellation -> agent.cancel({ kind: 'hook', reason: 'enterprise-identity/signed-out' })
       -> intranet-gateway 监听 -> 撤销全部内网模型
-    -> RevocationQueue#enqueue(authBase, capturedRefreshToken)  packages/credentials/identity-enterprise/src/logout.ts <- 新增
+    -> revokeInBackground(authBase, capturedRefreshToken, signal)  packages/credentials/identity-enterprise/src/logout.ts <- 新增
       -> POST {authBase}/logout        (后台指数退避重试，见 shared-D2)
 ```
 
@@ -152,23 +142,23 @@ AccountController#signOut              packages/api/account-controller/src/index
    - `invalidateAccessToken(token, serverCode?)` 先比对 `token === this.currentAccessToken`；若不匹配（例如用户已重新登录，旧在途请求的 401 晚到），立即返回不做任何处理（`account-T17`）。
    - 若 `serverCode === 'account_disabled'`，不尝试刷新，直接进入 `expireSession('disabled')`。
    - 若 `serverCode === 'token_expired'` 或 `'unauthorized'`（或未提供），先通过 `refreshTokenSingleFlight` 尝试续期一次：续期成功则直接返回，调用方重试一次即可完成请求（`account-T14`）；续期失败且原因为 `account_disabled` 或 `refresh_token_invalid`，进入 `expireSession(reason)`（`account-T13`、`account-T15`）。
-   - `expireSession(reason)` 使用单飞锁 `this.removing`（参考 `packages/credentials/deepseek-account-platform/src/index.ts:329-342`），并递增 `sessionGeneration`：先删本机记录、清空内存访问令牌和资料、将状态置为 `signed-out` 并在 `attempt` 记录失败原因，然后依次发出 `enterprise-identity/signed-out`（`reason`）和 `enterprise-identity/session-expired`。并发的多个 403 `account_disabled` 短路通知或多个 401 续期失败通知都会被单飞合并，只执行一次凭据清理、只发一次过期事件（`account-T16`）。
+   - `expireSession(reason)` 使用单飞锁 `this.removing`（参考 `packages/credentials/deepseek-account-platform/src/index.ts:329-342`），并递增 `sessionGeneration`：先捕获退出前的 `previousUsername = this.profile?.username`，删本机记录、清空内存访问令牌和资料、将状态置为 `signed-out` 并在 `attempt` 记录失败原因，然后依次发出 `enterprise-identity/signed-out`（`reason, previousUsername`）和 `enterprise-identity/session-expired`。并发的多个 403 `account_disabled` 短路通知或多个 401 续期失败通知都会被单飞合并，只执行一次凭据清理、只发一次过期事件（`account-T16`）。
 2. **主动退出登录（R27）**：
    - `signOut()` 共用 `this.removing` 单飞锁；若当前已为 `signed-out` 且本机无记录，直接返回当前 `EnterpriseAccountView`，不发 `/logout`（`account-T27`）。
-   - 取消进行中的登录尝试，读取并捕获当前 `refreshToken` 后立即调用 `ctx.credentials.deleteRecord(KEY)`，递增 `sessionGeneration`，清空内存令牌和资料，发出 `enterprise-identity/signed-out`（`'user'`），推送 `watch` 快照，立即返回 `signed-out`（不等待服务端 `/logout`）。
-   - 捕获的 `refreshToken` 交给 `RevocationQueue` 在后台调用 `POST {authBase}/logout`（参考 `packages/credentials/deepseek-account-platform/src/logout.ts:21-37`）。退避策略：初始 1 s、指数翻倍、封顶 60 s、单次请求超时 10 s，服务关闭时随 `AbortSignal` 取消。`/logout` 对不存在或已吊销的令牌返回 204（`shared-D2`），天然幂等；队列只操作入队时捕获的旧令牌，不读取或修改当前已登录的新账号状态（`account-T28`）。
+   - 取消进行中的登录尝试，读取并捕获当前 `refreshToken` 与退出前 `previousUsername = this.profile?.username` 后立即调用 `ctx.credentials.deleteRecord(KEY)`，递增 `sessionGeneration`，清空内存令牌和资料，发出 `enterprise-identity/signed-out`（`'user', previousUsername`），推送 `watch` 快照，立即返回 `signed-out`（不等待服务端 `/logout`）。
+   - 用一个局部异步函数持有捕获的 `refreshToken`，在后台调用 `POST {authBase}/logout`（参考 `packages/credentials/deepseek-account-platform/src/logout.ts:21-37`）。退避策略：初始 1 s、指数翻倍、封顶 60 s、单次请求超时 10 s，服务关闭时随 `AbortSignal` 取消。`/logout` 对不存在或已吊销的令牌返回 204（`shared-D2`），天然幂等；函数只操作退出时捕获的旧令牌，不读取或修改当前已登录的新账号状态（`account-T28`）。
 3. **退出时取消运行中任务（R27、R112）**：
-   - 在 `packages/credentials/identity-enterprise/src/account-tasks.ts` 提供 `isRunningEnterpriseTask(agent)`（检查 `agent.status === 'running'` 且最新请求上下文来自内网模型路由）与 `installEnterpriseTaskCancellation(ctx)`（参考 `packages/credentials/deepseek-account/src/account-tasks.ts:12-34`）。
+   - 在 `packages/credentials/identity-enterprise/src/account-tasks.ts` 提供 `isRunningEnterpriseTask(agent)`（检查 `agent.status === 'running'`，在企业部署下退出登录即封锁整个工作区，匹配 `ENTERPRISE_LLM_PROVIDER_ID` 或任何活跃运行中的会话任务）与 `installEnterpriseTaskCancellation(ctx)`（参考 `packages/credentials/deepseek-account/src/account-tasks.ts:12-34`）。
    - 监听 `enterprise-identity/signed-out`，对所有运行中的内网任务调用 `agent.cancel({ kind: 'hook', reason: 'enterprise-identity/signed-out' }, { keepInbox: true })`。没有运行中任务时不调用 `agent.cancel`，不修改已完成会话（`account-T25`）。
 
 ### 契约
 
-- 任务：后台吊销队列为内存级异步任务，以捕获的 `(authBase, refreshToken)` 为幂等单元；收到 204 即移出队列，连接/5xx 失败按指数退避重试直到成功或 Host 退出。
+- 任务：后台吊销只是一个可取消的重试循环，204 后结束；网络/5xx 失败按上述退避重试，其他错误记录脱敏日志后结束。Host 退出即停止，不跨重启补发，不设任务表、队列管理器或完成确认协议。
 - 事件：发出 `enterprise-identity/signed-out`（`reason: 'user' | 'expired' | 'disabled' | 'revoked'`）和 `enterprise-identity/session-expired`（无参数），详见 `shared-D5`。
 
 ### 数据与迁移
 
-无持久化迁移；后台吊销队列仅驻留内存，不把已退出的刷新令牌重新写回磁盘（符合 R23、R27）。
+无持久化迁移；退出后不再将捕获的刷新令牌写盘（R23、R27）。
 
 ## account-D4 `account-controller` 与 `remotes`：`account.*` Remote 改造与远程事件转发
 
@@ -188,26 +178,28 @@ Host ctx.emit('enterprise-identity/signed-out' | 'session-expired')
 
 ### 改什么
 
-1. **`AccountController`（`packages/api/account-controller/src/index.ts:10-120`）**：
-   - `static inject` 从 `['deepseekAccount', 'agents']` 改为 `['enterpriseIdentity', 'agents']`。第一批在桌面与 Web 发布组合（`packages/bundle/web-app/cordis.patch.yml:143-144`、`packages/bundle/web-app/package.json`、`apps/desktop/package.json`，由第一批 `S43` 与 `dsh-llm-intranet-sync` 一并挂载，见 `shared-D7`、`intranet-gateway-D1`）中默认挂载 `dsh-identity-enterprise` 以提供 `enterpriseIdentity` 服务，确保第一批发布组合中 `account-controller` 正常激活。
+1. **`AccountController`（`packages/api/account-controller/src/index.ts:10-120`）与 `liveshare` 同步**：
+   - `static inject` 从 `['deepseekAccount', 'agents']` 改为 `['enterpriseIdentity', 'agents']`。为避免 `S32`–`S42` 期间 `web-app` 缺少 `enterpriseIdentity` 导致 `AccountController` 悬停于 `FIBER_PENDING`，**在 `S32` 同一步**即向 Web 与桌面共用的发布组合（`packages/bundle/web-app/cordis.patch.yml:143-144`、`packages/bundle/web-app/package.json`；不向只承载 Electron 主进程的 `apps/desktop/package.json` 添加 Host 插件依赖）挂载 `dsh-identity-enterprise`（`S43` 再挂载 `dsh-llm-intranet-sync`）。
    - 保留并改造的 `@Remote` 方法：
      - `getState(): Promise<EnterpriseAccountView>`
      - `getProfile(): Promise<EnterpriseProfile | null>`（直接读企业身份服务缓存的最近一次 `TokenSet` 资料，不发额外 HTTP，见 `shared-D2`；未登录返回 `null`）
      - `startSignIn(input: { username: string; password: string }): Promise<EnterpriseAccountView>`
      - `changePassword(input: { oldPassword: string; newPassword: string }): Promise<EnterpriseAccountView>`
-     - `cancelSignIn(attemptId: SignInAttemptId): Promise<EnterpriseAccountView>`
+     - `cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>`
      - `retryStartupRefresh(): Promise<EnterpriseAccountView>`
      - `hasRunningAccountTasks(): boolean`（改用 `isRunningEnterpriseTask`）
      - `signOut(): Promise<EnterpriseAccountView>`
      - `watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>`
      - `watchExpiry(signal: AbortSignal): AsyncIterable<'session-expired'>`（监听 `enterprise-identity/session-expired`）
    - 删除企业版不再提供的三个方法：`getBalance`（`:34-37`）、`getUnnotifiedBonuses`（`:43-46`）、`ackBonusNotified`（`:54-56`）（`account-T32`）。
-2. **远程事件转发表（`packages/api/remotes/src/remote-events.ts:11,35-36`）**：
-   - 类型导入由 `@deepseek-ai/dsh-deepseek-account/types` 换成 `@deepseek-ai/dsh-identity-enterprise/types`。
-   - 将 `deepseek-account/session-expired`、`deepseek-account/model-sign-in-required` 两行替换为 `{ event: 'enterprise-identity/signed-out', mode: 'emit' }` 和 `{ event: 'enterprise-identity/session-expired', mode: 'emit' }`（`shared-D5`、`account-T45`）。
-3. **测试默认响应与目录生成**：
-   - `packages/test-support/client-runtime/src/assembly/remote-default-responses.ts:38-42,53`：移除 `account/getBalance`、`account/getUnnotifiedBonuses`、`account/ackBonusNotified`；`account/watch` 默认帧改为 `{ status: 'signed-out', attempt: null, profile: null }`（不含 `links` 与 `platform.deepseek.com`，`account-T46`）。
-   - 修改服务和事件后执行 `pnpm run gen-cordis-catalog`，更新 `packages/extensions/tool-cordis/src/api-catalog.ts` 并通过 `verify-cordis-catalog`。
+   - **同步更新 `packages/experimental/liveshare/src/endpoint-classification.ts:86-96`**：删除上述已下线的 3 个 `account/*` 端点，新增 `'account/changePassword': 'owner-only'` 与 `'account/retryStartupRefresh': 'owner-only'`，满足 `VIEWER_ENDPOINT_CLASSES` 编译期双向完备性断言。
+2. **远程事件转发表（`packages/api/remotes/src/remote-events.ts:11,35-36` 与 `src/index.ts:17-31`）**：
+   - **保留**原有 `@deepseek-ai/dsh-deepseek-account/types` 及两项 `deepseek-account/*` 转发表项（保证不改代码的 `packages/experimental/client-ui-cot-translation` 持续通过 Client `typecheck`）。
+   - **追加** `@deepseek-ai/dsh-identity-enterprise/types` 导入及 `{ event: 'enterprise-identity/signed-out', mode: 'emit' }`、`{ event: 'enterprise-identity/session-expired', mode: 'emit' }`（`shared-D5`、`account-T45`）。
+3. **测试默认响应、Web 测试基座与目录生成（随 `S32` 原子切换）**：
+   - `packages/test-support/client-runtime/src/assembly/remote-default-responses.ts:38-42,53`：与 `AccountController` 和 `ui-settings-account` 在同一步骤（`S32`）原子切换，移除 `account/getBalance`、`account/getUnnotifiedBonuses`、`account/ackBonusNotified`；`account/watch` 默认帧改为 `{ status: 'signed-out', attempt: null, profile: null }`，新增客户端测试文件命名为 `packages/test-support/client-runtime/tests/remote-default-responses.client.spec.ts`（带 `.client.spec.ts` 后缀以归入 Client 编译面，`account-T46`）。
+   - **适配 Web 组装测试与 E2E 测试基座**：由于 `S32` 为 Web 与桌面统一启用未登录全屏 `EnterpriseLoginOverlay`（`acquireOverlayInert`），在 `S32` 同步更新 `apps/web/tests/assembled-remote.ts`（为既有工作区组装测试默认覆盖 `account/watch` 为 `'signed-in'` 企业账号快照）与 `apps/web/tests/scaffold.ts`（为直连 Loader 的 Web E2E 默认注入测试夹具 `enterpriseConfig` 与 `'signed-in'` 登录态，同时保留可选参数 `enterpriseAuth?: 'signed-in' | 'signed-out'` 供 `S71` `enterprise-login.e2e.ts` 验证未登录挡板与首次改密全流程），防止存量 Web 组装快照与 `S44` `default-model.e2e.ts` 被登录遮罩或 `auditStartupEntries` 卡死。
+   - 修改服务和事件后同步更新 `scripts/gen-cordis-catalog.ts`、`docs/subsystems/credentials.{md,zh.md,i18n.yaml}` 并执行 `pnpm run gen-cordis-catalog`，通过 `verify-cordis-catalog`。
 4. **其余受影响调用方**：
    - `packages/web/web-deepseek-api/src/transport.ts:83,110` 与 `packages/web/web-search-deepseek/src/index.ts:118,158` 本身用 `ctx.get('deepseekAccount')` 可选读取，不挂载时自动走无账户分支，无需改动；
    - `packages/client/product-analytics/src/index.ts:34` 与 `packages/experimental/client-ui-cot-translation/src/client/mount.ts:35` 在企业组合中不启用（或第二批卸载），第一批不动其包代码。
@@ -223,7 +215,7 @@ Host ctx.emit('enterprise-identity/signed-out' | 'session-expired')
 
 ## account-D5 `ui-settings-account`：工作区登录挡板与首次强制改密界面（`shell.overlay`）
 
-- 需求：R20、R21、R22、R25、R27、R29
+- 需求：R6、R20、R21、R22、R25、R27、R29
 
 ### 调用链
 
@@ -322,9 +314,9 @@ Electron main startup                  apps/desktop/src/main.ts:618-665,1390-145
 
 ### 改什么
 
-1. **桌面主进程移除 DeepSeek 登录与欢迎窗口路径（R20）**：
-   - `apps/desktop/src/main.ts:624-665`：移除 `connectDesktopWelcome`、`accountBackend.watch` 中调用 `shell.openExternal(platformLoginUrl(...))`、`showWelcome()` 和 `pendingWelcomeNotice` 的逻辑；桌面启动 Host 就绪后直接进入主窗口（`openInitialWindow` 直接调用 `enterWorkspace()`，`account-T35`）。
-   - `apps/desktop/src/main.ts:1390-1439`：移除欢迎窗口的 `startSignIn`/`cancelSignIn`/`copySignInLink`/`saveApiKey` IPC 注册与打开逻辑；保留 `needsWelcome` 返回 `false`（`apps/desktop/src/welcome-api.ts:74-76`）。
+1. **桌面主进程移除 DeepSeek 登录与欢迎窗口路径并保留语言初始化通道（R20）**：
+   - `apps/desktop/src/welcome-backend.ts` 与 `apps/desktop/src/main.ts:624-665,951-958,1445-1469`：**保留**主进程连接本机 Host 读取 `settings/describe`（`localePreference`）的轻量通道以支撑 `DESKTOP_IPC.localeBootstrap`、原生菜单/托盘多语言初始化与 `writeDesktopLocaleCache`，**剥离并删除** `apps/desktop/src/account-backend.ts`（删除对旧 `AccountView.links` 的强校验）、`accountBackend.watch` 中调用 `shell.openExternal(platformLoginUrl(...))`、`showWelcome()`、`pendingWelcomeNotice` 及 `DESKTOP_IPC.onboardingApiKey`；桌面启动 Host 就绪后 `openInitialWindow` 同步完语言即直接 `enterWorkspace()`（`account-T35`）。
+   - `apps/desktop/src/main.ts:1390-1439`：移除欢迎窗口的 `startSignIn`/`cancelSignIn`/`copySignInLink`/`saveApiKey` IPC 注册与打开逻辑；保留 `needsWelcome` 返回 `false`（`apps/desktop/src/welcome-api.ts:74-76`），同步更新 `welcome-host.spec.ts`、`welcome-startup.spec.ts`、`welcome-window.spec.ts` 并移除已废弃的 `account-backend.spec.ts`。
    - `apps/desktop/src/main.ts:1474-1477`：`open-url` 保持只处理 `dsh://open` / `dsh://open/`（聚焦已有主窗口，`account-T38`），忽略任何 OAuth 回调深链，不写凭据（`account-T37`）。
    - `apps/desktop-host/src/index.ts:141-143`：`installPlatformSessionPublisher` 内部使用 `ctx.inject(['deepseekAccount'], ...)`（`platform-session.ts:11`），当企业组合不挂载 `deepseekAccount` 时自动不激活，不报错。
 2. **退出登录中断对话的文案（R112、R100）**：
@@ -361,8 +353,8 @@ Web / CLI 启动 Host
 
 1. **桌面 Host**：在 `apps/desktop/src/host-process.ts:212-220` 的 `spawn(this.node, [...])` 参数列表最前加入 `'--use-system-ca'`，使桌面版的所有身份认证请求（`account`）和网关模型/推理请求（`intranet-gateway`）自动信任系统证书库（`account-T40`）。
 2. **Web Host 与 CLI**：
-   - 在根目录 `package.json:210,214` 的 `dsh`、`start:web` 启动命令加入 `--use-system-ca`。
-   - 若通过已发布的 `dsh` 二进制或 systemd 启动，部署/启动脚本通过 `NODE_OPTIONS=--use-system-ca` 或 `node --use-system-ca` 传入（在 `apps/desktop/scripts/linux-launcher.sh:6-8` 的 `ELECTRON_RUN_AS_NODE=1` 分支不吞参数，保持透传）。
+   - 在根目录 `package.json:210,214` 的 `dsh`、`start:web` 启动命令以及 `scripts/dev-web.ts:421` 拉起子进程参数中加入 `'--use-system-ca'`。
+   - 对已发布全局/打包 `dsh` 入口，在 `apps/desktop/scripts/linux-launcher.sh:6-8` 与运维启动包装脚本/环境变量说明中默认注入 `NODE_OPTIONS=--use-system-ca`（或 `node --use-system-ca`），确保源码开发、打包运行与生产部署的 `dsh web` / `headless` 一致信任操作系统证书库。
 3. **安全边界不变**：
    - `packages/boot/app-boot/src/index.ts:137,154` 的 `BOOTSTRAP_NAMES` 保持不变，继续禁止 `.env` 设置 `NODE_EXTRA_CA_CERTS` 和 `NODE_TLS_REJECT_UNAUTHORIZED`。
    - 绝不提供跳过 TLS 校验的选项或降级逻辑；当服务端证书由未安装到系统证书库的 CA 签发或主机名不匹配时，`fetch` 抛出 TLS 错误，由 `account-D1` 映射为 `tls-cert-error`（"无法连接认证服务：证书校验失败"，`account-T41`、`account-T42`）。
@@ -381,7 +373,7 @@ Web / CLI 启动 Host
 |---|---|---|---|---|
 | 身份服务与现有 `DeepSeekAccount` 的关系 | A 新建独立包 `dsh-identity-enterprise` 与独立服务名 `enterpriseIdentity`；B 实现 `DeepSeekAccount` 抽象类并复用 `ctx.authorization` 流程 | A | `DeepSeekAccount` 的方法签名与余额、赠金、浏览器 PKCE 回调强绑定；独立服务把接口压小为 `profile`、`accessToken`、`invalidateAccessToken` 和登录/改密/退出，不污染上游包，也便于第二批整包卸载 `deepseek-account` | R20–R27 |
 | 桌面与 Web 登录界面承载位置 | A 放在客户端 `ui-settings-account` 的 `shell.overlay`，桌面与 Web 共用，删除桌面主进程欢迎窗登录路径；B 保留桌面独立欢迎窗，Web 另写一套 | A | 桌面与 Web 共享同一套 React 表单、状态流和 locale，避免双份维护与行为漂移；且复用了已有的 `OnboardingSurface` + `acquireOverlayInert` | R20、R21、R25 |
-| 退出登录时服务端吊销策略 | A 本地立即删令牌并回登录页，捕获的刷新令牌入内存退避队列在后台调 `/logout`；B 同步等待 `/logout` 成功后再退出 | A | 断网或认证服务故障时用户仍能立即退出并撤销本机模型，不卡死界面；服务端 `/logout` 幂等返回 204，服务恢复后自动补吊销 | R27 |
+| 退出登录时服务端吊销策略 | A 本地立即退出，局部异步函数后台重试 `/logout`；B 同步等待服务端 | A | 断网不阻塞本机退出；Host 存活期间重试，不建设队列或跨重启补偿 | R27 |
 | 信任操作系统证书库的方式 | A 给 Host Node 进程传原生 `--use-system-ca`；B 启动时扫描 Linux 常见 CA 路径手工拼接 `NODE_EXTRA_CA_CERTS` 或自定义 `undici` Agent | A | 仓库基线已是 Node >=24.9，`--use-system-ca` 同时覆盖 Linux/macOS 系统证书库且对 `fetch`/`https` 透明生效，零自维护路径代码，不碰 `BOOTSTRAP_NAMES` 安全限制 | R114 |
 
 ## 复用清单

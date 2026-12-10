@@ -1,0 +1,216 @@
+# Embedded enterprise default system policy for @deepseek-ai/dsh-app-boot.
+# Overrides are read from /etc/dsh-kylin/policy.yml and replace this file whole.
+# Only JSON-schema YAML literals are permitted; !!js expressions are rejected.
+
+# Official accounts and external model routes (R60)
+- id: deepseek-account
+  name: '@deepseek-ai/dsh-deepseek-account-platform'
+  disabled: true
+
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+  disabled: true
+
+- id: llm-deepseek-account
+  name: '@deepseek-ai/dsh-llm-deepseek-account'
+  disabled: true
+
+# Telemetry, session upload, product analytics, and feedback (R62)
+- id: session-log-deepseek
+  name: '@deepseek-ai/dsh-session-log-deepseek'
+  disabled: true
+
+- id: ui-settings-session-log
+  name: '@deepseek-ai/dsh-client-ui-settings-session-log'
+  disabled: true
+
+- id: otel
+  name: '@deepseek-ai/dsh-otel'
+  disabled: true
+
+- id: session-telemetry-otel
+  name: '@deepseek-ai/dsh-session-telemetry-otel'
+  disabled: true
+
+- id: desktop-product-telemetry
+  name: '@deepseek-ai/dsh-host-product-telemetry-otel'
+  disabled: true
+
+- id: product-analytics
+  name: '@deepseek-ai/dsh-client-product-analytics'
+  disabled: true
+
+- id: message-feedback
+  name: '@deepseek-ai/dsh-message-feedback'
+  disabled: true
+
+- id: ui-message-feedback
+  name: '@deepseek-ai/dsh-client-ui-message-feedback'
+  disabled: true
+
+- id: command-feedback
+  name: '@deepseek-ai/dsh-command-feedback'
+  disabled: true
+
+# Public web search and search settings UI (R63)
+- id: web-search-deepseek
+  name: '@deepseek-ai/dsh-web-search-deepseek'
+  disabled: true
+
+- id: web-deepseek-api
+  name: '@deepseek-ai/dsh-web-deepseek-api'
+  disabled: true
+
+- id: web-search-exa
+  name: '@deepseek-ai/dsh-web-search-exa'
+  disabled: true
+
+- id: web-search-perplexity
+  name: '@deepseek-ai/dsh-web-search-perplexity'
+  disabled: true
+
+- id: ui-settings-web-search
+  name: '@deepseek-ai/dsh-client-ui-settings-web-search'
+  disabled: true
+
+# Experimental recommendations and auto-review preset (R64, R74)
+- id: creation-recommendations
+  name: '@deepseek-ai/dsh-creation-recommendations'
+  disabled: true
+
+- id: client-ui-creation-recommendations
+  name: '@deepseek-ai/dsh-client-ui-creation-recommendations'
+  disabled: true
+
+- id: plugin-recommendations
+  name: '@deepseek-ai/dsh-plugin-recommendations'
+  disabled: true
+
+- id: client-ui-plugin-recommendations
+  name: '@deepseek-ai/dsh-client-ui-plugin-recommendations'
+  disabled: true
+
+- id: action-cards
+  name: '@deepseek-ai/dsh-action-cards'
+  disabled: true
+
+- id: client-ui-action-cards
+  name: '@deepseek-ai/dsh-client-ui-action-cards'
+  disabled: true
+
+- id: auto-review
+  name: '@deepseek-ai/dsh-experimental-auto-review'
+  disabled: true
+
+# Core sandbox, approval, and permission-preset enforcement (R82, R84)
+- id: sandbox
+  name: '@deepseek-ai/dsh-sandbox-local'
+  disabled: false
+
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  disabled: false
+  config:
+    mode: workspace-write
+
+- id: fs-sandbox
+  name: '@deepseek-ai/dsh-fs-sandbox'
+  disabled: false
+
+- id: approval
+  name: '@deepseek-ai/dsh-user-approval'
+  disabled: false
+  config:
+    policy: ask
+
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  disabled: false
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+
+# Public web search tool disabled on top-level and interactive presets (R63)
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    search: false
+
+- id: preset-standard
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    plugins:
+      - id: tool-web
+        name: '@deepseek-ai/dsh-tool-web'
+        config:
+          search: false
+      - id: tool-bash
+        name: '@deepseek-ai/dsh-tool-bash'
+        config:
+          requireApprovalPerCommand: true
+      - id: tool-pwsh
+        name: '@deepseek-ai/dsh-tool-pwsh'
+        config:
+          requireApprovalPerCommand: true
+
+- id: preset-ptc
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    plugins:
+      - id: tool-web
+        name: '@deepseek-ai/dsh-tool-web'
+        config:
+          search: false
+      - id: tool-bash
+        name: '@deepseek-ai/dsh-tool-bash'
+        config:
+          requireApprovalPerCommand: true
+      - id: tool-pwsh
+        name: '@deepseek-ai/dsh-tool-pwsh'
+        config:
+          requireApprovalPerCommand: true
+
+- id: preset-cordis
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    plugins:
+      - id: tool-web
+        name: '@deepseek-ai/dsh-tool-web'
+        config:
+          search: false
+      - id: tool-bash
+        name: '@deepseek-ai/dsh-tool-bash'
+        config:
+          requireApprovalPerCommand: true
+      - id: tool-pwsh
+        name: '@deepseek-ai/dsh-tool-pwsh'
+        config:
+          requireApprovalPerCommand: true
+
+- id: preset-minimal
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    plugins:
+      - id: persistent-shell
+        name: cordis:group
+        group: true
+        config:
+          - id: persistent-bash
+            name: '@deepseek-ai/dsh-tool-bash-persistent'
+            config:
+              requireApprovalPerCommand: true
+          - id: persistent-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh-persistent'
+            config:
+              requireApprovalPerCommand: true
+
+# Disable public npm registry probing (R64)
+- id: ui-plugin-manager
+  name: '@deepseek-ai/dsh-client-ui-plugin-manager'
+  config:
+    registryProbeEnabled: false

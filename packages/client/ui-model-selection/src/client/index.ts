@@ -135,11 +135,18 @@ export function apply(ctx: ClientContext): void {
       ui: {
         kind: 'popupSelect',
         searchMode: 'fuzzy-label',
-        searchLabels: () => ({
-          placeholder: t('search.placeholder'),
-          empty: t('empty.models'),
-          noResults: t('search.empty'),
-        }),
+        searchLabels: () => {
+          const catalogStatus = models.catalogStatus()
+          return {
+            placeholder: t('search.placeholder'),
+            empty: catalogStatus === 'never-fetched'
+              ? t('empty.unreachable')
+              : catalogStatus === 'invalid-client-config'
+                ? t('empty.invalidClientConfig')
+                : t('empty.models'),
+            noResults: t('search.empty'),
+          }
+        },
         options: async (session) => {
           if (sessions.subagentAddress(session.sessionId) !== undefined) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
@@ -184,6 +191,8 @@ export function apply(ctx: ClientContext): void {
           load: () => {
             if (available) directory.load().catch(() => { /* surfaced on the store */ })
           },
+          refresh: () => available ? models.refresh() : Promise.resolve(),
+          openDiagnostics: () => { models.openIntranetDiagnostics() },
           resolveText: text => ctx.locale.resolveText(text),
           select: (selection: ModelSelection) => available
             ? directory.select(selection)

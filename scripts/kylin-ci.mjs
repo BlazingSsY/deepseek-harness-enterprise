@@ -8,6 +8,158 @@ import { desktopTargetBuildPaths } from '../apps/desktop/scripts/desktop-build-p
 import { resolveKylinDistributionVersion } from './kylin-distribution-version.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
+const ENTERPRISE_LOCAL_FILENAME = 'enterprise.local.json'
+const ENTERPRISE_ENV_KEYS = {
+  authBase: 'DSH_ENTERPRISE_AUTH_BASE',
+  gatewayBase: 'DSH_ENTERPRISE_GATEWAY_BASE',
+  clientKey: 'DSH_ENTERPRISE_CLIENT_KEY',
+}
+const ENTERPRISE_TOP_FIELDS = ['schema', 'authBase', 'gatewayBase', 'clientKey', 'models']
+const ENTERPRISE_MODEL_FIELDS = ['id', 'displayName', 'contextLength', 'maxOutputTokens', 'capabilities']
+const ENTERPRISE_CAPABILITY_FIELDS = ['tools', 'image', 'reasoning']
+
+function enterprisePreflightError(field, envName) {
+  const detail = envName === undefined ? field : `${field} (${envName})`
+  return new Error(`Kylin CI: missing or invalid enterprise configuration (${detail})`)
+}
+
+function parseEnterpriseJson(text, field, envName) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw enterprisePreflightError(`${field} JSON`, envName)
+  }
+}
+
+function readLocalEnterpriseJson(localPath) {
+  let bytes
+  try {
+    bytes = readFileSync(localPath)
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ENOENT') return undefined
+    throw enterprisePreflightError('local JSON')
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw enterprisePreflightError('local JSON')
+  }
+}
+
+function readEnterpriseModelsFile(path) {
+  let bytes
+  try {
+    bytes = readFileSync(path)
+  } catch {
+    throw enterprisePreflightError('models file', 'DSH_ENTERPRISE_MODELS_FILE')
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw enterprisePreflightError('models file', 'DSH_ENTERPRISE_MODELS_FILE')
+  }
+}
+
+function assertEnterpriseRecord(value, field, envName) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw enterprisePreflightError(field, envName)
+  }
+  return value
+}
+
+function assertEnterpriseFields(value, allowed, parent, keys, envName) {
+  const row = assertEnterpriseRecord(value, parent, envName)
+  for (const name of Object.keys(row)) {
+    if (allowed.includes(name)) continue
+    const printable = /^[\p{L}_][\p{L}\p{N}_.-]*$/u.test(name)
+      && !keys.some(key => typeof key === 'string' && key.length > 0 && (key.includes(name) || name.includes(key)))
+    throw enterprisePreflightError(printable ? `${parent}.${name}` : parent, envName)
+  }
+  return row
+}
+
+function validateEnterpriseHttpsUrl(value, field, envName) {
+  if (typeof value !== 'string' || !/^https:\/\/[^/@?#\\\s]+(?:\/[^?#\\\s]*)?$/iu.test(value) || !URL.canParse(value)) {
+    throw enterprisePreflightError(field, envName)
+  }
+  return value
+}
+
+function validateEnterpriseNonblank(value, field, envName) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw enterprisePreflightError(field, envName)
+  }
+  return value
+}
+
+function validateEnterpriseCount(value, field, envName) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw enterprisePreflightError(field, envName)
+  }
+  return value
+}
+
+function validateEnterpriseModel(value, index, keys, envName) {
+  const path = `models[${index}]`
+  const row = assertEnterpriseFields(value, ENTERPRISE_MODEL_FIELDS, path, keys, envName)
+  const caps = assertEnterpriseFields(row.capabilities, ENTERPRISE_CAPABILITY_FIELDS, `${path}.capabilities`, keys, envName)
+  const capabilities = {}
+  for (const name of ENTERPRISE_CAPABILITY_FIELDS) {
+    if (typeof caps[name] !== 'boolean') throw enterprisePreflightError(`${path}.capabilities.${name}`, envName)
+    capabilities[name] = caps[name]
+  }
+  return {
+    id: validateEnterpriseNonblank(row.id, `${path}.id`, envName),
+    ...(row.displayName === undefined ? {} : { displayName: validateEnterpriseNonblank(row.displayName, `${path}.displayName`, envName) }),
+    contextLength: validateEnterpriseCount(row.contextLength, `${path}.contextLength`, envName),
+    ...(row.maxOutputTokens === undefined ? {} : { maxOutputTokens: validateEnterpriseCount(row.maxOutputTokens, `${path}.maxOutputTokens`, envName) }),
+    capabilities,
+  }
+}
+
+/**
+ * Validate and resolve enterprise client installation settings before starting a Kylin CI build.
+ * @param {NodeJS.ProcessEnv} [env] Environment variables supplied to the build invocation.
+ * @param {string} [localPath] Optional local enterprise configuration JSON path.
+ * @returns {{ schema: 1, authBase: string, gatewayBase: string, clientKey: string, models?: unknown[] }} Validated embed settings.
+ */
+export function preflightKylinEnterpriseEmbed(
+  env = process.env,
+  localPath = join(ROOT, 'apps', 'desktop', ENTERPRISE_LOCAL_FILENAME),
+) {
+  const localText = readLocalEnterpriseJson(localPath)
+  const local = localText === undefined
+    ? { schema: 1 }
+    : assertEnterpriseRecord(parseEnterpriseJson(localText, 'local'), 'local JSON')
+  const merged = { ...local }
+  for (const [field, envName] of Object.entries(ENTERPRISE_ENV_KEYS)) {
+    const candidate = env[envName]
+    if (typeof candidate === 'string' && candidate.trim() !== '') merged[field] = candidate
+  }
+  let modelsEnvName
+  if (typeof env.DSH_ENTERPRISE_MODELS_JSON === 'string' && env.DSH_ENTERPRISE_MODELS_JSON.trim() !== '') {
+    modelsEnvName = 'DSH_ENTERPRISE_MODELS_JSON'
+    merged.models = parseEnterpriseJson(env.DSH_ENTERPRISE_MODELS_JSON, 'models', modelsEnvName)
+  } else if (typeof env.DSH_ENTERPRISE_MODELS_FILE === 'string' && env.DSH_ENTERPRISE_MODELS_FILE.trim() !== '') {
+    modelsEnvName = 'DSH_ENTERPRISE_MODELS_FILE'
+    merged.models = parseEnterpriseJson(readEnterpriseModelsFile(env.DSH_ENTERPRISE_MODELS_FILE), 'models', modelsEnvName)
+  }
+  const keys = [merged.clientKey, local.clientKey]
+  const row = assertEnterpriseFields(merged, ENTERPRISE_TOP_FIELDS, 'enterprise.json', keys)
+  if (row.schema !== 1) throw enterprisePreflightError('schema')
+  if (row.models !== undefined && !Array.isArray(row.models)) throw enterprisePreflightError('models', modelsEnvName)
+  const validatedClientKey = validateEnterpriseNonblank(row.clientKey, 'clientKey', 'DSH_ENTERPRISE_CLIENT_KEY')
+  if (/[\r\n\0]/u.test(validatedClientKey)) throw enterprisePreflightError('clientKey', 'DSH_ENTERPRISE_CLIENT_KEY')
+  return {
+    schema: 1,
+    authBase: validateEnterpriseHttpsUrl(row.authBase, 'authBase', 'DSH_ENTERPRISE_AUTH_BASE'),
+    gatewayBase: validateEnterpriseHttpsUrl(row.gatewayBase, 'gatewayBase', 'DSH_ENTERPRISE_GATEWAY_BASE'),
+    clientKey: validatedClientKey,
+    ...(row.models === undefined ? {} : {
+      models: row.models.map((item, index) => validateEnterpriseModel(item, index, keys, modelsEnvName)),
+    }),
+  }
+}
 
 /**
  * Validate dispatch text before using it as a Git revision or distribution filename.
@@ -104,8 +256,8 @@ function lockfileDigest() {
   return createHash('sha256').update(readFileSync(join(ROOT, 'pnpm-lock.yaml'))).digest('hex')
 }
 
-function resolveTarget(inputs) {
-  const arch = process.env.KYLIN_BUILD_ARCH
+function resolveTarget(inputs, sourceEnv = process.env) {
+  const arch = sourceEnv.KYLIN_BUILD_ARCH
   if (process.platform !== 'linux' || arch !== process.arch) throw new Error('Kylin CI: use a matching native Linux runner')
   verifySource(inputs.sourceCommit)
   const { version } = JSON.parse(readFileSync(join(ROOT, 'apps/desktop/package.json'), 'utf8'))
@@ -113,20 +265,76 @@ function resolveTarget(inputs) {
     directory: desktopTargetBuildPaths(`linux-${arch}`).artifacts }
 }
 
-async function build(inputs) {
-  const { arch, version, names, directory } = resolveTarget(inputs)
-  const lockfileSha256 = lockfileDigest()
+async function finalizeKylinBuild(inputs, { arch, version, names, directory, lockfileSha256 }) {
+  // Loaded here because validate and verify-source run before dependencies are installed.
+  const portable = await import('./kylin-portable.mjs')
+  const sourceTime = new Date(git(['show', '-s', '--format=%cI', inputs.sourceCommit]))
+  await portable.createKylinPortableArchive(directory, names[0], sourceTime)
+  await portable.verifyKylinPortableArchive(directory, names[0])
+  // The FUSE-less builder makes the launcher set APPIMAGE_EXTRACT_AND_RUN, and the runtime answers only
+  // --appimage-offset before extracting; other runtime options extract and start the application.
+  const offset = await portable.smokeKylinPortableArchive(directory, names[0], ['--appimage-offset'])
+  if (!/^[1-9]\d*\n$/u.test(offset)) throw new Error(`Kylin CI: portable launcher returned no AppImage offset: ${JSON.stringify(offset)}`)
+  const assets = await inspectKylinCiArtifacts(directory, names)
+  const report = {
+    schemaVersion: 1, sourceCommit: inputs.sourceCommit, sourceDirty: false,
+    applicationVersion: version, distributionRevision: Number(inputs.revision), architecture: arch,
+    lockfileSha256, builderNode: process.versions.node,
+    builderGlibc: process.report.getReport().header.glibcVersionRuntime,
+    checks: ['focused-tests', 'acp-stdout-expected', 'official-artifacts-build', 'packaged-runtime-smoke', 'build:check',
+      'portable-archive-launcher', ...arch === 'x64' ? ['doc-sync'] : []],
+    limitations: ['Final AppImage GUI acceptance is pending.', 'No physical Kylin, native desktop shell, or FUSE launch is tested.'],
+    assets,
+  }
+  writeFileSync(join(directory, 'kylin-build.json'), `${JSON.stringify(report, null, 2)}\n`)
+  writeFileSync(join(directory, 'SHA256SUMS'), assets.map(asset => `${asset.sha256}  ${asset.name}\n`).join(''))
+}
+
+/**
+ * Validate enterprise packaging inputs, mask credentials in CI logs, test, build, and archive native packages.
+ * @param {{ sourceCommit: string, revision: string }} inputs Validated commit and distribution revision.
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   localEnterprisePath?: string,
+ *   runCommand?: (args: string[], env: NodeJS.ProcessEnv) => void,
+ *   resolveBuildTarget?: (inputs: { sourceCommit: string, revision: string }, env: NodeJS.ProcessEnv) => { arch: string, version: string, names: string[], directory: string },
+ *   verifyBuildSource?: (sourceCommit: string) => void,
+ *   readLockfileDigest?: () => string,
+ *   finalizeBuild?: (inputs: { sourceCommit: string, revision: string }, context: { arch: string, version: string, names: string[], directory: string, lockfileSha256: string, env: NodeJS.ProcessEnv }) => Promise<void>,
+ *   writeLog?: (text: string) => void,
+ * }} [options] Optional collaborators for isolated testing of preflight, logging, and command dispatch.
+ * @returns {Promise<{ env: NodeJS.ProcessEnv }>} Resolves with the sanitized build environment after packaging and verification complete.
+ */
+export async function build(inputs, options = {}) {
+  const sourceEnv = options.env ?? process.env
+  const localEnterprisePath = options.localEnterprisePath ?? join(ROOT, 'apps', 'desktop', ENTERPRISE_LOCAL_FILENAME)
+  const writeLog = options.writeLog ?? (text => process.stdout.write(text))
+  const runCommand = options.runCommand ?? run
+  const resolveBuildTarget = options.resolveBuildTarget ?? resolveTarget
+  const verifyBuildSource = options.verifyBuildSource ?? verifySource
+  const readLockfileDigest = options.readLockfileDigest ?? lockfileDigest
+  const finalizeBuild = options.finalizeBuild ?? finalizeKylinBuild
+
+  const enterprise = preflightKylinEnterpriseEmbed(sourceEnv, localEnterprisePath)
+  if (sourceEnv.CI === 'true' || sourceEnv.GITHUB_ACTIONS === 'true') {
+    writeLog(`::add-mask::${enterprise.clientKey}\n`)
+  }
+  writeLog('Kylin CI: preflight verified enterprise configuration (authBase, gatewayBase, clientKey: <REDACTED>)\n')
+
+  const { arch, version, names, directory } = resolveBuildTarget(inputs, sourceEnv)
+  const lockfileSha256 = readLockfileDigest()
   const env = {
-    ...process.env,
+    ...sourceEnv,
     DSH_DESKTOP_BUILD_COMMIT: inputs.sourceCommit,
     DSH_DESKTOP_BUILD_DIRTY: '0',
     DSH_TELEMETRY_DISABLED: '1',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: ROOT,
   }
-  run(['install', '--frozen-lockfile'], env)
-  run(['run', 'build:official', '--scope', 'artifacts'], env)
-  run(['exec', 'vitest', 'run',
+  runCommand(['install', '--frozen-lockfile'], env)
+  runCommand(['run', 'build:official', '--scope', 'artifacts'], env)
+  runCommand(['exec', 'vitest', 'run',
     'scripts/kylin-ci.spec.ts',
+    'scripts/kylin-package-workflow.spec.ts',
     'scripts/kylin-portable.spec.ts',
     'scripts/kylin-distribution-version.spec.ts',
     'apps/desktop/tests/package-kylin.spec.ts',
@@ -161,35 +369,15 @@ async function build(inputs) {
     'packages/llm/llm-deepseek-account/tests/provider.spec.ts',
     'packages/mcp/mcp-client/tests/protocol.spec.ts',
   ], env)
-  run(['run', 'test:expected', 'apps/cli/tests/profiles/acp/tests/stdout.expected.e2e.ts'], env)
-  verifySource(inputs.sourceCommit)
-  run(['run', `package:kylin:${arch}`, '--', '--skip-build'], env)
-  run(['run', 'build:check'], env)
-  if (arch === 'x64') run(['run', 'doc-sync'], env)
-  verifySource(inputs.sourceCommit)
-  if (lockfileSha256 !== lockfileDigest()) throw new Error('Kylin CI: dependency lock changed during the build')
-  // Loaded here because validate and verify-source run before dependencies are installed.
-  const portable = await import('./kylin-portable.mjs')
-  const sourceTime = new Date(git(['show', '-s', '--format=%cI', inputs.sourceCommit]))
-  await portable.createKylinPortableArchive(directory, names[0], sourceTime)
-  await portable.verifyKylinPortableArchive(directory, names[0])
-  // The FUSE-less builder makes the launcher set APPIMAGE_EXTRACT_AND_RUN, and the runtime answers only
-  // --appimage-offset before extracting; other runtime options extract and start the application.
-  const offset = await portable.smokeKylinPortableArchive(directory, names[0], ['--appimage-offset'])
-  if (!/^[1-9]\d*\n$/u.test(offset)) throw new Error(`Kylin CI: portable launcher returned no AppImage offset: ${JSON.stringify(offset)}`)
-  const assets = await inspectKylinCiArtifacts(directory, names)
-  const report = {
-    schemaVersion: 1, sourceCommit: inputs.sourceCommit, sourceDirty: false,
-    applicationVersion: version, distributionRevision: Number(inputs.revision), architecture: arch,
-    lockfileSha256, builderNode: process.versions.node,
-    builderGlibc: process.report.getReport().header.glibcVersionRuntime,
-    checks: ['focused-tests', 'acp-stdout-expected', 'official-artifacts-build', 'packaged-runtime-smoke', 'build:check',
-      'portable-archive-launcher', ...arch === 'x64' ? ['doc-sync'] : []],
-    limitations: ['Final AppImage GUI acceptance is pending.', 'No physical Kylin, native desktop shell, or FUSE launch is tested.'],
-    assets,
-  }
-  writeFileSync(join(directory, 'kylin-build.json'), `${JSON.stringify(report, null, 2)}\n`)
-  writeFileSync(join(directory, 'SHA256SUMS'), assets.map(asset => `${asset.sha256}  ${asset.name}\n`).join(''))
+  runCommand(['run', 'test:expected', 'apps/cli/tests/profiles/acp/tests/stdout.expected.e2e.ts'], env)
+  verifyBuildSource(inputs.sourceCommit)
+  runCommand(['run', `package:kylin:${arch}`, '--', '--skip-build'], env)
+  runCommand(['run', 'build:check'], env)
+  if (arch === 'x64') runCommand(['run', 'doc-sync'], env)
+  verifyBuildSource(inputs.sourceCommit)
+  if (lockfileSha256 !== readLockfileDigest()) throw new Error('Kylin CI: dependency lock changed during the build')
+  await finalizeBuild(inputs, { arch, version, names, directory, lockfileSha256, env })
+  return { env }
 }
 
 async function gui(inputs, installed = false) {

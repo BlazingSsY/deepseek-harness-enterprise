@@ -89,3 +89,17 @@ it('does not dispatch when cancelled during preparation', async () => {
   expect(b.stream).not.toHaveBeenCalled()
   expect(b.session.snapshotEvents()).toEqual([])
 })
+
+it('rejects with model-unavailable when no default model is selected', async () => {
+  const b = fixture()
+  const ctx = new Context()
+  roots.push(ctx)
+  ctx.provide('llm', { prepareCall: b.prepareCall } as never)
+  ctx.provide('sessions', { get: b.get } as never)
+  ctx.provide('agentDefaultModel', { currentSelection: () => undefined } as never)
+  const controller = new PromptEnhanceController(ctx, PromptEnhanceController.Config({ maxInputChars: 32 }))
+  await expect(controller.enhance({ sessionId: b.session.id, text: 'Draft' }, new AbortController().signal))
+    .rejects.toMatchObject({ code: 'promptEnhance/failed', details: { reason: 'model-unavailable' } })
+  expect(b.prepareCall).not.toHaveBeenCalled()
+  expect(b.session.snapshotEvents()).toEqual([])
+})

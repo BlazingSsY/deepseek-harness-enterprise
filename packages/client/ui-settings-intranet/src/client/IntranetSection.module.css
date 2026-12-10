@@ -10,8 +10,9 @@
 .title, .subtitle { margin: 0; font-weight: 500; }
 .title { font-size: 16px; line-height: 24px; }
 .subtitle { font-size: 14px; line-height: 22px; }
-.description, .advice, .error { margin: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.description, .advice, .warning, .error { margin: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .description { color: var(--dsw-alias-label-tertiary); }
+.warning { color: var(--dsw-alias-state-warn-label); }
 .error { color: var(--dsw-alias-state-error-primary); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .actions > button { height: auto; min-height: 36px; max-width: 100%; padding-block: 6px; overflow-wrap: anywhere; }

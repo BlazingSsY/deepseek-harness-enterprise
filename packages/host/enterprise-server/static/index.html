@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>企业管理后台</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主要内容</a>
+  <aside class="sidebar">
+    <a class="brand" href="/">企业管理后台</a>
+    <nav aria-label="管理功能" id="management-nav" hidden>
+      <a href="/admin/users" data-section="users">用户管理</a>
+      <a href="/admin/models" data-section="models">模型管理</a>
+      <a href="/admin/client-keys" data-section="client-keys">内置 key 管理</a>
+      <a href="/admin/settings" data-section="settings">安全设置</a>
+    </nav>
+    <div class="account" id="account" hidden>
+      <span id="account-name"></span>
+      <button type="button" id="sign-out">退出登录</button>
+    </div>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <section class="auth-view" id="login-view" aria-labelledby="login-heading">
+      <div class="intro">
+        <h1 id="login-heading" tabindex="-1">管理员登录</h1>
+        <p>使用管理员账号进入用户和模型管理。</p>
+      </div>
+      <form id="login-form" class="panel" method="post" action="/admin/api/login" novalidate>
+        <p class="notice" data-form-error role="alert" hidden></p>
+        <label for="admin-username">用户名</label>
+        <input id="admin-username" name="username" autocomplete="username" aria-describedby="login-username-error" required>
+        <p class="field-error" id="login-username-error" hidden></p>
+        <label for="admin-password">密码</label>
+        <input id="admin-password" name="password" type="password" autocomplete="current-password"
+          aria-describedby="login-password-error" required>
+        <p class="field-error" id="login-password-error" hidden></p>
+        <button class="primary" type="submit">登录</button>
+      </form>
+    </section>
+
+    <section class="auth-view" id="change-view" aria-labelledby="change-heading" hidden>
+      <div class="intro">
+        <h1 id="change-heading" tabindex="-1">修改密码</h1>
+        <p id="first-change" hidden>首次登录需要先修改初始密码。</p>
+      </div>
+      <form id="change-form" class="panel" method="post" action="/admin/api/change-password" novalidate>
+        <p class="notice" data-form-error role="alert" hidden></p>
+        <label for="old-password">旧密码</label>
+        <input id="old-password" name="oldPassword" type="password" autocomplete="current-password"
+          aria-describedby="old-password-error" required>
+        <p class="field-error" id="old-password-error" hidden></p>
+        <label for="new-password">新密码</label>
+        <input id="new-password" name="newPassword" type="password" autocomplete="new-password"
+          aria-describedby="new-password-error" required>
+        <p class="field-error" id="new-password-error" hidden></p>
+        <div class="actions">
+          <button class="primary" type="submit">保存新密码</button>
+          <button type="button" id="cancel-change" hidden>返回</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="workspace" class="workspace" aria-labelledby="workspace-heading" hidden>
+      <header class="workspace-header">
+        <h1 id="workspace-heading" tabindex="-1">管理主页</h1>
+        <button type="button" id="open-change">修改密码</button>
+      </header>
+      <p class="success" id="workspace-status" role="status"></p>
+      <p class="workspace-detail" id="workspace-detail">从导航进入用户管理或模型管理。</p>
+      <div id="management-view"></div>
+    </section>
+    <noscript><p class="notice">请启用 JavaScript 后登录。</p></noscript>
+  </main>
+</body>
+</html>

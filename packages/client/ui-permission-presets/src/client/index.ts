@@ -180,6 +180,10 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId: SessionId): PermissionSelectInjected => ({
       hooks: { permissionCatalog: catalog.store },
       select: preset => submit(sessionId, preset),
+      refreshCatalog: async () => {
+        catalog.refresh()
+        await catalog.load()
+      },
     }),
   }, PermissionSelect))
 

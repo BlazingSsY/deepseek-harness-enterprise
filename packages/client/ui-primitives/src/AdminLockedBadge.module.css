@@ -1,0 +1,21 @@
+/* Policy-locked badge: wraps Tag for consistent capsule sizing while allowing narrow-width truncation. */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.icon {
+  flex: none;
+  display: block;
+}
+
+.text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

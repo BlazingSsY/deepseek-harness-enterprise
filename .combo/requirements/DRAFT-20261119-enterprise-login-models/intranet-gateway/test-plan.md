@@ -240,7 +240,7 @@
 
 ## 入口：网关不可用时的退避探测
 
-拉取失败后按退避间隔探测网关，探测成功即重新拉取。代码：新增（`packages/llm/dsh-llm-intranet-sync/src/` 内）
+拉取失败后由同一个定时器退避重试 `GET /v1/models`，成功结果直接更新目录，不另发探测请求。代码：新增（`packages/llm/dsh-llm-intranet-sync/src/` 内）
 
 ### intranet-gateway-T21 正常：网络恢复后下一次探测成功即拉到新模型
 
@@ -250,7 +250,7 @@
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
 - 给定 网关不可用期间管理员给 U1 开放 B
 - 当 网关恢复，下一次探测成功
-- 那么 立即拉取一次，目录出现 B；退避停止，回到定时间隔
+- 那么 本次成功响应直接更新目录并出现 B，不再额外拉取；下一次调度回到正常间隔
 
 ### intranet-gateway-T22 边界：退避间隔逐次加长且不超过定时间隔
 
@@ -262,15 +262,15 @@
 - 当 连续探测失败
 - 那么 每次等待时间不短于上一次；任何一次等待都不超过 1800000 ms
 
-### intranet-gateway-T23 出错：探测得到 401 时停止探测并交给账号模块
+### intranet-gateway-T23 出错：同步得到 401 后续期或提示配置错误
 
 - 类型：出错
 - 需求：R44、R46
 - 优先级：P1
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
 - 给定 退避探测中
-- 当 网关恢复但返回 401
-- 那么 停止退避；不清空上次成功列表；由账号模块刷新令牌
+- 当 网关返回 401 `token_expired` 或 `unauthorized`
+- 那么 由账号模块续期，成功后本次同步重试一次并按结果调度；刷新令牌失效则回到登录页；若错误是 `client_key_invalid`，停止调度并提示联系管理员，不尝试续期
 
 ### intranet-gateway-T24 重复请求：多次失败只保留一个探测计划
 
@@ -368,7 +368,7 @@
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
 - 给定 U 从未成功拉取，本机没有 U 的列表
 - 当 网关不可用时登录
-- 那么 目录为空，`session.modelCatalog` 标明从未拉取成功；不出现写死的兜底模型
+- 那么 `IntranetAdapter#listModels()` 返回空数组，`catalogStatus()` 为 `'never-fetched'`；不出现写死的兜底模型（前端连接提示在 `model-access-T23` 验证）
 
 ### intranet-gateway-T33 出错：保存的列表文件损坏时当作没有列表
 
@@ -378,17 +378,17 @@
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
 - 给定 U 的上次成功列表文件内容不是合法 JSON
 - 当 网关不可用时启动
-- 那么 目录为空并提示"无法连接模型服务"；Host 日志记录损坏；下次拉取成功后覆盖为新列表
+- 那么 目录为空且 `catalogStatus()` 为 `'never-fetched'`；Host 日志记录损坏；下次拉取成功后覆盖为新列表
 
-### intranet-gateway-T34 重复请求：连续拉到相同列表不重复写盘
+### intranet-gateway-T34 重复请求：连续拉到相同列表保持缓存一致且不重复广播事件
 
 - 类型：重复请求
 - 需求：R48
 - 优先级：P3
 - 怎么验：单测（`packages/llm/dsh-llm-intranet-sync/tests/intranet-sync.spec.ts`）
-- 给定 保存的列表是 A、B
-- 当 两次拉取都返回 A、B
-- 那么 列表文件不被重写
+- 给定 已成功拉取并缓存列表 A、B
+- 当 再次拉取仍返回相同的 A、B
+- 那么 缓存文件中的模型列表仍为 A、B，且不重复发出 `llm/models-updated` 事件
 
 ### intranet-gateway-T35 并发：两个用户的列表互不覆盖
 

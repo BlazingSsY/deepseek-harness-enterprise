@@ -1,0 +1,23 @@
+- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: !!js process.env.DSH_ENTERPRISE_HOST ?? '127.0.0.1'
+        port: !!js Number(process.env.DSH_ENTERPRISE_PORT ?? 8443)
+        tls: !!js |
+          (() => {
+            const { DSH_ENTERPRISE_TLS_CERT: certFile, DSH_ENTERPRISE_TLS_KEY: keyFile } = process.env
+            if (certFile === undefined && keyFile === undefined) return undefined
+            if (!certFile || !keyFile) throw new Error('Set DSH_ENTERPRISE_TLS_CERT and DSH_ENTERPRISE_TLS_KEY together to readable PEM files.')
+            return { certFile, keyFile }
+          })()
+
+    - id: enterprise-server
+      name: '@deepseek-ai/dsh-enterprise-server'
+      config:
+        dbPath: !!js process.env.DSH_ENTERPRISE_DB_PATH ?? dshHomePath('enterprise-server', 'enterprise.sqlite')
+        bootstrapAdminUsername: !!js process.env.DSH_ENTERPRISE_BOOTSTRAP_ADMIN_USERNAME ?? 'admin'
+        bootstrapAdminPassword: !!js process.env.DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD

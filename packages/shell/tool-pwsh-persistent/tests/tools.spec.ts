@@ -31,7 +31,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function agent(ctx: Context, cwd: string | undefined): Promise<Agent> {
+async function agent(ctx: Context, cwd: string | undefined, origin?: 'subagent'): Promise<Agent> {
   const id = SessionId(`persistent-pwsh-owner-${callNumber}`)
   const scope = ctx.plugin(() => {})
   const session = Session.create(id, [], {
@@ -40,6 +40,7 @@ async function agent(ctx: Context, cwd: string | undefined): Promise<Agent> {
     createdAt: 0,
     isSeeded: false,
     ...cwd === undefined ? {} : { cwd },
+    ...origin === undefined ? {} : { origin },
   })
   const value: Agent = {
     id,
@@ -849,5 +850,128 @@ describe('tool-pwsh-persistent', () => {
     expect(() => {
       ToolPwshPersistent.apply(new Context(), { description: ' ' })
     }).toThrow('description must be non-empty')
+  })
+})
+
+type ApprovalOutcomeFixture = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
+
+interface ApprovalRequestFixture {
+  readonly agent: Agent
+  readonly toolName: string
+  readonly callId?: ToolCallId
+  readonly reason?: string
+  readonly signal?: AbortSignal
+}
+
+function provideApproval(
+  ctx: Context,
+  request: (req: ApprovalRequestFixture) => Promise<ApprovalOutcomeFixture>,
+): () => void {
+  const serviceName: string = 'approval'
+  return ctx.provide(serviceName, { request })
+}
+
+describe('tool-pwsh-persistent requireApprovalPerCommand', () => {
+  it('executes without prompting when requireApprovalPerCommand is omitted or false', async () => {
+    for (const config of [{ backendType: 'stub' }, { backendType: 'stub', requireApprovalPerCommand: false }] as const) {
+      const { ctx, owner } = await setup(config)
+      const request = vi.fn(async () => 'rejected' as const)
+      provideApproval(ctx, request)
+      const result = await call(ctx, owner, 'Write-Output ok')
+      expect(result.isError).toBe(false)
+      expect(text(result)).toBe('hello from stub')
+      expect(request).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([
+    ['rejected', 'user rejected'],
+    ['cancelled', 'was cancelled'],
+    ['unavailable', 'no approval channel'],
+    ['rogue' as ApprovalOutcomeFixture, 'unexpected approval outcome'],
+  ] as const)('blocks command before spawning when per-command approval resolves %s', async (outcome, expectedText) => {
+    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
+    const asked: Array<{ agent: Agent; toolName: string; reason?: string }> = []
+    provideApproval(ctx, async (req) => {
+      asked.push({ agent: req.agent, toolName: req.toolName, ...req.reason === undefined ? {} : { reason: req.reason } })
+      return outcome
+    })
+    const result = await call(ctx, owner, 'Set-Content ~/x.txt hi')
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(expectedText)
+    expect(asked).toEqual([{ agent: owner, toolName: 'pwsh', reason: 'Set-Content ~/x.txt hi' }])
+    expect(stub.sessions).toHaveLength(0)
+  })
+
+  it('fails closed when requireApprovalPerCommand is true without approval service or agent', async () => {
+    const withoutApproval = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
+    const noServiceWithAgent = await call(withoutApproval.ctx, withoutApproval.owner, 'pwd')
+    expect(noServiceWithAgent.isError).toBe(true)
+    expect(text(noServiceWithAgent)).toContain('no approval service')
+    expect(withoutApproval.stub.sessions).toHaveLength(0)
+
+    const noServiceNoAgent = await call(withoutApproval.ctx, undefined, 'pwd')
+    expect(noServiceNoAgent.isError).toBe(true)
+    expect(text(noServiceNoAgent)).toContain('no approval service')
+    expect(withoutApproval.stub.sessions).toHaveLength(0)
+
+    const withoutAgent = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
+    const request = vi.fn(async () => 'allowed-once' as const)
+    provideApproval(withoutAgent.ctx, request)
+    const noAgentResult = await call(withoutAgent.ctx, undefined, 'pwd')
+    expect(noAgentResult.isError).toBe(true)
+    expect(text(noAgentResult)).toContain('no agent to route')
+    expect(request).not.toHaveBeenCalled()
+    expect(withoutAgent.stub.sessions).toHaveLength(0)
+  })
+
+  it('prompts per command, keeps live shell untouched on denial, and skips delegated subagents', async () => {
+    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
+    let nextOutcome: ApprovalOutcomeFixture = 'allowed-once'
+    const asked: string[] = []
+    provideApproval(ctx, async (req) => {
+      asked.push(req.reason ?? '')
+      return nextOutcome
+    })
+
+    const first = await call(ctx, owner, 'Write-Output first')
+    expect(first.isError).toBe(false)
+    expect(text(first)).toBe('hello from stub')
+    expect(asked).toEqual(['Write-Output first'])
+    expect(stub.sessions).toHaveLength(1)
+    expect(stub.sessions[0]?.sends).toBe(1)
+
+    nextOutcome = 'rejected'
+    const denied = await call(ctx, owner, 'Remove-Item ~/blocked')
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('user rejected')
+    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked'])
+    expect(stub.sessions[0]?.sends).toBe(1)
+
+    nextOutcome = 'allowed-once'
+    const second = await call(ctx, owner, 'Write-Output second')
+    expect(second.isError).toBe(false)
+    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked', 'Write-Output second'])
+    expect(stub.sessions[0]?.sends).toBe(2)
+
+    const subagent = await agent(ctx, '/workspace', 'subagent')
+    nextOutcome = 'rejected'
+    const subResult = await call(ctx, subagent, 'Write-Output subagent')
+    expect(subResult.isError).toBe(false)
+    expect(text(subResult)).toBe('hello from stub')
+    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked', 'Write-Output second'])
+  })
+
+  it('does not start or write to the shell when aborted during approval resolution', async () => {
+    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
+    const controller = new AbortController()
+    provideApproval(ctx, async () => {
+      controller.abort({ kind: 'user' })
+      return 'allowed-once'
+    })
+    const result = await call(ctx, owner, 'Write-Output late', controller.signal)
+    expect(result.isError).toBe(true)
+    expect(result.error?.info?.code).toBe('ABORTED')
+    expect(stub.sessions).toHaveLength(0)
   })
 })

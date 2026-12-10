@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Enterprise server",
+    "description": "Serves enterprise authentication, model discovery, health checks, and SQLite persistence."
+  }
+}

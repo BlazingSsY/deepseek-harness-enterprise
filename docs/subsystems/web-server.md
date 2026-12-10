@@ -182,6 +182,14 @@ Types: [Principal](typert.md)
 
 Source: [`packages/client/connection/src/rpc.ts`](../../packages/client/connection/src/rpc.ts)
 
+<a id="ctxenterpriseserver--enterpriseserver"></a>
+
+### `ctx.enterpriseServer` — `EnterpriseServer`
+
+Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.
+
+Source: [`packages/host/enterprise-server/src/index.ts`](../../packages/host/enterprise-server/src/index.ts)
+
 <a id="ctxwebapp--webapp"></a>
 
 ### `ctx.webApp` — `WebApp`

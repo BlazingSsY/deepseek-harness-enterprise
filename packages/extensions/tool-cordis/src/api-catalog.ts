@@ -116,19 +116,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'agentDefaultModel',
     summary: 'Owns the default model selection independently of any Host or transport.',
-    description: 'Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references.',
+    description: 'Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references or per-user enterprise state.',
     methods: [
       {
-        signature: 'currentSelection(): ModelSelection',
+        signature: 'currentSelection(): ModelSelection | undefined',
         description: 'Read the current default model selection.',
         parameters: [],
-        returns: 'a detached provider, model, and optional reasoning selection.',
+        returns: 'a detached provider, model, and optional reasoning selection, or undefined when none is selected.',
       },
       {
         signature: 'async saveSelection(next: ModelSelection): Promise<void>',
         description: 'Save the complete default model selection. A deployment without a configuration editor keeps its composition entry. Saves commit in submission order; a failed save rejects its caller without blocking later saves.',
         parameters: [{ name: 'next', description: 'resolved selection accepted by an entry point.' }],
-        returns: 'fulfillment after the optional profile write settles.',
+        returns: 'fulfillment after the optional profile or per-user store write settles.',
+      },
+      {
+        signature: 'async clearSelection(): Promise<void>',
+        description: 'Clear the current default model selection for the active deployment or user.',
+        parameters: [],
+        returns: 'fulfillment after the optional profile or per-user store clear settles.',
       },
     ],
   },
@@ -779,6 +785,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Validate, persist, and reconcile a plugin\'s next config; ordinary fields keep normal lifecycle rules.',
         parameters: [{ name: 'entry', description: 'Current Loader entry, also used to detect replacement during the write.' }, { name: 'change', description: 'Derive a raw config from the current entry and its inherited layer.' }],
         returns: 'Fulfillment after Loader reconciliation completes.',
+        throws: ['{PolicyLockedError} When the derived configuration alters a field locked by system policy.'],
       },
     ],
   },
@@ -1156,6 +1163,80 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the created directory\'s absolute path.',
       },
     ],
+  },
+  {
+    key: 'enterpriseIdentity',
+    summary: 'Enterprise identity and access credentials for Host consumers.',
+    description: 'Enterprise identity and access credentials for Host consumers.',
+    methods: [
+      {
+        signature: 'abstract readonly profile: EnterpriseProfile | undefined',
+        description: 'Current signed-in account profile, or undefined before full sign-in.',
+        parameters: [],
+      },
+      {
+        signature: 'abstract getState(): EnterpriseAccountView',
+        description: 'Read the identity service\'s current account projection.',
+        parameters: [],
+        returns: 'current status, public profile and latest attempt.',
+      },
+      {
+        signature: 'abstract startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView>',
+        description: 'Submit a username and password to the configured authentication server.',
+        parameters: [{ name: 'input', description: 'username and password for this request.' }],
+        returns: 'account state after the attempt settles or is superseded.',
+      },
+      {
+        signature: 'abstract changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView>',
+        description: 'Change the password using the current account\'s access token.',
+        parameters: [{ name: 'input', description: 'current and replacement passwords.' }],
+        returns: 'current account state, including any pending password change.',
+      },
+      {
+        signature: 'abstract cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>',
+        description: 'Cancel the named attempt before its credential commit. Cancelling a first-login password change clears the challenge.',
+        parameters: [{ name: 'attemptId', description: 'attempt to cancel.' }],
+        returns: 'current account state.',
+      },
+      {
+        signature: 'abstract signOut(): Promise<EnterpriseAccountView>',
+        description: 'Remove the local enterprise grant and revoke its refresh token in the background.',
+        parameters: [],
+        returns: 'account state after local sign-out.',
+        throws: ['EnterpriseIdentityError when the local credential cannot be removed.'],
+      },
+      {
+        signature: 'abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>',
+        description: 'Stream credential-free account snapshots.',
+        parameters: [{ name: 'signal', description: 'subscription lifetime.' }],
+        returns: 'the initial snapshot and subsequent changes.',
+      },
+      {
+        signature: 'abstract retryStartupRefresh(): Promise<EnterpriseAccountView>',
+        description: 'Retry startup authentication after a network or TLS failure.',
+        parameters: [],
+        returns: 'current account state after any startup refresh settles.',
+      },
+      {
+        signature: 'abstract accessToken(signal?: AbortSignal): Promise<string>',
+        description: 'Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.',
+        parameters: [{ name: 'signal', description: 'optional cancellation signal for the caller\'s wait.' }],
+        returns: 'an access token for the Host request.',
+        throws: ['EnterpriseIdentityError when the current session is absent or cannot refresh.'],
+      },
+      {
+        signature: 'abstract invalidateAccessToken( token: string, serverCode?: \'unauthorized\' | \'token_expired\' | \'account_disabled\', ): Promise<void>',
+        description: 'Handle a gateway refusal of the current full-scope token. A disabled account expires immediately. Other refusals allow one shared refresh before expiry.',
+        parameters: [{ name: 'token', description: 'access token rejected by the gateway.' }, { name: 'serverCode', description: 'rejection code from the gateway, when available.' }],
+        throws: ['EnterpriseIdentityError when the local credential cannot be removed.'],
+      },
+    ],
+  },
+  {
+    key: 'enterpriseServer',
+    summary: 'Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.',
+    description: 'Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.',
+    methods: [],
   },
   {
     key: 'fileReferences',
@@ -1789,6 +1870,26 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Collect local runtime facts and optionally test the configured model listing.',
         parameters: [{ name: 'probe', description: 'false performs no network I/O; true explicitly requests gateway discovery.' }, { name: 'signal', description: 'caller cancellation, combined with service lifetime for the probe.' }],
         returns: 'a report containing no endpoint, proxy URL, credentials, certificate path, or raw error text.',
+      },
+    ],
+  },
+  {
+    key: 'intranetModels',
+    summary: 'Host Remote and catalog-status service for intranet model discovery.',
+    description: 'Host Remote and catalog-status service for intranet model discovery. Exposes `intranetModels.refresh()` to clients and `catalogStatus()` to Host services.',
+    methods: [
+      {
+        signature: '@Remote async refresh(signal: AbortSignal): Promise<{ modelCount: number }>',
+        description: 'Trigger an immediate intranet model list refresh for the signed-in account.',
+        parameters: [{ name: 'signal', description: 'caller cancellation; aborting stops waiting without interrupting other callers.' }],
+        returns: 'the refreshed model count visible to the signed-in account.',
+        throws: ['RemoteError with `intranet/not-signed-in`, `intranet/refresh-failed`, or `gateway/cancelled`.'],
+      },
+      {
+        signature: 'catalogStatus(): \'signed-out\' | \'never-fetched\' | \'invalid-client-config\' | \'ok\' | \'cached\'',
+        description: 'Read the active account\'s intranet catalog status without exposing credentials.',
+        parameters: [],
+        returns: '`\'signed-out\'` when logged out, otherwise the active account\'s catalog status.',
       },
     ],
   },
@@ -2467,6 +2568,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Launch-time DSH_TELEMETRY_DISABLED value; any non-empty value opts out.',
         parameters: [],
       },
+      {
+        signature: 'readonly systemPolicy?: SystemPolicy | undefined',
+        description: 'Active system policy enforced over every bundle, user, overlay, and resource layer.',
+        parameters: [],
+      },
     ],
   },
   {
@@ -2580,6 +2686,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'argv', description: 'the exact argv the caller is about to spawn (program plus arguments), NOT a shell string — a shell-shaped consumer passes `[\'bash\', \'-c\', command]`.' }, { name: 'policy', description: 'the file-effect policy this execution runs under, carried per call (see {@link SandboxPolicy}).' }, { name: 'signal', description: 'cancellation while the provider resolves the policy and runner.' }],
         returns: 'the argv to spawn instead, plus the enforcement completeness the selected backend achieves for it.',
       },
+      {
+        signature: 'activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>',
+        description: 'Report the confinement backend currently active on this host, or `\'unavailable\'` when no usable backend exists.',
+        parameters: [{ name: 'signal', description: 'cancellation while resolving or inspecting the active backend.' }],
+        returns: 'the active backend identifier, defaulting to `\'unavailable\'`.',
+      },
     ],
   },
   {
@@ -2603,8 +2715,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'allowedModes(): SandboxMode[]',
+        description: 'Return a mutable list of the currently permitted SandboxModes after intersecting configured `allowedModes` with any active `systemPolicy` allowed-preset constraints.',
+        parameters: [],
+        returns: 'permitted sandbox modes in configured declaration order.',
+      },
+      {
         signature: 'resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy',
-        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. A session cwd is its workspace-write boundary; the configured root is the fallback for agentless calls and sessions without a cwd.',
+        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. Disallowed modes under configured `allowedModes` or `systemPolicy` are clamped at runtime without mutating the session log. A session cwd is its workspace-write boundary; the configured root is the fallback for agentless calls and sessions without a cwd.',
         parameters: [{ name: 'request', description: 'optional session and approved mode override.' }],
         returns: 'the fully resolved per-call mode and absolute workspace root.',
       },
@@ -2702,6 +2820,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'sessionAuditJsonl',
+    summary: 'Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.',
+    description: 'Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.',
+    methods: [
+      {
+        signature: 'async drain(): Promise<void>',
+        description: 'Wait for every queued JSONL write emitted by this instance to finish.',
+        parameters: [],
+        returns: 'promise resolving once all pending writes settle.',
+      },
+    ],
+  },
+  {
     key: 'sessionController',
     summary: 'Host service backing the generated `ctx.remote.session` namespace.',
     description: 'Host service backing the generated `ctx.remote.session` namespace.',
@@ -2738,12 +2869,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote async initializeDefaultModel(): Promise<void>',
-        description: 'Select the first available account model after login when no provider API key is configured.',
+        description: 'Deprecated post-login initializer retained for Remote compatibility; default selection stays empty until selected.',
         parameters: [],
-        returns: 'after saving the first available model or retaining the existing default.',
+        returns: 'fulfilled immediately without storing a fallback model.',
       },
       {
-        signature: '@Remote(\'modelCatalog\') modelCatalog(): Promise<ModelCatalog>',
+        signature: '@Remote(\'modelCatalog\') async modelCatalog(): Promise<ModelCatalog>',
         description: 'Describe every currently routable model for Host-generation selectors.',
         parameters: [],
         returns: 'provider-grouped models, the deployment default, and isolated provider failures.',
@@ -3370,7 +3501,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'settingsController',
     summary: 'Host service backing the generated `ctx.remote.settings` namespace.',
-    description: 'Host service backing the generated `ctx.remote.settings` namespace. Every remote read uses `redactSecrets: true`, so a `role(\'secret\')` field cannot ride a response. Writes expose the settings service\'s merge, replacement, and path-addressed operations, and classify every provider refusal as `settings/conflict` or `settings/rejected` with the service\'s message.',
+    description: 'Host service backing the generated `ctx.remote.settings` namespace. Every remote read uses `redactSecrets: true`, so a `role(\'secret\')` field cannot ride a response. Writes expose the settings service\'s merge, replacement, and path-addressed operations, and classify every provider refusal as `settings/conflict`, `settings/policy-locked`, or `settings/rejected`.',
     methods: [
       {
         signature: '@Remote describe(): SettingsDescribeValue',
@@ -5018,6 +5149,30 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'change', description: 'domain, table (`\'\'` for global), key (`\'\'` for global), operation discriminant, and on `put` the new snapshot.' }],
   },
   {
+    name: 'enterprise-identity/session-expired',
+    mode: 'emit',
+    signature: '\'enterprise-identity/session-expired\'(): void',
+    summary: 'A rejected credential ended the enterprise session.',
+    description: 'A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.',
+    parameters: [],
+  },
+  {
+    name: 'enterprise-identity/signed-in',
+    mode: 'emit',
+    signature: '\'enterprise-identity/signed-in\'(profile: EnterpriseProfile): void',
+    summary: 'Enterprise sign-in or startup refresh has established an account session.',
+    description: 'Enterprise sign-in or startup refresh has established an account session.',
+    parameters: [{ name: 'profile', description: 'current enterprise account profile.' }],
+  },
+  {
+    name: 'enterprise-identity/signed-out',
+    mode: 'emit',
+    signature: '\'enterprise-identity/signed-out\'(reason: EnterpriseSignOutReason, previousUsername?: string): void',
+    summary: 'Local enterprise credentials have been removed.',
+    description: 'Local enterprise credentials have been removed.',
+    parameters: [{ name: 'reason', description: 'why the local account session ended.' }, { name: 'previousUsername', description: 'username before sign-out, when available.' }],
+  },
+  {
     name: 'feedback/committed',
     mode: 'parallel',
     signature: '\'feedback/committed\'(inspection: SessionInspection): void',
@@ -6370,6 +6525,46 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface EnhanceSnapshot {\n    readonly maxInputChars: number;\n}',
   },
   {
+    name: 'EnterpriseAccountStatus',
+    declaration: 'export type EnterpriseAccountStatus = \'signed-out\' | \'password-change-required\' | \'signed-in\';',
+  },
+  {
+    name: 'EnterpriseAccountView',
+    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly canRetryStartupRefresh?: boolean;\n}',
+  },
+  {
+    name: 'EnterpriseChangePasswordInput',
+    declaration: 'export interface EnterpriseChangePasswordInput {\n    readonly oldPassword: string;\n    readonly newPassword: string;\n}',
+  },
+  {
+    name: 'EnterpriseProfile',
+    declaration: 'export interface EnterpriseProfile {\n    readonly userId: EnterpriseUserId;\n    readonly username: string;\n    readonly displayName: string;\n    readonly company: string;\n    readonly department: string;\n}',
+  },
+  {
+    name: 'EnterpriseSignInAttemptId',
+    declaration: 'export type EnterpriseSignInAttemptId = Branded<\'EnterpriseSignInAttemptId\'>;',
+  },
+  {
+    name: 'EnterpriseSignInAttemptView',
+    declaration: 'export interface EnterpriseSignInAttemptView {\n    readonly attemptId: EnterpriseSignInAttemptId;\n    readonly phase: EnterpriseSignInPhase;\n    readonly errorCode?: EnterpriseSignInErrorCode;\n    readonly retryAfterSeconds?: number;\n}',
+  },
+  {
+    name: 'EnterpriseSignInErrorCode',
+    declaration: 'export type EnterpriseSignInErrorCode = \'invalid-credentials\' | \'account-locked\' | \'account-disabled\' | \'password-unchanged\' | \'session-expired\' | \'session-revoked\' | \'insecure-auth-url\' | \'tls-cert-error\' | \'auth-unreachable\' | \'protocol\';',
+  },
+  {
+    name: 'EnterpriseSignInInput',
+    declaration: 'export interface EnterpriseSignInInput {\n    readonly username: string;\n    readonly password: string;\n}',
+  },
+  {
+    name: 'EnterpriseSignInPhase',
+    declaration: 'export type EnterpriseSignInPhase = \'initializing\' | \'exchanging\' | \'committing\' | \'succeeded\' | \'cancelled\' | \'failed\';',
+  },
+  {
+    name: 'EnterpriseSignOutReason',
+    declaration: 'export type EnterpriseSignOutReason = \'user\' | \'expired\' | \'disabled\' | \'revoked\';',
+  },
+  {
     name: 'EpochHeader',
     declaration: 'export interface EpochHeader {\n    config: LlmCallConfig;\n    adapterDefaults?: LlmCallConfigAdapterDefaults;\n    tools?: ToolSchema[];\n    system?: never;\n}',
   },
@@ -6779,7 +6974,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'IntranetReport',
-    declaration: 'export interface IntranetReport {\n    version: 1;\n    generatedAt: string;\n    environment: {\n        platform: string;\n        architecture: string;\n        osRelease: string;\n        nodeVersion: string;\n        glibcVersion: string | null;\n    };\n    network: {\n        httpProxyConfigured: boolean;\n        httpsProxyConfigured: boolean;\n        allProxyConfigured: boolean;\n        noProxyConfigured: boolean;\n        extraCaConfigured: boolean;\n    };\n    gateway: {\n        diagnosis: IntranetDiagnosis;\n        modelCount: number | null;\n        httpStatus: number | null;\n    };\n}',
+    declaration: 'export interface IntranetReport {\n    version: 1;\n    generatedAt: string;\n    environment: {\n        platform: string;\n        architecture: string;\n        osRelease: string;\n        nodeVersion: string;\n        glibcVersion: string | null;\n    };\n    network: {\n        httpProxyConfigured: boolean;\n        httpsProxyConfigured: boolean;\n        allProxyConfigured: boolean;\n        noProxyConfigured: boolean;\n        extraCaConfigured: boolean;\n    };\n    readonly sandbox: {\n        readonly backend: IntranetSandboxBackend | \'not-configured\';\n    };\n    gateway: {\n        diagnosis: IntranetDiagnosis;\n        modelCount: number | null;\n        httpStatus: number | null;\n    };\n}',
+  },
+  {
+    name: 'IntranetSandboxBackend',
+    declaration: 'export type IntranetSandboxBackend = \'bwrap\' | \'landlock\' | \'seatbelt\' | \'windows-acl\' | \'custom\' | \'unavailable\';',
   },
   {
     name: 'InvocationDescriptor',
@@ -6971,11 +7170,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmDiscoveredModel',
-    declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n}',
+    declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n    reasoning?: boolean;\n}',
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly serverCode?: string;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -7044,6 +7243,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LocalizedText',
     declaration: 'export type LocalizedText = string | {\n    readonly en: string;\n    readonly [locale: string]: string;\n};',
+  },
+  {
+    name: 'LockedPluginRule',
+    declaration: 'export interface LockedPluginRule {\n    readonly id: string;\n    readonly moduleName?: string;\n    readonly disabled: boolean;\n}',
   },
   {
     name: 'LogExporterOptions',
@@ -7295,7 +7498,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalog',
-    declaration: 'export interface ModelCatalog {\n    readonly default: ModelSelection;\n    readonly routableProviders: readonly string[];\n    readonly groups: readonly ModelProviderGroup[];\n    readonly failures: readonly ModelCatalogFailure[];\n}',
+    declaration: 'export interface ModelCatalog {\n    readonly default: ModelSelection | null;\n    readonly routableProviders: readonly string[];\n    readonly groups: readonly ModelProviderGroup[];\n    readonly failures: readonly ModelCatalogFailure[];\n    readonly catalogStatus?: \'ok\' | \'cached\' | \'never-fetched\' | \'invalid-client-config\' | \'signed-out\';\n    readonly clearedSelection?: {\n        readonly provider: string;\n        readonly model: string;\n        readonly seq: number;\n    };\n}',
   },
   {
     name: 'ModelCatalogFailure',
@@ -7483,7 +7686,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PermissionCatalog',
-    declaration: 'export interface PermissionCatalog {\n    options: PresetOption[];\n    defaultOptions: PresetOption[];\n    defaultPreset: string;\n}',
+    declaration: 'export interface PermissionCatalog {\n    options: PresetOption[];\n    defaultOptions: PresetOption[];\n    defaultPreset: string;\n    readonly lockedByPolicy?: boolean;\n}',
   },
   {
     name: 'PiAiRequestHeaderContext',
@@ -7815,7 +8018,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadOnlyReason',
-    declaration: 'export type ReadOnlyReason = \'management-required\' | \'unaddressable\';',
+    declaration: 'export type ReadOnlyReason = \'management-required\' | \'unaddressable\' | \'policy-locked\';',
   },
   {
     name: 'ReadResultView',
@@ -7927,7 +8130,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RemoteErrorDetailsMap',
-    declaration: 'export interface RemoteErrorDetailsMap {\n    \'gateway/bad-request\': {\n        readonly issues?: readonly object[];\n    };\n    \'gateway/cancelled\': {};\n    \'gateway/internal\': {};\n}',
+    declaration: 'export interface RemoteErrorDetailsMap {\n    \'gateway/bad-request\': {\n        readonly issues?: readonly object[];\n    };\n    \'gateway/cancelled\': {};\n    \'gateway/internal\': {};\n    \'intranet/not-signed-in\': {};\n    \'intranet/refresh-failed\': {\n        readonly reason?: \'unavailable\' | \'invalid-client-config\' | \'superseded\';\n    };\n}',
   },
   {
     name: 'RemoteEventAgentId',
@@ -8044,6 +8247,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RunnerFailureRule',
     declaration: 'export interface RunnerFailureRule {\n    allowedExitCodes?: readonly number[];\n    fatalSignatures: readonly string[];\n    informationalLines?: readonly string[];\n}',
+  },
+  {
+    name: 'SandboxBackendName',
+    declaration: 'export type SandboxBackendName = \'bwrap\' | \'landlock\' | \'seatbelt\' | \'windows-acl\' | \'custom\' | \'unavailable\';',
   },
   {
     name: 'SandboxEnforcement',
@@ -8911,7 +9118,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SettingsNamespaceView',
-    declaration: 'export interface SettingsNamespaceView {\n    autoGenerate: boolean;\n    ns: string;\n    schema: JsonValue;\n    value: JsonValue;\n    base?: JsonValue;\n    user?: JsonValue;\n    applies: \'live\';\n    secrets: SettingsSecretView[];\n    revision: number;\n}',
+    declaration: 'export interface SettingsNamespaceView {\n    autoGenerate: boolean;\n    ns: string;\n    schema: JsonValue;\n    value: JsonValue;\n    base?: JsonValue;\n    user?: JsonValue;\n    applies: \'live\';\n    secrets: SettingsSecretView[];\n    revision: number;\n    readonly lockedFields?: Readonly<Record<string, {\n        readonly value: JsonValue;\n        readonly source: \'embedded\' | \'override\';\n    }>>;\n}',
   },
   {
     name: 'SettingsPathOp',
@@ -9380,6 +9587,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SystemMessage',
     declaration: 'export interface SystemMessage extends MessageBase {\n    readonly role: \'system\';\n    readonly source: MessageSourceMap[\'system-prompt\'];\n}',
+  },
+  {
+    name: 'SystemPolicy',
+    declaration: 'export interface SystemPolicy {\n    readonly source: SystemPolicySource;\n    readonly sourcePath: string;\n    readonly patches: readonly PatchOptions[];\n    readonly lockedPlugins: readonly LockedPluginRule[];\n    readonly lockedConfigPaths: Readonly<Record<string, readonly (readonly string[])[]>>;\n    readonly allowedPermissionPresets: readonly string[] | undefined;\n    readonly lockedApprovalPolicy: string | undefined;\n    readonly lockedGatewayBase: string | undefined;\n    readonly allowedModelIds: readonly string[] | undefined;\n    isPluginLocked(id: string, moduleName?: string): LockedPluginRule | undefined;\n    isConfigPathLocked(ns: string, path: readonly string[]): boolean;\n}',
+  },
+  {
+    name: 'SystemPolicySource',
+    declaration: 'export type SystemPolicySource = \'embedded\' | \'override\';',
   },
   {
     name: 'SystemPrompt',

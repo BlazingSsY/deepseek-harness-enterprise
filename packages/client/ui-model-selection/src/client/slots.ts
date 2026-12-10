@@ -51,6 +51,10 @@ export interface ModelSelectInjected {
   directory: SnapshotStore<ModelDirectoryState>
   /** Ensure the shared advisory catalog is loaded (errors land on the store). */
   load: () => void
+  /** Trigger a manual catalog refresh (including intranet model sync when mounted). */
+  refresh?: () => Promise<void>
+  /** Open Settings directly on the intranet diagnostics page. */
+  openDiagnostics?: () => void
   /**
    * Choose a catalog badge's provider-authored text for the active locale.
    * @param text - the badge's literal text or translations.

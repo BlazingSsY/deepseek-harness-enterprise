@@ -107,6 +107,10 @@ export interface RemoteErrorDetailsMap {
   'gateway/cancelled': {}
   /** Carrier, dispatch, or unclassified Host failure. */
   'gateway/internal': {}
+  /** Intranet model refresh was requested while no enterprise account is signed in. */
+  'intranet/not-signed-in': {}
+  /** Intranet model refresh failed due to gateway unavailability, invalid client configuration, or account change. */
+  'intranet/refresh-failed': { readonly reason?: 'unavailable' | 'invalid-client-config' | 'superseded' }
 }
 
 /** Every declared Remote failure code. */

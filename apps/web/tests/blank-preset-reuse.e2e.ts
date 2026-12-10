@@ -32,10 +32,11 @@ describe('web e2e: blank Session reuse under the requested preset', () => {
     const path = join(scaffold.workspaceCwd, folder)
     await mkdir(path)
     const workspace = await scaffold.ctx.workspaceRegistry.create(path)
+    const defaultSelection = scaffold.ctx.agentDefaultModel.currentSelection()
     const handle = await scaffold.ctx.agents.create({
       sessionId,
       meta: { cwd: path, agentPreset },
-      agentOptions: scaffold.ctx.agentDefaultModel.currentSelection(),
+      ...(defaultSelection === undefined ? {} : { agentOptions: defaultSelection }),
     })
     try {
       handle.agent.session.append('plan/mode', { active: true })

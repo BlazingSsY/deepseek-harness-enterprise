@@ -104,4 +104,54 @@ describe('ShellCardController', () => {
     expect(face.hooks.shellCard.getSnapshot().timeoutMs.text).toBe('5000')
     expect(host.set).not.toHaveBeenCalled()
   })
+
+  it('propagates lockedFields, keeps unlocked drafts across lock updates, and surfaces policyLockedError', () => {
+    const host = stubConfigForm<ShellSettings>()
+    const controller = new ShellCardController(host.scope)
+    host.publish({
+      status: 'ready',
+      writable: true,
+      value: { timeoutMs: 5_000, maxOutputBytes: 64_000 },
+      base: { timeoutMs: 60_000, maxOutputBytes: 64_000 },
+      user: {},
+      lockedFields: { timeoutMs: { value: 5_000, source: 'embedded' } },
+    })
+    const face = controller.inject()
+
+    expect(face.hooks.shellCard.getSnapshot()).toMatchObject({
+      allLocked: false,
+      timeoutMs: { text: '5000', locked: true },
+    })
+    expect(face.hooks.shellCard.getSnapshot().maxOutputBytes.locked).toBeUndefined()
+
+    face.edit('timeoutMs', '9999')
+    face.edit('maxOutputBytes', '32768')
+    expect(face.hooks.shellCard.getSnapshot().timeoutMs.text).toBe('5000')
+    expect(face.hooks.shellCard.getSnapshot().maxOutputBytes.text).toBe('32768')
+
+    // Publishing a fresh lockedFields snapshot drops any locked draft but keeps the unlocked draft.
+    host.publish({
+      value: { timeoutMs: 3_000, maxOutputBytes: 64_000 },
+      lockedFields: { timeoutMs: { value: 3_000, source: 'embedded' } },
+    })
+    expect(face.hooks.shellCard.getSnapshot()).toMatchObject({
+      timeoutMs: { text: '3000', locked: true },
+      maxOutputBytes: { text: '32768' },
+      dirty: true,
+    })
+
+    // Locking both fields sets allLocked and publishing policyLockedError surfaces policyLocked.
+    host.publish({
+      lockedFields: {
+        timeoutMs: { value: 3_000, source: 'embedded' },
+        maxOutputBytes: { value: 64_000, source: 'override' },
+      },
+      policyLockedError: 'Modified by admin policy',
+    })
+    expect(face.hooks.shellCard.getSnapshot()).toMatchObject({
+      allLocked: true,
+      policyLocked: true,
+      policyLockedMessage: 'Modified by admin policy',
+    })
+  })
 })

@@ -50,12 +50,20 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when the call did not already prompt via sandbox
+   * escalation and is not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 
 /** Runtime configuration schema for the bash tool plugin. */
 export const Config: z<Config> = z.object({
   enableRunInBackground: z.boolean().default(true),
   promoteOnTimeout: z.boolean().default(true),
+  requireApprovalPerCommand: z.boolean().default(false),
 })
 
 /** Parsed tool args; execute validates value constraints absent from ParameterSchemaSpec. */
@@ -204,12 +212,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   // Keeping a timed-out command needs the whole background surface: the job
   // tools to collect and stop it, and the registry itself at execution time.
   const promoteOnTimeout = (config.promoteOnTimeout ?? true) && backgroundEnabled
+  const requireApprovalPerCommand = config.requireApprovalPerCommand ?? false
   const defaultMode = ctx.shell.sandboxMode
-  const escalationModes: readonly SandboxMode[] = defaultMode === undefined ? [] : ESCALATION_TARGETS
   const sandboxPolicy: SandboxPolicyService | undefined = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
   if (defaultMode !== undefined && sandboxPolicy === undefined) {
     throw new Error('tool-bash: the mounted bash executor confines but ctx.sandboxPolicy is missing')
   }
+  const allowedEscalationTargets = (): SandboxMode[] => {
+    if (sandboxPolicy === undefined) return []
+    const permitted = sandboxPolicy.allowedModes()
+    return ESCALATION_TARGETS.filter(mode => permitted.includes(mode))
+  }
+  const escalationModes: readonly SandboxMode[] = allowedEscalationTargets()
   /** Resolve the complete standing policy for this call when a confining executor is mounted. */
   const resolveSandboxPolicy = (exec: ToolExecution): SandboxExecutionPolicy | undefined =>
     sandboxPolicy?.resolve(exec.agent === undefined ? {} : { session: exec.agent.session })
@@ -217,7 +231,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   /**
    * Resolve a sandbox-escalation request through `ctx.approval` BEFORE
    * anything executes, delegating the shared fail-closed sequence (strict
-   * widening, channel resolution, outcome mapping) to
+   * widening, allowed-target check, channel resolution, outcome mapping) to
    * {@link approveEscalation}. This tool contributes only the composition
    * guard (the fields are unadvertised without a sandboxing executor, yet
    * schema validation checks advertised keys only, so an unadvertised
@@ -231,20 +245,58 @@ export function apply(ctx: Context, config: Config = {}): void {
     exec: ToolExecution,
     standingPolicy: SandboxExecutionPolicy | undefined,
   ): Promise<SandboxMode> => {
-    if (escalationModes.length === 0) {
+    if (defaultMode === undefined) {
       throw new Error('sandbox_permissions is not available in this composition (no sandboxing executor to escalate)')
     }
     const effectiveMode = (standingPolicy as SandboxExecutionPolicy).mode
     return approveEscalation(
-      { requestedMode: mode, justification, effectiveMode, subject: 'command' },
+      {
+        requestedMode: mode,
+        justification,
+        effectiveMode,
+        subject: 'command',
+        allowedTargets: allowedEscalationTargets(),
+      },
       {
         approver: ctx.get('approval'),
         agent: exec.agent,
         callId: exec.callId,
         toolName: 'bash',
         signal: exec.signal,
+        logger: ctx.logger,
       },
     )
+  }
+
+  /**
+   * Require interactive per-command approval before spawning a bash process
+   * when `requireApprovalPerCommand` is enabled.
+   */
+  const approveBashCommand = async (exec: ToolExecution, command: string): Promise<void> => {
+    const approval = ctx.get('approval')
+    if (approval === undefined) {
+      throw new Error('bash command execution requires approval, but no approval service is composed')
+    }
+    if (exec.agent === undefined) {
+      throw new Error('bash command execution requires approval, but the call has no agent to route it through')
+    }
+    const outcome = await approval.request({
+      agent: exec.agent,
+      toolName: 'bash',
+      callId: exec.callId,
+      reason: command,
+      signal: exec.signal,
+    })
+    switch (outcome) {
+      case 'allowed-once': return
+      case 'rejected': throw new Error('the user rejected executing this bash command; it stays denied, so stop and explain instead of working around it')
+      case 'cancelled': throw new Error('approval for executing this bash command was cancelled')
+      case 'unavailable': throw new Error('bash command execution requires approval, but no approval channel is available')
+      default: {
+        const unexpected: never = outcome
+        throw new Error(`unexpected approval outcome: ${String(unexpected)}`)
+      }
+    }
   }
 
   // Cross-call guidance belongs in the prompt rather than one-call schema prose.
@@ -278,7 +330,7 @@ export function apply(ctx: Context, config: Config = {}): void {
               proc = await ctx.shell.execute({ ...spec, signal })
               return proc
             },
-            started => processOutcome(started, escalationModes),
+            started => processOutcome(started, allowedEscalationTargets()),
           )
           return {
             done: hooks.done,
@@ -348,7 +400,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           jobId: attached.id,
           timeoutMs,
           output: renderJobRead(
-            ringDelta(read.chunks), read.lossy, read.job.output.spillPaths ?? [], attached.process()?.sandbox, escalationModes,
+            ringDelta(read.chunks), read.lossy, read.job.output.spillPaths ?? [], attached.process()?.sandbox, allowedEscalationTargets(),
           ),
         }
       }
@@ -391,7 +443,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           sandbox_permissions: {
             type: 'string' as const,
             enum: [...escalationModes],
-            description: sandboxPermissionsDescription('command'),
+            description: sandboxPermissionsDescription('command', escalationModes),
           },
           justification: {
             type: 'string' as const,
@@ -471,7 +523,7 @@ export function apply(ctx: Context, config: Config = {}): void {
             ? `started background job ${value.jobId}`
             : value.kind === 'promoted'
               ? renderPromoted(value)
-              : renderResult(value as { kind: 'foreground' } & ShellRunResult, escalationModes),
+              : renderResult(value as { kind: 'foreground' } & ShellRunResult, allowedEscalationTargets()),
         }],
         presentationMeta: (_args, value) => ({ cwd: value.cwd }),
       },
@@ -482,6 +534,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
           ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy)
           : undefined
+        const escalatedWithPrompt = approvedMode !== undefined && approvedMode !== standingPolicy?.mode
+        if (requireApprovalPerCommand && !escalatedWithPrompt && exec.agent?.session.header.origin !== 'subagent') {
+          await approveBashCommand(exec, args.command)
+        }
         const policy = approvedMode === undefined
           ? standingPolicy
           : { ...(standingPolicy as SandboxExecutionPolicy), mode: approvedMode }

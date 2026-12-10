@@ -1,4 +1,5 @@
 /** Built Web profile: MCP reaches existing/new Creator sessions and survives a process restart. */
+import { enterpriseClientEnv } from '../../../fixtures/enterprise-client.ts'
 import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -46,7 +47,7 @@ it('configures MCP on a live profile, restores it on restart, and removes its to
   const start = async () => {
     const child = spawn(process.execPath, [join(repo, 'apps/cli/lib/bin.js'), '--profile', 'web', '--patch', patch,
       '--port', '0', '--no-open'], { cwd: join(root, 'workspace'),
-      env: { ...process.env, DSH_HOME: join(root, 'home'), DSH_AGENTS_HOME: join(root, 'agents'),
+      env: { ...process.env, ...enterpriseClientEnv, DSH_HOME: join(root, 'home'), DSH_AGENTS_HOME: join(root, 'agents'),
         DSH_TELEMETRY_DISABLED: '1', DEEPSEEK_API_KEY: 'keyless-no-model-calls' },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })

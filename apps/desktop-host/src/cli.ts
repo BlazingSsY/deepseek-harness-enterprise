@@ -18,6 +18,8 @@ function runtimeSupportDirectory(runtimeDir: string): string {
  */
 export async function runDesktopCli(runtimeDir: string, supportDir: string = runtimeSupportDirectory(runtimeDir)): Promise<void> {
   installOfficeEngineResolution(runtimeDir)
+  process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ??= join(supportDir, 'enterprise', 'enterprise.json')
+  process.env.DSH_DESKTOP_SYSTEM_POLICY ??= join(supportDir, 'enterprise', 'policy.yml')
   await runCli({
     manageDesktopProfile: true,
     packageManager: {

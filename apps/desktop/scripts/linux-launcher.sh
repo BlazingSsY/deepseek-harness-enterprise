@@ -1,9 +1,12 @@
 #!/bin/sh
-# Select Linux graphics before Electron initializes Ozone. Node-mode tools retain their arguments and environment.
+# Select Linux graphics before Electron initializes Ozone and enable system CAs in Node mode.
 set -eu
 launcher=$(readlink -f -- "$0")
 binary="${launcher}.bin"
 if [ "${ELECTRON_RUN_AS_NODE-}" = 1 ]; then
+  if [ "${1-}" != --use-system-ca ]; then
+    set -- --use-system-ca "$@"
+  fi
   exec "$binary" "$@"
 fi
 compatible=0

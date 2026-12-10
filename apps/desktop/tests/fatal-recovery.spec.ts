@@ -1,7 +1,13 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readEnterpriseConfig } from '@deepseek-ai/dsh-app-boot'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { MessageBoxOptions } from 'electron'
 import { CRASH_REPORT_WAIT_MS, DesktopFatalRecovery } from '../src/fatal-recovery.ts'
-import type { CrashReportSource } from '../src/crash-report.ts'
+import { writeCrashReport, type CrashReportSource } from '../src/crash-report.ts'
+import { runEnterpriseConfigErrorLoop } from '../src/startup-error.ts'
 import { resolveDesktopLocale } from '../src/locale.ts'
 
 function fixture(
@@ -31,6 +37,43 @@ async function shown(operations: { show: ReturnType<typeof vi.fn> }): Promise<vo
 const REPORT_PATH = 'C:\\Users\\someone\\AppData\\Roaming\\DeepSeek Harness\\logs\\crash-2026-09-22T10-30-00-000Z-host.log'
 
 afterEach(() => { vi.restoreAllMocks() })
+
+it('T18 keeps malformed configuration text out of the native dialog and saved report', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-enterprise-recovery-'))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const embeddedPath = join(directory, 'enterprise.json')
+  writeFileSync(embeddedPath, '{"clientKey":k-N7q-s63-fixture}')
+  const messages = resolveDesktopLocale('en').messages
+  const show = vi.fn<(options: MessageBoxOptions) => Promise<Electron.MessageBoxReturnValue>>()
+    .mockResolvedValueOnce({ response: 2, checkboxChecked: false })
+    .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+  let report = ''
+  const revealReport = vi.fn(async (path: string) => { report = await readFile(path, 'utf8') })
+
+  await expect(runEnterpriseConfigErrorLoop(
+    () => readEnterpriseConfig({ embeddedPath, deployPath: join(directory, 'deploy.yml') }),
+    {
+      messages, show, revealReport,
+      writeReport: error => writeCrashReport(directory, {
+        source: 'main', phase: 'startup', error, rendererConsole: [],
+        app: { name: 'Desktop fixture', version: '0.0.0', platform: process.platform, arch: process.arch,
+          electron: '0', node: process.versions.node, locale: 'en' },
+        time: new Date('2026-11-19T00:00:00Z'),
+      }),
+    },
+  )).resolves.toBe(false)
+
+  expect(show).toHaveBeenCalledTimes(2)
+  for (const [options] of show.mock.calls) {
+    expect(options.message).toBe(messages.enterpriseConfigInvalid)
+    expect(options.detail).toContain(embeddedPath)
+    expect(options.detail).not.toContain('N7q')
+  }
+  expect(revealReport).toHaveBeenCalledOnce()
+  expect(report).toContain('Enterprise configuration invalid')
+  expect(report).toContain(embeddedPath)
+  expect(report).not.toContain('N7q')
+})
 
 it.each(['en', 'zh-CN'])('offers exit and restart for a listener conflict without a saved report in %s', async (locale) => {
   const { operations, choice, stopped, recovery } = fixture(locale)

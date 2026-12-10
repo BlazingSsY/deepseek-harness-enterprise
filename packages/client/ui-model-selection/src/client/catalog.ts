@@ -21,6 +21,7 @@ export class ModelCatalogDirectory {
   })
 
   private readonly reasoning = new Map<string, ModelProviderGroup['models'][number]['reasoning']>()
+  private readonly modelNames = new Map<string, string>()
 
   /**
    * Read the last advertised reasoning metadata, including unavailable models.
@@ -31,8 +32,20 @@ export class ModelCatalogDirectory {
     return this.reasoning.get(JSON.stringify([selection.provider, selection.model]))
   }
 
+  /**
+   * Read the human-readable display name cached for a provider and model pair.
+   * @param selection - provider and model identity to look up.
+   * @returns cached display name when previously seen in this Host generation.
+   */
+  modelNameFor(selection: Pick<ModelSelection, 'provider' | 'model'>): string | undefined {
+    return this.modelNames.get(JSON.stringify([selection.provider, selection.model]))
+  }
+
   private generation = 0
   private inflight: Promise<ModelCatalog> | undefined
+  private refreshWindow = false
+  private refreshSeq = 0
+  private manualRefresh: Promise<void> | undefined
 
   /**
    * @param ctx - the providing plugin's context, whose `remote.session`
@@ -49,10 +62,12 @@ export class ModelCatalogDirectory {
     if (state.status === 'ready' && state.value !== null) return Promise.resolve(state.value)
     if (this.inflight !== undefined) return this.inflight
     const generation = this.generation
-    this.store.update((draft) => {
-      draft.status = 'loading'
-      draft.error = null
-    })
+    if (state.status !== 'loading' || state.error !== null) {
+      this.store.update((draft) => {
+        draft.status = 'loading'
+        draft.error = null
+      })
+    }
     const operation = this.ctx.remote.session.modelCatalog().then((response) => {
       if (!response.ok) {
         throw new Error(`${response.error.code}: ${response.error.message}`)
@@ -61,6 +76,7 @@ export class ModelCatalogDirectory {
         for (const group of response.value.groups) {
           for (const model of group.models) {
             this.reasoning.set(JSON.stringify([group.id, model.id]), model.reasoning)
+            this.modelNames.set(JSON.stringify([group.id, model.id]), model.name)
           }
         }
         this.store.set({ value: response.value, status: 'ready', error: null })
@@ -84,24 +100,73 @@ export class ModelCatalogDirectory {
   /**
    * Invalidate the loaded catalog; the next explicit menu read reloads it.
    * @param clear - whether values from the previous Host generation must be hidden.
+   * @param status - lifecycle status published immediately after invalidation.
    */
-  private invalidate(clear = false): void {
+  private invalidate(clear = false, status: ModelCatalogState['status'] = 'idle'): void {
     this.generation += 1
     this.inflight = undefined
     const value = clear ? null : this.store.getSnapshot().value
-    this.store.set({ value, status: 'idle', error: null })
+    this.store.set({ value, status, error: null })
   }
 
-  /** Invalidate and reload the catalog after a Host-side model input changes. */
-  refresh(): void {
-    this.invalidate()
-    void this.load().catch(() => { /* the selector exposes the shared error */ })
+  /**
+   * Invalidate and reload the catalog after a Host-side model input changes.
+   * Multiple refreshes in the same microtask turn coalesce into one catalog load.
+   * @returns settlement of the coalesced load, or undefined on failure.
+   */
+  refresh(): Promise<ModelCatalog | undefined> {
+    if (this.refreshWindow && this.inflight !== undefined) {
+      return this.inflight.catch(() => undefined)
+    }
+    this.refreshSeq += 1
+    this.refreshWindow = true
+    queueMicrotask(() => { this.refreshWindow = false })
+    this.invalidate(false, 'loading')
+    return this.load().catch(() => undefined)
+  }
+
+  /**
+   * Trigger a manual intranet model discovery refresh (when mounted) and converge the catalog.
+   * Concurrent calls share one in-flight operation and coalesce with concurrent `llm/models-updated` events.
+   * @returns settles when the catalog reflects the latest Host state; rejects with the Remote error code on failure.
+   */
+  refreshIntranet(): Promise<void> {
+    if (this.manualRefresh !== undefined) return this.manualRefresh
+    const run = this.executeManualRefresh().finally(() => {
+      this.manualRefresh = undefined
+    })
+    this.manualRefresh = run
+    return run
+  }
+
+  private async executeManualRefresh(): Promise<void> {
+    const startSeq = this.refreshSeq
+    const remote: Partial<Pick<typeof this.ctx.remote, 'intranetModels'>> = this.ctx.remote
+    const intranetModels = remote.intranetModels
+    let failure: Error | undefined
+    if (intranetModels !== undefined) {
+      const result = await intranetModels.refresh()
+      if (!result.ok) {
+        failure = new Error(result.error.code)
+      }
+    }
+    if (this.refreshSeq !== startSeq) {
+      if (this.inflight !== undefined) {
+        await this.inflight.catch(() => undefined)
+      }
+    } else {
+      await this.refresh()
+    }
+    if (failure !== undefined) {
+      throw failure
+    }
   }
 
   /** Clear Host-specific values and load the replacement Host generation. */
   resetGeneration(): void {
     this.reasoning.clear()
-    this.invalidate(true)
+    this.modelNames.clear()
+    this.invalidate(true, 'loading')
     void this.load().catch(() => { /* the selector exposes the shared error */ })
   }
 }

@@ -1,227 +1,244 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveDesktopLocale } from '../src/locale.ts'
-import { needsWelcome, WELCOME_IPC } from '../src/welcome-api.ts'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import type { BrowserWindowConstructorOptions } from 'electron'
+import { DESKTOP_IPC } from '../src/ipc.ts'
+import { en, zh } from '../src/locale.ts'
+import * as welcomeApi from '../src/welcome-api.ts'
 
-const electron = vi.hoisted(() => ({
-  create: vi.fn<(options: unknown) => ReturnType<typeof createWindow>>(),
-  root: '/desktop-app',
-  packaged: false,
-  handlers: new Map<string, (event: unknown, value?: unknown, attributes?: unknown) => Promise<unknown>>(),
+const enterpriseConfig = {
+  schema: 1,
+  authBase: 'https://auth.intra.test/auth',
+  gatewayBase: 'https://gw.intra.test/v1',
+  clientKey: 'k-fixture',
+}
+
+const runtime = vi.hoisted(() => ({
+  userData: '',
+  appListeners: new Map<string, (...args: unknown[]) => void>(),
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  listeners: new Map<string, (...args: unknown[]) => void>(),
+  windows: [] as Array<{ options: BrowserWindowConstructorOptions; urls: string[]; webContents: { mainFrame: { url: string } } }>,
+  menuTemplates: [] as Array<Array<{ label?: string; role?: string; submenu?: Array<{ label?: string; role?: string }> }>>,
+  show: vi.fn(),
+  focus: vi.fn(),
+  openExternal: vi.fn(async () => {}),
+  preference: 'zh' as string | null,
 }))
-vi.mock('electron', () => ({
-  app: { getAppPath: () => electron.root, get isPackaged() { return electron.packaged } },
-  BrowserWindow: vi.fn(function (options: unknown) { return electron.create(options) }),
-  ipcMain: {
-    handle: (name: string, handler: (event: unknown, value?: unknown, attributes?: unknown) => Promise<unknown>) => {
-      if (electron.handlers.has(name)) throw new Error(`duplicate IPC handler: ${name}`)
-      electron.handlers.set(name, handler)
-    },
-    removeHandler: (name: string) => electron.handlers.delete(name),
+
+vi.mock('../src/web-document.ts', () => ({
+  authenticateWebHost: async () => 'test-cookie',
+  serveWebDocument: vi.fn(),
+  forwardWebRequest: vi.fn(),
+}))
+vi.mock('../src/crash-report.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/crash-report.ts')>(),
+  writeCrashReport: vi.fn(async () => undefined),
+  pruneCrashReports: vi.fn(async () => {}),
+}))
+vi.mock('../src/paths.ts', () => ({ resolveDesktopPaths: () => ({ profile: '/profile' }) }))
+vi.mock('../src/settings.ts', () => ({ readDesktopSettings: () => ({ updates: { allowTestAuthPopupWindow: false } }) }))
+vi.mock('../src/login-shell-environment.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/login-shell-environment.ts')>(),
+  readDesktopLoginShellEnvironment: async (base: NodeJS.ProcessEnv) => ({ environment: base, failures: [] }),
+}))
+vi.mock('../src/project-manager.ts', () => ({
+  DesktopProjectManager: class {
+    applyRelease = vi.fn(async () => {})
   },
 }))
-
-const { openWelcomeWindow, welcomeWindowOptions } = await import('../src/welcome-window.ts')
-
-function createWindow() {
-  return {
-    webContents: {
-      mainFrame: {},
-      setWindowOpenHandler: vi.fn<(handler: () => { action: string }) => void>(),
-      on: vi.fn<(name: string, handler: (event: { preventDefault(): void }) => void) => void>(),
+vi.mock('../src/host-process.ts', () => ({
+  DesktopHostProcess: class {
+    start = vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:3080/?token=test', injections: [] })
+    stop = vi.fn(async () => {})
+  },
+}))
+vi.mock('../src/welcome-backend.ts', () => ({
+  connectDesktopWelcome: async () => ({
+    analyticsEnabled: async () => false,
+    readLocalePreference: async () => runtime.preference,
+    read: async () => ({ loggedIn: false, hasApiKey: false, writable: true, localePreference: runtime.preference }),
+    save: async () => ({ ok: true }),
+    account: { watch: () => () => {}, state: async () => ({ status: 'signed-out', attempt: null }) },
+  }),
+}))
+vi.mock('../src/tray.ts', () => ({ DesktopTray: class { relabel() {} dispose() {} } }))
+vi.mock('../src/update-dialog.ts', () => ({ DesktopUpdateDialog: class { dispose() {} } }))
+vi.mock('../src/update-coordinator.ts', () => ({
+  DesktopUpdateCoordinator: class {
+    state = { phase: 'idle' }
+    check = vi.fn(async () => this.state)
+    dispose = vi.fn()
+  },
+}))
+vi.mock('node:fs/promises', async importOriginal => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  readFile: vi.fn(async () => '{}'),
+}))
+vi.mock('electron', () => ({
+  app: {
+    isPackaged: false,
+    name: 'Harness',
+    requestSingleInstanceLock: () => true,
+    setAsDefaultProtocolClient: vi.fn(),
+    whenReady: () => Promise.resolve(),
+    getLocale: () => 'en',
+    getVersion: () => '1.0.0',
+    setAboutPanelOptions: vi.fn(),
+    getAppPath: () => '/development-app',
+    getPath: (name: string) => name === 'userData' ? runtime.userData : join(runtime.userData, `desktop-${name}`),
+    setAppLogsPath: vi.fn(),
+    isHardwareAccelerationEnabled: () => true,
+    getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }),
+    getPreferredSystemLanguages: () => ['en-US'],
+    on: (name: string, callback: (...args: unknown[]) => void) => { runtime.appListeners.set(name, callback) },
+    quit: vi.fn(),
+    exit: vi.fn(),
+  },
+  shell: { openExternal: runtime.openExternal },
+  powerMonitor: { on: vi.fn(), off: vi.fn() },
+  BrowserWindow: class {
+    readonly urls: string[] = []
+    constructor(readonly options: BrowserWindowConstructorOptions) {
+      runtime.windows.push({ options, urls: this.urls, webContents: this.webContents })
+    }
+    webContents = {
+      mainFrame: { url: 'dsh-app://app/' },
+      getZoomFactor: () => 1,
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      once: vi.fn(),
+      send: vi.fn(),
+      openDevTools: vi.fn(),
+    }
+    static getAllWindows() { return [] }
+    once() { return this }
+    on() { return this }
+    isDestroyed() { return false }
+    isMinimized() { return false }
+    restore = vi.fn()
+    focus = runtime.focus
+    moveTop = vi.fn()
+    hide = vi.fn()
+    show = runtime.show
+    async loadURL(url: string) { this.urls.push(url) }
+  },
+  net: { fetch: vi.fn() },
+  nativeTheme: { themeSource: 'system', shouldUseDarkColors: false },
+  session: { defaultSession: {
+    on: vi.fn(),
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    webRequest: { onBeforeSendHeaders: vi.fn() },
+  } },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+  ipcMain: {
+    handle: (name: string, callback: (...args: unknown[]) => unknown) => { runtime.handlers.set(name, callback) },
+    on: (name: string, callback: (...args: unknown[]) => void) => { runtime.listeners.set(name, callback) },
+  },
+  dialog: { showErrorBox: vi.fn(), showMessageBox: vi.fn() },
+  Menu: {
+    buildFromTemplate: (template: Array<{ label?: string; role?: string; submenu?: Array<{ label?: string; role?: string }> }>) => {
+      runtime.menuTemplates.push(template)
+      return {
+        template,
+        popup: (options?: { callback?: () => void }) => { options?.callback?.() },
+      }
     },
-    loadFile: vi.fn<(path: string) => Promise<undefined>>().mockResolvedValue(undefined),
-    isDestroyed: vi.fn().mockReturnValue(false),
-    destroy: vi.fn(),
-    show: vi.fn(),
-    once: vi.fn<(name: string, callback: () => void) => void>(),
-  }
-}
+    setApplicationMenu: vi.fn(),
+  },
+  nativeImage: { createFromPath: (path: string) => ({ path }) },
+}))
 
-beforeEach(() => { electron.create.mockReset(); electron.handlers.clear(); electron.packaged = false })
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
-
-const operations = {
-  analyticsEnabled: async () => true,
-  takeNotice: async () => undefined,
-  startSignIn: async () => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out' as const, attempt: null }),
-  cancelSignIn: async () => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out' as const, attempt: null }),
-  copySignInLink: async () => undefined,
-  saveApiKey: () => Promise.resolve({ ok: true as const }),
-  skip: () => Promise.resolve(),
-}
-
-describe('desktop welcome window', () => {
-  it.each(['win32', 'linux'] as const)('gives %s welcome windows the application icon', async (platform) => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
-    vi.stubGlobal('process', { ...process, resourcesPath: '/desktop-resources' })
-    electron.create.mockImplementation(() => createWindow())
-    for (const packaged of [false, true]) {
-      electron.packaged = packaged
-      await openWelcomeWindow(resolveDesktopLocale('en'), operations)
-      expect(electron.create.mock.lastCall?.[0]).toMatchObject({
-        icon: packaged ? join('/desktop-resources', 'icon.png')
-          : join(electron.root, 'resources', platform === 'win32' ? 'icon-windows.png' : 'icon.png'),
-      })
-    }
-  })
-
-  it.each(['darwin', 'win32', 'linux'] as const)('keeps the %s preview fixed-size and sandboxed', (platform) => {
-    const options = welcomeWindowOptions(platform, resolveDesktopLocale('zh-CN'))
-    expect(options).toMatchObject({
-      width: 600, height: 700, useContentSize: true, center: true, show: false,
-      resizable: false, maximizable: false, fullscreenable: false,
-      webPreferences: {
-        nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-        additionalArguments: ['--dsh-welcome-locale=zh-CN'],
-      },
-    })
-    expect(options.webPreferences?.preload).toMatch(/preload-welcome\.cjs$/u)
-    if (platform === 'darwin') {
-      expect(options.vibrancy).toBe('menu')
-      expect(options.visualEffectState).toBe('active')
-      expect(options.trafficLightPosition).toEqual({ x: 21, y: 21 })
-    } else if (platform === 'win32') {
-      expect(options.backgroundMaterial).toBe('acrylic')
-      expect(options.titleBarOverlay).toMatchObject({ height: 42 })
-    } else {
-      expect(options.backgroundColor).toBe('#FFFFFF')
-      expect(options.vibrancy).toBeUndefined()
-      expect(options.backgroundMaterial).toBeUndefined()
-    }
-  })
-
-  it('waits for its local document and blocks renderer navigation', async () => {
-    const window = createWindow()
-    const loaded = Promise.withResolvers<undefined>()
-    window.loadFile.mockReturnValue(loaded.promise)
-    electron.create.mockReturnValue(window)
-    const opening = openWelcomeWindow(resolveDesktopLocale('en'), operations)
-    expect(window.show).not.toHaveBeenCalled()
-    expect(window.loadFile).toHaveBeenCalledWith(join(electron.root, 'renderer', 'welcome.html'))
-    expect(window.webContents.setWindowOpenHandler.mock.calls[0]![0]()).toEqual({ action: 'deny' })
-    const event = { preventDefault: vi.fn() }
-    window.webContents.on.mock.calls[0]![1](event)
-    expect(event.preventDefault).toHaveBeenCalledOnce()
-    loaded.resolve(undefined)
-    expect(await opening).toBe(window)
-    expect(window.show).toHaveBeenCalledOnce()
-  })
-
-  it('destroys a window whose document fails to load', async () => {
-    const window = createWindow()
-    window.loadFile.mockRejectedValue(new Error('missing welcome document'))
-    electron.create.mockReturnValue(window)
-    await expect(openWelcomeWindow(resolveDesktopLocale('en'), operations)).rejects.toThrow('missing welcome document')
-    expect(window.destroy).toHaveBeenCalledOnce()
-    expect(electron.handlers.size).toBe(0)
-    expect(window.show).not.toHaveBeenCalled()
-  })
-
-  it('does not show a window closed while its document was loading', async () => {
-    const window = createWindow()
-    window.isDestroyed.mockReturnValue(true)
-    electron.create.mockReturnValue(window)
-    await openWelcomeWindow(resolveDesktopLocale('en'), operations)
-    expect(window.show).not.toHaveBeenCalled()
-    expect(window.destroy).not.toHaveBeenCalled()
-  })
-
-  it('accepts actions only from its own top frame and removes handlers on close', async () => {
-    const window = createWindow()
-    electron.create.mockReturnValue(window)
-    const saveApiKey = vi.fn(operations.saveApiKey)
-    const skip = vi.fn(operations.skip)
-    const copySignInLink = vi.fn(operations.copySignInLink)
-    const takeNotice = vi.fn(async () => 'session-expired' as const)
-    await openWelcomeWindow(resolveDesktopLocale('en'), { ...operations, saveApiKey, skip, copySignInLink, takeNotice })
-    const own = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
-    const take = electron.handlers.get(WELCOME_IPC.takeNotice)!
-    await expect(take({ ...own, senderFrame: {} })).rejects.toThrow('unowned frame')
-    expect(takeNotice).not.toHaveBeenCalled()
-    expect(await take(own)).toBe('session-expired')
-    expect(takeNotice).toHaveBeenCalledOnce()
-    const save = electron.handlers.get(WELCOME_IPC.saveApiKey)!
-    await expect(save({ sender: {}, senderFrame: {} }, 'sk-test')).rejects.toThrow('unowned frame')
-    await expect(save({ ...own, senderFrame: {} }, 'sk-test')).rejects.toThrow('unowned frame')
-    expect(await save(own, 'bad key')).toEqual({ ok: false })
-    expect(saveApiKey).not.toHaveBeenCalled()
-    expect(await save(own, 'sk-test')).toEqual({ ok: true })
-    await electron.handlers.get(WELCOME_IPC.skip)!(own)
-    expect(skip).toHaveBeenCalledOnce()
-    const copy = electron.handlers.get(WELCOME_IPC.copyLink)!
-    await expect(copy({ ...own, senderFrame: {} }, 'attempt')).rejects.toThrow('unowned frame')
-    await expect(copy(own, 42)).rejects.toThrow('invalid attempt')
-    await copy(own, 'attempt')
-    expect(copySignInLink).toHaveBeenCalledExactlyOnceWith('attempt')
-    window.once.mock.calls[0]![1]()
-    expect(electron.handlers.size).toBe(0)
-  })
-
-  it('does not show a superseded window when its delayed document finishes loading', async () => {
-    const previous = createWindow()
-    const current = createWindow()
-    const loaded = Promise.withResolvers<undefined>()
-    previous.loadFile.mockReturnValue(loaded.promise)
-    electron.create.mockReturnValueOnce(previous).mockReturnValueOnce(current)
-    const opening = openWelcomeWindow(resolveDesktopLocale('en'), operations)
-    await openWelcomeWindow(resolveDesktopLocale('en'), operations)
-    loaded.resolve(undefined)
-    await opening
-    expect(previous.show).not.toHaveBeenCalled()
-    expect(current.show).toHaveBeenCalledOnce()
-    previous.once.mock.calls[0]![1]()
-    current.once.mock.calls[0]![1]()
-  })
-
-  it('replaces handlers before the previous native window emits closed', async () => {
-    const previous = createWindow()
-    const current = createWindow()
-    electron.create.mockReturnValueOnce(previous).mockReturnValueOnce(current)
-    const previousStart = vi.fn(operations.startSignIn)
-    const currentStart = vi.fn(operations.startSignIn)
-    await openWelcomeWindow(resolveDesktopLocale('en'), { ...operations, startSignIn: previousStart })
-    const previousHandler = electron.handlers.get(WELCOME_IPC.start)!
-    const previousSender = { sender: previous.webContents, senderFrame: previous.webContents.mainFrame }
-    await openWelcomeWindow(resolveDesktopLocale('en'), { ...operations, startSignIn: currentStart })
-    const currentHandler = electron.handlers.get(WELCOME_IPC.start)!
-    await expect(previousHandler(previousSender)).rejects.toThrow('unowned frame')
-    await expect(currentHandler(previousSender)).rejects.toThrow('unowned frame')
-    previous.once.mock.calls[0]![1]()
-    expect(electron.handlers.get(WELCOME_IPC.start)).toBe(currentHandler)
-    await currentHandler({ sender: current.webContents, senderFrame: current.webContents.mainFrame })
-    expect(currentStart).toHaveBeenCalledOnce()
-    expect(previousStart).not.toHaveBeenCalled()
-    current.once.mock.calls[0]![1]()
-    expect(electron.handlers.size).toBe(0)
-  })
-
-  it('shows the entry after logout only without a separately configured API key', () => {
-    expect(needsWelcome({ loggedIn: true, hasApiKey: false })).toBe(false)
-    // 内网定制改造：始终跳过欢迎页直达主界面，任何登录状态均返回 false
-    expect(needsWelcome({ loggedIn: false, hasApiKey: false })).toBe(false)
-    expect(needsWelcome({ loggedIn: false, hasApiKey: true })).toBe(false)
-    expect(needsWelcome({ loggedIn: true, hasApiKey: true })).toBe(false)
-  })
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
-it('accepts only permitted event fields and reads the current policy over IPC', async () => {
-  const window = createWindow()
-  electron.create.mockReturnValue(window)
-  const analytics = vi.fn(async () => {})
-  let enabled = true
-  await openWelcomeWindow(resolveDesktopLocale('en'), { ...operations, analytics, analyticsEnabled: async () => enabled })
-  const own = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
-  const policy = electron.handlers.get(WELCOME_IPC.analyticsEnabled)!
-  expect(await policy(own)).toBe(true)
-  enabled = false
-  expect(await policy(own)).toBe(false)
-  const report = electron.handlers.get(WELCOME_IPC.analytics)!
-  await report(own, 'auth_page_click', { button_name: 'api-key' })
-  expect(analytics).toHaveBeenLastCalledWith('auth_page_click', { button_name: 'api-key' })
-  await expect(report(own, 'auth_page_click', { button_name: 'api-key', token: 'private' })).rejects.toThrow('invalid analytics')
-  await expect(report(own, 'desktop_app_launch', {})).rejects.toThrow('invalid analytics')
-  await expect(report(own, 'auth_page_view', null)).rejects.toThrow('invalid analytics')
-  await report(own, 'api_key_save_click', {})
-  expect(analytics).toHaveBeenLastCalledWith('api_key_save_click', {})
+describe('desktop welcome window removal', () => {
+  it('removes the standalone welcome window source, preload, and WELCOME_IPC exports', () => {
+    expect(existsSync(join(import.meta.dirname, '../src/welcome-window.ts'))).toBe(false)
+    expect(existsSync(join(import.meta.dirname, '../src/preload-welcome.ts'))).toBe(false)
+    expect('WELCOME_IPC' in welcomeApi).toBe(false)
+    for (const loggedIn of [false, true]) {
+      for (const hasApiKey of [false, true]) {
+        expect(welcomeApi.needsWelcome({ loggedIn, hasApiKey })).toBe(false)
+      }
+    }
+  })
+
+  it('opens only the main workspace window, syncs Host locale, and rejects unowned localeBootstrap callers', async () => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    runtime.appListeners.clear()
+    runtime.handlers.clear()
+    runtime.listeners.clear()
+    runtime.windows.length = 0
+    runtime.menuTemplates.length = 0
+    runtime.preference = 'zh'
+    runtime.userData = mkdtempSync(join(tmpdir(), 'dsh-welcome-window-'))
+    const userData = runtime.userData
+    onTestFinished(() => { rmSync(userData, { recursive: true, force: true }) })
+    mkdirSync(join(userData, 'desktop'), { recursive: true })
+    const enterprisePath = join(userData, 'enterprise.dev.json')
+    writeFileSync(enterprisePath, JSON.stringify(enterpriseConfig))
+    vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3')
+    vi.stubEnv('DSH_DESKTOP_ENTERPRISE_CONFIG', enterprisePath)
+    vi.stubEnv('DSH_ENTERPRISE_DEPLOY_PATH', join(userData, 'deploy.yml'))
+    vi.stubEnv('DSH_DESKTOP_PRIMARY_RUNTIME_DIR', '/runtime/primary-runtime')
+    vi.stubEnv('DSH_DESKTOP_OPEN_DEVTOOLS', '0')
+
+    await import('../src/main.ts')
+    await vi.waitFor(() => { expect(runtime.show).toHaveBeenCalledOnce() })
+
+    expect(runtime.windows).toHaveLength(1)
+    expect(runtime.windows[0]!.urls).toEqual(['dsh-app://app/'])
+    expect(runtime.windows[0]!.options).toMatchObject({
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+    })
+    expect(runtime.openExternal).not.toHaveBeenCalled()
+    expect([...runtime.handlers.keys()].filter(channel => channel.startsWith('dsh-welcome:'))).toEqual([])
+    expect(runtime.handlers.has(DESKTOP_IPC.onboardingApiKey)).toBe(false)
+
+    const ownWindow = runtime.windows[0]!
+    const ownEvent = { sender: ownWindow.webContents, senderFrame: ownWindow.webContents.mainFrame }
+    const bootstrap = runtime.handlers.get(DESKTOP_IPC.localeBootstrap)!
+    await expect(bootstrap(ownEvent)).resolves.toEqual({ languages: ['en-US'], preference: 'zh' })
+    await expect(bootstrap({ sender: {}, senderFrame: { url: 'dsh-app://shell/index.html' } }))
+      .rejects.toThrow('rejected locale request')
+
+    const readMenuLabels = async (): Promise<Array<string | undefined>> => {
+      if (process.platform === 'win32' || process.platform === 'linux') {
+        await runtime.handlers.get(DESKTOP_IPC.windowsMenu)!(ownEvent, 'application', 0, 0)
+      }
+      return runtime.menuTemplates.at(-1)!.flatMap(item => item.submenu ?? [item]).map(item => item.label)
+    }
+
+    expect(zh.toggleDevToolsMenu).not.toBe(en.toggleDevToolsMenu)
+    expect(readFileSync(join(userData, 'desktop', 'locale-cache'), 'utf8')).toBe('zh-CN\n')
+    expect(await readMenuLabels()).toContain(zh.toggleDevToolsMenu)
+
+    const menusBefore = runtime.menuTemplates.length
+    runtime.listeners.get(DESKTOP_IPC.localeChanged)!(ownEvent, 'en')
+    expect(readFileSync(join(userData, 'desktop', 'locale-cache'), 'utf8')).toBe('en\n')
+    expect(runtime.menuTemplates.length).toBeGreaterThan(menusBefore)
+    expect(await readMenuLabels()).toContain(en.toggleDevToolsMenu)
+
+    runtime.show.mockClear()
+    runtime.focus.mockClear()
+    const openUrl = runtime.appListeners.get('open-url')!
+    const oauthPreventDefault = vi.fn()
+    openUrl({ preventDefault: oauthPreventDefault }, 'dsh://auth/callback?code=oauth&state=1')
+    expect(oauthPreventDefault).toHaveBeenCalledOnce()
+    expect(runtime.show).not.toHaveBeenCalled()
+    expect(runtime.focus).not.toHaveBeenCalled()
+
+    const openPreventDefault = vi.fn()
+    openUrl({ preventDefault: openPreventDefault }, 'dsh://open/')
+    expect(openPreventDefault).toHaveBeenCalledOnce()
+    expect(runtime.show).toHaveBeenCalledOnce()
+    expect(runtime.focus).toHaveBeenCalledOnce()
+  })
 })

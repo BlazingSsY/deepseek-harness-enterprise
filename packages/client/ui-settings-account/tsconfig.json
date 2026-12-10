@@ -12,6 +12,9 @@
       "path": "../../../vendor/cordis"
     },
     {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
       "path": "../../api/remotes/tsconfig.client.json"
     },
     {

@@ -21,6 +21,22 @@ import { dshHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { createLaunchEnvironmentSnapshot, type LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 export { readBundlePatches, readProfilePatches, readProfileResourcePatches, resolveTelemetryPatch, type ProfileContext, type ProfilePnpmInvocation, type ProfileResourceStore } from './profile-context.ts'
 export { sanitizeProfile } from './profile-sanitize.ts'
+export {
+  applySystemPolicyToEnterpriseConfig, EnterpriseConfigError, readEnterpriseConfig,
+  type EnterpriseConfig, type EnterpriseConfigErrorCode, type EnterpriseModelCapability,
+} from './enterprise-config.ts'
+export type {
+  LockedPluginRule, SystemPolicy, SystemPolicySource,
+} from './system-policy-types.ts'
+export {
+  buildSystemPolicyPatchLayer,
+  DEFAULT_SYSTEM_POLICY_OVERRIDE_PATH,
+  PolicyLockedError,
+  readSystemPolicy,
+  resolveDefaultEmbeddedPolicyPath,
+  SystemPolicyError,
+  type SystemPolicyErrorReason,
+} from './system-policy.ts'
 export { getDshRuntimeVersion, evaluatePluginCompatibility, pluginCompatibilityWarning, type PluginCompatibility } from './plugin-compatibility.ts'
 export {
   PROFILE_COMPATIBILITY_FILENAME, readProfileCompatibility, readProfileVersionExemptions,
@@ -543,6 +559,10 @@ export function loadOverlayPatches(binName: string, file: string): PatchOptions[
   return parsePatchList(binName, file, content, 'overlay')
 }
 
+function isEntryOptionsArray(value: unknown): value is EntryOptions[] {
+  return Array.isArray(value)
+}
+
 /** Convert inserted filesystem paths to file URLs, anchoring relative paths beside the patch; keep assertion names literal. */
 function anchorInsertedPluginNames(patches: PatchOptions[], file: string): PatchOptions[] {
   const base = dirname(resolve(file))
@@ -552,7 +572,10 @@ function anchorInsertedPluginNames(patches: PatchOptions[], file: string): Patch
     }
     if (entry.group && Array.isArray(entry.config)) entry.config.forEach(visit)
   }
-  for (const patch of patches) patch.insert?.forEach(visit)
+  for (const patch of patches) {
+    const rawInsert: unknown = patch.insert
+    if (isEntryOptionsArray(rawInsert)) rawInsert.forEach(visit)
+  }
   return patches
 }
 /**
@@ -948,6 +971,7 @@ const requiredStartupEntryIds = new Set<string>([
   'tool-executor-native',
   'tool-executor-ptc',
   'webserver',
+  'enterprise-server',
   'web-runtime',
   'modules',
   'connection',

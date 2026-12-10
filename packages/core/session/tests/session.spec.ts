@@ -1,10 +1,18 @@
-import { describe, expect, expectTypeOf, it, vi } from 'vitest'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createDeveloperMessage, createSystemMessage, createUserMessage, ToolCallId, createMessage, createToolResultMessage, MessageId, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import { sessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
+import { SessionAlreadyOwnedError, SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionStore, {
   adoptSessionEvent,
+  interruptedTurnClosers,
+  KNOWN_SESSION_EVENT_TYPES,
   SESSION_FORMAT_VERSION,
   Session,
   SessionEvent,
@@ -12,6 +20,8 @@ import SessionStore, {
   SessionLogOffset,
   SessionSeq,
   snapshotSessionEvent,
+  TOOL_NOT_STARTED,
+  TOOL_OUTCOME_UNKNOWN,
 } from '@deepseek-ai/dsh-session'
 import type { CreateSessionOptions, SessionEventType, SessionHeader, SessionSurface } from '@deepseek-ai/dsh-session'
 
@@ -1819,5 +1829,567 @@ describe('SessionStore', () => {
     detach()
 
     expect(heard).toEqual([session])
+  })
+})
+
+describe('S66 v4 session format compatibility and recovery regressions', () => {
+  let fixtureRoot: string
+  const persistenceContexts: Context[] = []
+
+  beforeEach(async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-s66-session-v4-'))
+  })
+
+  afterEach(async () => {
+    try {
+      for (const ctx of persistenceContexts.splice(0).reverse()) await ctx.fiber.dispose()
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true })
+    }
+  })
+
+  async function mountPersistence(): Promise<Context> {
+    const ctx = new Context()
+    persistenceContexts.push(ctx)
+    await ctx.plugin(JsonlSessionPersistence, { root: fixtureRoot, compression: 'none' })
+    await ctx.plugin(SessionStore)
+    return ctx
+  }
+
+  function v4HeaderOf(id: SessionId, createdAt = 1_700_000_000_000): SessionHeader {
+    return {
+      version: SESSION_FORMAT_VERSION,
+      id,
+      createdAt,
+      isSeeded: false,
+      delegationDepth: 0,
+    }
+  }
+
+  async function writeV4FixtureDir(
+    header: SessionHeader,
+    rows: readonly Record<string, unknown>[],
+    suffixText = '',
+  ): Promise<{ readonly logFilePath: string; readonly sessionDirPath: string }> {
+    const probeCtx = new Context()
+    await probeCtx.plugin(JsonlSessionPersistence, { root: fixtureRoot, compression: 'none' })
+    let logFilePath: string
+    try {
+      const handle = await probeCtx.sessionPersistence.create(header)
+      await handle.flush()
+      await handle.close()
+      const snapshot = await probeCtx.sessionPersistence.stat(header.id)
+      if (snapshot?.location === undefined) throw new Error(`missing jsonl location for ${header.id}`)
+      logFilePath = snapshot.location.path
+    } finally {
+      await probeCtx.fiber.dispose()
+    }
+    expect(logFilePath.endsWith(sessionFormatLogFilename(SESSION_FORMAT_VERSION))).toBe(true)
+
+    const sessionDirPath = dirname(logFilePath)
+    await rm(sessionDirPath, { recursive: true, force: true })
+    await mkdir(sessionDirPath, { recursive: true })
+    const headerLine = {
+      type: 'session',
+      version: SESSION_FORMAT_VERSION,
+      id: header.id,
+      createdAt: header.createdAt,
+      ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
+      ...(header.parentSession === undefined ? {} : { parentSession: header.parentSession }),
+      isSeeded: header.isSeeded,
+      ...(header.origin === undefined ? {} : { origin: header.origin }),
+      delegationDepth: header.delegationDepth ?? 0,
+      ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
+    }
+    const content = [headerLine, ...rows].map(row => JSON.stringify(row)).join('\n') + '\n' + suffixText
+    await writeFile(logFilePath, content, 'utf8')
+    return { logFilePath, sessionDirPath }
+  }
+
+  function buildV022Rc1ConversationRows(): Record<string, unknown>[] {
+    const shellCallId = ToolCallId('call-shell-1')
+    const config = { provider: 'mock', model: 'mock', maxTokens: 512 }
+    const events: Record<string, unknown>[] = [
+      { type: 'turn/start', time: 100, data: { turn: 1 } },
+      { type: 'step/start', time: 101, data: { turn: 1, step: 1 } },
+      {
+        type: 'user/message',
+        time: 102,
+        surfaceOp: 'append',
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'check workspace status' }],
+          source: { kind: 'user' },
+        }),
+      },
+      { type: 'request/header', time: 103, data: { header: { config }, reason: 'initial' } },
+      { type: 'request/context', time: 104, data: { provider: 'mock', model: 'mock' } },
+      {
+        type: 'assistant/message',
+        time: 105,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          stream: [],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [
+              { type: 'text', text: 'Running pwd via bash.' },
+              { type: 'tool-call', id: shellCallId, name: 'bash', arguments: '{"command":"pwd"}' },
+            ],
+          }),
+        },
+      },
+      {
+        type: 'approval/asked',
+        time: 106,
+        data: { id: 'approval-1', toolName: 'bash', callId: shellCallId, reason: 'Execute shell command' },
+      },
+      { type: 'approval/decided', time: 107, data: { id: 'approval-1', outcome: 'allowed-once' } },
+      {
+        type: 'tool/call',
+        time: 108,
+        data: { turn: 1, step: 1, callId: shellCallId, name: 'bash', arguments: '{"command":"pwd"}' },
+      },
+      {
+        type: 'tool/result',
+        time: 109,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          message: createToolResultMessage({
+            callId: shellCallId,
+            content: [{ type: 'text', text: '/workspace' }],
+            isError: false,
+          }),
+        },
+      },
+      { type: 'step/end', time: 110, data: { turn: 1, step: 1 } },
+      { type: 'step/start', time: 111, data: { turn: 1, step: 2 } },
+      {
+        type: 'assistant/message',
+        time: 112,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 2,
+          stream: [{ type: 'text-chunks', time0: 111, index: 0, dt: [], texts: ['Working directory is /workspace.'] }],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [{ type: 'text', text: 'Working directory is /workspace.' }],
+          }),
+        },
+      },
+      { type: 'step/end', time: 113, data: { turn: 1, step: 2 } },
+      { type: 'turn/end', time: 114, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'turn/start', time: 200, data: { turn: 2 } },
+      { type: 'step/start', time: 201, data: { turn: 2, step: 1 } },
+      {
+        type: 'user/message',
+        time: 202,
+        surfaceOp: 'append',
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'summarize the output' }],
+          source: { kind: 'user' },
+        }),
+      },
+      {
+        type: 'assistant/message',
+        time: 203,
+        surfaceOp: 'append',
+        data: {
+          turn: 2,
+          step: 1,
+          stream: [],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [{ type: 'text', text: 'Checked pwd under approved bash execution.' }],
+          }),
+        },
+      },
+      { type: 'step/end', time: 204, data: { turn: 2, step: 1 } },
+      { type: 'turn/end', time: 205, data: { turn: 2, reason: { kind: 'completed' } } },
+      { type: 'turn/start', time: 300, data: { turn: 3 } },
+      { type: 'step/start', time: 301, data: { turn: 3, step: 1 } },
+      {
+        type: 'user/message',
+        time: 302,
+        surfaceOp: 'append',
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'ready for follow-up' }],
+          source: { kind: 'user' },
+        }),
+      },
+      {
+        type: 'assistant/message',
+        time: 303,
+        surfaceOp: 'append',
+        data: {
+          turn: 3,
+          step: 1,
+          stream: [],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [{ type: 'text', text: 'Ready for your next instruction.' }],
+          }),
+        },
+      },
+      { type: 'step/end', time: 304, data: { turn: 3, step: 1 } },
+      { type: 'turn/end', time: 305, data: { turn: 3, reason: { kind: 'completed' } } },
+    ]
+    return events.map((event, seq) => ({ ...event, seq }))
+  }
+
+  function projectedMessages(session: Session) {
+    return session.deriveMessages().map(({ role, content }) => ({ role, content }))
+  }
+
+  async function openAndRestore(
+    ctx: Context,
+    id: SessionId,
+    access: 'read' | 'write',
+  ): Promise<{
+    readonly handle: Awaited<ReturnType<Context['sessionPersistence']['open']>>
+    readonly session: Session
+    readonly events: readonly SessionEvent[]
+  }> {
+    const handle = await ctx.sessionPersistence.open(id, access)
+    const read = await handle.read()
+    const session = Session.fromRestore(
+      id,
+      read.events,
+      handle.header,
+      handle.inheritedEventCount,
+      read.eventState,
+    )
+    return { handle, session, events: read.events }
+  }
+
+  it('keeps SESSION_FORMAT_VERSION at 4, core SessionEventMap members, and recovery error codes unchanged', () => {
+    expect(SESSION_FORMAT_VERSION).toBe(4)
+    expect(TOOL_NOT_STARTED).toBe('TOOL_NOT_STARTED')
+    expect(TOOL_OUTCOME_UNKNOWN).toBe('TOOL_OUTCOME_UNKNOWN')
+
+    const coreEventTypes: readonly string[] = [
+      'turn/start',
+      'turn/end',
+      'step/start',
+      'step/end',
+      'user/message',
+      'developer/message',
+      'system/message',
+      'assistant/message',
+      'assistant/attempt',
+      'tool/call',
+      'tool/result',
+      'request/header',
+      'request/context',
+      'session/end-seed',
+    ]
+    for (const type of coreEventTypes) expect(KNOWN_SESSION_EVENT_TYPES.has(type)).toBe(true)
+    expect(KNOWN_SESSION_EVENT_TYPES.has('approval/asked')).toBe(true)
+    expect(KNOWN_SESSION_EVENT_TYPES.has('approval/decided')).toBe(true)
+    expect(KNOWN_SESSION_EVENT_TYPES.size).toBe(62)
+    expect(KNOWN_SESSION_EVENT_TYPES.has('enterprise-identity/signed-in')).toBe(false)
+    expect(KNOWN_SESSION_EVENT_TYPES.has('enterprise-identity/signed-out')).toBe(false)
+  })
+
+  it('sessions-T1: opens a v0.2.2-rc.1 v4 session and continues conversation in v4', async () => {
+    const id = SessionId('s66-t1-v4-continue')
+    const fixtureRows = buildV022Rc1ConversationRows()
+    const { logFilePath } = await writeV4FixtureDir(v4HeaderOf(id), fixtureRows)
+
+    const writerCtx = await mountPersistence()
+    const opened = await openAndRestore(writerCtx, id, 'write')
+    const initialEvents = opened.events
+    let persistedEventsAfterReply: readonly SessionEvent[]
+    try {
+      expect(opened.handle.header.version).toBe(4)
+      expect(initialEvents.map((event): string => event.type)).toEqual(
+        fixtureRows.map(row => String(row['type'])),
+      )
+      expect(projectedMessages(opened.session)).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'check workspace status' }] },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Running pwd via bash.' },
+            { type: 'tool-call', id: ToolCallId('call-shell-1'), name: 'bash', arguments: '{"command":"pwd"}' },
+          ],
+        },
+        { role: 'tool', content: [{ type: 'text', text: '/workspace' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Working directory is /workspace.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'summarize the output' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Checked pwd under approved bash execution.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'ready for follow-up' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Ready for your next instruction.' }] },
+      ])
+
+      const approvalEvents = initialEvents.filter((event) => {
+        const typeName: string = event.type
+        return typeName === 'approval/asked' || typeName === 'approval/decided'
+      })
+      expect(approvalEvents.map((event) => {
+        const typeName: string = event.type
+        return { type: typeName, seq: event.seq, data: event.data }
+      })).toEqual([
+        {
+          type: 'approval/asked',
+          seq: 6,
+          data: { id: 'approval-1', toolName: 'bash', callId: ToolCallId('call-shell-1'), reason: 'Execute shell command' },
+        },
+        {
+          type: 'approval/decided',
+          seq: 7,
+          data: { id: 'approval-1', outcome: 'allowed-once' },
+        },
+      ])
+
+      const beforeSeq = opened.session.firstLiveSeq
+      opened.session.append('turn/start', { turn: 4 })
+      opened.session.append('step/start', { turn: 4, step: 1 })
+      opened.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'continue after upgrade' }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      opened.session.append('assistant/message', {
+        turn: 4,
+        step: 1,
+        stream: [{ type: 'text-chunks', time0: 400, index: 0, dt: [], texts: ['Follow-up reply persisted.'] }],
+        message: createMessage({
+          role: 'assistant',
+          source: { kind: 'model', provider: 'mock', model: 'mock' },
+          content: [{ type: 'text', text: 'Follow-up reply persisted.' }],
+        }),
+      }, { surfaceOp: 'append' })
+      opened.session.append('step/end', { turn: 4, step: 1 })
+      opened.session.append('turn/end', { turn: 4, reason: { kind: 'completed' } })
+
+      const newEvents = opened.session.snapshotEvents().slice(beforeSeq)
+      await opened.handle.append(newEvents)
+      await opened.handle.flush()
+      persistedEventsAfterReply = opened.session.snapshotEvents()
+    } finally {
+      await opened.handle.close()
+    }
+
+    const diskLines = (await readFile(logFilePath, 'utf8')).trimEnd().split('\n')
+    const diskHeader = JSON.parse(diskLines[0] ?? '') as { type: string; version: number; id: string }
+    expect(diskHeader).toMatchObject({ type: 'session', version: 4, id: 's66-t1-v4-continue' })
+
+    const verifyCtx = await mountPersistence()
+    const reopened = await openAndRestore(verifyCtx, id, 'read')
+    try {
+      expect(reopened.handle.header.version).toBe(4)
+      expect(reopened.events.slice(0, initialEvents.length)).toEqual(initialEvents)
+      expect(reopened.events).toEqual(persistedEventsAfterReply)
+      expect(projectedMessages(reopened.session).slice(-2)).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'continue after upgrade' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Follow-up reply persisted.' }] },
+      ])
+    } finally {
+      await reopened.handle.close()
+    }
+  })
+
+  it('sessions-T3: preserves truncated tail, corrupt log, and interrupted tool error codes', async () => {
+    const truncatedId = SessionId('s66-t3-truncated-tail')
+    const validTurn: Record<string, unknown>[] = [
+      { type: 'turn/start', seq: 0, time: 10, data: { turn: 1 } },
+      { type: 'step/start', seq: 1, time: 11, data: { turn: 1, step: 1 } },
+      {
+        type: 'user/message',
+        seq: 2,
+        time: 12,
+        surfaceOp: 'append',
+        data: createUserMessage({ content: [{ type: 'text', text: 'kept prefix' }], source: { kind: 'user' } }),
+      },
+      {
+        type: 'assistant/message',
+        seq: 3,
+        time: 13,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          stream: [],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [{ type: 'text', text: 'kept answer' }],
+          }),
+        },
+      },
+      { type: 'step/end', seq: 4, time: 14, data: { turn: 1, step: 1 } },
+      { type: 'turn/end', seq: 5, time: 15, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    await writeV4FixtureDir(v4HeaderOf(truncatedId), validTurn, '{"type":"turn/start","seq":6,"time":20,"data":{"tu')
+
+    const readCtx = await mountPersistence()
+    const warnings: string[] = []
+    vi.spyOn(readCtx.logger, 'warn').mockImplementation((message: unknown) => { warnings.push(String(message)) })
+    const readView = await openAndRestore(readCtx, truncatedId, 'read')
+    try {
+      expect(readView.events.map(event => event.seq)).toEqual([0, 1, 2, 3, 4, 5])
+      expect(projectedMessages(readView.session)).toEqual([
+        { role: 'user', content: [{ type: 'text', text: 'kept prefix' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'kept answer' }] },
+      ])
+    } finally {
+      await readView.handle.close()
+    }
+
+    const writer = await openAndRestore(readCtx, truncatedId, 'write')
+    try {
+      const base = writer.session.firstLiveSeq
+      writer.session.append('turn/start', { turn: 2 })
+      writer.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      await writer.handle.append(writer.session.snapshotEvents().slice(base))
+      await writer.handle.flush()
+    } finally {
+      await writer.handle.close()
+    }
+    expect(warnings).toEqual([
+      'session-persistence-jsonl: session "s66-t3-truncated-tail" recovered from a torn tail; incomplete tail bytes were discarded',
+    ])
+
+    const corruptId = SessionId('s66-t3-corrupt-committed')
+    const { logFilePath: corruptPath } = await writeV4FixtureDir(v4HeaderOf(corruptId), [])
+    const corruptContent = [
+      JSON.stringify({
+        type: 'session',
+        version: 4,
+        id: corruptId,
+        createdAt: 1_700_000_000_000,
+        isSeeded: false,
+        delegationDepth: 0,
+      }),
+      '{not json',
+      JSON.stringify({ type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }),
+    ].join('\n') + '\n'
+    await writeFile(corruptPath, corruptContent, 'utf8')
+    const corruptCtx = await mountPersistence()
+    let corruptError: unknown
+    try {
+      await corruptCtx.sessionPersistence.open(corruptId, 'read')
+    } catch (error: unknown) {
+      corruptError = error
+    }
+    expect(corruptError).toBeInstanceOf(SessionPersistenceCorruptionError)
+    expect((corruptError as Error).message).toContain('unparsable committed event at line 1')
+
+    const interruptedId = SessionId('s66-t3-interrupted-tools')
+    await writeV4FixtureDir(v4HeaderOf(interruptedId), [
+      { type: 'turn/start', seq: 0, time: 10, data: { turn: 1 } },
+      { type: 'step/start', seq: 1, time: 11, data: { turn: 1, step: 1 } },
+      {
+        type: 'assistant/message',
+        seq: 2,
+        time: 12,
+        surfaceOp: 'append',
+        data: {
+          turn: 1,
+          step: 1,
+          stream: [],
+          message: createMessage({
+            role: 'assistant',
+            source: { kind: 'model', provider: 'mock', model: 'mock' },
+            content: [
+              { type: 'tool-call', id: ToolCallId('started-call'), name: 'bash', arguments: '{}' },
+              { type: 'tool-call', id: ToolCallId('pending-call'), name: 'bash', arguments: '{}' },
+            ],
+          }),
+        },
+      },
+      {
+        type: 'tool/call',
+        seq: 3,
+        time: 13,
+        data: { turn: 1, step: 1, callId: ToolCallId('started-call'), name: 'bash', arguments: '{}' },
+      },
+    ])
+    const interruptedView = await openAndRestore(corruptCtx, interruptedId, 'read')
+    try {
+      const closers = interruptedTurnClosers(interruptedView.events)
+      expect(closers.map(event => event.type)).toEqual(['tool/result', 'tool/result', 'step/end', 'turn/end'])
+      expect(closers
+        .filter((event): event is SessionEvent<'tool/result'> => event.type === 'tool/result')
+        .map(event => ({
+          callId: event.data.message.toolCallId,
+          code: event.data.error?.code,
+        }))).toEqual([
+        { callId: 'started-call', code: TOOL_OUTCOME_UNKNOWN },
+        { callId: 'pending-call', code: TOOL_NOT_STARTED },
+      ])
+    } finally {
+      await interruptedView.handle.close()
+    }
+  })
+
+  it('sessions-T4: yields identical events across two consecutive opens without appending any bytes or files', async () => {
+    const id = SessionId('s66-t4-repeat-open')
+    const { logFilePath, sessionDirPath } = await writeV4FixtureDir(v4HeaderOf(id), buildV022Rc1ConversationRows())
+    const bytesBefore = await readFile(logFilePath)
+    const dirEntriesBefore = (await readdir(sessionDirPath)).sort()
+
+    const firstCtx = await mountPersistence()
+    const first = await openAndRestore(firstCtx, id, 'read')
+    try {
+      expect(first.handle.header.version).toBe(4)
+    } finally {
+      await first.handle.close()
+    }
+
+    const secondCtx = await mountPersistence()
+    const second = await openAndRestore(secondCtx, id, 'read')
+    try {
+      expect(second.events).toEqual(first.events)
+      expect(projectedMessages(second.session)).toEqual(projectedMessages(first.session))
+    } finally {
+      await second.handle.close()
+    }
+
+    expect(await readFile(logFilePath)).toEqual(bytesBefore)
+    expect((await readdir(sessionDirPath)).sort()).toEqual(dirEntriesBefore)
+  })
+
+  it('sessions-T5: allows concurrent dual-window open with identical events and no new format version artifacts', async () => {
+    const id = SessionId('s66-t5-concurrent-windows')
+    const { logFilePath, sessionDirPath } = await writeV4FixtureDir(v4HeaderOf(id), buildV022Rc1ConversationRows())
+    const bytesBefore = await readFile(logFilePath)
+
+    const windowA = await mountPersistence()
+    const windowB = await mountPersistence()
+    const [readA, readB] = await Promise.all([
+      openAndRestore(windowA, id, 'read'),
+      openAndRestore(windowB, id, 'read'),
+    ])
+    try {
+      expect(readA.events).toEqual(readB.events)
+      expect(projectedMessages(readA.session)).toEqual(projectedMessages(readB.session))
+      expect(await readdir(sessionDirPath)).toEqual([sessionFormatLogFilename(4)])
+    } finally {
+      await Promise.all([readA.handle.close(), readB.handle.close()])
+    }
+
+    const writerA = await openAndRestore(windowA, id, 'write')
+    const readerB = await openAndRestore(windowB, id, 'read')
+    try {
+      expect(readerB.events).toEqual(writerA.events)
+      await expect(windowB.sessionPersistence.open(id, 'write')).rejects.toBeInstanceOf(SessionAlreadyOwnedError)
+      const entries = (await readdir(sessionDirPath)).sort()
+      expect(entries.filter(name => name.endsWith('.jsonl'))).toEqual([sessionFormatLogFilename(4)])
+      expect(entries).toEqual(process.platform === 'win32'
+        ? [sessionFormatLogFilename(4)]
+        : ['session.lock', sessionFormatLogFilename(4)])
+      expect(await readFile(logFilePath)).toEqual(bytesBefore)
+    } finally {
+      await Promise.all([writerA.handle.close(), readerB.handle.close()])
+    }
   })
 })

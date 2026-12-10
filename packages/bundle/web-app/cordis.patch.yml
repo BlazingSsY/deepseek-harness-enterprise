@@ -34,38 +34,10 @@
 # `dsh.client` rows are the browser roster the modules node half scans into
 # window.__DSH_BOOT__; the modules row is simultaneously a host row.
 - insert:
-    - id: desktop-product-telemetry
-      name: '@deepseek-ai/dsh-host-product-telemetry-otel'
-      # Desktop ships with product telemetry off; other profiles never load it.
-      disabled: true
-      config:
-        scheduledDelayMillis: 30000
-        timeoutMillis: 15000
-        exportTimeoutMillis: 20000
-        shutdownTimeoutMillis: 2000
-        serviceName: deepseek-harness-desktop
-        serviceVersion: !!js process.env.DSH_CLIENT_VERSION
-        endpoint: !!js process.env.DSH_PRODUCT_ANALYTICS_OTLP_URL
-
-    - id: product-analytics
-      name: '@deepseek-ai/dsh-client-product-analytics'
-      # Desktop ships with product telemetry off; other profiles never load it.
-      disabled: true
-      config:
-        enabled: true
-        appVersion: !!js process.env.DSH_CLIENT_VERSION
-
     # Host-owned authorization sampled at Agent creation. The Plugins page
     # edits this settings namespace independently of the selected preset.
     - id: subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
-
-    - id: message-feedback
-      name: '@deepseek-ai/dsh-message-feedback'
-      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
-      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
-      config:
-        maxNoteBytes: 8192
 
     # Browser Session export: `/export` command plus the shared download dialog.
     - id: session-log-download
@@ -107,6 +79,10 @@
     - id: session-turn-outline
       name: '@deepseek-ai/dsh-session-turn-outline'
 
+    # Local JSONL security audit log for identity, model, shell, file, approval, plugin, and policy events.
+    - id: session-audit-jsonl
+      name: '@deepseek-ai/dsh-session-audit-jsonl'
+
     # Resolve bind host, SSH launch, and display once at boot, then mount the
     # matching dual-face directory picker. Mount -native or -browse directly in
     # an overlay to pin the interaction.
@@ -143,6 +119,9 @@
     # reports an actionable error when its settings-domain provider is absent.
     - id: ui-settings-account
       name: '@deepseek-ai/dsh-client-ui-settings-account'
+
+    - id: identity-enterprise
+      name: '@deepseek-ai/dsh-identity-enterprise'
 
     - id: account-controller
       name: '@deepseek-ai/dsh-api-account-controller'
@@ -314,14 +293,22 @@
     - id: ui-settings-models
       name: '@deepseek-ai/dsh-client-ui-settings-models'
 
+    - id: llm-intranet-sync
+      name: '@deepseek-ai/dsh-llm-intranet-sync'
+
     - id: ui-settings-intranet
       name: '@deepseek-ai/dsh-client-ui-settings-intranet'
+      config:
+        discoveryNamespace: llm-intranet-sync
+        providerId: intranet
 
     # Plugin management: the sidebar Plugins page installs, enables, disables,
     # and removes the profile's bundles through the `pluginManager` Remote.
     # Without a profile-backed Host it reports itself unavailable.
     - id: ui-plugin-manager
       name: '@deepseek-ai/dsh-client-ui-plugin-manager'
+      config:
+        registryProbeEnabled: false
 
     # Read-only Plugin list tab in the Settings Plugins section; the built-in
     # bundles the sidebar page leaves out are inspected here.
@@ -416,14 +403,6 @@
     - id: ui-goal
       name: '@deepseek-ai/dsh-client-ui-goal'
 
-    # The feedback surface: Like/Dislike in the assistant-message action
-    # strip, the feedback dialog behind Dislike and /feedback with its
-    # acknowledgement toast, over the messageFeedback and sessionFeedback Remotes.
-    - id: ui-message-feedback
-      name: '@deepseek-ai/dsh-client-ui-message-feedback'
-      # Desktop skips this row to shorten startup; CLI and Web profiles keep it.
-      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
-
     # Model selection: the /model popupSelect + composer seat over session.models.
     - id: ui-model-selection
       name: '@deepseek-ai/dsh-client-ui-model-selection'
@@ -440,9 +419,6 @@
     # plugin draft.
     - id: entry-customization
       name: '@deepseek-ai/dsh-client-ui-entry-customization'
-
-    - id: ui-settings-session-log
-      name: '@deepseek-ai/dsh-client-ui-settings-session-log'
 
     # The Built-in plugins settings section: the navigation entry and the tab
     # row the inventory tab registers into. The official configuration pages
@@ -461,9 +437,6 @@
 
     - id: ui-settings-subagent
       name: '@deepseek-ai/dsh-client-ui-settings-subagent'
-
-    - id: ui-settings-web-search
-      name: '@deepseek-ai/dsh-client-ui-settings-web-search'
 
     # Plan control: the composer plan seat over the plan projection + /plan channel.
     - id: ui-plan

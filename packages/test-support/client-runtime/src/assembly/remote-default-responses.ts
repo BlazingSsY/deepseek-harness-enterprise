@@ -7,6 +7,7 @@
  * @module @deepseek-ai/dsh-client-test-runtime/src/assembly/remote-default-responses
  */
 import { ok, openStream, type RemoteTable } from '@deepseek-ai/dsh-remote-mock'
+import type { EnterpriseAccountView } from '@deepseek-ai/dsh-identity-enterprise/types'
 
 /** Default responses of the boot-time Remote endpoints; a spec loads it first and layers its own table on top. */
 export const remoteDefaultResponses: RemoteTable = {
@@ -19,7 +20,7 @@ export const remoteDefaultResponses: RemoteTable = {
     'settings/describe': ok({ writable: true, hasDocument: false, namespaces: [] }),
     // ui-model-selection `ModelDirectoryResolver` constructor.
     'session/modelCatalog': ok({
-      default: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+      default: null,
       routableProviders: [],
       groups: [],
       failures: [],
@@ -34,12 +35,8 @@ export const remoteDefaultResponses: RemoteTable = {
     'credentials/describe': ok({}),
     // ui-permission-presets `PermissionCatalogDirectory` on its first read for a connection generation.
     'permissionPresets/catalog': ok({ options: [] }),
-    // ui-settings-account refreshes details after a stored-grant snapshot.
+    // ui-settings-account reads the cached enterprise profile when its page opens.
     'account/getProfile': ok(null),
-    'account/getBalance': ok(null),
-    // ui-settings-account bonus notice read and acknowledgement at signing in.
-    'account/getUnnotifiedBonuses': ok(null),
-    'account/ackBonusNotified': ok(true),
   },
   // Stream endpoints the roster opens later than boot; declared so a spec that forgets the script gets a stream miss.
   streams: [
@@ -50,7 +47,7 @@ export const remoteDefaultResponses: RemoteTable = {
     // api-session-controller client `apply`: the control stream's opening baseline, then open.
     'session/control': openStream([{ type: 'baseline', value: { projections: {} } }]),
     // ui-settings-account shares the account snapshot across settings and the sidebar menu.
-    'account/watch': openStream([{ status: 'signed-out', attempt: null, links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' } }]),
+    'account/watch': openStream([{ status: 'signed-out', attempt: null, profile: null } satisfies EnterpriseAccountView]),
     // api-workspace-controller client `apply`: the follow stream's opening baseline, then open.
     'workspace/follow': openStream([{ type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } }]),
     // api-remote-access client `mountAccess`: the owner's access snapshot, then open.

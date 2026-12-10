@@ -7,13 +7,14 @@
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
 import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytics/client'
 import type {
-  ModelCatalogFailure, ModelProviderGroup, ModelSelection,
+  ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
 } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ModelCatalogDirectory } from './catalog.ts'
+import { zh } from './locales.ts'
 
 /** Directory snapshot both entries render from. */
 export interface ModelDirectoryState {
@@ -33,18 +34,26 @@ export interface ModelDirectoryState {
   pending: ModelSelection | null
   /** Whole-request or selection failure text; null when none. */
   error: string | null
+  /** Reselection prompt shown after an enterprise selection went offline; null otherwise. */
+  unavailableNotice: string | null
+  /** Intranet catalog synchronization status reported by the Host, when active. */
+  catalogStatus?: ModelCatalog['catalogStatus']
 }
 
 /** One session's shared directory controller; disposed with the session scope. */
 export class ModelDirectory {
   /** The shared snapshot both entries render from (uSES-safe store). */
   readonly store: SnapshotStore<ModelDirectoryState> = createSnapshotStore<ModelDirectoryState>({
-    current: null, routable: null, groups: [], failures: [], status: 'idle', pending: null, error: null,
+    current: null, routable: null, groups: [], failures: [], status: 'idle', pending: null, error: null, unavailableNotice: null,
   })
 
   /** Latest selection operation wins; an older response never overwrites a newer one. */
   private generation = 0
   private disposed = false
+  private offlineClearedFrom: { readonly provider: string; readonly model: string } | null = null
+  private offlineNoticeModelName: string | null = null
+  private announcedClearKey: string | null = null
+  private lastObservedCatalogSelection: { readonly provider: string; readonly model: string } | null = null
   private readonly unsubscribeCatalog: () => void
   private readonly unsubscribeSelection: () => void
 
@@ -56,6 +65,7 @@ export class ModelDirectory {
    * @param projected - durable model selection projected from Session history.
    * @param isBlank - whether this Session has no first message yet.
    * @param track - desktop-only callback after a successful user selection.
+   * @param formatUnavailableNotice - localizes the reselection prompt for an unavailable model name.
    */
   constructor(
     private readonly sessions: Pick<TypertClientRemote['session'], 'selectModel'>,
@@ -65,6 +75,8 @@ export class ModelDirectory {
     private readonly projected: ObservableSnapshot<unknown>,
     private readonly isBlank: () => boolean,
     private readonly track?: TrackProductEvent,
+    private readonly formatUnavailableNotice: (modelName: string) => string = model =>
+      zh['notice.modelUnavailable'].replace('{model}', model),
   ) {
     this.unsubscribeCatalog = catalog.store.subscribe(() => { this.syncInputs() })
     this.unsubscribeSelection = projected.subscribe(() => { this.syncInputs() })
@@ -123,7 +135,10 @@ export class ModelDirectory {
         ...this.isBlank() ? {} : { session_id: this.sessionId }, model_name: to, switch_from: previousEffort ?? 'default', switch_to: nextEffort ?? 'default',
       })
     }
-    this.store.update((s) => { s.status = 'ready'; s.pending = null; s.error = null })
+    this.offlineClearedFrom = null
+    this.offlineNoticeModelName = null
+    this.announcedClearKey = null
+    this.store.update((s) => { s.status = 'ready'; s.pending = null; s.error = null; s.unavailableNotice = null })
     this.syncInputs()
     return { ok: true, value: undefined }
   }
@@ -149,6 +164,25 @@ export class ModelDirectory {
     this.unsubscribeCatalog()
   }
 
+  /** Clear any enterprise offline-clear notice and lock when the active user signs out. */
+  resetEnterpriseState(): void {
+    this.offlineClearedFrom = null
+    this.offlineNoticeModelName = null
+    this.announcedClearKey = null
+    this.lastObservedCatalogSelection = null
+    this.syncInputs()
+  }
+
+  /** Recompute any active unavailable-model notice in the latest locale dictionary. */
+  refreshLocale(): void {
+    if (this.disposed || this.offlineNoticeModelName === null) return
+    const current = this.store.getSnapshot()
+    if (current.unavailableNotice === null) return
+    const nextNotice = this.formatUnavailableNotice(this.offlineNoticeModelName)
+    if (nextNotice === current.unavailableNotice) return
+    this.store.set({ ...current, unavailableNotice: nextNotice })
+  }
+
   private assertAvailable(): void {
     if (!this.available()) {
       throw new Error('model selection is unavailable for addressed subagent sessions')
@@ -159,40 +193,153 @@ export class ModelDirectory {
     if (this.disposed) return
     const catalog = this.catalog.store.getSnapshot()
     const projected = modelSelectionProjection(this.projected.getSnapshot())
-    const intended = projected?.next ?? catalog.value?.default
-    const reasoning = intended === undefined ? undefined : this.catalog.reasoningFor(intended)
-    const effort = intended?.reasoningEffort ?? reasoning?.defaultEffort
-    const retainedEffort = effort === undefined ? undefined
-      : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
+    const previousState = this.store.getSnapshot()
+    const intended = projected === undefined ? undefined : (projected.next ?? catalog.value?.default ?? null)
+    const retainCurrentInLoading = catalog.value !== null && previousState.current !== null
     if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {
+      const loadingSelection = retainCurrentInLoading ? previousState.current : null
+      const retainedEffort = loadingSelection === null ? undefined : this.retainedEffortFor(loadingSelection)
       this.store.set({
-        current: catalog.value === null ? null : this.store.getSnapshot().current,
+        current: loadingSelection,
         ...retainedEffort === undefined ? {} : { retainedEffort },
         routable: null,
         groups: catalog.value?.groups ?? [],
         failures: catalog.value?.failures ?? [],
         status: catalog.status === 'error' ? 'error' : 'loading',
-        pending: this.store.getSnapshot().pending,
+        pending: previousState.pending,
         error: catalog.error,
+        unavailableNotice: catalog.value === null ? null : previousState.unavailableNotice,
+        ...catalog.value?.catalogStatus === undefined ? {} : { catalogStatus: catalog.value.catalogStatus },
       })
       return
     }
-    const selection = projected.next ?? catalog.value.default
-    const routable = catalog.value.groups.some(group => group.id === selection.provider
-      && group.models.some(model => model.id === selection.model))
+
+    const catalogValue = catalog.value
+    const rawSelection = intended ?? null
+    const inCatalog = (target: { readonly provider: string; readonly model: string } | null | undefined): boolean =>
+      target !== null && target !== undefined && catalogValue.groups.some(
+        group => group.id === target.provider && group.models.some(model => model.id === target.model),
+      )
+
+    if (catalogValue.catalogStatus === 'signed-out') {
+      this.offlineClearedFrom = null
+      this.offlineNoticeModelName = null
+      this.announcedClearKey = null
+      this.lastObservedCatalogSelection = null
+      const selection = rawSelection
+      const retainedEffort = selection === null ? undefined : this.retainedEffortFor(selection)
+      this.store.set({
+        current: selection,
+        ...retainedEffort === undefined ? {} : { retainedEffort },
+        routable: inCatalog(selection),
+        groups: catalogValue.groups,
+        failures: catalogValue.failures,
+        status: previousState.status === 'selecting' ? 'selecting' : 'ready',
+        pending: previousState.pending,
+        error: null,
+        unavailableNotice: null,
+        catalogStatus: catalogValue.catalogStatus,
+      })
+      return
+    }
+
+    const isEnterpriseOnline = catalogValue.catalogStatus === 'ok'
+    const clearedSelection = catalogValue.clearedSelection
+    let clearRoute: { readonly provider: string; readonly model: string } | null = null
+    let clearKey: string | null = null
+    let clearDisplayName: string | null = null
+
+    if (rawSelection !== null && !inCatalog(rawSelection) && isEnterpriseOnline) {
+      clearRoute = { provider: rawSelection.provider, model: rawSelection.model }
+      clearKey = sameModelRoute(clearedSelection, rawSelection) && clearedSelection !== undefined
+        ? `seq:${clearedSelection.seq}:${clearedSelection.provider}/${clearedSelection.model}`
+        : `route:${rawSelection.provider}/${rawSelection.model}`
+      clearDisplayName = this.catalog.modelNameFor(rawSelection) ?? rawSelection.model
+    } else if (rawSelection !== null && sameModelRoute(rawSelection, this.offlineClearedFrom)) {
+      clearRoute = this.offlineClearedFrom
+      clearKey = this.announcedClearKey ?? `route:${rawSelection.provider}/${rawSelection.model}`
+      clearDisplayName = this.offlineNoticeModelName ?? this.catalog.modelNameFor(rawSelection) ?? rawSelection.model
+    } else if (rawSelection === null && clearedSelection !== undefined) {
+      clearRoute = { provider: clearedSelection.provider, model: clearedSelection.model }
+      clearKey = `seq:${clearedSelection.seq}:${clearedSelection.provider}/${clearedSelection.model}`
+      clearDisplayName = this.catalog.modelNameFor(clearedSelection) ?? clearedSelection.model
+    } else if (
+      rawSelection === null
+      && clearedSelection === undefined
+      && isEnterpriseOnline
+      && this.lastObservedCatalogSelection !== null
+      && !inCatalog(this.lastObservedCatalogSelection)
+    ) {
+      clearRoute = this.lastObservedCatalogSelection
+      clearKey = `route:${clearRoute.provider}/${clearRoute.model}`
+      clearDisplayName = this.catalog.modelNameFor(clearRoute) ?? clearRoute.model
+    }
+
+    if (clearRoute !== null && clearKey !== null && clearDisplayName !== null) {
+      this.offlineClearedFrom = clearRoute
+      let unavailableNotice = previousState.unavailableNotice
+      if (this.announcedClearKey !== clearKey || unavailableNotice === null) {
+        this.announcedClearKey = clearKey
+        this.offlineNoticeModelName = clearDisplayName
+        unavailableNotice = this.formatUnavailableNotice(clearDisplayName)
+      }
+      this.lastObservedCatalogSelection = null
+      this.store.set({
+        current: null,
+        routable: false,
+        groups: catalogValue.groups,
+        failures: catalogValue.failures,
+        status: previousState.status === 'selecting' ? 'selecting' : 'ready',
+        pending: previousState.pending,
+        error: null,
+        unavailableNotice,
+        ...catalogValue.catalogStatus === undefined ? {} : { catalogStatus: catalogValue.catalogStatus },
+      })
+      return
+    }
+
+    const routable = inCatalog(rawSelection)
+    if (routable && rawSelection !== null) {
+      this.offlineClearedFrom = null
+      this.offlineNoticeModelName = null
+      this.announcedClearKey = null
+      this.lastObservedCatalogSelection = isEnterpriseOnline
+        ? { provider: rawSelection.provider, model: rawSelection.model }
+        : null
+    } else if (!isEnterpriseOnline && clearedSelection === undefined) {
+      this.lastObservedCatalogSelection = null
+    }
+
+    const selection = rawSelection
+    const retainedEffort = selection === null ? undefined : this.retainedEffortFor(selection)
     this.store.set({
       current: selection,
       ...retainedEffort === undefined ? {} : { retainedEffort },
       routable,
-      groups: catalog.value.groups,
-      failures: catalog.value.failures,
-      status: this.store.getSnapshot().status === 'selecting'
-        ? 'selecting'
-        : 'ready',
-      pending: this.store.getSnapshot().pending,
+      groups: catalogValue.groups,
+      failures: catalogValue.failures,
+      status: previousState.status === 'selecting' ? 'selecting' : 'ready',
+      pending: previousState.pending,
       error: null,
+      unavailableNotice: null,
+      ...catalogValue.catalogStatus === undefined ? {} : { catalogStatus: catalogValue.catalogStatus },
     })
   }
+
+  private retainedEffortFor(selection: ModelSelection): string | undefined {
+    const reasoning = this.catalog.reasoningFor(selection)
+    const effort = selection.reasoningEffort ?? reasoning?.defaultEffort
+    return effort === undefined ? undefined
+      : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
+  }
+}
+
+function sameModelRoute(
+  left: { readonly provider: string; readonly model: string } | null | undefined,
+  right: { readonly provider: string; readonly model: string } | null | undefined,
+): boolean {
+  return left !== null && left !== undefined && right !== null && right !== undefined
+    && left.provider === right.provider && left.model === right.model
 }
 
 function modelSelectionProjection(value: unknown): ModelSelectionProjection | undefined {

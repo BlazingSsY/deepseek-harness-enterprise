@@ -1,53 +1,53 @@
 {
   "darwin:en-US": {
     "menu": [
-      { "label": "About DeepSeek Harness", "role": "about" },
+      { "label": "About JZ_Harness_Assistant", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DeepSeek Harness",
+      "applicationName": "JZ_Harness_Assistant",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
       "iconPath": "<app icon>"
     }
   },
   "darwin:zh-CN": {
     "menu": [
-      { "label": "关于 DeepSeek Harness", "role": "about" },
+      { "label": "关于 JZ_Harness_Assistant", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DeepSeek Harness",
+      "applicationName": "JZ_Harness_Assistant",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
       "iconPath": "<app icon>"
     }
   },
   "win32:zh-CN": {
     "menu": [
-      { "label": "关于 DeepSeek Harness" },
+      { "label": "关于 JZ_Harness_Assistant" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DeepSeek Harness",
+      "applicationName": "JZ_Harness_Assistant",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
       "iconPath": "<app icon>"
     }
   },
   "win32:en-US": {
     "menu": [
-      { "label": "About DeepSeek Harness" },
+      { "label": "About JZ_Harness_Assistant" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "DeepSeek Harness",
+      "applicationName": "JZ_Harness_Assistant",
       "applicationVersion": "1.0.0",
       "version": "",
-      "copyright": "",
+      "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
       "iconPath": "<app icon>"
     }
   }

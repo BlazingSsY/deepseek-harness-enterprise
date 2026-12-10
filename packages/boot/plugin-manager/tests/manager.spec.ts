@@ -12,12 +12,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
 import {
   boot, composeEntries, initProfile, loadProfileDirectory, readProfilePatches, readProfileManifest,
-  reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion,
-  type ProfileContext, type RuntimeResolution,
+  reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion, readSystemPolicy,
+  type ProfileContext, type RuntimeResolution, type SystemPolicy,
 } from '@deepseek-ai/dsh-app-boot'
 import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG } from '@deepseek-ai/dsh-official-bundles'
 import PluginManager, { type Config, type PluginChange, type PluginInstallLogChunk, type PluginInstallProgress, type PluginInstallRequestId } from '../src/index.ts'
 import type { PluginEntryId, PluginOperation } from '../src/types.ts'
+import { pluginEntryId } from '@deepseek-ai/dsh-host-plugin-inventory'
 import Hmr from '@deepseek-ai/dsh-hmr'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -33,7 +34,7 @@ let restoreGitCommandLineConfig: () => void
 beforeAll(() => { restoreGitCommandLineConfig = isolateGitCommandLineConfig() })
 afterAll(() => { restoreGitCommandLineConfig() })
 
-async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, prepare?: (ctx: Context) => void, config: Config = {}, packageManager?: ProfileContext['packageManager'], prepareFiles?: (dir: string) => void, sourceInstallation = false) {
+async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, prepare?: (ctx: Context) => void, config: Config = {}, packageManager?: ProfileContext['packageManager'], prepareFiles?: (dir: string) => void, sourceInstallation = false, policyOptions?: { readonly policy: SystemPolicy; readonly provideService?: boolean }) {
   const temporaryHome = mkdtempSync(join(tmpdir(), 'plugin-manager-'))
   let owner: Context | undefined
   onTestFinished(async () => { await owner?.fiber.dispose(); rmSync(temporaryHome, { recursive: true, force: true }) })
@@ -70,12 +71,16 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
     startedBundles: loadProfileDirectory('test', dir, anchor).layers.map(layer => layer.packageName),
     dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home,
     overlays, telemetryDisabledEnv: undefined,
+    ...(policyOptions === undefined ? {} : { systemPolicy: policyOptions.policy }),
   }
   const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (ctx) => {
     owner = ctx
     ctx.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
     prepare?.(ctx)
     ctx.provide('profileContext', profile)
+    if (policyOptions !== undefined && policyOptions.provideService !== false) {
+      ctx.provide('systemPolicy', policyOptions.policy)
+    }
     ctx.loader.builtins.manager = PluginManager
   })
   // What pnpm's own configuration names is read from pnpm before every registry plan; the fixture answers npm's own registry.
@@ -2322,4 +2327,314 @@ it('omits exemption identity when only the runtime version is invalid', async ()
     expect(fact.target).toBeNull()
     expect(fact.version).toBeUndefined()
   }
+})
+
+function createTestPolicy(rulesYaml: string): SystemPolicy {
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-manager-policy-'))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+  const embeddedPath = join(dir, 'default-policy.yml')
+  writeFileSync(embeddedPath, rulesYaml)
+  return readSystemPolicy({ embeddedPath, overridePath: join(dir, 'missing-override.yml') })
+}
+
+function writePolicyPluginPackage(dir: string, packageName: string, serviceName: string): void {
+  const pkgDir = join(dir, 'node_modules', ...packageName.split('/'))
+  mkdirSync(pkgDir, { recursive: true })
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+    name: packageName, version: '1.0.0', type: 'module', exports: './index.mjs',
+  }))
+  writeFileSync(join(pkgDir, 'index.mjs'), `export function apply(ctx) { ctx.provide(${JSON.stringify(serviceName)}, true) }\n`)
+}
+
+function writePolicyBundle(dir: string, name: string, rows: unknown[], select = true): void {
+  const bundleDir = join(dir, 'node_modules', name)
+  mkdirSync(bundleDir, { recursive: true })
+  writeFileSync(join(bundleDir, 'package.json'), JSON.stringify({
+    name, version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  writeFileSync(join(bundleDir, 'cordis.patch.yml'), JSON.stringify([{ insert: rows }]))
+  writeFileSync(join(bundleDir, 'plugin.mjs'), 'export function apply(ctx, config) { ctx.provide(config?.service ?? "managedProbe", true) }\n')
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
+  if (select) {
+    manifest.dsh = { profile: { bundles: [...(manifest.dsh?.profile?.bundles ?? []), name] } }
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+}
+
+it('app-boot-T46 refuses enabling a policy-locked disabled plugin and preserves cordis.patch.yml', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const originalPatch = '# keep comment intact\n- id: deepseek-account\n  disabled: false\n'
+  const { ctx, dir, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ])
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), originalPatch)
+  }, false, { policy })
+
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  const listed = (await manager.listPlugins()).find(row => row.entryId === 'include:deepseek-account')
+  expect(listed).toMatchObject({
+    entryId: 'include:deepseek-account',
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(listed?.patchId).toBeUndefined()
+
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'include:deepseek-account',
+    error: { code: 'policy-locked' },
+  })
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(originalPatch)
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toBe(originalPatch)
+})
+
+it('app-boot-T46 marks a policy-locked direct cordis.yml entry without a patch candidate as policy-locked', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writeFileSync(join(profileDir, 'cordis.yml'), '- id: direct-account\n  name: "@deepseek-ai/dsh-deepseek-account-platform"\n  disabled: true\n')
+  }, false, { policy })
+
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  const listed = (await manager.listPlugins()).find(row => row.moduleName === '@deepseek-ai/dsh-deepseek-account-platform')
+  expect(listed).toBeDefined()
+  expect(listed).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(await manager.setPluginEnabled(listed!.entryId, true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+})
+
+it('falls back to profile.systemPolicy when the systemPolicy service is not registered', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ])
+  }, false, { policy, provideService: false })
+
+  expect(ctx.get('systemPolicy')).toBeUndefined()
+  expect((await manager.listPlugins()).find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+})
+
+it('app-boot-T47 activates unlocked plugins in a bundle while leaving policy-locked disabled plugins off', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+  }, false, { policy })
+
+  bundle('mixed-pack', [
+    { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    { id: 'sibling', name: './plugin.mjs', config: { service: 'mixedSiblingProbe' } },
+  ])
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, 'mixed-pack': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+
+  expect(await manager.setBundleEnabled('mixed-pack', true)).toMatchObject({
+    changed: true,
+    application: 'applied',
+  })
+  expect(ctx.get('mixedSiblingProbe')).toBe(true)
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  const rows = await manager.listPlugins()
+  expect(rows.find(row => row.entryId === 'include:sibling')).toMatchObject({ enabled: true })
+  expect(rows.find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+})
+
+it('app-boot-T48 refuses disabling a policy-locked required plugin and preserves cordis.patch.yml', async () => {
+  const policy = createTestPolicy([
+    '- id: llm-intranet-sync',
+    '  name: "@deepseek-ai/dsh-llm-intranet-sync"',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const originalPatch = '# keep intranet sync enabled\n- id: managed\n  disabled: false\n'
+  const { ctx, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
+    writePolicyBundle(profileDir, 'intranet-pack', [
+      { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
+    ])
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), originalPatch)
+  }, false, { policy })
+
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect((await manager.listPlugins()).find(row => row.entryId === 'include:llm-intranet-sync')).toMatchObject({
+    enabled: true,
+    readOnlyReason: 'policy-locked',
+  })
+
+  expect(await manager.setPluginEnabled(pluginEntryId('include:llm-intranet-sync'), false)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'include:llm-intranet-sync',
+    error: { code: 'policy-locked' },
+  })
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(originalPatch)
+})
+
+it('refuses disabling a bundle with a policy-locked required plugin before changing package.json and marks listBundles', async () => {
+  const policy = createTestPolicy([
+    '- id: llm-intranet-sync',
+    '  name: "@deepseek-ai/dsh-llm-intranet-sync"',
+    '  disabled: false',
+    '- id: manager',
+    '  name: "cordis:manager"',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
+    writePolicyBundle(profileDir, 'intranet-pack', [
+      { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
+      { id: 'intranet-extra', name: './plugin.mjs', config: { service: 'intranetExtraProbe' } },
+    ])
+  }, false, { policy })
+
+  const bundles = await manager.listBundles()
+  expect(bundles.find(bundle => bundle.name === 'core')).toMatchObject({
+    readOnlyReason: 'management-required',
+    removable: false,
+    updatable: false,
+  })
+  expect(bundles.find(bundle => bundle.name === 'intranet-pack')).toMatchObject({
+    enabled: true,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+    updatable: false,
+  })
+
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  expect(await manager.setBundleEnabled('intranet-pack', false)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'intranet-pack',
+    enabled: false,
+    error: { code: 'policy-locked' },
+  })
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect(ctx.get('intranetExtraProbe')).toBe(true)
+
+  expect(await manager.removeBundle('intranet-pack')).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'not-removable' },
+  })
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+})
+
+it('refuses enabling a fully policy-disabled bundle before changing package.json while listing disabled locked bundles', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ], false)
+    writePolicyBundle(profileDir, 'anon-account-pack', [
+      { name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ], false)
+    writePolicyBundle(profileDir, 'grouped-account-pack', [
+      { id: 'account-group', name: 'cordis:group', group: true, config: [
+        { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+      ] },
+    ], false)
+  }, false, { policy })
+  bundle('empty-pack', [])
+  const withEmpty = readProfileManifest('test', dir)
+  withEmpty.dependencies = { ...withEmpty.dependencies, 'empty-pack': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(withEmpty))
+
+  const listed = await manager.listBundles()
+  expect(listed.find(item => item.name === 'account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+    updatable: false,
+  })
+  expect(listed.find(item => item.name === 'anon-account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+    updatable: false,
+  })
+  expect(listed.find(item => item.name === 'grouped-account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+    updatable: false,
+  })
+
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  for (const name of ['account-pack', 'anon-account-pack', 'grouped-account-pack']) {
+    expect(await manager.setBundleEnabled(name, true)).toMatchObject({
+      changed: false,
+      application: 'failed',
+      stage: 'enable',
+      target: name,
+      enabled: true,
+      error: { code: 'policy-locked' },
+    })
+    expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  }
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+
+  expect(await manager.setBundleEnabled('empty-pack', true)).toMatchObject({
+    changed: true,
+    application: 'applied',
+  })
+  expect(await manager.setBundleEnabled('empty-pack', false)).toMatchObject({
+    changed: true,
+    application: 'applied',
+  })
 })

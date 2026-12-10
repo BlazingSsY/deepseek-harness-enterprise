@@ -19,11 +19,12 @@ describe.each([false, true])('web e2e: selected blank writer held: %s', (held) =
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
     const workspace = await scaffold.ctx.workspaceRegistry.create(scaffold.workspaceCwd)
+    const defaultSelection = scaffold.ctx.agentDefaultModel.currentSelection()
     for (const sessionId of [HELD, FREE]) {
       const handle = await scaffold.ctx.agents.create({
         sessionId,
         meta: { cwd: scaffold.workspaceCwd },
-        agentOptions: scaffold.ctx.agentDefaultModel.currentSelection(),
+        ...(defaultSelection === undefined ? {} : { agentOptions: defaultSelection }),
       })
       try {
         handle.agent.session.append('plan/mode', { active: true })

@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import type { Browser, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
+import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { launchWebScaffold, watchConsole, captureStableAria, compareOrRefreshGolden, webSnapshotMode, type WebScaffold } from './scaffold.ts'
 import { ZH_BROWSER_LOCALE, connectFreshWorkspaceZh, saveFailureShot } from './support.ts'
@@ -654,6 +655,73 @@ describe('web e2e: the composer model switch is the default for later sessions',
     await seat.click()
     await page.getByRole('menuitemradio').first().click()
     await expect.poll(async () => box.isEnabled(), { timeout: 15_000 }).toBe(true)
+    expect(tripwire.pageErrors).toEqual([])
+  }, 60_000)
+})
+
+describe('web e2e: unconfigured base composition starts without a default model', () => {
+  let scaffold: WebScaffold
+  let browser: Browser
+  let page: Page
+  let tripwire: ReturnType<typeof watchConsole>
+
+  beforeAll(async () => {
+    scaffold = await launchWebScaffold({ deepSeekMissingCredential: true })
+    browser = await chromium.launch()
+    page = await browser.newPage({ viewport: { width: 1680, height: 1000 }, locale: ZH_BROWSER_LOCALE })
+    tripwire = watchConsole(page)
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
+    await connectFreshWorkspaceZh(page, scaffold.workspaceCwd)
+  }, 120_000)
+
+  afterAll(async () => {
+    await browser?.close()
+    await scaffold?.close()
+  })
+
+  it('leaves the default empty, blocks unselected prompts, and persists a chosen model', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-empty-default-model'))
+    expect(scaffold.ctx.agentDefaultModel.currentSelection()).toBeUndefined()
+    expect(await scaffold.ctx.sessionController.modelCatalog()).toMatchObject({ default: null })
+
+    const seat = page.getByRole('button', { name: '请选择模型', exact: true })
+    await seat.waitFor()
+
+    const created = await scaffold.ctx.sessionController.create({
+      sessionId: SessionId('empty-default-session'),
+      cwd: scaffold.workspaceCwd,
+    })
+    await expect(scaffold.ctx.sessionController.prompt({
+      sessionId: created.sessionId,
+      requestId: 'empty-default-prompt' as SessionRequestId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'blocked without model' }],
+    }, new AbortController().signal)).rejects.toMatchObject({
+      code: 'session/model-unavailable',
+      details: {},
+    })
+
+    await scaffold.ctx.settings.update('llm-pi-ai', {
+      providers: {
+        [ROUTE]: {
+          displayName: 'Acme Gateway',
+          api: 'openai-completions',
+          baseURL: 'https://gateway.acme.example/v1',
+          models: [{ id: MODEL, name: 'Acme Large' }],
+        },
+      },
+    })
+
+    await seat.click()
+    await page.getByRole('menuitemradio', { name: 'Acme Large' }).click()
+    const trigger = page.getByRole('button', { name: /^选择模型/ })
+    await expect.poll(() => trigger.textContent(), { timeout: 15_000 }).toContain('Acme Large')
+    await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection(), { timeout: 10_000 })
+      .toEqual({ provider: ROUTE, model: MODEL })
+
+    await scaffold.ctx.sessionController.initializeDefaultModel()
+    expect(scaffold.ctx.agentDefaultModel.currentSelection()).toEqual({ provider: ROUTE, model: MODEL })
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 })

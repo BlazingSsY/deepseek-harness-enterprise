@@ -31,14 +31,20 @@ export function subagentCardShell(
   models: SubagentModelSelectionCardState,
 ): SettingsFormShell {
   const sections = [limits, models].filter(section => section.available)
+  const allLocked = sections.length > 0 && sections.every(section => section.allLocked === true)
+  const policyLocked = sections.some(section => section.policyLocked === true)
+  const policyLockedMessage = sections.find(section => section.policyLockedMessage !== undefined)?.policyLockedMessage
   return {
     available: sections.length > 0,
     writable: sections.every(section => section.writable),
-    dirty: sections.some(section => section.dirty),
+    dirty: !allLocked && sections.some(section => section.dirty),
     invalid: sections.some(section => section.invalid)
       || (models.available && models.dirty && models.conflicted),
     saving: sections.some(section => section.saving),
     failed: sections.some(section => section.failed),
+    allLocked,
+    ...policyLocked ? { policyLocked: true } : {},
+    ...policyLockedMessage === undefined ? {} : { policyLockedMessage },
   }
 }
 
@@ -63,7 +69,7 @@ export function subagentCardFace(
       const limitState = limits.hooks.subagentLimitsCard.getSnapshot()
       const modelState = models.hooks.subagentModelSelectionCard.getSnapshot()
       const state = subagentCardShell(limitState, modelState)
-      if (!state.available || !state.writable || !state.dirty || state.invalid || state.saving) return
+      if (!state.available || !state.writable || state.allLocked === true || !state.dirty || state.invalid || state.saving) return
       if (modelState.available && modelState.dirty) models.save()
       if (limitState.available && limitState.dirty) limits.save()
     },

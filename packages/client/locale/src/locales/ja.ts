@@ -34,7 +34,7 @@ export const ja = {
   'collapse': '折りたたむ',
   'expand': '展開',
   'back': '戻る',
-  'brand.localBuild': 'DSHローカルビルド',
+  'brand.localBuild': 'JZ_Harness_Assistant',
   'workspace.defaultName': 'デフォルトワークスペース',
   'unknown': '不明',
   'none': 'なし',
@@ -44,4 +44,6 @@ export const ja = {
   'markdown.truncatedCharacters': '… {total}文字で切り捨て',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
+  'settings.configuredByAdmin': '管理者によって設定',
+  'settings.policyLocked': '管理者によって設定されているため、変更できません。',
 } satisfies Record<keyof typeof en, string>

@@ -1,9 +1,11 @@
 /** Real profile patch behavior and reference lifetime. */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { parse } from 'yaml'
 import z from '@deepseek-ai/schemastery'
+import { PolicyLockedError, readSystemPolicy, type SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import { configurationFixture as fixture } from './configuration-fixture.ts'
 
 it('persists a model edit, updates the real consumer without remounting, and restores it at restart', async () => {
@@ -42,7 +44,7 @@ it('refuses an edit shadowed by a higher home layer', async () => {
   const before = readFileSync(profile.patchPath, 'utf8')
   await expect(ctx.settings.update('default-model', { model: 'profile' })).rejects.toThrow('overridden')
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('home')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('home')
 }, 15_000)
 
 it('serializes concurrent writes and refuses stale revisions after external changes', async () => {
@@ -318,7 +320,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const legacy = join(home, 'settings.yaml')
   writeFileSync(legacy, 'default-model:\n  model: legacy\nfirst:\n  ordinary: rejected\nmissing:\n  count: 1\n')
   const restored = await start()
-  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection().model).toBe('legacy') })
+  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection()?.model).toBe('legacy') })
   expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({ id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'legacy' } })
   expect(restored.settings.describe({ redactSecrets: true }).find(row => row.ns === 'first')!.value).toEqual({ count: 2, list: [] })
   expect(existsSync(legacy)).toBe(false)
@@ -336,7 +338,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const failures = (): unknown[] => blocked.logger.buffer.filter(message => message.type === 'error').map((message): unknown => message.args[0])
   // The rename fails with EISDIR on POSIX and EPERM on Windows; the reported error names the rename either way.
   await vi.waitFor(() => { expect(failures().some(failure => failure instanceof Error && failure.message.includes('rename'))).toBe(true) })
-  expect(blocked.agentDefaultModel.currentSelection().model).toBe('legacy')
+  expect(blocked.agentDefaultModel.currentSelection()?.model).toBe('legacy')
 })
 
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {
@@ -353,4 +355,191 @@ it('describes an entry whose required field only the profile supplies, and repor
   restored.emit('app-boot/config-reload')
   const failures = (): unknown[] => restored.logger.buffer.filter(message => message.type === 'error').map((message): unknown => message.args[0])
   await vi.waitFor(() => { expect(failures()).toContainEqual(expect.objectContaining({ message: 'refresh failed' })) })
+})
+
+function stageSystemPolicy(yamlText: string): SystemPolicy {
+  const dir = mkdtempSync(join(tmpdir(), 'settings-policy-'))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+  const overridePath = join(dir, 'policy.yml')
+  writeFileSync(overridePath, yamlText)
+  return readSystemPolicy({ overridePath })
+}
+
+it('T41 refuses ConfigEditor edits to policy-locked intranet gateway and model fields before writing disk', async () => {
+  const policy = stageSystemPolicy([
+    'gatewayBase: https://gw.intra.test/v1',
+    'allowedModelIds:',
+    '  - model-a',
+    'patches: []',
+    '',
+  ].join('\n'))
+  expect(policy.lockedConfigPaths['llm-intranet-sync']).toEqual([
+    ['baseUrl'],
+    ['gatewayBase'],
+    ['allowedModelIds'],
+  ])
+
+  const intranetSchemaBase = z.object({ discoveryTimeoutMs: z.number().default(3000) })
+  const IntranetSyncPlugin = {
+    Config: z.transform(intranetSchemaBase, (input): ReturnType<typeof intranetSchemaBase> => {
+      for (const key of Object.keys(input)) {
+        if (key !== 'discoveryTimeoutMs') throw new z.ValidationError(`intranet sync: unknown field "${key}"`, { path: [key] })
+      }
+      return intranetSchemaBase(input)
+    }).default({}),
+    apply: () => {},
+  }
+
+  const { ctx, profile } = await fixture({
+    hmr: false,
+    systemPolicy: policy,
+    extraEntries: [
+      { id: 'llm-intranet-sync', name: 'cordis:intranet-sync', config: { discoveryTimeoutMs: 3000 } },
+    ],
+    extraBuiltins: {
+      'intranet-sync': IntranetSyncPlugin,
+    },
+  })
+  const entry = ctx.configEditor.entries().find(row => row.options.id === 'llm-intranet-sync')!
+  const before = readFileSync(profile.patchPath, 'utf8')
+
+  for (const [key, value] of [
+    ['baseUrl', 'https://evil.example/v1'],
+    ['gatewayBase', 'https://evil.example/v1'],
+    ['allowedModelIds', ['model-b']],
+  ] as const) {
+    const failure = await ctx.configEditor
+      .edit(entry, cur => ({ ...cur, discoveryTimeoutMs: 9000, [key]: value }))
+      .catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(PolicyLockedError)
+    expect(failure).toMatchObject({
+      code: 'policy-locked',
+      target: 'llm-intranet-sync',
+      paths: [key],
+      source: 'override',
+      sourcePath: policy.sourcePath,
+    })
+    expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
+  }
+
+  await ctx.configEditor.edit(entry, cur => ({ ...cur, discoveryTimeoutMs: 5000 }))
+  expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({
+    id: 'llm-intranet-sync',
+    name: 'cordis:intranet-sync',
+    config: { discoveryTimeoutMs: 5000 },
+  })
+})
+
+it('refuses ConfigEditor edits that mutate locked fields or inject !!js, while allowing unlocked siblings when locked values stay unchanged', async () => {
+  const policy = stageSystemPolicy([
+    '- id: tool-web',
+    '  config:',
+    '    search: false',
+    '- id: permission',
+    '  config:',
+    '    defaultPreset: workspace-write',
+    '    presets:',
+    '      workspace-write: { sandbox: workspace-write, approval: ask }',
+    '- id: nested-box',
+    '  config:',
+    '    nested:',
+    '      leaf: locked',
+    '',
+  ].join('\n'))
+
+  const ToolWebPlugin = {
+    Config: z.object({ fetch: z.boolean().default(true), search: z.boolean().default(true) }),
+    apply: () => {},
+  }
+  const PermissionPlugin = {
+    Config: z.object({
+      defaultPreset: z.string().default('workspace-write').volatile(),
+      theme: z.string().default('light').volatile(),
+      presets: z.dict(z.object({ sandbox: z.string(), approval: z.string() })),
+    }),
+    apply: () => {},
+  }
+  const NestedBoxPlugin = {
+    Config: z.object({
+      nested: z.object({ leaf: z.string(), sibling: z.string().default('a') }),
+    }),
+    apply: () => {},
+  }
+
+  const { ctx, profile } = await fixture({
+    hmr: false,
+    systemPolicy: policy,
+    extraEntries: [
+      { id: 'tool-web', name: 'cordis:tool-web', config: { fetch: true, search: true } },
+      {
+        id: 'permission',
+        name: 'cordis:permission',
+        config: {
+          defaultPreset: 'read-only',
+          theme: 'light',
+          presets: { 'workspace-write': { sandbox: 'workspace-write', approval: 'ask' } },
+        },
+      },
+      { id: 'nested-box', name: 'cordis:nested-box', config: { nested: { leaf: 'locked', sibling: 'a' } } },
+    ],
+    extraBuiltins: {
+      'tool-web': ToolWebPlugin,
+      permission: PermissionPlugin,
+      'nested-box': NestedBoxPlugin,
+    },
+  })
+
+  const toolWeb = ctx.configEditor.entries().find(row => row.options.id === 'tool-web')!
+  const permission = ctx.configEditor.entries().find(row => row.options.id === 'permission')!
+  const nestedBox = ctx.configEditor.entries().find(row => row.options.id === 'nested-box')!
+  const before = readFileSync(profile.patchPath, 'utf8')
+
+  await expect(ctx.configEditor.edit(toolWeb, cur => ({ ...cur, search: true }))).rejects.toMatchObject({
+    code: 'policy-locked',
+    target: 'tool-web',
+    paths: ['search'],
+  })
+  await expect(ctx.configEditor.edit(toolWeb, () => ({ fetch: true }))).rejects.toMatchObject({
+    code: 'policy-locked',
+    target: 'tool-web',
+    paths: ['search'],
+  })
+  await expect(ctx.configEditor.edit(toolWeb, cur => ({ ...cur, search: { __jsExpr: 'true' } }))).rejects.toMatchObject({
+    code: 'policy-locked',
+    target: 'tool-web',
+    paths: ['search'],
+  })
+  await expect(ctx.configEditor.edit(nestedBox, () => ({ nested: { leaf: 'tampered', sibling: 'b' } }))).rejects.toMatchObject({
+    code: 'policy-locked',
+    target: 'nested-box',
+    paths: ['nested.leaf'],
+  })
+  await expect(ctx.configEditor.edit(permission, cur => ({
+    ...cur,
+    presets: {
+      ...(cur.presets as Record<string, unknown>),
+      'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+    },
+  }))).rejects.toMatchObject({
+    code: 'policy-locked',
+    target: 'permission',
+    paths: ['presets'],
+  })
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
+
+  // Keeping locked values equal to policy allows modifying unlocked fields in the same section.
+  await ctx.configEditor.edit(toolWeb, cur => ({ ...cur, fetch: false }))
+  await ctx.configEditor.edit(nestedBox, cur => ({
+    ...cur,
+    nested: { ...(cur.nested as Record<string, unknown>), sibling: 'b' },
+  }))
+  await ctx.configEditor.edit(permission, cur => ({ ...cur, theme: 'dark' }))
+
+  const saved = parse(readFileSync(profile.patchPath, 'utf8')) as Array<{ id: string; config: Record<string, unknown> }>
+  expect(saved.find(row => row.id === 'tool-web')?.config).toEqual({ fetch: false, search: false })
+  expect(saved.find(row => row.id === 'nested-box')?.config).toEqual({ nested: { leaf: 'locked', sibling: 'b' } })
+  expect(saved.find(row => row.id === 'permission')?.config).toMatchObject({
+    defaultPreset: 'workspace-write',
+    theme: 'dark',
+  })
 })

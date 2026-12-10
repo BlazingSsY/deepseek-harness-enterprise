@@ -2,7 +2,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import {
+  allowAllAccess,
+  bindSnapshotSelector,
+  contextMenuHook,
+  makeTranslate,
+} from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   PermissionCatalog, PermissionSelection,
 } from '@deepseek-ai/dsh-permission-presets/client'
@@ -30,11 +36,44 @@ const CATALOG: PermissionCatalog = {
 
 const t: PermissionSelectProps['t'] = makeTranslate(accessZh)
 
+const SESSION = 's-permission' as PermissionSelectProps['sessionId']
+const unused = (): never => {
+  throw new Error('This isolated component does not consume framework hooks')
+}
+const baseStandard: Omit<GlobalStandardProps & SessionStandardProps, 'useProjection'> = {
+  sessionId: SESSION,
+  useSession: unused,
+  useConversation: unused,
+  useInput: unused,
+  useChat: unused,
+  useTrajectory: unused,
+  usePanelInfo: unused,
+  useSessions: unused,
+  useSessionStatus: unused,
+  useSessionRetainInfo: unused,
+  useResource: unused,
+  useWorkspaces: unused,
+  ...allowAllAccess,
+  useContextMenu: contextMenuHook(),
+  inputActions: {
+    insertQuote: () => false,
+    captureInsertion: unused,
+    insertText: unused,
+    setDraft: unused,
+    persistDraft: unused,
+    addAttachments: unused,
+    removeAttachment: unused,
+    pruneAttachments: unused,
+    submit: unused,
+  },
+}
+
 function setup(options: {
   selection?: PermissionSelection | undefined
   catalog?: PermissionCatalog | null
   locked?: boolean
   select?: (preset: string) => Promise<boolean>
+  refreshCatalog?: () => Promise<void>
 } = {}) {
   const selection = createSnapshotStore<{ value: PermissionSelection | undefined }>({
     value: 'selection' in options ? options.selection : { currentValue: 'workspace-write' },
@@ -42,16 +81,22 @@ function setup(options: {
   const catalog = createSnapshotStore<PermissionCatalogState>({
     value: options.catalog === undefined ? CATALOG : options.catalog,
   })
-  const useProjection = (_key: string, selector?: (value: unknown) => unknown) =>
-    bindSnapshotSelector(selection)(state => (selector ?? (value => value))(state.value))
+  const useProjection = ((
+    _key: string,
+    selector?: (value: unknown) => unknown,
+  ) => bindSnapshotSelector(selection)(
+    state => (selector ?? (value => value))(state.value),
+  )) as PermissionSelectProps['useProjection']
   const select = vi.fn(options.select ?? (() => Promise.resolve(true)))
-  const props = {
+  const props: PermissionSelectProps = {
+    ...baseStandard,
     locked: options.locked ?? false,
     useProjection,
     usePermissionCatalog: bindSnapshotSelector(catalog),
     select,
+    ...(options.refreshCatalog === undefined ? {} : { refreshCatalog: options.refreshCatalog }),
     t,
-  } as unknown as PermissionSelectProps
+  }
   const view = render(<PermissionSelect {...props} />)
   return { catalog, props, select, selection, view }
 }
@@ -237,5 +282,156 @@ describe('PermissionSelect', () => {
     expect(trigger().textContent).toBe('Custom')
     act(() => { selection.set({ value: { currentValue: 'workspace-write' } }) })
     expect(trigger().textContent).toBe('工作区内修改')
+  })
+
+  it('settles on the selected release preset when a concurrent danger-full-access switch is rejected (T15)', async () => {
+    const releaseCatalog: PermissionCatalog = {
+      defaultPreset: 'workspace-write',
+      defaultOptions: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+      ],
+      options: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+      ],
+    }
+    const gate = Promise.withResolvers<void>()
+    const selectDone = Promise.withResolvers<void>()
+    let currentPreset = 'workspace-write'
+    let selectionStore: ReturnType<typeof createSnapshotStore<{ value: PermissionSelection | undefined }>> | undefined
+    const dispatchSwitch = async (preset: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!releaseCatalog.options.some(option => option.value === preset)) {
+        return { ok: false, error: `unknown preset "${preset}"` }
+      }
+      currentPreset = preset
+      selectionStore?.set({ value: { currentValue: preset } })
+      return { ok: true }
+    }
+    const { selection } = setup({
+      catalog: releaseCatalog,
+      selection: { currentValue: currentPreset },
+      select: async (preset) => {
+        try {
+          await gate.promise
+          const outcome = await dispatchSwitch(preset)
+          return outcome.ok
+        } finally {
+          selectDone.resolve()
+        }
+      },
+    })
+    selectionStore = selection
+
+    fireEvent.click(trigger())
+    const menuLabels = screen.getAllByRole('menuitem').map(item => item.textContent)
+    expect(menuLabels).toEqual(['仅可查看', '工作区内修改'])
+    expect(menuLabels).not.toContain('完全权限')
+
+    fireEvent.click(screen.getByRole('menuitem', { name: '仅可查看' }))
+    const concurrentRejectedSwitch = dispatchSwitch('danger-full-access')
+
+    gate.resolve()
+    const [rejectedOutcome] = await act(async () => Promise.all([concurrentRejectedSwitch, selectDone.promise]))
+    expect(rejectedOutcome).toEqual({
+      ok: false,
+      error: 'unknown preset "danger-full-access"',
+    })
+
+    await act(async () => {})
+    expect(currentPreset).toBe('read-only')
+    expect(trigger().textContent).toBe('仅可查看')
+
+    fireEvent.click(trigger())
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['仅可查看', '工作区内修改'])
+  })
+
+  it('disables switching, closes open menus, and shows AdminLockedBadge when locked by policy (client-ui-T11)', () => {
+    const { catalog, select } = setup({
+      catalog: { ...CATALOG, lockedByPolicy: true },
+      selection: { currentValue: 'workspace-write' },
+    })
+    expect(trigger().disabled).toBe(true)
+    expect(document.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(accessZh.configuredByAdmin)
+    fireEvent.click(trigger())
+    expect(screen.queryByRole('menuitem')).toBeNull()
+    expect(select).not.toHaveBeenCalled()
+
+    // An open menu closes on policy lock and stays closed if policy lock later clears.
+    act(() => { catalog.set({ value: CATALOG }) })
+    expect(document.querySelector('[data-admin-locked-badge="true"]')).toBeNull()
+    fireEvent.click(trigger())
+    expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0)
+    act(() => { catalog.set({ value: { ...CATALOG, lockedByPolicy: true } }) })
+    expect(screen.queryByRole('menuitem')).toBeNull()
+    expect(trigger().disabled).toBe(true)
+    expect(document.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(accessZh.configuredByAdmin)
+    act(() => { catalog.set({ value: CATALOG }) })
+    expect(screen.queryByRole('menuitem')).toBeNull()
+  })
+
+  it('stays disabled across repeated open attempts without issuing switch commands (client-ui-T14)', () => {
+    const { select, view, props } = setup({
+      catalog: { ...CATALOG, lockedByPolicy: true },
+      selection: { currentValue: 'read-only' },
+    })
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      fireEvent.click(trigger())
+      expect(trigger().disabled).toBe(true)
+      expect(screen.queryByRole('menuitem')).toBeNull()
+      view.rerender(<PermissionSelect {...props} />)
+    }
+    expect(select).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(accessZh.configuredByAdmin)
+  })
+
+  it('refreshes the catalog and settles on the policy-locked preset after a concurrent refusal (client-ui-T15)', async () => {
+    const lockedCatalog: PermissionCatalog = {
+      defaultPreset: 'workspace-write',
+      defaultOptions: [{ value: 'workspace-write', name: 'workspace-write' }],
+      options: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+      ],
+      lockedByPolicy: true,
+    }
+    let catalogStore: ReturnType<typeof createSnapshotStore<PermissionCatalogState>> | undefined
+    const refreshCatalog = vi.fn(async () => {
+      catalogStore?.set({ value: lockedCatalog })
+    })
+    const { catalog, select } = setup({
+      selection: { currentValue: 'workspace-write' },
+      select: () => Promise.reject(new Error('permission switch rejected by policy')),
+      refreshCatalog,
+    })
+    catalogStore = catalog
+
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('menuitem', { name: '仅可查看' }))
+    expect(select).toHaveBeenCalledExactlyOnceWith('read-only')
+
+    await act(async () => {})
+    expect(refreshCatalog).toHaveBeenCalledOnce()
+    expect(trigger().textContent).toBe('工作区内修改')
+    expect(trigger().disabled).toBe(true)
+    expect(screen.queryByRole('menuitem')).toBeNull()
+    expect(document.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(accessZh.configuredByAdmin)
+  })
+
+  it('clears the optimistic selection even when catalog refresh after refusal rejects', async () => {
+    const refreshCatalog = vi.fn(() => Promise.reject(new Error('catalog refresh failed')))
+    const { select } = setup({
+      selection: { currentValue: 'workspace-write' },
+      select: () => Promise.reject(new Error('policy locked')),
+      refreshCatalog,
+    })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('menuitem', { name: '仅可查看' }))
+    expect(select).toHaveBeenCalledExactlyOnceWith('read-only')
+
+    await act(async () => {})
+    expect(refreshCatalog).toHaveBeenCalledOnce()
+    expect(trigger().textContent).toBe('工作区内修改')
+    expect(trigger().disabled).toBe(false)
   })
 })

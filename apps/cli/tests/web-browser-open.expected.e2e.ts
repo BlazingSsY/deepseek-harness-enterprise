@@ -1,5 +1,6 @@
 /** Assembled keyless snapshot for the default `dsh web` browser handoff. */
 
+import { enterpriseClientEnv } from './fixtures/enterprise-client.ts'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,6 +53,7 @@ describe.skipIf(!builtArtifactsExist)('dsh web browser-open assembled snapshot',
         ...process.env,
         DEEPSEEK_API_KEY: 'keyless-browser-open-no-call',
         DSH_AGENTS_HOME: join(root, '.agents'),
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_TELEMETRY_DISABLED: '1',
         NODE_NO_WARNINGS: '1',
@@ -112,6 +114,7 @@ describe.skipIf(!builtArtifactsExist)('dsh web browser-open assembled snapshot',
         DEEPSEEK_API_KEY: 'keyless-browser-open-no-call',
         DSH_AGENTS_HOME: join(root, '.agents'),
         DSH_BROWSER_OPEN_TEST_EXIT_ON_FAILURE: '1',
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_TELEMETRY_DISABLED: '1',
         NODE_NO_WARNINGS: '1',
@@ -159,6 +162,7 @@ describe.skipIf(!builtArtifactsExist)('dsh web browser-open assembled snapshot',
         DEEPSEEK_API_KEY: 'keyless-browser-open-no-call',
         DSH_AGENTS_HOME: join(root, '.agents'),
         DSH_BROWSER_OPEN_TEST_EXIT_ON_READY: '1',
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_TELEMETRY_DISABLED: '1',
         NODE_NO_WARNINGS: '1',
@@ -205,6 +209,7 @@ describe.skipIf(!builtArtifactsExist)('dsh web browser-open assembled snapshot',
         ...process.env,
         DEEPSEEK_API_KEY: 'keyless-browser-open-no-call',
         DSH_AGENTS_HOME: join(root, '.agents'),
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_TELEMETRY_DISABLED: '1',
         NODE_NO_WARNINGS: '1',

@@ -8,17 +8,18 @@
   "title": "企业内网统一登录、后台服务与模型自动接入（一期）",
   "language": "zh-CN",
   "flow": "large",
-  "mode": "manual",
-  "phase": "design",
+  "mode": "auto",
+  "phase": "development",
   "commands": {
     "record": "done",
     "clarify": "done",
     "test-plan": "done",
     "solution": "done",
     "steps": "done",
-    "design-review": "in-progress"
+    "design-review": "done",
+    "build": "done"
   },
-  "next": "design-review",
+  "next": "check",
   "modules": [
     "enterprise-server",
     "account",
@@ -36,28 +37,35 @@
       "at": "2026-11-19T21:27:28+09:00",
       "quote": "3, Confirmed correct, yes"
     },
-    "second": null,
-    "auto": null
+    "second": {
+      "at": "2026-12-09T16:41:55+07:00",
+      "quote": "按现有方案自动分批实施，遇到业务取舍再问我"
+    },
+    "auto": {
+      "at": "2026-12-09T16:42:00+07:00",
+      "quote": "按现有方案自动分批实施，遇到业务取舍再问我"
+    }
   },
   "skipped": [],
   "recheck": null,
-  "branch": null,
-  "base_commit": null,
-  "baseline_snapshot": null,
+  "branch": "codex/enterprise-login-models",
+  "base_commit": "75c886a5c11df5b83f9e5c6c0bb91bf1f774a9e5",
+  "baseline_snapshot": "22cb3b6065ff6ef6fe24e1b5983940165b94aa56",
   "prd": "docs/kylin/PRD-dsh-kylin-enterprise.md",
   "created": "2026-11-19T01:10:53+09:00",
-  "updated": "2026-11-20T22:47:38+09:00"
+  "updated": "2026-12-10T16:01:49+07:00"
 }
 -->
 
 <!-- combo:progress:begin （由 combo 生成，别手改） -->
 ## 进度
 
-- 流程：`large`（大项目）；模式：manual
-- 阶段：设计；下一步：`design-review`
+- 流程：`large`（大项目）；模式：auto
+- 阶段：开发；下一步：`check`
 - 第一次确认：2026-11-19 21:27，原话：“3, Confirmed correct, yes”
-- 第二次确认：还没有
-- 实施步骤：S1 没开始 → S2 没开始 → S3 没开始 → S4 没开始 → S5 没开始 → S6 没开始 → S7 没开始 → S8 没开始 → S9 没开始 → S10 没开始 → S11 没开始 → S12 没开始 → S13 没开始 → S14 没开始 → S15 没开始 → S16 没开始 → S17 没开始 → S18 没开始 → S19 没开始 → S20 没开始 → S21 没开始 → S22 没开始 → S23 没开始 → S24 没开始 → S25 没开始 → S26 没开始 → S27 没开始 → S28 没开始 → S29 没开始 → S30 没开始 → S31 没开始 → S32 没开始 → S33 没开始 → S34 没开始 → S35 没开始 → S36 没开始 → S37 没开始 → S38 没开始 → S39 没开始 → S40 没开始 → S41 没开始 → S42 没开始 → S43 没开始 → S44 没开始 → S45 没开始 → S46 没开始 → S47 没开始 → S48 没开始 → S49 没开始 → S50 没开始 → S51 没开始 → S52 没开始 → S53 没开始 → S54 没开始 → S55 没开始 → S56 没开始 → S57 没开始 → S58 没开始 → S59 没开始 → S60 没开始 → S61 没开始 → S62 没开始 → S63 没开始 → S64 没开始 → S65 没开始 → S66 没开始 → S67 没开始 → S68 没开始
+- 第二次确认：2026-12-09 16:41，原话：“按现有方案自动分批实施，遇到业务取舍再问我”
+- auto 批准：2026-12-09 16:42，原话：“按现有方案自动分批实施，遇到业务取舍再问我”
+- 实施步骤：S1 做完 → S2 做完 → S3 做完 → S4 做完 → S5 做完 → S6 做完 → S7 做完 → S8 做完 → S9 做完 → S10 做完 → S11 做完 → S12 做完 → S13 做完 → S14 做完 → S15 做完 → S16 做完 → S24 做完 → S27 做完 → S28 做完 → S29 做完 → S30 做完 → S32 做完 → S33 做完 → S34 做完 → S35 做完 → S36 做完 → S37 做完 → S38 做完 → S39 做完 → S40 做完 → S41 做完 → S42 做完 → S43 做完 → S44 做完 → S45 做完 → S46 做完 → S47 做完 → S48 做完 → S49 做完 → S60 做完 → S61 做完 → S62 做完 → S63 做完 → S66 做完 → S71 做完 → S72 做完 → S73 做完 → S74 做完 → S75 做完 → S76 做完 → S77 做完 → S78 做完 → S79 做完 → S80 做完 → S81 做完 → S82 做完 → S83 做完 → S84 做完 → S85 做完 → S86 做完 → S87 做完 → S88 做完 → S89 做完
 
 | 命令 | 状态 |
 |---|---|
@@ -66,8 +74,8 @@
 | `test-plan` | 做完 |
 | `solution` | 做完 |
 | `steps` | 做完 |
-| `design-review` | 在做 |
-| `build` | 没开始 |
+| `design-review` | 做完 |
+| `build` | 做完 |
 | `check` | 没开始 |
 | `verify` | 没开始 |
 | `impact` | 没开始 |
@@ -79,6 +87,8 @@
 <!-- combo:progress:end -->
 
 ## 链接
+
+- [2026-12-07 设计简化记录](design-simplification.md)：主会话删减重复约束、认证恢复与同步调度复杂度；当前尚未开始实施。
 
 - PRD：docs/kylin/PRD-dsh-kylin-enterprise.md
 
@@ -94,3 +104,4 @@ PRD 或需求改了，先在这里记一行，再从最早受影响的那个命�
 | 2026-11-19 | 测试计划入口确认：Q42 定 `productName` 不变、只改显示名；Q43 把需求分成两批，第一批为核心闭环（见 requirements.md"交付批次"） | R90、R109；全部（排期） | 无（测试计划进行中，需求行未改） |
 | 2026-11-20 | 测试计划答疑：Q49 定首次登录不预设模型、删除管理员默认模型和内嵌默认模型，所选模型下线后清空选择；Q50 定为打包工作流加回归检查 | R30、R50、R52；desktop-app 测试计划 | model-access、enterprise-server、app-boot、intranet-gateway 测试计划中涉及默认模型的用例要改写；desktop-app 补工作流回归用例 |
 | 2026-11-20 | 测试计划答疑：Q44 退出登录不改变用户保存的模型选择；Q45、Q47 补单测，Q46 沿用已有 `verify-cordis-catalog` 门禁，Q48 改为 typecheck 检查 webworker 运行时的 `AppBootFace` | R51；account、model-access、app-boot、intranet-gateway、tool-execution 测试计划 | 新增 account-T45、T46，app-boot-T63，改写 model-access-T20 |
+| 2026-12-07 | 设计评审答疑：Q51 明确严格按 R73 验收标准在交互式组合的 `tool-bash`/`tool-pwsh` 实现普通 Shell 命令逐次询问；补齐客户端首次改密用例 account-T47–T51、将 sessions-T15 转为必跑热重载并发单测，并按第一批（`S1–S71`）→ 第二批（`S72–S89`）重排步骤拓扑 | R6、R73、R96；全模块方案与步骤 | `design-review` 账本 `RL-1`–`RL-38` 修复并做 targeted 复审 |

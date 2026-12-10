@@ -20,6 +20,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
      */
     'settings/conflict': { readonly ns: string; readonly expected: number; readonly actual: number }
     /**
+     * The write attempted to alter one or more fields locked by the active system
+     * policy. Only writes that change a locked field's effective value are refused.
+     */
+    'settings/policy-locked': {
+      readonly ns: string
+      readonly fields: readonly string[]
+      readonly reason: 'policy-locked'
+      readonly source: 'embedded' | 'override'
+    }
+    /**
      * The provider refused a valid credential write, for example because the
      * stored document no longer parses. The details name only the reference,
      * never the value.

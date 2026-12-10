@@ -427,6 +427,17 @@ describe('gate graph validation', () => {
     })
   })
 
+  it.each(['ci-primary', 'ci-static'] as const)('blocks enterprise embed disclosures in %s', mode => {
+    const scripts = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      scripts: Record<string, string>
+    }).scripts
+    const gates = withPnpmEntrypoint(() => gatesForMode(mode).filter(gate => gate.id === 'enterprise-embed'))
+    expect(scripts['verify-enterprise-embed']).toBe('tsx scripts/verify-enterprise-embed.ts')
+    expect(gates).toHaveLength(1)
+    expect(gates[0]?.args.slice(-2)).toEqual(['run', 'verify-enterprise-embed'])
+    expect(gates[0]?.allowFailure).not.toBe(true)
+  })
+
   it.each(['ci-primary', 'ci-static', 'check-all'] as const)(
     'keeps the DSH package license policy in %s',
     (mode) => {

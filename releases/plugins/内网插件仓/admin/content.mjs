@@ -4,8 +4,10 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { ApiError, semver, validPackageName } from './archive.mjs';
 
-export const CLIENT_BASELINE = '0.2.1-rc.5-kylin.1';
-export const CATEGORIES = Object.freeze({ documents: '文档处理', spreadsheets: 'Excel 与表格', development: '代码开发', databases: '数据库', knowledge: '知识库与笔记', images: '图片处理', workflow: '任务与流程', files: '文件与工作区', collaboration: '协作辅助', data: '数据整理', office: '文档与表格' });
+export const CLIENT_BASELINE = '0.2.1-rc.5-kylin.3';
+export const ACCEPTED_CLIENT_BASELINES = /^0\.2\.1-rc\.5(?:-kylin\.[1-9]\d*)?$/;
+// Retain legacy category IDs for standalone Skills and previously published uploads.
+export const CATEGORIES = Object.freeze({ security: '安全与权限', tools: '工具与能力', workflow: '工作流与自动化', sessions: '会话与消息', memory: '记忆', skills: '技能包', development: '开发与运行时', documents: '文档与渲染', ui: 'UI 增强', spreadsheets: 'Excel 与表格', databases: '数据库', knowledge: '知识库与笔记', images: '图片处理', files: '文件与工作区', collaboration: '协作辅助', data: '数据整理', office: '文档与表格' });
 export const MAX_INDEX_BYTES = 4 * 1024 * 1024;
 export const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -91,16 +93,16 @@ export function mergeSkills(base, overlay) {
 export function requiredChecks(archs) { return ['malware','vulnerabilities','secrets','source',...archs.flatMap(a=>[`install:${a}`,`capability:${a}`])]; }
 export function validateEvidence(value, record, archs) {
   const reject=()=>{ throw new ApiError(422,'EVIDENCE_REQUIRED','请补齐与此包 SHA256、目标客户端和架构一致的逐项检测依据；未执行或失败的检测不能用于发布。'); };
-  if (!object(value) || value.sha256!==record.sha256 || value.clientBaseline!==CLIENT_BASELINE || !architectures(archs) || !architectures(value.architectures) || [...archs].sort().join()!==[...value.architectures].sort().join() || !text(value.checkedAt,40) || !Number.isFinite(Date.parse(value.checkedAt)) || Date.parse(value.checkedAt)>Date.now() || !Array.isArray(value.checks) || value.checks.length!==requiredChecks(archs).length) reject();
+  if (!object(value) || value.sha256!==record.sha256 || typeof value.clientBaseline!=='string' || !ACCEPTED_CLIENT_BASELINES.test(value.clientBaseline) || !architectures(archs) || !architectures(value.architectures) || [...archs].sort().join()!==[...value.architectures].sort().join() || !text(value.checkedAt,40) || !Number.isFinite(Date.parse(value.checkedAt)) || Date.parse(value.checkedAt)>Date.now() || !Array.isArray(value.checks) || value.checks.length!==requiredChecks(archs).length) reject();
   for (const check of requiredChecks(archs)) {
     const rows=value.checks.filter(c=>object(c) && c.check===check);
     if (rows.length!==1 || rows[0].status!=='passed' || !text(rows[0].tool,200) || !rows[0].tool.trim() || !text(rows[0].reference,1000) || !rows[0].reference.trim()) reject();
   }
-  return { sha256:record.sha256, clientBaseline:CLIENT_BASELINE, checkedAt:value.checkedAt, architectures:[...archs], checks:value.checks.map(c=>({check:c.check,status:c.status,tool:c.tool.trim(),reference:c.reference.trim()})) };
+  return { sha256:record.sha256, clientBaseline:value.clientBaseline, checkedAt:value.checkedAt, architectures:[...archs], checks:value.checks.map(c=>({check:c.check,status:c.status,tool:c.tool.trim(),reference:c.reference.trim()})) };
 }
 export function publicEvidence(e) {
   if (!e) return { source:'historical', summary:'历史版本；本次客户端及架构尚未复验' };
-  return { source:'administrator-attested', checkedAt:e.checkedAt, clientBaseline:CLIENT_BASELINE, architectures:e.architectures, checks:e.checks.map(c=>({check:c.check,status:c.status})), summary:'管理员提供的审核记录；上传服务未自动运行安全扫描' };
+  return { source:'administrator-attested', checkedAt:e.checkedAt, clientBaseline:e.clientBaseline??CLIENT_BASELINE, architectures:e.architectures, checks:e.checks.map(c=>({check:c.check,status:c.status})), summary:'管理员提供的审核记录；上传服务未自动运行安全扫描' };
 }
 
 export async function createContentStore(options) {
@@ -143,7 +145,7 @@ export function toCatalog(state,{registryUrl,adminUrl,categories}) {
   const items=[];
   for(const [kind,rows] of [['plugin',state.plugins],['skill',state.skills]]) for(const item of rows) {
     if(isHidden(state,kind,item.name)) continue;
-    items.push({kind,name:item.name,title:kind==='plugin'?(item.title.zh||item.title.en||item.name):item.title,description:kind==='plugin'?(item.description.zh||item.description.en||''):item.description,category:kind==='plugin'?item.metadata.category:item.category,license:item.license||'',versions:item.versions.map(v=>{
+    items.push({kind,name:item.name,title:kind==='plugin'?(item.title.zh||item.title.en||item.name):item.title,description:kind==='plugin'?(item.description.zh||item.description.en||''):item.description,category:kind==='plugin'?item.metadata.category:item.category,recommended:kind==='plugin'&&Array.isArray(item.metadata.labels)&&item.metadata.labels.includes('recommended'),license:item.license||'',versions:item.versions.map(v=>{
       const w=v.warehouse??{};
       return {version:v.version,runtimeCondition:['local','service'].includes(w.runtimeCondition)?w.runtimeCondition:'unknown',publishTimestamp:v.publishTimestamp,architectures:w.architectures??[],requirements:w.requirements??(kind==='skill'?'通过客户端技能目录加载':'需要匹配的 Harness 客户端；旧版本的架构兼容性需核对'),clientBaseline:w.clientBaseline??v.engines?.dsh??'未声明',verification:object(w.verification)?{source:w.verification.source,summary:w.verification.summary,checkedAt:w.verification.checkedAt,clientBaseline:w.verification.clientBaseline,architectures:w.verification.architectures,checks:Array.isArray(w.verification.checks)?w.verification.checks.map(c=>({check:c.check,status:c.status})):[]}:publicEvidence(),sha256:v.sha256??w.sha256??null,preview:kind==='skill'?w.preview??'':'',changelog:text(w.changelog,4000)?w.changelog:'此版本未提供独立更新说明',downloadUrl:kind==='skill'?`/downloads/skills/${v.sha256}.tar.gz`:new URL(`/${item.name}/-/${w.archiveName??`${item.name.split('/').at(-1)}-${v.version}.tgz`}`,registryUrl).href};
     })});
@@ -153,13 +155,23 @@ export function toCatalog(state,{registryUrl,adminUrl,categories}) {
 
 // The client protocol is public too: never spread storage records into responses.
 export function toHarnessIndex(state, store, registryUrl) {
-  const languageMap = value => Object.fromEntries(Object.entries(value ?? {}).filter(([k,v]) => /^[A-Za-z][A-Za-z0-9-]*$/.test(k) && typeof v === 'string'));
-  const definitions = value => Object.fromEntries(Object.entries(value ?? {}).filter(([k,v]) => object(v) && object(v.title)).map(([k,v]) => [k,{title:languageMap(v.title)}]));
-  return { format:store.baseline.format, title:languageMap(store.baseline.title), description:languageMap(store.baseline.description),
-    metadata:{categories:definitions(store.categories),labels:{...definitions(store.baseline.metadata.labels),'admin-uploaded':{title:{en:'Administrator published',zh:'管理员发布'}}},sortKeys:{}},
-    plugins:state.plugins.filter(p=>!isHidden(state,'plugin',p.name)).map(p=>({name:p.name,title:languageMap(p.title),description:languageMap(p.description),
-      metadata:{category:p.metadata.category,labels:Array.isArray(p.metadata.labels)?p.metadata.labels.filter(x=>typeof x==='string'):[],keywords:Array.isArray(p.metadata.keywords)?p.metadata.keywords.filter(x=>typeof x==='string'):[],sortKeys:{}},
-      versions:p.versions.map(v=>({version:v.version,publishTimestamp:v.publishTimestamp,source:{type:'npm',registry:registryUrl},...(object(v.engines)?{engines:Object.fromEntries(Object.entries(v.engines).filter(([k,val])=>['dsh','node'].includes(k)&&typeof val==='string'))}:{})}))})) };
+  const languageMap = (value, fallback = '-') => {
+    const out = {};
+    for (const [k, v] of Object.entries(value ?? {})) {
+      const tag = k.toLowerCase();
+      if (/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/.test(tag) && typeof v === 'string' && v.trim().length > 0) out[tag] = v;
+    }
+    if (!out.en) out.en = out.zh ?? Object.values(out)[0] ?? fallback;
+    return out;
+  };
+  const visiblePlugins = state.plugins.filter(p => !isHidden(state, 'plugin', p.name));
+  const activeCategoryIds = new Set([...Object.keys(store.baseline.metadata.categories), ...visiblePlugins.map(p => p.metadata.category)]);
+  const definitions = (value, filterIds) => Object.fromEntries(Object.entries(value ?? {}).filter(([k, v]) => (!filterIds || filterIds.has(k)) && object(v) && object(v.title)).map(([k, v]) => [k, { title: languageMap(v.title, k) }]));
+  return { format:store.baseline.format, title:languageMap(store.baseline.title, 'Harness Intranet Market'), description:languageMap(store.baseline.description, 'Harness intranet plugin catalog'),
+    metadata:{categories:definitions(store.categories, activeCategoryIds),labels:{...definitions(store.baseline.metadata.labels),'admin-uploaded':{title:{en:'Administrator published',zh:'管理员发布'}}},sortKeys:{}},
+    plugins:visiblePlugins.map(p=>({name:p.name,title:languageMap(p.title, p.name),description:languageMap(p.description, p.title?.zh || p.title?.en || p.name),
+      metadata:{category:p.metadata.category,labels:Array.isArray(p.metadata.labels)?p.metadata.labels.filter(x=>typeof x==='string'&&x.trim()):[],keywords:Array.isArray(p.metadata.keywords)?p.metadata.keywords.filter(x=>typeof x==='string'&&x.trim()):[],sortKeys:{}},
+      versions:p.versions.map(v=>({version:v.version,publishTimestamp:v.publishTimestamp,source:{type:'npm',registry:registryUrl},...(object(v.engines)?{engines:Object.fromEntries(Object.entries(v.engines).filter(([k,val])=>['dsh','node'].includes(k)&&typeof val==='string'&&val.trim()))}:{})}))})) };
 }
 
 export async function commitSkillArchive(filename, bytes, {published = false} = {}) {

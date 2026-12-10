@@ -140,15 +140,15 @@
 - 当 启动客户端
 - 那么 保留本机刷新令牌（不当作退出）；显示登录界面并提示"无法连接认证服务，请检查网络后重试"；认证服务恢复后点击"重试"即续期成功并进入工作区，不要求输入密码
 
-### account-T11 重复请求：已轮换的旧刷新令牌再次使用
+### account-T11 重复请求：旧会话的续期结果晚到
 
 - 类型：重复请求
 - 需求：R24、R25
 - 优先级：P1
 - 怎么验：单测（`packages/credentials/identity-enterprise/tests/refresh.spec.ts`）
-- 给定 `rt-1` 已换成 `rt-2`，认证服务对 `rt-1` 返回已吊销
-- 当 身份服务因重放再次提交 `rt-1`
-- 那么 不覆盖本机的 `rt-2`；不退回登录界面；下一次续期使用 `rt-2` 成功
+- 给定 旧会话的续期请求尚未完成，用户已重新登录并保存新凭据
+- 当 旧请求返回成功或失败
+- 那么 当前登录状态和新凭据不变；下一次请求使用新会话凭据，不主动重放旧令牌
 
 ### account-T12 并发：两个续期请求同时使用同一个刷新令牌
 
@@ -347,10 +347,64 @@
 - 类型：正常
 - 需求：R20
 - 优先级：P2
-- 怎么验：单测（新增 `packages/test-support/client-runtime/tests/remote-default-responses.spec.ts`；`pnpm run typecheck`，Q47）
+- 怎么验：单测（新增 `packages/test-support/client-runtime/tests/remote-default-responses.client.spec.ts`；`pnpm run typecheck`，Q47）
 - 给定 测试运行时用默认远程响应启动，没有覆盖 `account/watch`
 - 当 读取 `account/watch` 的第一条快照
 - 那么 快照是未登录的企业账号状态，字段与企业账号快照类型一致；不含 `usageUrl`、`topUpUrl`，不出现 `platform.deepseek.com`
+
+## 入口：首次登录强制修改密码（`account.changePassword` → `POST {authBase}/change-password`）
+
+管理员新建或重置密码的用户首次登录返回 `mustChangePassword=true`，客户端显示强制改密界面并保持工作区不可操作，改密成功后落盘 `0600` 刷新令牌并进入工作区。代码：new（`packages/credentials/identity-enterprise/src/index.ts`、`packages/api/account-controller/src/index.ts`、`packages/client/ui-settings-account/src/client/EnterpriseLoginOverlay.tsx`）
+
+### account-T47 正常：首次登录拦截进入改密界面，改密成功后落盘并解锁工作区
+
+- 类型：正常
+- 需求：R6、R20、R21、R23
+- 优先级：P0
+- 怎么验：单测（`packages/credentials/identity-enterprise/tests/login.spec.ts`）+ 客户端组件测试（`packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`）
+- 给定 新建用户 `E10002` 提交初始密码 `Init#123` 后，认证服务返回 `mustChangePassword=true` 与 `password-change` 受限令牌
+- 当 登录界面自动切换为强制改密表单（工作区仍为 `inert` 且本机未写入刷新令牌），随后输入旧密码 `Init#123`、新密码 `NewPass#456` 与一致的确认密码并提交
+- 那么 调用 `POST {authBase}/change-password` 成功后刷新令牌以 `0600` 写入本机，状态切换为 `signed-in` 并释放工作区遮罩；文件与日志中不含 `Init#123` 和 `NewPass#456`
+
+### account-T48 边界：新密码为空或确认新密码不一致时不发请求
+
+- 类型：边界
+- 需求：R6、R20
+- 优先级：P2
+- 怎么验：单测（客户端组件，`packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`）
+- 给定 处于 `password-change-required` 强制改密界面
+- 当 旧密码或新密码为空，或确认新密码与新密码不一致时尝试提交
+- 那么 提交按钮禁用或前端校验拦截，不向 Host 发起 `account.changePassword` 请求，工作区保持不可用
+
+### account-T49 出错：新旧密码相同、旧密码错误或锁定期内改密被拒
+
+- 类型：出错
+- 需求：R6、R22、R23
+- 优先级：P1
+- 怎么验：单测（`packages/credentials/identity-enterprise/tests/login.spec.ts`）+ 客户端组件测试（`packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`）
+- 给定 处于 `password-change-required` 状态，认证服务依次返回 400 `password_unchanged`、401 `invalid_credentials`、423 `account_locked`
+- 当 依次提交改密表单
+- 那么 分别展示对应中文错误提示（含锁定剩余分钟），状态保持 `password-change-required`，不写本机凭据，任何日志均不含新旧密码明文
+
+### account-T50 重复请求：改密提交防连点
+
+- 类型：重复请求
+- 需求：R6、R21
+- 优先级：P2
+- 怎么验：单测（`packages/credentials/identity-enterprise/tests/login.spec.ts`、`packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`）
+- 给定 认证服务延迟返回改密结果
+- 当 用户连续点击两次提交改密按钮
+- 那么 提交期间按钮禁用且服务层去重，只向认证服务发出 1 次 `POST {authBase}/change-password` 请求
+
+### account-T51 并发：改密请求进行中并发触发取消返回或新登录尝试
+
+- 类型：并发
+- 需求：R6、R21
+- 优先级：P2
+- 怎么验：单测（`packages/credentials/identity-enterprise/tests/login.spec.ts`、`packages/client/ui-settings-account/tests/enterprise-login.client.spec.tsx`）
+- 给定 首次改密请求已发出、认证服务尚未返回
+- 当 同一时刻用户点击返回/取消（或另一客户端窗口并发发起新的 `startSignIn` / `changePassword`）
+- 那么 旧改密尝试的世代号失效，晚到的旧响应被丢弃，不会把已取消或切换后的状态覆写为旧账号已登录，也不写入旧刷新令牌
 
 ## 入口：账号资料与"设置 → 账号"页（`account.getProfile`、`settings.section` account；`account.getBalance` 等下线）
 
@@ -547,4 +601,4 @@
 | 模型目录（`packages/api/session-controller/src/catalog.ts:21-25`，`buildModelCatalog`） | 退出后撤销模型，目录要变为空；用户保存的选择不变 | `packages/api/session-controller/tests/session-models.host.spec.ts`（新增断言，见 model-access-T20、Q44） |
 | 远程事件转发表（`packages/api/remotes/src/remote-events.ts:35-36`，`API_REMOTE_FORWARDED_EVENTS`） | 新增企业身份退出/过期事件 | `packages/api/remotes/tests/remote-events.host.spec.ts`（新增断言，见 account-T45、Q45） |
 | 生成的 Cordis API 目录（`packages/extensions/tool-cordis/src/api-catalog.ts:1019,4997,5005`） | 由 `scripts/gen-cordis-catalog.ts` 生成，服务和事件改名后要重新生成 | 已有门禁 `pnpm run verify-cordis-catalog`（`scripts/gen-cordis-catalog.ts --check`，由 `scripts/run-gates.ts:843` 调用，Q46） |
-| 测试默认响应（`packages/test-support/client-runtime/src/assembly/remote-default-responses.ts:53`） | 默认 `account/watch` 是 DeepSeek 形态和 platform.deepseek.com 链接，改为企业账号快照 | `pnpm run typecheck`（默认响应按账号快照类型声明）；新增 `packages/test-support/client-runtime/tests/remote-default-responses.spec.ts`（见 account-T46、Q47） |
+| 测试默认响应（`packages/test-support/client-runtime/src/assembly/remote-default-responses.ts:53`） | 默认 `account/watch` 是 DeepSeek 形态和 platform.deepseek.com 链接，改为企业账号快照 | `pnpm run typecheck`（默认响应按账号快照类型声明）；新增 `packages/test-support/client-runtime/tests/remote-default-responses.client.spec.ts`（见 account-T46、Q47） |

@@ -30,11 +30,11 @@
 
 ### 2026-11-19 后台自建认证与 JWT，自己代理推理
 
-不接入 LiteLLM、One API 等现成网关，也不用 Keycloak。后台服务自己负责用户、令牌签发和 OpenAI 兼容的推理转发（含流式），上游 key 只保存在后台（Q4，R103）。原因：同一个服务还要管模型、二期的插件和技能，自建比再接一个网关少一层部署。错误码由后台定义，模型不存在、无权使用、账号已停用、令牌过期四种情况可区分（Q16）。状态：已定，待实现
+不接入 LiteLLM、One API 等现成网关，也不用 Keycloak。后台服务自己负责用户、令牌签发和 OpenAI 兼容的推理转发（含流式），上游 key 只保存在后台（Q4，R103）。原因：同一个服务还要管模型、二期的插件和技能，自建比再接一个网关少一层部署。错误码由后台定义：模型不存在、已下线或无权使用对外统一返回 403 `model_not_permitted`（不泄露未授权模型是否存在），账号已停用返回 403 `account_disabled`，令牌过期返回 401 `token_expired`（Q16，`shared-D1`）。状态：已定，待实现
 
-### 2026-11-19 后台以 dsh profile 启动，SQLite 存储，systemd 常驻
+### 2026-11-19 后台以 dsh profile 启动，原生 node:sqlite 存储，systemd 常驻
 
-做成 `dsh --profile enterprise-server`，服务端功能以插件实现，复用 webserver 与 `storage-sqlite`，不修改 `docs/architecture.md:43` 的启动规则（Q9）。数据库用 SQLite，服务以 systemd 常驻（Q7，R1）。Web 管理后台和服务用同一个端口（Q8）。状态：已定，待实现
+做成 `dsh --profile enterprise-server`（独立最小 bundle，不叠加 `dsh-base`），复用 `webserver` 并直接使用 Node 内置 `node:sqlite` 管理关系表与 `BEGIN IMMEDIATE` 事务（不复用仅支持 KV 的 `storage-sqlite`），不修改 `docs/architecture.md:43` 的启动规则（Q9，`enterprise-server-D1`）。服务以 systemd 常驻（Q7，R1），Web 管理后台采用内置免编译原生 ESM 静态资源与服务共用同一端口（Q8）。状态：已定，待实现
 
 ### 2026-11-19 账号由管理员创建或 CSV 导入
 

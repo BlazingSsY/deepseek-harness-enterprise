@@ -23,7 +23,7 @@
 
 ## 入口：session.initializeDefaultModel（首次登录不预设模型）
 
-`ui-settings-account` 登录成功后不再调用 `session.initializeDefaultModel`（对齐 `account-D5`），Host 侧保留该 Remote 签名为幂等空操作；用户从未选过时不选中任何模型，由用户自己选。不再写死 `deepseek-account`，base 组合也不再写死 `deepseek-official`/`deepseek-flash`；后台没有默认模型，安装包不内嵌默认模型（Q49）；已保存但下线的选择由 Host `session-controller` 监听 `llm/models-updated` 统一清空并经 `ModelCatalog.clearedSelection` 透出。代码：`packages/api/session-controller/src/index.ts:322-334`；原调用方 `packages/client/ui-settings-account/src/client/index.ts:160-168`（由 `account-D5`/`S31` 移除调用）
+`ui-settings-account` 登录成功后不再调用 `session.initializeDefaultModel`（对齐 `account-D5`），Host 侧保留该 Remote 签名为幂等空操作；用户从未选过时不选中任何模型，由用户自己选。不再写死 `deepseek-account`，base 组合也不再写死 `deepseek-official`/`deepseek-flash`；后台没有默认模型，安装包不内嵌默认模型（Q49）；已保存但下线的选择由 Host `session-controller` 监听 `llm/models-updated` 统一清空并经 `ModelCatalog.clearedSelection` 透出。代码：`packages/api/session-controller/src/index.ts:322-334`；原调用方 `packages/client/ui-settings-account/src/client/index.ts:160-168`（由 `account-D5`/`S32` 移除调用）
 
 ### model-access-T1 正常：首次登录不选中任何模型，选过之后按选择开聊
 
@@ -119,7 +119,7 @@
 - 当 U1 在选择器里改选 B
 - 那么 当前会话改用 B；Host 日志记录保存失败；下次登录没有选中模型并提示选择，不崩溃
 
-### model-access-T10 重复请求：连续两次选同一个模型只保存一次
+### model-access-T10 重复请求：连续两次选同一个模型保持幂等一致
 
 - 类型：重复请求
 - 需求：R51
@@ -127,7 +127,7 @@
 - 怎么验：单测（`packages/api/session-controller/tests/session-models.host.spec.ts`）
 - 给定 U1 当前选择是 A
 - 当 连续两次调用 `session.selectModel` 选 B
-- 那么 选择是 B；保存只写一次
+- 那么 两次调用均成功且无报错，持久化与重新登录恢复的选择稳定为 B
 
 ### model-access-T11 并发：同时改选两个不同模型时最后一次生效
 
@@ -163,15 +163,15 @@
 - 当 管理员重新上线 B 并刷新
 - 那么 选择仍为空，不自动恢复为 B，也不改选其他模型；模型选择器列出 B 供选择
 
-### model-access-T14 出错：下线后列表为空时不改选，显示连接提示
+### model-access-T14 出错：下线后网关返回空列表时不改选，展示暂无可用模型
 
 - 类型：出错
-- 需求：R52、R49
+- 需求：R52
 - 优先级：P1
 - 怎么验：单测（`packages/client/ui-model-selection/tests/model-select.client.spec.tsx`）
 - 给定 U1 只有模型 B 且选中 B
-- 当 B 下线并刷新，列表为空
-- 那么 不选中任何模型；提示"B 已不可用"并显示连接提示；发送消息返回 `session/model-unavailable`，不发往网关
+- 当 B 下线并刷新，网关正常返回 `200 { "data": [] }`（`catalogStatus === 'ok'`）
+- 那么 不选中任何模型；提示"B 已不可用，请重新选择模型"且列表显示"暂无可用模型"（不误报网关断连）；发送消息返回 `session/model-unavailable`，不发往网关
 
 ### model-access-T15 重复请求：同一次下线触发多次刷新只提示一次
 
@@ -307,9 +307,9 @@
 - 需求：R40
 - 优先级：P1
 - 怎么验：单测（`packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts`）
-- 给定 发布组合只挂载 `intranet-gateway` provider
+- 给定 发布组合只挂载企业内网 `intranet` provider
 - 当 打开模型选择器
-- 那么 显示 `intranet-gateway` 分组及其模型；不显示 DeepSeek 账号、官方 key 的登录入口
+- 那么 显示 `intranet` 分组及其模型；不显示 DeepSeek 账号、官方 key 的登录入口
 
 ## 入口：设置 → 模型页只读
 
@@ -372,7 +372,7 @@
 |---|---|---|
 | `defaultSelection`（`packages/api/session-controller/src/catalog.ts:22`） | 读 `agentDefaultModel.currentSelection()`，选择改为按用户保存 | `packages/api/session-controller/tests/session-models.host.spec.ts` |
 | fork 子会话取模型（`packages/api/session-controller/src/commands.ts:261`） | 子会话沿用 `currentSelection()`，选择来源改为按用户 | `packages/api/session-controller/tests/agent.host.spec.ts` |
-| 登录后初始化默认模型（`packages/client/ui-settings-account/src/client/index.ts:160-168`） | `account-D5` 移除登录后的 `session.initializeDefaultModel` 调用，Host 侧保留该 Remote 为幂等空操作 | `packages/client/ui-settings-account/tests/initialization.client.spec.ts`（在 `S31` 同步更新断言不再调用） |
+| 登录后初始化默认模型（`packages/client/ui-settings-account/src/client/index.ts:160-168`） | `account-D5` 移除登录后的 `session.initializeDefaultModel` 调用，Host 侧保留该 Remote 为幂等空操作 | `packages/client/ui-settings-account/tests/initialization.client.spec.ts`（在 `S32` 同步更新断言不再调用） |
 | liveshare 接口分级（`packages/experimental/liveshare/src/endpoint-classification.ts:102`） | 列出 `session/initializeDefaultModel` | `packages/experimental/liveshare/tests/endpoint-classification.spec.ts` |
 | ACP 模型控制（`packages/acp/acp/src/model-control.ts:117`） | 调 `ctx.llm.listModels`，内网目录变为动态且按用户 | `packages/acp/acp/tests/model-control.spec.ts` |
 | 子代理列模型（`packages/subagent/tool-subagent/src/list-models.ts:81`） | 调 `llm.listModels`，目录可能随用户切换变化 | `packages/subagent/tool-subagent/tests/list-models.spec.ts` |

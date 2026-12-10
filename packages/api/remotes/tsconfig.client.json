@@ -113,6 +113,12 @@
     },
     {
       "path": "../../credentials/deepseek-account"
+    },
+    {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
+      "path": "../../llm/dsh-llm-intranet-sync"
     }
   ]
 }

@@ -93,8 +93,21 @@ async function main(): Promise<void> {
   assertKylinBuildLibc(report.header.glibcVersionRuntime)
   const paths = desktopTargetBuildPaths(`linux-${invocation.arch}`)
   assertKylinBuildFilesystem(paths.root)
-  const environment = {
-    ...process.env,
+  await assembleKylinPackage(invocation, paths)
+}
+
+/**
+ * Prepare and qualify the installers for a validated native Linux target.
+ * @param invocation Native target and stages selected by the packaging command.
+ * @param paths Build directories owned by that target.
+ * @returns Resolves after the installed runtime passes its smoke check.
+ */
+export async function assembleKylinPackage(
+  invocation: KylinPackageInvocation, paths: ReturnType<typeof desktopTargetBuildPaths>,
+): Promise<void> {
+  const environment: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !/^DSH_ENTERPRISE_(?:AUTH_BASE|GATEWAY_BASE|CLIENT_KEY|MODELS_JSON|MODELS_FILE)$/iu.test(name))),
     DSH_DESKTOP_TARGET_PLATFORM: 'linux',
     DSH_DESKTOP_TARGET_ARCH: invocation.arch,
     DSH_DESKTOP_UNSIGNED: '1',
@@ -113,16 +126,18 @@ async function main(): Promise<void> {
     for (const packageName of ['entry', `linux-${invocation.arch}`]) {
       runPnpm(['--dir', `native/system/packages/${packageName}`, 'pack', '--pack-destination', paths.packedLandlock], environment)
     }
-    for (const step of ['prepare:runtime', 'prepare:packages', 'prepare:dsh']) {
+    for (const step of ['prepare:runtime', 'prepare:packages']) {
       runPnpm(['run', step], environment, APP_ROOT)
     }
+    runPnpm(['run', 'prepare:dsh', '--defer-runtime-smoke'], environment, APP_ROOT)
   }
+  const { writeEnterpriseEmbedResources } = await import('./enterprise-embed.mjs')
+  await writeEnterpriseEmbedResources(paths.runtime, process.env, join(APP_ROOT, 'enterprise.local.json'))
   const { smokePreparedRuntime } = await import('./smoke-prepared-runtime.ts')
   const { version } = JSON.parse(readFileSync(join(APP_ROOT, 'package.json'), 'utf8')) as { version: string }
   const descriptor = await verifyDesktopRuntime(paths.dsh, version, { platform: 'linux', arch: invocation.arch })
-  if (invocation.skipPrepare) {
-    await smokePreparedRuntime(paths.dsh, desktopElectronExecutable(paths.electron, 'linux'), paths.runtime, descriptor)
-  }
+  await smokePreparedRuntime(paths.dsh, desktopElectronExecutable(paths.electron, 'linux'), paths.runtime, descriptor)
+  await verifyDesktopRuntime(paths.dsh, version, { platform: 'linux', arch: invocation.arch })
   runPnpm([
     'exec', 'electron-builder', '--config', 'linux-electron-builder.config.mjs',
     '--linux', 'deb', 'AppImage', `--${invocation.arch}`, '--publish', 'never',

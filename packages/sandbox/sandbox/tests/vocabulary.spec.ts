@@ -7,7 +7,9 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { SANDBOX_UNAVAILABLE, SandboxUnavailableError, SandboxUnsupportedPolicyError } from '@deepseek-ai/dsh-sandbox'
+import { Context } from '@deepseek-ai/cordis'
+import { SANDBOX_UNAVAILABLE, SandboxProvider, SandboxUnavailableError, SandboxUnsupportedPolicyError } from '@deepseek-ai/dsh-sandbox'
+import type { ConfinedArgv } from '@deepseek-ai/dsh-sandbox'
 
 describe('SandboxUnsupportedPolicyError', () => {
   it('distinguishes an unsupported policy from an unavailable backend', () => {
@@ -27,10 +29,13 @@ describe('SandboxUnavailableError', () => {
     expect(error).toBeInstanceOf(Error)
   })
 
-  it('names the refused mode and the operator escape hatches in its message', () => {
+  it('names the refused mode and missing local backends without suggesting danger-full-access', () => {
     const error = new SandboxUnavailableError('workspace-write')
     expect(error.message).toContain('"workspace-write"')
-    expect(error.message).toContain('danger-full-access')
+    expect(error.message).toContain('refusing to run the command unconfined')
+    expect(error.message).toContain('bwrap')
+    expect(error.message).toContain('Landlock')
+    expect(error.message).not.toContain('danger-full-access')
     expect(error.message).not.toContain('Runner failure')
   })
 
@@ -41,5 +46,21 @@ describe('SandboxUnavailableError', () => {
     const error = new SandboxUnavailableError('read-only', 'landlock-run: landlock is not enforced by this kernel')
     expect(error.code).toBe(SANDBOX_UNAVAILABLE)
     expect(error.message).toContain('Runner failure: landlock-run: landlock is not enforced by this kernel')
+  })
+})
+
+describe('SandboxProvider#activeBackend', () => {
+  class BaseOnlySandboxProvider extends SandboxProvider {
+    async confine(): Promise<ConfinedArgv> {
+      throw new Error('not implemented')
+    }
+  }
+
+  it('defaults to unavailable and respects an already-aborted signal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(BaseOnlySandboxProvider)
+    await expect(ctx.sandbox.activeBackend()).resolves.toBe('unavailable')
+    await expect(ctx.sandbox.activeBackend(AbortSignal.abort(new Error('aborted')))).rejects.toThrow('aborted')
+    await ctx.fiber.dispose()
   })
 })

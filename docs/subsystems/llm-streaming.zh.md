@@ -1021,6 +1021,30 @@ async prepare(request: DeepSeekLlmApiExtensionRequest): Promise<PreparedDeepSeek
 
 Source: [`packages/llm/deepseek-llm-api-extensions/src/index.ts`](../../packages/llm/deepseek-llm-api-extensions/src/index.ts)
 
+<a id="ctxintranetmodels--intranetmodels"></a>
+
+### `ctx.intranetModels` — `IntranetModels`
+
+Host Remote and catalog-status service for intranet model discovery. Exposes `intranetModels.refresh()` to clients and `catalogStatus()` to Host services.
+
+```ts cordis-catalog
+/**
+ * Trigger an immediate intranet model list refresh for the signed-in account.
+ * @param signal - caller cancellation; aborting stops waiting without interrupting other callers.
+ * @returns the refreshed model count visible to the signed-in account.
+ * @throws RemoteError with `intranet/not-signed-in`, `intranet/refresh-failed`, or `gateway/cancelled`.
+ */
+@Remote async refresh(signal: AbortSignal): Promise<{ modelCount: number }>
+
+/**
+ * Read the active account's intranet catalog status without exposing credentials.
+ * @returns `'signed-out'` when logged out, otherwise the active account's catalog status.
+ */
+catalogStatus(): 'signed-out' | 'never-fetched' | 'invalid-client-config' | 'ok' | 'cached'
+```
+
+Source: [`packages/llm/dsh-llm-intranet-sync/src/index.ts`](../../packages/llm/dsh-llm-intranet-sync/src/index.ts)
+
 <a id="ctxllm--llmruntime"></a>
 
 ### `ctx.llm` — `LlmRuntime`

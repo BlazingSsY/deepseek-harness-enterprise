@@ -1,6 +1,6 @@
 /** Page-store join: directory × namespaces × credentials, with last-good rows on failure. */
-import { describe, expect, it } from 'vitest'
-import type { RpcResponse } from '@deepseek-ai/dsh-api-remotes/client'
+import { describe, expect, it, vi } from 'vitest'
+import type { ModelCatalog, RpcResponse } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { settingsSchema } from './settings-schema.client.ts'
@@ -570,4 +570,109 @@ it('removes the account row after sign-out and restores it after sign-in', async
   overrides.accountAvailable = true
   await store.load()
   expect(store.store.getSnapshot().rows[0]?.entry.provider).toBe('deepseek-account')
+})
+
+describe('ModelsSettingsStore in enterprise mode', () => {
+  function enterpriseApi(modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>) {
+    const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
+    const listProviders = vi.fn(() => Promise.resolve(remoteOk([])))
+    const listConfigurableProviders = vi.fn(() => Promise.resolve(remoteOk([])))
+    const describeSettings = vi.fn(() => Promise.resolve(remoteOk({ writable: true, hasDocument: false, namespaces: [] })))
+    const describeCredentials = vi.fn(() => Promise.resolve(remoteOk({})))
+    const ctx = {
+      remote: {
+        session: { modelCatalog },
+        llm: { discoverModels, listProviders, listConfigurableProviders },
+        settings: { describe: describeSettings, mutate: vi.fn() },
+        credentials: { describe: describeCredentials, set: vi.fn(), unset: vi.fn() },
+      },
+    } as never
+    return {
+      ctx,
+      mirror: new SettingsDescribeMirror(ctx),
+      discoverModels,
+      listProviders,
+      listConfigurableProviders,
+      describeSettings,
+      describeCredentials,
+    }
+  }
+
+  it('loads the catalog solely from session.modelCatalog without invoking discoverModels (model-access-T31)', async () => {
+    const catalog: ModelCatalog = {
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [{
+        id: 'intranet',
+        name: 'Enterprise Models',
+        models: [
+          { id: 'model-a', name: 'Model A' },
+          { id: 'model-b', name: 'Model B', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+        ],
+      }],
+      failures: [],
+      catalogStatus: 'ok',
+    }
+    const modelCatalog = vi.fn(async () => remoteOk(catalog))
+    const {
+      ctx, mirror, discoverModels, listProviders, listConfigurableProviders, describeSettings, describeCredentials,
+    } = enterpriseApi(modelCatalog)
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+
+    expect(store.store.getSnapshot()).toMatchObject({
+      status: 'idle',
+      enterpriseMode: true,
+      enterpriseCatalog: null,
+      writable: false,
+    })
+
+    await store.load()
+
+    expect(store.store.getSnapshot()).toMatchObject({
+      status: 'ready',
+      error: null,
+      credentialError: null,
+      writable: false,
+      enterpriseMode: true,
+      enterpriseCatalog: catalog,
+      rows: [],
+    })
+    expect(store.store.getSnapshot().namespaces.size).toBe(0)
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(discoverModels).not.toHaveBeenCalled()
+    expect(listProviders).not.toHaveBeenCalled()
+    expect(listConfigurableProviders).not.toHaveBeenCalled()
+    expect(describeSettings).not.toHaveBeenCalled()
+    expect(describeCredentials).not.toHaveBeenCalled()
+  })
+
+  it('publishes an error state when session.modelCatalog fails and ignores stale responses', async () => {
+    const stale = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
+    const latest = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
+    let call = 0
+    const modelCatalog = vi.fn(() => {
+      call += 1
+      return call === 1 ? stale.promise : latest.promise
+    })
+    const { ctx, mirror, discoverModels } = enterpriseApi(modelCatalog)
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+
+    const first = store.load()
+    const second = store.load()
+    latest.resolve(remoteFail('catalog service unavailable'))
+    await second
+    expect(store.store.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: 'catalog service unavailable',
+      enterpriseMode: true,
+    })
+
+    stale.resolve(remoteOk({ default: null, routableProviders: [], groups: [], failures: [], catalogStatus: 'ok' }))
+    await first
+    expect(store.store.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: 'catalog service unavailable',
+    })
+    expect(discoverModels).not.toHaveBeenCalled()
+  })
 })

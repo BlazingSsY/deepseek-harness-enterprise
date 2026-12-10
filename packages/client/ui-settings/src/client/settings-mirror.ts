@@ -155,6 +155,15 @@ export class SettingsDescribeMirror implements SettingsDescribeFace {
     return this.store.getSnapshot().view?.namespaces.find(row => row.ns === ns)
   }
 
+  /**
+   * Read the policy-locked field map attached to one held namespace view.
+   * @param ns - namespace identity.
+   * @returns locked field entries keyed by dotted path, or undefined when none are locked.
+   */
+  lockedFields(ns: string): SettingsNamespaceView['lockedFields'] | undefined {
+    return this.namespace(ns)?.lockedFields
+  }
+
   private async run(): Promise<void> {
     // The in-flight slot must clear in the same synchronous segment that
     // observes `rerun` false (and on abrupt exit): a `.finally()` on the

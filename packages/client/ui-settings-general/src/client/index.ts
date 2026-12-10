@@ -14,6 +14,7 @@ import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 // Type-only: pulls the ctx.remote merge and its fixed Host facts.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 // Type-only: pulls the ctx.modules merge.
 import type {} from '@deepseek-ai/dsh-client-modules/client'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
@@ -80,10 +81,37 @@ export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settin
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  const developerToolsForm = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
+  const developerToolsLocked: ObservableSnapshot<boolean> = {
+    getSnapshot: () => developerToolsForm.getSnapshot().isFieldLocked?.('enabled') === true,
+    subscribe: (listener) => {
+      let previous = developerToolsLocked.getSnapshot()
+      return developerToolsForm.subscribe(() => {
+        const next = developerToolsLocked.getSnapshot()
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
+  }
+  const developerToolsPolicyError: ObservableSnapshot<string | null> = {
+    getSnapshot: () => developerToolsForm.getSnapshot().policyLockedError ?? null,
+    subscribe: (listener) => {
+      let previous = developerToolsPolicyError.getSnapshot()
+      return developerToolsForm.subscribe(() => {
+        const next = developerToolsPolicyError.getSnapshot()
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
+  }
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item', id: 'developer-tools', order: 15, locale: NS,
     inject: (): DeveloperToolsRowInjected => ({
       hooks: { developerTools: ctx.configForms.developerTools.enabled },
+      locked: developerToolsLocked,
+      policyLockedError: developerToolsPolicyError,
       setEnabled: async (enabled) => {
         const settings = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
         const previous = settings.getSnapshot().value?.enabled
@@ -212,6 +240,12 @@ export function apply(ctx: ClientContext): void {
         },
       })
 
+      const disposeNavigation = ctx.provide('settingsNavigation', {
+        openSection: (sectionId: string) => {
+          shellInstance.actions.openSection(sectionId)
+        },
+      })
+
       const disposeSlot = ctx.slots.register({
         name: 'sidebar.settings',
         locale: NS,
@@ -228,7 +262,7 @@ export function apply(ctx: ClientContext): void {
         },
         inject: shellInjected,
       }, SettingsRoot)
-      return () => { disposeCommand(); disposeSlot() }
+      return () => { disposeNavigation(); disposeCommand(); disposeSlot() }
     }))
 
   ctx.slots.inject('settings.trigger', () =>

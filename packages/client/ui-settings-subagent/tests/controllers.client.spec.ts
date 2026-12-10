@@ -623,4 +623,131 @@ describe('shared Subagent card actions', () => {
     expect(limits.mutate).toHaveBeenCalledOnce()
     expect(models.mutate).toHaveBeenCalledTimes(2)
   })
+
+  it('enforces per-field locks, retains unlocked drafts across updates, saves only unlocked changes, and reverts on policyLockedError', async () => {
+    const { limits, models, face, state } = card()
+
+    // Lock only `enabled` (while enabled is true) first: toggleEnabled is blocked while toggleModel works and saves only `allowedModels`.
+    models.publish({
+      value: {
+        enabled: true,
+        allowedModels: [{ provider: 'alpha', model: 'fast' }, { provider: 'alpha', model: 'slow' }],
+      },
+      lockedFields: { enabled: { value: true, source: 'embedded' } },
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
+      enabledLocked: true,
+      allLocked: false,
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().allowedModelsLocked).toBeUndefined()
+
+    face.toggleEnabled()
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(false)
+
+    face.toggleModel('alpha\0fast')
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(true)
+    face.save()
+    await vi.waitFor(() => { expect(models.mutate).toHaveBeenCalledTimes(1) })
+    expect(models.mutate).toHaveBeenLastCalledWith([{
+      op: 'set',
+      path: ['allowedModels'],
+      value: [{ provider: 'alpha', model: 'slow' }],
+    }], 5)
+
+    // Lock only `allowedModels`: toggleModel is blocked while toggleEnabled works and saves only `enabled`.
+    models.publish({
+      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
+      lockedFields: { allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'embedded' } },
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().allowedModelsLocked).toBe(true)
+    face.toggleModel('alpha\0fast')
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(false)
+
+    face.toggleEnabled()
+    face.save()
+    await vi.waitFor(() => { expect(models.mutate).toHaveBeenCalledTimes(2) })
+    expect(models.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['enabled'], value: true }], 5)
+
+    // Concurrent lock refresh drops only the newly locked staged field and keeps the unlocked draft.
+    models.publish({
+      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
+      lockedFields: {},
+    })
+    face.toggleEnabled()
+    face.toggleModel('alpha\0fast')
+    models.publish({
+      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
+      lockedFields: { enabled: { value: false, source: 'embedded' } },
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
+      enabled: false,
+      enabledLocked: true,
+      dirty: true,
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot().candidates.some(c => c.selected)).toBe(false)
+
+    // Same selective retention when `allowedModels` becomes locked instead.
+    models.publish({
+      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
+      lockedFields: {},
+    })
+    face.toggleEnabled()
+    face.toggleModel('alpha\0fast')
+    models.publish({
+      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
+      lockedFields: { allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'override' } },
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
+      enabled: true,
+      allowedModelsLocked: true,
+      dirty: true,
+    })
+
+    // Save rejection with `policyLockedError` clears staged model drafts and surfaces the lock message on the shell.
+    models.mutate.mockImplementationOnce(async () => {
+      models.publish({
+        policyLockedError: 'Modified by admin policy',
+        lockedFields: { enabled: { value: false, source: 'embedded' } },
+      })
+      return false
+    })
+    face.save()
+    await vi.waitFor(() => { expect(state()).toMatchObject({ failed: true, policyLocked: true }) })
+    expect(state()).toMatchObject({
+      policyLocked: true,
+      policyLockedMessage: 'Modified by admin policy',
+    })
+    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
+      dirty: false,
+      enabled: false,
+      policyLocked: true,
+      policyLockedMessage: 'Modified by admin policy',
+    })
+    models.publish({ policyLockedError: null })
+    expect(state().policyLocked).toBeUndefined()
+
+    // Locking both limits and both model selection fields marks the unified shell `allLocked` and skips `save()`.
+    limits.publish({
+      lockedFields: {
+        maxDepth: { value: 3, source: 'embedded' },
+        maxActiveSubagents: { value: 8, source: 'embedded' },
+      },
+    })
+    expect(state().allLocked).toBe(false)
+    models.publish({
+      lockedFields: {
+        enabled: { value: false, source: 'embedded' },
+        allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'embedded' },
+      },
+    })
+    expect(state().allLocked).toBe(true)
+
+    const mutateCalls = models.mutate.mock.calls.length
+    face.save()
+    expect(models.mutate).toHaveBeenCalledTimes(mutateCalls)
+
+    // When limits are unavailable, model-only allLocked drives the unified shell `allLocked`.
+    limits.publish({ status: 'unavailable' })
+    expect(state().allLocked).toBe(true)
+  })
 })

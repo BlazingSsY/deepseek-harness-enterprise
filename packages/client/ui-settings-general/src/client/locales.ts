@@ -44,6 +44,8 @@ export const zh = {
   'hostRelease.unknown': '未解析',
   'hostRelease.reload': '刷新以加载新版本',
   'hostRelease.later': '暂不刷新',
+  'configuredByAdmin': '由管理员配置',
+  'policyLocked': '此设置由管理员配置，无法修改。',
 } satisfies Record<string, string>
 
 /** The settings namespace key union. */
@@ -93,6 +95,8 @@ export const en = {
   'hostRelease.unknown': 'Unknown',
   'hostRelease.reload': 'Reload to load the new version',
   'hostRelease.later': 'Not now',
+  'configuredByAdmin': 'Configured by administrator',
+  'policyLocked': 'Configured by administrator; this setting cannot be modified.',
 } satisfies Record<SettingsKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -139,6 +143,8 @@ export const ja = {
   'hostRelease.unknown': '不明',
   'hostRelease.reload': '再読み込みして新しいバージョンを読み込む',
   'hostRelease.later': '後で',
+  'configuredByAdmin': '管理者によって設定',
+  'policyLocked': '管理者によって設定されているため、変更できません。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -185,6 +191,8 @@ export const es = {
   'hostRelease.unknown': 'Desconocido',
   'hostRelease.reload': 'Recargar para cargar la nueva versión.',
   'hostRelease.later': 'Ahora no',
+  'configuredByAdmin': 'Configurado por el administrador',
+  'policyLocked': 'Configurado por el administrador; esta configuración no se puede modificar.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -231,6 +239,8 @@ export const fr = {
   'hostRelease.unknown': 'Inconnu',
   'hostRelease.reload': 'Recharger pour charger la nouvelle version',
   'hostRelease.later': 'Pas maintenant',
+  'configuredByAdmin': "Configuré par l'administrateur",
+  'policyLocked': "Configuré par l'administrateur ; ce paramètre ne peut pas être modifié.",
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -277,6 +287,8 @@ export const de = {
   'hostRelease.unknown': 'Unbekannt',
   'hostRelease.reload': 'Neu laden, um die neue Version zu laden',
   'hostRelease.later': 'Nicht jetzt',
+  'configuredByAdmin': 'Vom Administrator konfiguriert',
+  'policyLocked': 'Vom Administrator konfiguriert; diese Einstellung kann nicht geändert werden.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -323,6 +335,8 @@ export const ru = {
   'hostRelease.unknown': 'Неизвестно',
   'hostRelease.reload': 'Перезагрузите, чтобы загрузить новую версию',
   'hostRelease.later': 'Не сейчас',
+  'configuredByAdmin': 'Настроено администратором',
+  'policyLocked': 'Настроено администратором; этот параметр нельзя изменить.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -369,4 +383,6 @@ export const pt = {
   'hostRelease.unknown': 'Desconhecido',
   'hostRelease.reload': 'Recarregue para carregar a nova versão',
   'hostRelease.later': 'Agora não',
+  'configuredByAdmin': 'Configurado pelo administrador',
+  'policyLocked': 'Configurado pelo administrador; esta configuração não pode ser modificada.',
 } satisfies Record<keyof typeof en, string>

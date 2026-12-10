@@ -1,6 +1,6 @@
 {
-  "date": "2026-11-16",
-  "scope": "Current distribution only; preserve historical complete releases. Keep local and configurable intranet workflows.",
+  "date": "2026-11-24",
+  "scope": "Current rc.5 / kylin.3 distribution only; preserve historical complete releases. Keep local and configurable intranet workflows.",
   "removedPlugins": [
     { "name": "dsh-armory", "reason": "在线市场依赖 WorkBuddy、SkillHub、GitHub、jsDelivr、npm 和腾讯云目录；现有包没有完整离线市场模式。", "evidence": "releases/plugin/dsh-armory/整理说明.md#公网功能限制" }
   ],
@@ -8,10 +8,11 @@
     {
       "name": "dsh-ecc-skills",
       "from": "0.6.1",
-      "to": "0.6.1-intranet.1",
+      "to": "0.6.1-intranet.3",
       "expectedSkills": 274,
       "removedSkills": [
         { "path": "skills/agent-payment-x402", "reason": "Base / OKX 公链支付及外部付费服务" },
+        { "path": "skills/codehealth-mcp", "reason": "依赖 npx 在线拉取 @codescene/codehealth-mcp 及 CodeScene CS_ACCESS_TOKEN" },
         { "path": "skills/connections-optimizer", "reason": "实时读取和维护 X / LinkedIn 社交关系" },
         { "path": "skills/council-multi-model", "reason": "明确向 OpenAI 发送外部复核请求" },
         { "path": "skills/data-scraper-agent", "reason": "公网数据采集、Gemini Flash、GitHub Actions" },
@@ -24,6 +25,7 @@
         { "path": "skills/ito-compute", "reason": "Itô 在线算力查询、认证和采购" },
         { "path": "skills/ito-inference", "reason": "依赖 Itô 已完成的在线算力预订" },
         { "path": "skills/ito-training", "reason": "依赖 Itô 已完成的在线算力预订" },
+        { "path": "skills/laravel-plugin-discovery", "reason": "必需连接 https://laraplugins.io/mcp/plugins 在线 MCP 服务" },
         { "path": "skills/lead-intelligence", "reason": "明确必需 Exa MCP 与 X API" },
         { "path": "skills/mailtrap-email-integration", "reason": "Mailtrap 公网邮件 API 与域名验证" },
         { "path": "skills/nutrient-document-processing", "reason": "文档处理请求发送至 api.nutrient.io/build" },
@@ -42,12 +44,21 @@
     {
       "name": "dotnet-skills",
       "from": "0.2.5",
-      "to": "0.2.5-intranet.1",
+      "to": "0.2.5-intranet.2",
       "expectedSkills": 106,
       "removedSkills": [
         { "path": "plugins/dotnet-advanced/skills/nuget-trusted-publishing", "reason": "GitHub Actions OIDC 与 nuget.org 在线发布策略" },
         { "path": "plugins/dotnet/skills/setup-local-sdk", "reason": "工作流下载 dot.net 安装脚本和公网 SDK" },
         { "path": "plugins/dotnet-maui/skills/dotnet-maui-doctor", "reason": "要求实时读取 releases-index.json 判断最新版本并修复环境" }
+      ]
+    },
+    {
+      "name": "dsh-plugin-wiki-skills",
+      "from": "0.2.2",
+      "to": "0.2.2-intranet.1",
+      "expectedSkills": 9,
+      "removedSkills": [
+        { "path": "skills/defuddle", "reason": "依赖外部 Defuddle 提取器抓取公网 HTTPS 页面" }
       ]
     }
   ]

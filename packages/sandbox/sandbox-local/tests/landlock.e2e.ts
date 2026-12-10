@@ -110,4 +110,15 @@ describe.skipIf(!landlockUsable)('sandbox-local: real Landlock confinement throu
     expect(result.status).toBe(0)
     expect(readFileSync(join(scratch, 'scratch.txt'), 'utf8')).toBe('tmp-ok')
   })
+
+  it('T27: reports activeBackend() as landlock when bwrap is unavailable and denies HOME writes', async () => {
+    const workdir = await tempDir(homedir())
+    const outsideHome = await tempDir(homedir())
+    const sandbox = await provider()
+    expect(await sandbox.activeBackend()).toBe('landlock')
+
+    const homeDenied = await runConfined(sandbox, `touch ${outsideHome}/x.txt`, { mode: 'workspace-write', workspaceRoot: workdir })
+    expect(homeDenied.result.status).not.toBe(0)
+    expect(existsSync(join(outsideHome, 'x.txt'))).toBe(false)
+  })
 })

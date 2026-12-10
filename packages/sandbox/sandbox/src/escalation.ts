@@ -80,9 +80,17 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
  * description.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
+ * @param allowedTargets - permitted escalation targets in this composition
+ *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the hint line, exactly as the model sees it.
  */
-export function escalationHintMarker(subject: string): string {
+export function escalationHintMarker(
+  subject: string,
+  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
+): string {
+  if (allowedTargets.length === 0) {
+    return `[sandbox: escalation unavailable — no wider sandbox mode is permitted for this ${subject} in this composition]`
+  }
   return `[sandbox: escalation available — retry this exact ${subject} once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`
 }
 
@@ -91,9 +99,20 @@ export function escalationHintMarker(subject: string): string {
  * the escalation rules for every enforcing family.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
+ * @param allowedTargets - permitted escalation targets in this composition
+ *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the parameter description, exactly as the model sees it.
  */
-export function sandboxPermissionsDescription(subject: string): string {
+export function sandboxPermissionsDescription(
+  subject: string,
+  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
+): string {
+  if (allowedTargets.length === 0) {
+    return `No wider sandbox mode is permitted for a one-shot retry of this ${subject}.`
+  }
+  if (!allowedTargets.includes('danger-full-access')) {
+    return `The narrowest wider permitted sandbox mode (${allowedTargets.join(', ')}) for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
+  }
   return `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
 }
 
@@ -145,6 +164,8 @@ export interface EscalationApproval<A = object, C = string> {
   toolName: string
   /** The tool-execution abort signal the approval request rides, when present. */
   signal?: AbortSignal
+  /** Optional structured logger for recording rejected escalation attempts. */
+  logger?: { warn(message: string): void } | undefined
 }
 
 /** One escalation request, as {@link approveEscalation} judges it. */
@@ -157,26 +178,44 @@ export interface EscalationRequest {
   effectiveMode: SandboxMode
   /** The family's noun for the escalated action in user-facing texts (`command` for bash, `operation` for fs). */
   subject: string
+  /** Permitted escalation targets for this composition (defaults to {@link ESCALATION_TARGETS}). */
+  allowedTargets?: readonly SandboxMode[] | undefined
 }
 
 /**
  * Resolve a sandbox permission request before execution. Repeating the call's
  * effective mode returns it without approval. A strictly wider mode requires
- * approval and applies only to this call. Narrower or unsupported targets,
- * missing approval services or agents for widening, and non-grant outcomes
- * throw before execution.
+ * both composition allowance ({@link EscalationRequest.allowedTargets}) and
+ * user approval, and applies only to this call. Narrower, disallowed, or
+ * unsupported targets, missing approval services or agents for widening, and
+ * non-grant outcomes throw before execution.
  * @param request - the escalation to judge (see {@link EscalationRequest}).
  * @param approval - the approval ingredients the tool holds (see {@link EscalationApproval}).
  * @returns the granted mode, consumed by the one call that asked.
  */
 export async function approveEscalation<A, C>(request: EscalationRequest, approval: EscalationApproval<A, C>): Promise<SandboxMode> {
-  const { requestedMode: mode, effectiveMode, justification, subject } = request
+  const {
+    requestedMode: mode,
+    effectiveMode,
+    justification,
+    subject,
+    allowedTargets = ESCALATION_TARGETS,
+  } = request
   if (mode === effectiveMode) return effectiveMode
   // Strict widening is an EXECUTION check against the call's effective mode —
   // deliberately not a schema constraint (the enum is the closed target
   // vocabulary; the effective mode is per-call truth).
   if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode as SandboxMode)) {
     throw new Error(`sandbox escalation to "${mode}" is not strictly wider than this call's current "${effectiveMode}" mode`)
+  }
+  if (!allowedTargets.includes(mode as SandboxMode)) {
+    const detail = allowedTargets.length === 0
+      ? 'no escalation targets are permitted in this composition'
+      : `allowed targets: ${allowedTargets.join(', ')}`
+    approval.logger?.warn(
+      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify(`sandbox escalation to "${mode}" is disallowed (${detail})`)}`,
+    )
+    throw new Error(`sandbox escalation to "${mode}" is disallowed in this composition (${detail})`)
   }
   if (approval.approver === undefined) {
     throw new Error(`sandbox escalation to "${mode}" requires approval, but no approval service is composed`)

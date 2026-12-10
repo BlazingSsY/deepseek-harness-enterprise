@@ -92,6 +92,7 @@ export type {
 } from './config.ts'
 export { recordKeyFor } from './auth.ts'
 export { supportedProtocols } from './provider.ts'
+export { MODEL_NOT_FOUND_CODE } from './stream.ts'
 
 export const name = 'llm-pi-ai'
 export const inject = ['llm']

@@ -12,7 +12,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { PluginInstallFailureKind, Registry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
-  Button, IconCheckCircleFillRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineMedium,
+  AdminLockedBadge, Button, IconCheckCircleFillRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineMedium,
   IconChevronRightOutlineRegular, IconCloseOutlineMedium,
   IconDownloadOutlineRegular, IconInfoOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
   IconWarningOutlineRegular, Input, Menu, MenuItemButton, Modal, pointerModality,
@@ -31,7 +31,9 @@ import {
   type InstallInputError, type InstallState, type InstallSubject, type PackageRow, type PackageView,
   type PluginManagerFace, type PluginManagerState, type RegistryChoice, type VersionCheck,
 } from './manager-store.ts'
-import { managementText, noticeText, packageText, registryText, restartText, rowText, type Translate } from './presentation.ts'
+import {
+  isKnownReadOnlyReason, managementText, noticeText, packageText, readOnlyText, registryText, restartText, rowText, type Translate,
+} from './presentation.ts'
 import type { PluginPackageRef, PluginRowRef, PluginsSubject } from './slot-contract.ts'
 import type { ConfigPageForm } from './slot-contract.ts'
 import { UpdateDialog, VersionSection } from './versions.tsx'
@@ -227,11 +229,12 @@ function PackageArtwork({ src, row = false, size = row ? ROW_ARTWORK_SIZE : CARD
 }
 
 /** A row's switch: locked, saying why, when the Host refuses to address the row through the profile patch. */
-function RowSwitch({ row, title, t, busy, onChange }: {
+function RowSwitch({ row, title, t, busy, readOnlyTitle, onChange }: {
   readonly row: PackageRow
   readonly title: string
   readonly t: Translate
   readonly busy: boolean
+  readonly readOnlyTitle?: string | undefined
   readonly onChange: (enabled: boolean) => void
 }): ReactNode {
   const locked = row.readOnlyReason !== undefined || row.entryId === undefined
@@ -240,7 +243,7 @@ function RowSwitch({ row, title, t, busy, onChange }: {
       checked={row.enabled}
       label={t('partToggle', { name: title })}
       disabled={busy || locked}
-      {...row.readOnlyReason === undefined ? {} : { title: managementText({ code: row.readOnlyReason }, t) }}
+      {...readOnlyTitle === undefined ? {} : { title: readOnlyTitle }}
       onChange={onChange}
     />
   )
@@ -310,43 +313,52 @@ function RowsSection({ rows, t, resolveText, toggle, configure }: {
         ? null
         : (
           <ul className={css.rows}>
-            {shown.map(({ row, title, description }) => (
-              <li
-                key={row.rowId}
-                className={css.row}
-                data-plugin-row={row.entryId ?? row.rowId}
-                {...row.phase === 'failed' ? { 'data-state': 'failed' } : row.enabled ? {} : { 'data-state': 'off' }}
-              >
-                <div className={css.rowLine}>
-                  <span className={css.rowIcon} aria-hidden="true"><PackageArtwork key={row.meta?.icon} src={row.meta?.icon} row /></span>
-                  <div className={css.rowMain}>
-                    {configure?.has(row) === true
-                      ? (
-                        <button type="button" className={css.rowOpen} aria-label={t('configureRow', { name: title })} onClick={() => { configure.open(row) }}>
-                          <span className={css.rowId}>{title}</span>
-                          <IconChevronRightOutlineRegular className={css.rowOpenIcon} aria-hidden="true" />
-                        </button>
-                      )
-                      : <span className={css.rowId}>{title}</span>}
-                    {description === undefined ? null : <span className={css.rowModule}>{description}</span>}
-                    {title === row.rowId ? null : <code className={css.rowModule}>{row.rowId}</code>}
-                    {title === row.moduleName ? null : <code className={css.rowModule}>{row.moduleName}</code>}
+            {shown.map(({ row, title, description }) => {
+              const rowReadOnlyMessage = row.readOnlyReason === undefined ? undefined : readOnlyText(row.readOnlyReason, t)
+              return (
+                <li
+                  key={row.rowId}
+                  className={css.row}
+                  data-plugin-row={row.entryId ?? row.rowId}
+                  {...row.phase === 'failed' ? { 'data-state': 'failed' } : row.enabled ? {} : { 'data-state': 'off' }}
+                >
+                  <div className={css.rowLine}>
+                    <span className={css.rowIcon} aria-hidden="true"><PackageArtwork key={row.meta?.icon} src={row.meta?.icon} row /></span>
+                    <div className={css.rowMain}>
+                      <div className={css.rowTitleRow}>
+                        {configure?.has(row) === true
+                          ? (
+                            <button type="button" className={css.rowOpen} aria-label={t('configureRow', { name: title })} onClick={() => { configure.open(row) }}>
+                              <span className={css.rowId}>{title}</span>
+                              <IconChevronRightOutlineRegular className={css.rowOpenIcon} aria-hidden="true" />
+                            </button>
+                          )
+                          : <span className={css.rowId}>{title}</span>}
+                        {row.readOnlyReason === 'policy-locked' ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+                      </div>
+                      {description === undefined ? null : <span className={css.rowModule}>{description}</span>}
+                      {title === row.rowId ? null : <code className={css.rowModule}>{row.rowId}</code>}
+                      {title === row.moduleName ? null : <code className={css.rowModule}>{row.moduleName}</code>}
+                    </div>
+                    <span className={css.rowState}>
+                      <StateDot state={rowDotState(row)} />
+                      {rowStateText(row, t)}
+                    </span>
+                    {toggle === undefined
+                      ? null
+                      : <RowSwitch
+                        row={row} title={title} t={t} busy={toggle.busy(row)} readOnlyTitle={rowReadOnlyMessage}
+                        onChange={(enabled) => { toggle.onSetEnabled(row, enabled) }}
+                      />}
                   </div>
-                  <span className={css.rowState}>
-                    <StateDot state={rowDotState(row)} />
-                    {rowStateText(row, t)}
-                  </span>
-                  {toggle === undefined
-                    ? null
-                    : <RowSwitch
-                      row={row} title={title} t={t} busy={toggle.busy(row)}
-                      onChange={(enabled) => { toggle.onSetEnabled(row, enabled) }}
-                    />}
-                </div>
-                <MetadataError error={row.meta?.error} t={t} />
-                <RuntimeError error={row.diagnostic} t={t} />
-              </li>
-            ))}
+                  <MetadataError error={row.meta?.error} t={t} />
+                  <RuntimeError error={row.diagnostic} t={t} />
+                  {row.readOnlyReason !== undefined && !isKnownReadOnlyReason(row.readOnlyReason)
+                    ? <p className={css.reason} role="status">{rowReadOnlyMessage}</p>
+                    : null}
+                </li>
+              )
+            })}
           </ul>
         )}
     </section>
@@ -390,15 +402,43 @@ function SourceSection({ pkg, t }: { readonly pkg: PackageView; readonly t: Tran
   )
 }
 
+/** Resolve bundle-level read-only flags, promoting policy-locked plugin rows so list/detail controls stay locked. */
+function packageReadOnlyState(pkg: PackageView, t: Translate): {
+  readonly locked: boolean
+  readonly policyLocked: boolean
+  readonly unknownReason: boolean
+  readonly message: string | undefined
+} {
+  if (pkg.readOnlyReason !== undefined) {
+    return {
+      locked: true,
+      policyLocked: pkg.readOnlyReason === 'policy-locked',
+      unknownReason: !isKnownReadOnlyReason(pkg.readOnlyReason),
+      message: readOnlyText(pkg.readOnlyReason, t),
+    }
+  }
+  if (pkg.rows.some(row => row.readOnlyReason === 'policy-locked')) {
+    return {
+      locked: true,
+      policyLocked: true,
+      unknownReason: false,
+      message: readOnlyText('policy-locked', t),
+    }
+  }
+  return { locked: false, policyLocked: false, unknownReason: false, message: undefined }
+}
+
 /**
  * A bundle's enable switch on its card and its page: locked, saying why, for
  * one the Host protects; off and locked for one it cannot read.
  */
-function EnableSwitch({ pkg, title, t, busy, onSetEnabled }: {
+function EnableSwitch({ pkg, title, t, busy, lockedByReadOnly, readOnlyTitle, onSetEnabled }: {
   readonly pkg: PackageView
   readonly title: string
   readonly t: Translate
   readonly busy: boolean
+  readonly lockedByReadOnly: boolean
+  readonly readOnlyTitle?: string | undefined
   readonly onSetEnabled: (enabled: boolean) => void
 }): ReactNode {
   return (
@@ -410,9 +450,9 @@ function EnableSwitch({ pkg, title, t, busy, onSetEnabled }: {
       <Switch
         checked={pkg.enabled}
         label={t('enableToggle', { name: title })}
-        disabled={busy || pkg.readOnlyReason !== undefined || (!pkg.enabled && pkg.error !== undefined
+        disabled={busy || lockedByReadOnly || (!pkg.enabled && pkg.error !== undefined
           && (pkg.error.code === 'unsupported-platform' || !(pkg.availability === 'missing' && pkg.installTarget !== undefined)))}
-        {...pkg.readOnlyReason === undefined ? {} : { title: managementText({ code: pkg.readOnlyReason }, t) }}
+        {...readOnlyTitle === undefined ? {} : { title: readOnlyTitle }}
         onChange={onSetEnabled}
       />
     </span>
@@ -543,6 +583,7 @@ function PackageCard({ pkg, t, resolveText, busy, highlighted, newer, onOpen, on
 }): ReactNode {
   const { title, description, beta } = packageText(pkg, resolveText)
   const status = packageStatus(pkg)
+  const readOnly = packageReadOnlyState(pkg, t)
   return (
     <li
       className={`${css.card} ${css.cardLink}`}
@@ -561,13 +602,15 @@ function PackageCard({ pkg, t, resolveText, busy, highlighted, newer, onOpen, on
             {status === 'problem' ? <Tag className={css.statusTag} tone="danger">{t('statusProblem')}</Tag> : null}
             {pkg.availability === 'missing' ? <Tag className={css.statusTag}>{t(pkg.installed ? 'statusMissingFiles' : 'statusNotInstalled')}</Tag> : null}
             {updateAvailable(pkg) || newer !== undefined ? <Tag className={css.statusTag} tone="info">{t('statusUpdateAvailable')}</Tag> : null}
+            {readOnly.policyLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
           </>
         )}
         description={description}
-        end={<EnableSwitch pkg={pkg} title={title} t={t} busy={busy} onSetEnabled={onSetEnabled} />}
+        end={<EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked} readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />}
       />
       <MetadataError error={pkg.meta?.error} t={t} />
       {pkg.error?.code === 'unsupported-platform' && <p className={css.reason} role="status">{managementText(pkg.error, t)}</p>}
+      {readOnly.unknownReason ? <p className={css.reason} role="status">{readOnly.message}</p> : null}
     </li>
   )
 }
@@ -732,6 +775,7 @@ function PackageDetail({
   const { title, description, beta } = packageText(pkg, resolveText)
   const newer = versionUpdate(versions)
   const status = packageStatus(pkg)
+  const readOnly = packageReadOnlyState(pkg, t)
   const subject: PluginsSubject = { kind: 'bundle', pkg: packageRef(pkg) }
   return (
     <div className={css.detail} data-plugin-detail={pkg.name}>
@@ -763,14 +807,14 @@ function PackageDetail({
                   className={css.danger}
                   icon={<IconTrashOutlineRegular size={13} />}
                   aria-label={t('uninstallLabel', { name: title })}
-                  disabled={busy || !pkg.removable || pkg.readOnlyReason !== undefined}
+                  disabled={busy || !pkg.removable || readOnly.locked}
                   onClick={onUninstall}
                 >
                   {t('uninstall')}
                 </Button>
               )
               : null}
-            <EnableSwitch pkg={pkg} title={title} t={t} busy={busy} onSetEnabled={onSetEnabled} />
+            <EnableSwitch pkg={pkg} title={title} t={t} busy={busy} lockedByReadOnly={readOnly.locked} readOnlyTitle={readOnly.message} onSetEnabled={onSetEnabled} />
           </div>
         )}
       />
@@ -782,6 +826,7 @@ function PackageDetail({
           {status === 'problem' ? <Tag className={css.statusTag} tone="danger">{t('statusProblem')}</Tag> : null}
           {pkg.availability === 'missing' ? <Tag className={css.statusTag}>{t(pkg.installed ? 'statusMissingFiles' : 'statusNotInstalled')}</Tag> : null}
           {updateAvailable(pkg) || newer !== undefined ? <Tag className={css.statusTag} tone="info">{t('statusUpdateAvailable')}</Tag> : null}
+          {readOnly.policyLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
           {renderSlot('plugins.detail.badge', { subject })}
         </div>
         <p className={css.detailName}><code data-plugin-name>{pkg.name}</code></p>
@@ -789,7 +834,7 @@ function PackageDetail({
       </div>
       <MetadataError error={pkg.meta?.error} t={t} />
       {pkg.error === undefined ? null : <p className={css.reason} role="status">{t('reasonLabel')}: {managementText(pkg.error, t)}</p>}
-      {pkg.readOnlyReason === undefined ? null : <p className={css.reason} role="status">{managementText({ code: pkg.readOnlyReason }, t)}</p>}
+      {readOnly.message === undefined ? null : <p className={css.reason} role="status">{readOnly.message}</p>}
       <div className={css.detailSections}>
         {detail}
         {configured

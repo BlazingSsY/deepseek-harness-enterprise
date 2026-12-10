@@ -1,5 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as yaml from 'js-yaml'
+import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { readSystemPolicy, renderConfigDump, type Profile } from '@deepseek-ai/dsh-app-boot'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseDshArgs } from '../src/args.ts'
+import { collectConfigDumpLayers, formatConfigDump } from '../src/dump-config.ts'
+import { PROFILE_ROOT_FILENAME } from '../src/profile-boot.ts'
 
 const parse = (argv: string[], manageDesktopProfile = false) => parseDshArgs(argv, '1.2.3', manageDesktopProfile)
 
@@ -18,7 +26,12 @@ function exitCode(argv: string[], manageDesktopProfile = false): number {
   }
 }
 
-afterEach(() => { vi.restoreAllMocks() })
+const tempDirs: string[] = []
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 describe('parseDshArgs', () => {
   it('routes profile boots and shorthand, handing the rest to the app', () => {
@@ -253,5 +266,111 @@ describe('parseDshArgs', () => {
     expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('help [command]')
     expect(exitCode(['-h'])).toBe(0)
     expect(exitCode(['--version'])).toBe(0)
+  })
+})
+
+describe('formatConfigDump and collectConfigDumpLayers with systemPolicy (T19)', () => {
+  it('outputs deterministic YAML with the system-policy layer, read-only summary, and zero schema warnings', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-dump-policy-'))
+    tempDirs.push(root)
+    const home = join(root, 'home')
+    const profileDir = join(root, 'profiles', 'headless')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, PROFILE_ROOT_FILENAME), '[]\n')
+
+    const userPatches = [
+      { id: 'sandbox-policy', config: { mode: 'danger-full-access', customNote: 'keep-me' } },
+      { id: 'web-search', disabled: false },
+    ]
+    const profilePatchPath = join(profileDir, 'cordis.patch.yml')
+    writeFileSync(profilePatchPath, yaml.dump(userPatches, { schema: entryListSchema }))
+
+    const policyPath = join(root, 'policy.yml')
+    writeFileSync(policyPath, [
+      'gatewayBase: https://locked-gw.intra.test/v1',
+      'allowedModelIds:',
+      '  - model-a',
+      '  - model-b',
+      'patches:',
+      '  - id: sandbox',
+      '    name: "@deepseek-ai/dsh-sandbox"',
+      '    disabled: false',
+      '  - id: sandbox-policy',
+      '    name: "@deepseek-ai/dsh-sandbox-policy"',
+      '    disabled: false',
+      '    config:',
+      '      mode: workspace-write',
+      '  - id: fs-sandbox',
+      '    name: "@deepseek-ai/dsh-fs-sandbox"',
+      '    disabled: false',
+      '  - id: approval',
+      '    name: "@deepseek-ai/dsh-user-approval"',
+      '    disabled: false',
+      '    config:',
+      '      policy: ask',
+      '  - id: permission',
+      '    name: "@deepseek-ai/dsh-permission-presets"',
+      '    disabled: false',
+      '    config:',
+      '      presets:',
+      '        workspace-write:',
+      '          approval: ask',
+      '  - id: web-search',
+      '    disabled: true',
+      '  - id: nonexistent-surface-plugin',
+      '    disabled: true',
+      '',
+    ].join('\n'))
+
+    vi.stubEnv('DSH_HOME', home)
+    vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', policyPath)
+    vi.stubEnv('DSH_SYSTEM_POLICY_OVERRIDE', join(root, 'absent-override.yml'))
+
+    const loaded: Profile = {
+      name: 'headless',
+      dir: profileDir,
+      patchPath: profilePatchPath,
+      patches: userPatches,
+      skippedBundles: [],
+      layers: [{
+        packageName: '@deepseek-ai/dsh-headless',
+        packageDir: root,
+        patchPaths: [join(root, 'bundle.yml')],
+        patches: [{
+          insert: [
+            { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox', disabled: false },
+            { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+            { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+            { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+            { id: 'permission', name: '@deepseek-ai/dsh-permission-presets', disabled: false, config: { presets: { 'workspace-write': { approval: 'ask' } } } },
+            { id: 'web-search', name: 'web-search', disabled: false },
+          ],
+        }],
+      }],
+    }
+
+    const first = formatConfigDump(loaded, false, [])
+    const second = formatConfigDump(loaded, false, [])
+    expect(first).toBe(second)
+    expect(first).toContain(`system-policy (${policyPath})`)
+    expect(first).toContain('# == systemPolicy (read-only)')
+    expect(first).toContain(`# sourcePath: ${policyPath}`)
+    expect(first).toContain('# lockedGatewayBase: https://locked-gw.intra.test/v1')
+    expect(first).toContain('# allowedModelIds: model-a, model-b')
+    expect(first).toContain('customNote: keep-me')
+
+    const parsed = yaml.load(first, { schema: entryListSchema }) as Array<{ id?: string; disabled?: boolean; config?: { mode?: string; customNote?: string } }>
+    expect(parsed.find(entry => entry.id === 'sandbox-policy')?.config).toEqual({
+      mode: 'workspace-write',
+      customNote: 'keep-me',
+    })
+    expect(parsed.find(entry => entry.id === 'web-search')?.disabled).toBe(true)
+
+    const policy = readSystemPolicy({ embeddedPath: policyPath, overridePath: join(root, 'absent-override.yml') })
+    const layers = collectConfigDumpLayers(loaded, false, [], policy)
+    const warnings: string[] = []
+    renderConfigDump('dsh', join(profileDir, PROFILE_ROOT_FILENAME), layers, line => void warnings.push(line))
+    expect(warnings).toEqual([])
   })
 })

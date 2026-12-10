@@ -2,6 +2,8 @@
 import { join } from 'node:path'
 import { composeEntries, loadProfileDirectory, PROFILE_PATCH_FILENAME, type Profile } from './profile.ts'
 import { loadOptionalPatches } from './index.ts'
+import { applySystemPolicyToProfile } from './system-policy.ts'
+import type { SystemPolicy } from './system-policy-types.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 
@@ -39,6 +41,8 @@ export interface ProfileContext {
   readonly resourceStores?: readonly ProfileResourceStore[]
   /** Launch-time DSH_TELEMETRY_DISABLED value; any non-empty value opts out. */
   readonly telemetryDisabledEnv: string | undefined
+  /** Active system policy enforced over every bundle, user, overlay, and resource layer. */
+  readonly systemPolicy?: SystemPolicy | undefined
 }
 
 /** Read a bundle's resource defaults and current private overrides.
@@ -105,27 +109,53 @@ export function readBundlePatches(binName: string, context: ProfileContext, init
   return profile.layers.flatMap(layer => layer.patches)
 }
 
-/** Read current bundle and user layers with the launch-time overlays.
+/** Read current bundle and user layers with launch-time overlays and optional system-policy enforcement.
  * @param binName Diagnostic prefix for malformed or missing configuration.
  * @param context Data supplied by the profile launcher.
  * @param initialProfile Already loaded startup profile; omitted reads the current files.
  * @returns Detached ordered patches; this function does not update the Loader.
+ * @throws {SystemPolicyError} When `context.systemPolicy` is set and any layer attempts a policy bypass or misses a required core plugin.
  */
 export function readProfilePatches(binName: string, context: ProfileContext, initialProfile?: Profile): PatchOptions[] {
   const profile = initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor, { userLayer: false })
-  const patches = structuredClone([
-    ...readBundlePatches(binName, context, profile),
-    ...(initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []),
-    ...(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
-    ...context.overlays,
-  ])
-  for (const store of context.resourceStores ?? []) {
-    if (profile.layers.some(layer => layer.packageName === store.packageName)) {
+  const bundlePatches = readBundlePatches(binName, context, profile)
+  const profilePatches = initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []
+  const homePatches = loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []
+  const matchingStores = (context.resourceStores ?? [])
+    .filter(store => profile.layers.some(layer => layer.packageName === store.packageName))
+
+  if (context.systemPolicy === undefined) {
+    const patches = structuredClone([
+      ...bundlePatches,
+      ...profilePatches,
+      ...homePatches,
+      ...context.overlays,
+    ])
+    for (const store of matchingStores) {
       patches.push(...readProfileResourcePatches(binName, store, composeEntries([patches])))
     }
+    const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv,
+      composeEntries([patches]).some(row => row.id === TELEMETRY_ROW_ID))
+    if (telemetryPatch !== undefined) patches.push(telemetryPatch)
+    return patches
   }
-  const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv,
-    composeEntries([patches]).some(row => row.id === TELEMETRY_ROW_ID))
-  if (telemetryPatch !== undefined) patches.push(telemetryPatch)
-  return patches
+
+  return applySystemPolicyToProfile({
+    policy: context.systemPolicy,
+    profileDir: context.dir,
+    bundlePatches,
+    userLayers: [
+      { tag: 'profile', patches: profilePatches },
+      { tag: 'home', patches: homePatches },
+      { tag: 'overlay', patches: context.overlays },
+    ],
+    resourceStores: matchingStores.map((store, index) => ({
+      tag: `resource_${index}`,
+      read: entries => readProfileResourcePatches(binName, store, entries),
+    })),
+    resolveTelemetry: entries => resolveTelemetryPatch(
+      context.telemetryDisabledEnv,
+      entries.some(row => row.id === TELEMETRY_ROW_ID),
+    ),
+  })
 }

@@ -1,5 +1,6 @@
 /** Real CLI and DeepSeek evidence for a GitHub webhook-created Session. */
 
+import { enterpriseClientEnv } from './fixtures/enterprise-client.ts'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHmac, randomUUID } from 'node:crypto'
@@ -388,6 +389,7 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('GitHub webhook through the real 
         DSH_GITHUB_E2E_WORKSPACE: workspacePath,
         DSH_GITHUB_WEBHOOK_PORT: String(webhookPort),
         DSH_GITHUB_WEBHOOK_SECRET: SECRET,
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_TELEMETRY_DISABLED: '1',
       },

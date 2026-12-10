@@ -25,6 +25,8 @@ export { SegmentedTabs } from './SegmentedTabs.tsx'
 export type { SegmentedTab } from './SegmentedTabs.tsx'
 export { Tag } from './Tag.tsx'
 export type { TagTone } from './Tag.tsx'
+export { AdminLockedBadge } from './AdminLockedBadge.tsx'
+export type { AdminLockedBadgeProps } from './AdminLockedBadge.tsx'
 export { PathLabel } from './PathLabel.tsx'
 export { Switch } from './Switch.tsx'
 export { SegmentedControl } from './SegmentedControl.tsx'
@@ -88,7 +90,7 @@ export type { SettingsFieldProps } from './settings-form/fields.tsx'
 export { SettingsFormModel, settingsNumberField, settingsTextField } from './settings-form/form-model.ts'
 export type {
   SettingsFieldSpec, SettingsFieldState, SettingsFieldWrite, SettingsFormActions, SettingsFormPathOp, SettingsFormScope,
-  SettingsFormScopeSnapshot, SettingsFormShell, SettingsSecretSpec,
+  SettingsFormScopeSnapshot, SettingsFormShell, SettingsLockedField, SettingsSecretSpec,
 } from './settings-form/form-model.ts'
 export { CODE_HIGHLIGHT_EXTENSIONS, languageForPath, useCodeHighlighter } from './code-highlighting.ts'
 export type { CodeHighlighter, HighlightSpan } from './code-highlighting.ts'

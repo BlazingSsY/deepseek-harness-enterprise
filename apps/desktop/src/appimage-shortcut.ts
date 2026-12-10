@@ -84,7 +84,7 @@ export async function installAppImageShortcut(options: AppImageShortcutOptions):
       }
       await chmod(iconPath, 0o644)
       const entry = [
-        '[Desktop Entry]', 'Type=Application', 'Version=1.0', 'Name=DeepSeek Harness (AppImage)',
+        '[Desktop Entry]', 'Type=Application', 'Version=1.0', 'Name=JZ_Harness_Assistant',
         `Exec=${desktopExec(appImagePath)}`, `Icon=${desktopValue(iconPath)}`,
         'Terminal=false', 'Categories=Development;', 'StartupWMClass=deepseek-harness-appimage',
         'MimeType=x-scheme-handler/dsh;', OWNERSHIP, '',

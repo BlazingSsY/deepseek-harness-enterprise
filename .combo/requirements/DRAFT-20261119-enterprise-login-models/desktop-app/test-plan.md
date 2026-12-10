@@ -235,20 +235,20 @@ CI 从 `secrets.*` 读取内嵌值，经 `docker run --env` 传进构建容器�
 - 类型：出错
 - 需求：R110
 - 优先级：P0
-- 怎么验：单测（`apps/desktop/tests/fatal-recovery.spec.ts`）
+- 怎么验：单测（`apps/desktop/tests/main-startup.spec.ts`、`apps/desktop/tests/fatal-recovery.spec.ts`）
 - 给定 安装后内嵌配置文件被改成无法解析的内容，或网关地址不是 URL
 - 当 启动桌面应用
-- 那么 显示"请联系管理员"错误页，错误详情不包含内置 key 的值；不出现空的模型列表
+- 那么 显示"请联系管理员"错误页，错误详情不包含内置 key 的值（含 JSON 语法错误上下文脱敏）；不出现空的模型列表
 
 ### desktop-app-T19 重复请求：错误页上点重试
 
 - 类型：重复请求
 - 需求：R110
 - 优先级：P2
-- 怎么验：单测（`apps/desktop/tests/fatal-recovery.spec.ts`）
-- 给定 内嵌配置损坏，已显示错误页
-- 当 连续点两次重试
-- 那么 每次都重新读配置；仍然损坏时停留在错误页，只启动过一个 Host 进程
+- 怎么验：单测（`apps/desktop/tests/main-startup.spec.ts`）
+- 给定 内嵌配置损坏，主进程预检拦截并已显示错误页
+- 当 连续点两次重试（第一次仍损坏，或第二次修复后通过）
+- 那么 每次都重新从磁盘读取配置；配置仍然损坏期间停留在错误页且未启动任何 Host 子进程（修复后重试通过时仅启动 1 个 Host 子进程）
 
 ### desktop-app-T20 并发：两个窗口同时启动
 
@@ -270,10 +270,10 @@ CI 从 `secrets.*` 读取内嵌值，经 `docker run --env` 传进构建容器�
 - 类型：正常
 - 需求：R90
 - 优先级：P1
-- 怎么验：单测（`apps/desktop/tests/locale.spec.ts`、`apps/desktop/tests/tray.spec.ts`、`scripts/client-build-environment.client.spec.ts`）
-- 给定 新版本的中文和英文文案
-- 当 读取窗口标题、托盘提示、菜单与对话框文案和 Web 标题
-- 那么 都是 `JZ_Harness_Assistant`；任何用户可见文案里不再出现 `DeepSeek Harness`；托盘图标文件与旧版相同
+- 怎么验：单测（`apps/desktop/tests/locale.spec.ts`、`apps/desktop/tests/tray.spec.ts`、`packages/client/ui-brand-official/tests/browser-plugin.client.spec.tsx`、`scripts/client-build-environment.client.spec.ts`）
+- 给定 新版本的全部内置语种文案与前端构建配置
+- 当 读取窗口标题、托盘提示、菜单与对话框文案、侧边栏左上角品牌文字以及官方/本地构建 Web 标题
+- 那么 都是 `JZ_Harness_Assistant`；任何用户可见文案里不再出现 `DeepSeek Harness` 或 `DSH Local Build`；鲸鱼图标与托盘图标文件与旧版相同
 
 ### desktop-app-T22 边界：`productName` 与数据目录不变
 

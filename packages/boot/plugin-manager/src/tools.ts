@@ -2,17 +2,17 @@
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from './index.ts'
-import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { approveEscalation } from '@deepseek-ai/dsh-sandbox'
 import type { ChangeResult, ManagementError, PluginEntryId, PluginInstallFailureKind, RestartReason } from './types.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 
 /** What the model does next for each refusal the manager reports. */
 const ERROR_STEPS: Record<ManagementError['code'], string> = {
   'management-required': 'This entry belongs to plugin management itself and cannot be changed.',
   'unaddressable': 'This entry has no unique profile patch target; tell the user to edit the profile patch file directly.',
+  'policy-locked': 'This entry is locked by system policy and cannot be changed.',
   'unknown-plugin': 'Call list_plugins and retry with an exact entryId.',
   'invalid-spec': 'Retry with an npm package name, a git URL, a tarball URL, or an absolute local directory.',
   'already-installed': 'The package is already installed; to install another version, call remove_bundle first, then install_bundle again.',
@@ -76,8 +76,37 @@ function withNextStep(result: ChangeResult): ChangeResult & { nextStep?: string 
   }
 }
 
+/** Request one-shot approval for a plugin management operation; fails closed without a service, agent, or grant. */
+async function approvePluginManagerAction(
+  ctx: Context,
+  args: unknown,
+  exec: ToolExecution,
+): Promise<void> {
+  const approval = ctx.get('approval')
+  if (approval === undefined) {
+    throw new Error('plugin management operation requires approval, but no approval service is composed')
+  }
+  if (exec.agent === undefined) {
+    throw new Error('plugin management operation requires approval, but the call has no agent to route it through')
+  }
+  const outcome = await approval.request({
+    agent: exec.agent,
+    toolName: 'plugin_manager',
+    callId: exec.callId,
+    reason: `plugin_manager ${JSON.stringify(args)}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox.`,
+    signal: exec.signal,
+  })
+  switch (outcome) {
+    case 'allowed-once': return
+    case 'rejected': throw new Error('the user rejected this plugin management operation; it stays denied, so stop and explain instead of working around it')
+    case 'cancelled': throw new Error('approval for this plugin management operation was cancelled')
+    case 'unavailable': throw new Error('plugin management operation requires approval, but no approval channel is available')
+    default: return assertNever(outcome, 'ApprovalOutcome')
+  }
+}
+
 /** Required services for the management tool. */
-export const inject = ['tools', 'pluginManager', 'sandboxPolicy']
+export const inject = ['tools', 'pluginManager']
 
 /** Register one management tool for discovery and the four persistent actions.
  * @param ctx Agent-scoped tool registration context.
@@ -85,7 +114,7 @@ export const inject = ['tools', 'pluginManager', 'sandboxPolicy']
 export function apply(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'plugin_manager',
-    description: 'List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. Live profiles apply changes immediately, including upgrades of installed packages; a change result that is not applied carries nextStep, which says what to do or tell the user. Unmet DSH version requirements (engines.dsh, else DSH peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one.',
+    description: 'List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires explicit user approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. Live profiles apply changes immediately, including upgrades of installed packages; a change result that is not applied carries nextStep, which says what to do or tell the user. Unmet DSH version requirements (engines.dsh, else DSH peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one.',
     parameters: {
       action: { type: 'string', required: true, enum: ['list_plugins', 'list_bundles', 'set_plugin', 'set_bundle', 'install_bundle', 'remove_bundle', 'list_version_exemptions', 'set_version_exemption'], description: 'Management operation.' },
       target: { type: 'string', description: 'Plugin entry id, bundle package name, or installation spec, according to action. For an Official catalog entry, pass list_bundles installTarget.spec to install_bundle.' },
@@ -102,12 +131,7 @@ export function apply(ctx: Context): void {
       render: (_args, value) => [{ type: 'text', text: value }],
     },
     async execute(args, exec) {
-      const policy = ctx.sandboxPolicy.resolve(exec.agent === undefined ? {} : { session: exec.agent.session })
-      await approveEscalation({
-        requestedMode: 'danger-full-access', effectiveMode: policy.mode, subject: 'plugin management operation',
-        justification: `plugin_manager ${JSON.stringify(args)}. Profile changes persist across sessions; installed Host code runs outside the workspace sandbox.`,
-      }, { approver: ctx.get('approval'), agent: exec.agent, callId: exec.callId,
-        toolName: 'plugin_manager', signal: exec.signal })
+      await approvePluginManagerAction(ctx, args, exec)
       exec.signal.throwIfAborted()
       const manager = ctx.pluginManager
       switch (args.action) {

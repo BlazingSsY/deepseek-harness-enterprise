@@ -144,7 +144,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 初始提示词文本和可用工具分别使用 pi-ai 的 `Context.systemPrompt` 与 `Context.tools`；后续系统消息和工具更新保留在 `Context.messages` 中。pi-ai 负责规范化这些字段，并应用所选协议的序列化规则。
 
-拥有独立模型发现策略的插件可通过 `/provider-support` 子入口的 `resolveProfiles`、`ModelProfileConfig`、`discoverModels` 和 `createContextAdapter` 复用此传输。工厂在请求时读取可选的 Host 附件与文件系统服务；调用方负责 `llm.registerAdapter` 注册和释放。模型列表请求的 HTTP 失败将状态码保留在 `LlmError.failure.status` 中。包根入口和 `/provider-support` 分别发布包含本地辅助实现的独立 bundle，无需从源码检出目录获取其他生成的 chunk。
+拥有独立发现策略的插件可通过 `/provider-support` 导出的 `readBounded`、`readListing` 和 `readGatewayHttpFailure` 解析模型元数据，并限量读取网关错误响应。该入口也导出 `resolveProfiles`、`ModelProfileConfig`、`discoverModels` 和 `createContextAdapter`。适配器在请求时读取可选的 Host 附件和文件系统服务，调用方负责注册和释放。OpenAI 补全流在终止错误中保留已识别的结构化错误及其服务端错误码。包根入口和 `/provider-support` 分别发布为独立 bundle。
 
 <a id="request-headers"></a>
 ### 请求头

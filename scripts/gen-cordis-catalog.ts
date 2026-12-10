@@ -89,6 +89,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   cordisInspect: 'extensions.md',
   authorization: 'credentials.md',
   deepseekAccount: 'credentials.md',
+  enterpriseIdentity: 'credentials.md',
   credentials: 'credentials.md',
   credentialsController: 'credentials.md',
   settingsController: 'settings.md',
@@ -102,8 +103,10 @@ export const SERVICE_PAGE: Record<string, string> = {
   schedule: 'schedule.md',
   inspector: 'extensions.md',
   webServer: 'web-server.md',
+  enterpriseServer: 'web-server.md',
   webApp: 'web-server.md',
   llm: 'llm-streaming.md',
+  intranetModels: 'llm-streaming.md',
   lsp: 'lsp.md',
   messageFeedback: 'feedback.md',
   sessionFeedback: 'feedback.md',
@@ -128,6 +131,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   sessionSkillCatalog: 'skills.md',
   sessions: 'session.md',
   sessionLogDeepSeek: 'session.md',
+  sessionAuditJsonl: 'session.md',
   settings: 'settings.md',
   sessionTitle: 'session-title.md',
   skills: 'skills.md',
@@ -174,8 +178,8 @@ export const SERVICE_PAGE: Record<string, string> = {
  *
  * Two categories remain, and neither is a projection gap a scanning rule could
  * close. An OPTIONAL key (`key?: X`) is a value the launcher or boot code
- * installs before the tree mounts, which the analyzer skips by rule because no
- * plugin provides it and `inject` cannot reach it. A client-face key belongs to
+ * installs before the tree mounts. The analyzer skips optional keys; a plugin
+ * can inject one when the launcher registers it. A client-face key belongs to
  * the browser Context, which this host-face program never sees; the browser
  * surface has its own generated catalog (`scripts/gen-client-catalog.ts`, served
  * to a model as `cordis_runtime_inspect what:"client"`).
@@ -191,6 +195,8 @@ export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   configuredAgentIdentities: 'not a service: launcher-provided boot-context value (ConfiguredAgentIdentities | undefined) — packages/core/agent-loop/README.md owns this launcher contract',
   launcherSessionQueryPath: 'not a service: launcher-provided boot-context value (string | undefined) — packages/session-query/session-query-sqlite/README.md owns this launcher contract',
   dshHomePath: 'not a service: boot-provided root accessor function (typeof dshHomePath | undefined) for Loader !!js config expressions — packages/boot/app-boot/README.md owns the boot contract',
+  enterpriseConfig: 'frozen client configuration installed before enterprise profile plugins mount — packages/boot/app-boot/README.md owns this launcher contract',
+  systemPolicy: 'frozen system policy installed before enterprise profile plugins mount — packages/boot/app-boot/README.md owns this launcher contract',
   launchEnvironment: 'not a service: launcher-provided root accessor value (LaunchEnvironmentSnapshot | undefined) — packages/util/launch-environment/README.md owns this launcher contract',
   pluginPackages: 'profile-boot-owned package resolver service used by optional consumers — packages/boot/app-boot/README.md owns this internal API',
   fileUpload: 'client-side browser upload service — packages/client/file-upload/README.md owns the API',
@@ -200,6 +206,7 @@ export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   uiWorkspace: 'client-side Workspace navigation adapter — packages/client/ui-workspace/README.md owns the API',
   settingsSchema: 'client-side schema introspection service — packages/client/ui-settings/README.md owns the API',
   configForms: 'client-side shared entry forms — packages/client/ui-settings/README.md owns the API',
+  settingsNavigation: 'client-side interface-typed settings navigation — packages/client/ui-settings/README.md owns the API',
   chatFileMentions: 'client-side slot-contract accessor (ChatFileMentions) — packages/client/ui-chat/README.md owns the API',
   shortcuts: 'client-side interface-typed keyboard service — packages/client/shortcuts/README.md owns the API',
   userQuestionPanels: 'client-side slot-contract accessor (UserQuestionPanels) — packages/client/ui-tool/README.md owns the API',
@@ -249,6 +256,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
   'authorization': 'credentials.md',
   'credentials': 'credentials.md',
   'deepseek-account': 'credentials.md',
+  'enterprise-identity': 'credentials.md',
   'domain': 'storage.md',
   'forge': 'forge.md',
   'fs': 'filesystem.md',
@@ -667,6 +675,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionInspection: 'persistence.md',
   SessionStorageMetadata: 'persistence.md',
   ConfinedArgv: 'sandbox.md',
+  SandboxBackendName: 'sandbox.md',
   SandboxExecutionPolicy: 'sandbox.md',
   SandboxMode: 'sandbox.md',
   SandboxPolicy: 'sandbox.md',
@@ -873,6 +882,17 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   AccountUserId: 'credentials.md',
   PlatformSession: 'credentials.md',
   SignInAttemptId: 'credentials.md',
+  EnterpriseAccountStatus: 'credentials.md',
+  EnterpriseAccountView: 'credentials.md',
+  EnterpriseProfile: 'credentials.md',
+  EnterpriseSignInAttemptId: 'credentials.md',
+  EnterpriseSignInAttemptView: 'credentials.md',
+  EnterpriseSignInInput: 'credentials.md',
+  EnterpriseChangePasswordInput: 'credentials.md',
+  EnterpriseSignInErrorCode: 'credentials.md',
+  EnterpriseSignInPhase: 'credentials.md',
+  EnterpriseSignOutReason: 'credentials.md',
+  EnterpriseUserId: 'credentials.md',
   AuthorizationPrompt: 'credentials.md',
   AuthorizationRequest: 'credentials.md',
   AuthorizationSession: 'credentials.md',

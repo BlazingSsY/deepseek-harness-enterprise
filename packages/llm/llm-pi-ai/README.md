@@ -144,7 +144,7 @@ The adapter is built on immutable snapshots and per-operation resolution. Each o
 
 Initial prompt text and active tools use pi-ai's `Context.systemPrompt` and `Context.tools`; later system and tool updates remain in `Context.messages`. pi-ai normalizes these fields and applies the selected protocol's serialization rules.
 
-Plugins with their own model-discovery policy can share this transport through the `/provider-support` entry: `resolveProfiles`, `ModelProfileConfig`, `discoverModels`, and `createContextAdapter`. The factory reads optional Host attachment and filesystem services at request time; its caller owns `llm.registerAdapter` registration and disposal. Model-listing HTTP failures retain their status in `LlmError.failure.status`. The package root and `/provider-support` ship as independent bundles containing their local helpers; neither needs another generated chunk from the checkout.
+Plugins with their own discovery policy can use `readBounded`, `readListing` and `readGatewayHttpFailure` from `/provider-support` to parse model metadata and bounded gateway errors. The same entry exports `resolveProfiles`, `ModelProfileConfig`, `discoverModels` and `createContextAdapter`. The adapter reads optional Host attachment and filesystem services at request time. Its caller owns registration and disposal. OpenAI completion streams preserve recognized structured errors in the terminal failure, including the server code. The package root and `/provider-support` ship as independent bundles.
 
 <a id="request-headers"></a>
 ### Request headers

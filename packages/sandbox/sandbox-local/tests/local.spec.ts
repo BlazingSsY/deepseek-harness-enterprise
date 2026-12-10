@@ -544,3 +544,137 @@ describe('the windows-acl probe (runner invocation contract)', () => {
     expect(confined.argv.slice(0, 2)).toEqual([process.execPath, builtEntry])
   })
 })
+
+describe('activeBackend, single-flight probe caching, and fail-closed diagnostics (T28-T30)', () => {
+  it('T28: fails closed with SANDBOX_UNAVAILABLE and logs diagnostics when bwrap and Landlock are both unavailable', async () => {
+    const probeBwrap = vi.fn(() => false)
+    const probeLandlock = vi.fn(() => 'unusable' as const)
+    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    const errorSpy = vi.spyOn(ctx.logger, 'error').mockImplementation(() => undefined)
+
+    try {
+      await sandbox.confine(['ls'], RO)
+      expect.unreachable()
+    } catch (error) {
+      expect(error).toBeInstanceOf(SandboxUnavailableError)
+      expect(error).toMatchObject({ name: 'SandboxUnavailableError', code: SANDBOX_UNAVAILABLE })
+      if (error instanceof Error) {
+        expect(error.message).toContain('refusing to run the command unconfined')
+        expect(error.message).not.toContain('danger-full-access')
+      }
+    }
+
+    await expect(sandbox.confine(['ls'], WW)).rejects.toBeInstanceOf(SandboxUnavailableError)
+    await expect(sandbox.activeBackend()).resolves.toBe('unavailable')
+
+    expect(probeBwrap).toHaveBeenCalledTimes(1)
+    expect(probeLandlock).toHaveBeenCalledTimes(1)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(warnSpy).toHaveBeenCalledWith('sandbox.backend.selected runner=unavailable enforcement=none')
+    expect(errorSpy).toHaveBeenCalledTimes(2)
+    expect(errorSpy).toHaveBeenNthCalledWith(1, expect.stringContaining('sandbox.confine.unavailable mode=read-only'))
+    expect(errorSpy).toHaveBeenNthCalledWith(1, expect.stringContaining('unavailableCount=1'))
+    expect(errorSpy).toHaveBeenNthCalledWith(2, expect.stringContaining('sandbox.confine.unavailable mode=workspace-write'))
+    expect(errorSpy).toHaveBeenNthCalledWith(2, expect.stringContaining('unavailableCount=2'))
+    await ctx.fiber.dispose()
+  })
+
+  it('T29: reuses the initial probe across sequential commands and activeBackend()', async () => {
+    const probeBwrap = vi.fn(() => true)
+    const probeLandlock = vi.fn(() => 'full' as const)
+    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
+    const infoSpy = vi.spyOn(ctx.logger, 'info').mockImplementation(() => undefined)
+
+    const first = await sandbox.confine(['echo', 'one'], RO)
+    const second = await sandbox.confine(['echo', 'two'], WW)
+
+    expect(first.argv[0]).toBe('bwrap')
+    expect(second.argv[0]).toBe('bwrap')
+    await expect(sandbox.activeBackend()).resolves.toBe('bwrap')
+    expect(probeBwrap).toHaveBeenCalledTimes(1)
+    expect(probeLandlock).not.toHaveBeenCalled()
+    expect(infoSpy).toHaveBeenCalledTimes(1)
+    expect(infoSpy).toHaveBeenCalledWith('sandbox.backend.selected runner=bwrap enforcement=full')
+    await ctx.fiber.dispose()
+  })
+
+  it('maps landlock, seatbelt, windows-acl, and custom runnerCommand through activeBackend()', async () => {
+    const probeLandlock = vi.fn(() => 'partial' as const)
+    const linuxLandlock = await setup({}, {
+      platform: 'linux',
+      probeBwrap: () => false,
+      probeLandlock,
+      landlockLauncher: fakeLauncher('landlock: partially enforced (older ABI)'),
+    })
+    await expect(linuxLandlock.sandbox.activeBackend()).resolves.toBe('landlock')
+    await expect(linuxLandlock.sandbox.confine(['true'], RO)).resolves.toMatchObject({ enforcement: 'partial' })
+    expect(probeLandlock).toHaveBeenCalledTimes(1)
+    await linuxLandlock.ctx.fiber.dispose()
+
+    const darwin = await setup({}, { platform: 'darwin' })
+    await expect(darwin.sandbox.activeBackend()).resolves.toBe('seatbelt')
+    await darwin.ctx.fiber.dispose()
+
+    const win32 = await setup({}, { platform: 'win32', windowsAclRunnerArgs: ['node', 'windows-acl-runner.js'] })
+    await expect(win32.sandbox.activeBackend()).resolves.toBe('windows-acl')
+    await win32.ctx.fiber.dispose()
+
+    const probeBwrap = vi.fn(() => true)
+    const custom = await setup({
+      runnerCommand: ['custom-runner', '--profile'],
+      runnerFailureSignatures: ['custom-runner: fatal'],
+    }, { platform: 'linux', probeBwrap })
+    await expect(custom.sandbox.activeBackend()).resolves.toBe('custom')
+    expect(probeBwrap).not.toHaveBeenCalled()
+    await custom.ctx.fiber.dispose()
+  })
+
+  it('T30: shares a single-flight probe across concurrent confine() and activeBackend() calls', async () => {
+    const probeBwrap = vi.fn(() => true)
+    const probeLandlock = vi.fn(() => 'full' as const)
+    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
+
+    const [first, second, backend] = await Promise.all([
+      sandbox.confine(['echo', 'one'], RO),
+      sandbox.confine(['echo', 'two'], WW),
+      sandbox.activeBackend(),
+    ])
+
+    expect(probeBwrap).toHaveBeenCalledTimes(1)
+    expect(probeLandlock).not.toHaveBeenCalled()
+    expect(first.argv[0]).toBe('bwrap')
+    expect(second.argv[0]).toBe('bwrap')
+    expect(backend).toBe('bwrap')
+    await ctx.fiber.dispose()
+  })
+
+  it('cancelling one caller AbortSignal does not abort shared single-flight waiters or corrupt probe cache', async () => {
+    const probeBwrap = vi.fn(() => false)
+    const probeLandlock = vi.fn(() => 'full' as const)
+    const { ctx, sandbox } = await setup({}, {
+      platform: 'linux',
+      probeBwrap,
+      probeLandlock,
+      landlockLauncher: fakeLauncher(),
+    })
+
+    const preAborted = AbortSignal.abort(new Error('already cancelled'))
+    await expect(sandbox.activeBackend(preAborted)).rejects.toThrow('already cancelled')
+    expect(probeBwrap).not.toHaveBeenCalled()
+
+    const controller = new AbortController()
+    const cancelledBackend = sandbox.activeBackend(controller.signal)
+    const sharedBackend = sandbox.activeBackend()
+    const sharedConfine = sandbox.confine(['true'], RO)
+    controller.abort(new Error('caller cancelled in flight'))
+
+    await expect(cancelledBackend).rejects.toThrow('caller cancelled in flight')
+    await expect(sharedBackend).resolves.toBe('landlock')
+    await expect(sharedConfine).resolves.toMatchObject({ enforcement: 'full' })
+    await expect(sandbox.activeBackend()).resolves.toBe('landlock')
+    expect(probeBwrap).toHaveBeenCalledTimes(1)
+    expect(probeLandlock).toHaveBeenCalledTimes(1)
+    await ctx.fiber.dispose()
+  })
+})

@@ -7,8 +7,10 @@ import type {
 import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { SettingsFormModel, settingsNumberField } from '@deepseek-ai/dsh-client-ui-primitives'
 import { SettingsSchemaService } from '../src/client/schema.ts'
 import { ConfigFormController, ConfigForms } from '../src/client/config-form.ts'
+import { en, resolveUiSettingsMessage, zh } from '../src/client/locales.ts'
 import { SettingsDescribeMirror } from '../src/client/settings-mirror.ts'
 
 const settingsSchema = new SettingsSchemaService(new Context())
@@ -89,11 +91,27 @@ describe('ConfigFormController', () => {
     const describeCall = vi.fn().mockResolvedValueOnce(described({ preference: 'dark' }, 3))
     const { mirror, scope } = derivedScope({ describe: describeCall })
     expect(scope.getSnapshot()).toEqual({
-      status: 'loading', value: undefined, revision: undefined, writable: false,
+      status: 'loading',
+      value: undefined,
+      base: undefined,
+      user: undefined,
+      revision: undefined,
+      writable: false,
+      lockedFields: {},
+      isFieldLocked: expect.any(Function),
+      policyLockedError: null,
     })
     await mirror.load()
     expect(scope.getSnapshot()).toEqual({
-      status: 'ready', value: { preference: 'dark' }, revision: 3, writable: true,
+      status: 'ready',
+      value: { preference: 'dark' },
+      base: undefined,
+      user: undefined,
+      revision: 3,
+      writable: true,
+      lockedFields: {},
+      isFieldLocked: expect.any(Function),
+      policyLockedError: null,
     })
   })
 
@@ -494,6 +512,167 @@ describe('ConfigFormController', () => {
     await scope.unset('preference')
 
     expect(scope.getSnapshot()).toMatchObject({ value: { preference: 'light' }, revision: 5 })
+  })
+
+  it('exposes lockedFields and isFieldLocked including parent-path prefix locks (client-ui-T6, T7)', async () => {
+    const lockedView: SettingsNamespaceView = {
+      ...view({ preference: 'dark' }, 2),
+      lockedFields: {
+        preference: { value: 'dark', source: 'override' },
+        nested: { value: { inner: true }, source: 'embedded' },
+      },
+    }
+    const describeCall = vi.fn()
+      .mockResolvedValueOnce(ok({ writable: true, hasDocument: true, namespaces: [lockedView] }))
+      .mockResolvedValueOnce(ok({ writable: true, hasDocument: true, namespaces: [] }))
+    const { mirror, scope } = derivedScope({ describe: describeCall })
+
+    await mirror.load()
+    const snapshot = scope.getSnapshot()
+    expect(snapshot.lockedFields).toEqual(lockedView.lockedFields)
+    expect(snapshot.isFieldLocked?.('preference')).toBe(true)
+    expect(snapshot.isFieldLocked?.('nested.inner')).toBe(true)
+    expect(snapshot.isFieldLocked?.('other')).toBe(false)
+    expect(scope.isFieldLocked('preference')).toBe(true)
+    expect(scope.isFieldLocked('other')).toBe(false)
+
+    await mirror.load()
+    expect(scope.getSnapshot().status).toBe('unavailable')
+    expect(scope.getSnapshot().lockedFields).toEqual({})
+    expect(scope.isFieldLocked('preference')).toBe(false)
+  })
+
+  it('maps settings/policy-locked to localized error copy and reloads Host state (client-ui-T8)', async () => {
+    const policyLockedError = new RemoteError('settings/policy-locked', 'locked by policy', {
+      ns: 'ui-test',
+      fields: ['preference'],
+      reason: 'policy-locked',
+      source: 'override',
+    })
+    const mutate = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, error: policyLockedError })
+      .mockResolvedValueOnce(ok(view({ preference: 'system' }, 3)))
+    const describeCall = vi.fn()
+      .mockResolvedValueOnce(described({ preference: 'light' }, 1))
+      .mockResolvedValueOnce(ok({
+        writable: true,
+        hasDocument: true,
+        namespaces: [{
+          ...view({ preference: 'dark' }, 2),
+          lockedFields: { preference: { value: 'dark', source: 'override' } },
+        }],
+      }))
+    const { mirror, scope } = derivedScope({ describe: describeCall, mutate })
+    await mirror.load()
+
+    const accepted = await scope.set('preference', 'system')
+    expect(accepted).toBe(false)
+    expect(scope.getSnapshot()).toMatchObject({
+      value: { preference: 'dark' },
+      revision: 2,
+      lockedFields: { preference: { value: 'dark', source: 'override' } },
+      policyLockedError: en.policyLocked,
+    })
+
+    // A subsequent accepted write clears the previous policyLockedError.
+    await expect(scope.set('preference', 'system')).resolves.toBe(true)
+    expect(scope.getSnapshot().policyLockedError).toBeNull()
+  })
+
+  it('clears previous policyLockedError when a subsequent write is superseded or starts (client-ui-T9)', async () => {
+    const first = deferred<Answer<SettingsNamespaceView>>()
+    const second = deferred<Answer<SettingsNamespaceView>>()
+    const policyLockedError = new RemoteError('settings/policy-locked', 'locked by policy', {
+      ns: 'ui-test',
+      fields: ['preference'],
+      reason: 'policy-locked',
+      source: 'embedded',
+    })
+    const describeCall = vi.fn()
+      .mockResolvedValueOnce(described({ preference: 'light' }, 1))
+      .mockResolvedValueOnce(described({ preference: 'light' }, 1))
+    const mutate = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const { mirror, scope } = derivedScope({ describe: describeCall, mutate })
+    await mirror.load()
+
+    const p1 = scope.set('preference', 'dark')
+    const p2 = scope.set('preference', 'system')
+    first.resolve({ ok: false, error: policyLockedError })
+    second.resolve(ok(view({ preference: 'system' }, 2)))
+    await Promise.all([p1, p2])
+    expect(scope.getSnapshot().policyLockedError).toBeNull()
+  })
+
+  it('preserves unlocked drafts across settings/document-updated mirror refreshes (client-ui-T10)', async () => {
+    const dualSchema = z.object({ timeoutMs: z.number(), maxOutputBytes: z.number() }).toJSON()
+    const dualView = (
+      value: { timeoutMs: number; maxOutputBytes: number },
+      revision: number,
+      lockedFields?: SettingsNamespaceView['lockedFields'],
+    ): SettingsNamespaceView => ({
+      ns: 'ui-dual',
+      schema: JSON.parse(JSON.stringify(dualSchema)) as JsonValue,
+      value,
+      autoGenerate: true,
+      applies: 'live',
+      secrets: [],
+      revision,
+      ...lockedFields === undefined ? {} : { lockedFields },
+    })
+    const describeCall = vi.fn()
+      .mockResolvedValueOnce(ok({
+        writable: true,
+        hasDocument: true,
+        namespaces: [dualView({ timeoutMs: 60_000, maxOutputBytes: 64_000 }, 1)],
+      }))
+      .mockResolvedValueOnce(ok({
+        writable: true,
+        hasDocument: true,
+        namespaces: [dualView(
+          { timeoutMs: 30_000, maxOutputBytes: 64_000 },
+          2,
+          { timeoutMs: { value: 30_000, source: 'override' } },
+        )],
+      }))
+    const ctx = new Context()
+    const remote = new TestRemote(ctx, { settings: { describe: describeCall, mutate: vi.fn() } })
+    const mirror = new SettingsDescribeMirror(ctx as never)
+    ctx.remote.$on('settings/document-updated', () => { void mirror.load() })
+    const controller = new ConfigFormController<{ timeoutMs: number; maxOutputBytes: number }>(
+      ctx, { namespace: 'ui-dual' }, mirror, settingsSchema,
+    )
+    const model = new SettingsFormModel(
+      controller,
+      [settingsNumberField('timeoutMs'), settingsNumberField('maxOutputBytes')],
+    )
+
+    await mirror.load()
+    model.actions().edit('maxOutputBytes', '2048')
+    remote.emit('settings/document-updated', ['ui-dual' as never, 2])
+    await vi.waitFor(() => {
+      expect(controller.getSnapshot().revision).toBe(2)
+    })
+
+    expect(model.field('timeoutMs')).toEqual({ text: '30000', overridden: false, invalid: false, locked: true })
+    expect(model.field('maxOutputBytes')).toEqual({ text: '2048', overridden: true, invalid: false })
+    await ctx.fiber.dispose()
+  })
+
+  it('resolves localized policyLocked messages across shipped languages and fallbacks', () => {
+    expect(resolveUiSettingsMessage('policyLocked', 'zh-CN')).toBe(zh.policyLocked)
+    expect(resolveUiSettingsMessage('configuredByAdmin', 'ja')).toBe('管理者によって設定')
+    expect(resolveUiSettingsMessage('policyLocked', 'fr-FR')).toContain('administrateur')
+    expect(resolveUiSettingsMessage('policyLocked', 'unknown-locale')).toBe(en.policyLocked)
+    expect(resolveUiSettingsMessage('policyLocked')).toBe(en.policyLocked)
+
+    vi.stubGlobal('document', { documentElement: { lang: 'zh-CN' } })
+    try {
+      expect(resolveUiSettingsMessage('policyLocked')).toBe(zh.policyLocked)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

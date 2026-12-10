@@ -1,5 +1,5 @@
 ---
-description: "Account screens use authenticated Remote commands and a snapshot stream. The controller exposes login state without returning tokens or PKCE secrets."
+description: "Authenticated Remote commands and a live snapshot for the enterprise account."
 kind: "package-reference"
 ---
 
@@ -9,51 +9,48 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Account screens use authenticated Remote commands and a snapshot stream. The controller exposes login state without returning tokens or PKCE secrets.
+The controller exposes enterprise identity to the Web and Desktop clients through the authenticated `account` Remote namespace.
 
 ## Table of Contents
 
 - [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
 
 <a id="use-this-package"></a>
 ## Use this package
 
-The account namespace exposes getState, getProfile / getBalance, getUnnotifiedBonuses, ackBonusNotified, startSignIn, cancelSignIn, signOut, and watch. watch emits an initial complete state and subsequent complete states; disconnecting stops observation, not the login attempt. Cancellation names the attempt ID so a stale screen cannot cancel a newer login. getUnnotifiedBonuses returns null and ackBonusNotified returns false while the account is absent or has changed; failures the caller should retry arrive as thrown Remote errors.
+`startSignIn({ username, password })` authenticates an enterprise account. If the returned state requires a password change, use `changePassword({ oldPassword, newPassword })`. `cancelSignIn(attemptId)` targets the named attempt. `retryStartupRefresh()` retries startup renewal when the snapshot offers it.
 
-Every operation that reaches Platform takes the calling UI's `AccountClientMetadata` — client version, active language, and UTC offset in seconds — so the Host reports the requesting UI rather than the last caller it saw. Cancellation and watch remain identity-free because they never reach Platform.
+`getState()` returns the current account projection. `watch(signal)` emits the initial available snapshot and subsequent changes. `getProfile()` reads the cached public profile and returns `null` outside a fully signed-in session. The account projection contains public profile and attempt information.
 
-`watchExpiry` delivers live credential-expiry notifications without an initial item or replay. Desktop uses this stream to hand off a one-shot toast when switching to Welcome.
-
-`hasRunningAccountTasks` checks running Agents through the account-owned predicate over their latest logged request context, including tools and retries. Idle Agents and API-key contexts are excluded. The account provider independently cancels matching tasks when credentials are removed.
+Call `hasRunningAccountTasks()` before showing sign-out confirmation. `signOut()` delegates local credential removal and background revocation to the identity service.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
-The controller forwards operations to the account service and maintains no independent account state.
+The Web composition mounts the controller with `enterpriseIdentity` and `agents`. `watchExpiry(signal)` delivers live expiry notifications to active subscribers. Remote clients also receive the forwarded `enterprise-identity/session-expired` and `enterprise-identity/signed-out` events.
 
 <a id="further-exploration"></a>
 ## Further Exploration
 
-The [credentials subsystem](../../../docs/subsystems/credentials.md) owns storage APIs; the [architecture](../../../docs/architecture.md) explains application composition.
+See the [credentials subsystem](../../../docs/subsystems/credentials.md) for identity ownership and storage.
 
 <a id="model-experience"></a>
 ## Model Experience
 
-None, as account credentials affect HTTP authentication and never enter model prompts, Session logs, or tool results.
+Account credentials are reserved for authentication.
 
 #### KV Cache effect
 
-No model request prefix changes.
-
-## Known Limitations and Deferred Work
+The model request prefix stays the same.
 
 <a id="known-limitations-and-deferred-work"></a>
+## Known Limitations and Deferred Work
 
-- A disconnected UI can recover account state through watch, but cannot resume an attempt after the Host exits. Credentials and request-token resolution are not Remote operations.
+The profile reflects the most recent successful authentication or renewal.
 
 <a id="dev-note"></a>
 ### Dev Note
 
-The [desktop login decision](../../../.agents/notes/implemented/architecture/2026-09-14-deepseek-account-login.md) records cancellation and storage ownership.
+The identity service owns credential state and attempt ordering. The controller exposes the service's public results over Remote.

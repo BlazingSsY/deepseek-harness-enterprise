@@ -1,36 +1,62 @@
 /** Explicit model-directory probing without route or settings mutation. */
 
-import { assertUsableApiKey, LlmError } from '@deepseek-ai/dsh-llm'
+import { attributionHeaders, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-llm'
-import { discoverModels } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
-import { Config, gatewayBase } from './config.ts'
-import type { IntranetSyncConfig } from './config.ts'
+import { readBounded, readGatewayHttpFailure, readListing } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
+import { gatewayBase } from './config.ts'
+
+interface ProbeOptions {
+  baseURL: string
+  accessToken: string
+  clientKey: string
+  discoveryTimeoutMs: number
+  headers?: Readonly<Record<string, string>>
+  onInvalidCapability?: (id: string, field: string) => void
+}
+
+/** HTTP status and recognized server error code without endpoint or credential details. */
+export class IntranetDiscoveryError extends LlmError {
+  /**
+   * @param status - status of the failed gateway response.
+   * @param serverCode - recognized error code in its bounded JSON body.
+   */
+  constructor(status: number, readonly serverCode?: string) {
+    super('intranet gateway request failed (HTTP ' + status + ')', 'DISCOVERY_FAILED', { status, ...serverCode === undefined ? {} : { serverCode } })
+  }
+}
 
 /**
- * Probe a configured gateway without changing settings or registered models.
- * @param input - gateway configuration using the plugin activation defaults.
- * @param signal - optional caller cancellation; the configured deadline always applies.
- * @returns deduplicated advertised models with disclosed capacities.
- * @throws LlmError with discovery, timeout, cancellation or credential codes and HTTP status in failure.status.
+ * Probe the configured gateway using both credentials and the caller's deadline.
+ * @param input - authenticated gateway connection and optional capability warning sink.
+ * @param signal - additional cancellation from the caller.
+ * @returns models in gateway order, retaining the first entry for each id.
  */
-export async function probeIntranetModels(input: IntranetSyncConfig, signal?: AbortSignal): Promise<readonly LlmDiscoveredModel[]> {
-  const config = Config(input)
-  const baseURL = gatewayBase(config.baseUrl)
-  const apiKey = assertUsableApiKey(config.apiKey, 'intranet', 'apiKey')
-  const deadline = AbortSignal.timeout(config.discoveryTimeoutMs)
+export async function probeIntranetModels(input: ProbeOptions, signal?: AbortSignal): Promise<readonly LlmDiscoveredModel[]> {
+  const url = gatewayBase(input.baseURL) + '/models'
+  const deadline = AbortSignal.timeout(input.discoveryTimeoutMs)
   const operation = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
-  let models: readonly LlmDiscoveredModel[]
   try {
-    models = await discoverModels({ baseURL, api: 'openai-completions', apiKey, signal: operation }, () => ({
-      headers: config.headers,
-      resolveApiKey: () => Promise.resolve(apiKey),
-    }))
-  } catch (cause) {
-    if (signal?.aborted) throw new LlmError('intranet model discovery cancelled', 'ABORTED', { cause })
-    if (deadline.aborted) throw new LlmError('intranet model discovery timed out; check the gateway or increase discoveryTimeoutMs', 'INTRANET_DISCOVERY_TIMEOUT', { cause })
-    throw cause
+    const headers = new Headers(Object.entries(input.headers ?? {}))
+    headers.set('accept', 'application/json')
+    headers.set('authorization', 'Bearer ' + input.accessToken)
+    headers.set('x-dsh-client-key', input.clientKey)
+    for (const [key, value] of Object.entries(attributionHeaders())) headers.set(key, value)
+    const response = await fetch(url, { method: 'GET', headers, signal: operation, redirect: 'error' })
+    if (!response.ok) {
+      const { serverCode } = await readGatewayHttpFailure(response)
+      throw new IntranetDiscoveryError(response.status, serverCode)
+    }
+    const models = readListing(JSON.parse(await readBounded(response, 'intranet gateway')), input.onInvalidCapability)
+    const seen = new Set<string>()
+    return models.filter(model => {
+      if (seen.has(model.id)) return false
+      seen.add(model.id)
+      return true
+    })
+  } catch (error) {
+    if (signal?.aborted) throw new LlmError('intranet model discovery cancelled', 'ABORTED')
+    if (deadline.aborted) throw new LlmError('intranet model discovery timed out', 'INTRANET_DISCOVERY_TIMEOUT')
+    if (error instanceof IntranetDiscoveryError) throw error
+    throw new LlmError('intranet model discovery failed', 'DISCOVERY_FAILED')
   }
-  const unique = [...new Map(models.map(model => [model.id, model])).values()]
-  if (unique.length === 0) throw new LlmError('intranet gateway returned no models; check its model deployment', 'INTRANET_DISCOVERY_EMPTY')
-  return unique
 }

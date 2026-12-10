@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { EnterpriseConfig } from '@deepseek-ai/dsh-app-boot'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import { remoteErrorOf, remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import CredentialsController from '../src/credentials.ts'
@@ -134,5 +135,70 @@ describe('the credentials Remote namespace a configuration surface calls', () =>
     const controller = await boot({}, LiteralRejectingCredentials)
     const failure = await controller.set('DEEPSEEK_API_KEY', 'sk-live').catch((error: unknown) => error)
     expect(remoteErrorOf(failure)?.message).toBe('the store refused')
+  })
+})
+
+const TEST_ENTERPRISE_CONFIG: EnterpriseConfig = {
+  authBase: 'https://sso.intra.test/auth',
+  gatewayBase: 'https://gw.intra.test/v1',
+  clientKey: 'k-test-client',
+  models: [],
+}
+
+describe('enterprise mode credential write protection (model-access-T30)', () => {
+  async function bootEnterprise(seed: Record<string, string> = {}) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.provide('enterpriseConfig', TEST_ENTERPRISE_CONFIG)
+    await ctx.plugin(MemoryCredentials, seed)
+    await ctx.plugin(CredentialsController)
+    return { ctx, controller: ctx.credentialsController }
+  }
+
+  it('rejects remote set and unset without mutating stored credentials or logging secrets', async () => {
+    const { ctx, controller } = await bootEnterprise({ EXISTING_KEY: 'sk-existing' })
+    const warnSpy = vi.spyOn(ctx.logger, 'warn')
+    const rogueSecret = 'sk-rogue-secret-value'
+
+    const setFailure = await controller.set('DEEPSEEK_API_KEY', rogueSecret).catch((error: unknown) => error)
+    expect(remoteErrorOf(setFailure)).toMatchObject({
+      code: 'credential/rejected',
+      message: 'Credentials are managed by the enterprise deployment',
+      details: { ref: 'DEEPSEEK_API_KEY' },
+    })
+
+    const unsetFailure = await controller.unset('EXISTING_KEY').catch((error: unknown) => error)
+    expect(remoteErrorOf(unsetFailure)).toMatchObject({
+      code: 'credential/rejected',
+      message: 'Credentials are managed by the enterprise deployment',
+      details: { ref: 'EXISTING_KEY' },
+    })
+
+    const described = await controller.describe(['EXISTING_KEY', 'DEEPSEEK_API_KEY'])
+    expect(described).toEqual({
+      EXISTING_KEY: { configured: true, source: 'memory', writable: true },
+      DEEPSEEK_API_KEY: { configured: false, writable: true },
+    })
+    expect(JSON.stringify(described)).not.toContain('sk-existing')
+
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+    for (const args of warnSpy.mock.calls) {
+      const logged = args.map(String).join(' ')
+      expect(logged).toContain('model.config.write_rejected')
+      expect(logged).not.toContain(rogueSecret)
+      expect(logged).not.toContain('sk-existing')
+    }
+  })
+
+  it('still rejects invalid credential references and empty values as bad-request in enterprise mode', async () => {
+    const { controller } = await bootEnterprise()
+    for (const call of [
+      () => controller.set('not a var', 'sk-live'),
+      () => controller.set('DEEPSEEK_API_KEY', ''),
+      () => controller.unset('not a var'),
+    ]) {
+      const failure = await call().catch((error: unknown) => error)
+      expect(remoteErrorOf(failure)?.code).toBe('gateway/bad-request')
+    }
   })
 })

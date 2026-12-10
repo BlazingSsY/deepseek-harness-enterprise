@@ -4,16 +4,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（落实：由 `enterprise-server` 和 `intranet-gateway` 落实，本模块在内嵌配置校验与错误消息中不接受、不记录任何上游 key；验证：`app-boot-T1`、`app-boot-T6`）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（落实：由 `enterprise-server` 和 `intranet-gateway` 落实，本模块只通过只读服务 `enterpriseConfig` 提供内置 key；验证：`app-boot-T1`）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（落实：由 `account` 落实，本模块不接触密码与刷新令牌；验证：见 `account` 测试计划）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（落实：由 `enterprise-server` 落实，本模块不内嵌默认模型，也不允许通过补丁绕过策略锁定的可用模型；验证：`app-boot-T1`、`app-boot-T27`）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（落实：由 `desktop-app` 打包注入与门禁落实，本模块运行时只从外部路径读取 `enterprise.json`；验证：见 `desktop-app-T6`–`desktop-app-T8`）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（落实：`app-boot-D1` 通过只读 Cordis 服务而非可编辑配置字段提供 `enterpriseConfig`，`app-boot-D4` 阻止设置与编辑路由改写锁定项；验证：`app-boot-T41`、`model-access` 测试计划）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（落实：`app-boot-D1`、`app-boot-D5`、`app-boot-D6`；验证：`app-boot-T51`–`app-boot-T53`、`app-boot-T58`–`app-boot-T59`）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（落实：由 `tool-execution` 移除预设，本模块在 `app-boot-D2`、`app-boot-D3`、`app-boot-D4` 通过系统策略锁定权限预设并拦截环境变量与 `--permission-mode`；验证：`app-boot-T28`、`app-boot-T34`、`app-boot-T35`、`app-boot-T40`）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（落实：`app-boot-D2`、`app-boot-D3`、`app-boot-D4`；验证：`app-boot-T16`–`app-boot-T19`、`app-boot-T21`、`app-boot-T26`–`app-boot-T32`、`app-boot-T40`–`app-boot-T45`）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：本模块不改 `agent-loop` 与 `SessionEventMap`，引用 `shared-D8`；验证：见 `sessions` 测试计划）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -46,10 +37,16 @@ apps/desktop-host/src/index.ts:23-38   main()
       -> 失败时抛 EnterpriseConfigError，经 main().catch IPC { type: 'fatal', code, ... } 回传主进程
                                                          apps/desktop-host/src/index.ts:149-159            <- 这里改
 
-CLI 路径：
+打包态桌面 CLI 路径（`dsh` / `local-plugin-install.e2e.ts`）：
+apps/desktop-host/src/cli.ts:19-33     runDesktopCli(runtimeDir, supportDir)
+  -> 默认定位 join(supportDir, 'enterprise', 'enterprise.json') 写入 DSH_DESKTOP_ENTERPRISE_CONFIG（未显式设置时） <- 这里改
+  -> runCli(...) -> 走下方 CLI 路径
+
+CLI / `dsh web` 路径：
 apps/cli/src/bin.ts:32-45             main()
   -> runProfile({ ..., enterprise? }) apps/cli/src/profile-boot.ts:273                                     <- 这里改
-    -> 若当前 profile 声明需要内嵌配置，调用 readEnterpriseConfig(...)
+    -> 当 profile 为 'web' 或 'desktop'（或显式提供 DSH_DESKTOP_ENTERPRISE_CONFIG）时调用 readEnterpriseConfig(...)
+    -> `dsh web` 捕获 EnterpriseConfigError 时在目标端口挂载最小静态 R110 错误页（HTTP 503，“请联系管理员”，不含 clientKey）并向 stderr 输出结构化诊断；非 Web 命令直接非 0 退出
     -> hostCtx.provide('enterpriseConfig', enterprise)   apps/cli/src/profile-boot.ts:328                  <- 这里改
 ```
 
@@ -58,9 +55,11 @@ apps/cli/src/bin.ts:32-45             main()
 - 新增 `packages/boot/app-boot/src/enterprise-config.ts` 并从 `packages/boot/app-boot/src/index.ts` 导出 `readEnterpriseConfig`、`EnterpriseConfig`、`EnterpriseModelCapability`、`EnterpriseConfigError`、`EnterpriseConfigErrorCode`，严格遵循 `shared-D4` 定义。
   - `readEnterpriseConfig({ embeddedPath, deployPath })` 同步读取 `embeddedPath`（UTF-8 JSON），校验 `schema === 1`、`authBase` 和 `gatewayBase` 为不含用户信息/查询/片段的 `https:` URL、`clientKey` 为非空字符串、可选 `models` 数组每项字段合法；出现任何未知顶层键（特别是 `defaultModel`）抛出 `EnterpriseConfigError('invalid', embeddedPath, field)`，拒绝任何写死默认模型的企图（R30、Q49）。
   - 读取 `deployPath`（默认 `/etc/dsh-kylin/deploy.yml`）：`ENOENT` 或文件全空白/空文档时跳过；存在且非空时用 `yaml.load(..., { schema: yaml.JSON_SCHEMA })` 解析（拒绝 `!!js`），只允许 `authBase` 与 `gatewayBase` 两个键，出现 `clientKey` 等任意其他键即抛出 `EnterpriseConfigError('invalid', deployPath, field)`；覆盖后的 URL 同样要求 `https:`（R32）。
-  - 内嵌文件不存在时抛出 `EnterpriseConfigError('missing', embeddedPath, undefined)`；JSON/YAML 语法错误抛出 `EnterpriseConfigError('invalid', path, undefined)`。任何错误消息中严禁拼入 `clientKey` 原文，也不回退到 DeepSeek 官方地址（R110）。
+  - 内嵌文件不存在时抛出 `EnterpriseConfigError('missing', embeddedPath, undefined)`；JSON/YAML 语法错误统一捕获并以固定脱敏消息（如 `Invalid configuration syntax in ${path}`，**绝不拼接 V8 `SyntaxError.message` 原始上下文片段**）抛出 `EnterpriseConfigError('invalid', path, undefined)`。任何错误消息或 `cause` 摘要中严禁出现 `clientKey` 原文或片段，也不回退到 DeepSeek 官方地址（R110）。
   - 返回深度 `Object.freeze` 的只读对象，保证同一进程多次调用返回一致结果且不改写磁盘文件。
-- 在 `apps/cli/src/profile-boot.ts:247-264` 的 `RunProfileOptions` 新增可选 `enterprise?: EnterpriseConfig`；在 `apps/cli/src/profile-boot.ts:326-342` 的 `boot` `prepare` 回调中，与 `profileContext`、`DSH_LAUNCH_ENVIRONMENT_KEY` 同一时机执行 `hostCtx.provide('enterpriseConfig', options.enterprise)`（存在时），并通过 `@deepseek-ai/cordis` 声明合并注册 `Context.enterpriseConfig?: EnterpriseConfig`。
+- 在 `packages/boot/app-boot/package.json:28-32` 的 `"files"` 数组中加入 `"resources/**"`，**并同步在 `scripts/check-workspace-constraints.ts:207` 的 `packageFileExtras['@deepseek-ai/dsh-app-boot']` 追加 `'resources/**'`**（确保 `pnpm run constraints` 门禁通过且 `npm pack` / `release:pack` 打包产物携带 `resources/` 目录）。
+- 在 `apps/desktop-host/src/cli.ts:19-33` 的 `runDesktopCli(runtimeDir, supportDir)` 中：当 `process.env.DSH_DESKTOP_ENTERPRISE_CONFIG` 未设置时，默认解析 `join(supportDir, 'enterprise', 'enterprise.json')` 并传入运行时环境，使已安装桌面包附带的 `dsh` CLI（含 `dsh web`、`dsh plugin` 及 AppImage 抽取冒烟）自动获得内嵌配置路径。
+- 在 `apps/cli/src/profile-boot.ts:247-264` 的 `RunProfileOptions` 新增可选 `enterprise?: EnterpriseConfig`；当运行 `'web'` 或 `'desktop'` profile 且未显式传入 `options.enterprise` 时，默认从 `process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? resolve(repoOrInstallRoot, 'apps/desktop/enterprise.local.json')` 调用 `readEnterpriseConfig`。若 `dsh web`（非 `--help` / `--dump-config`）启动期捕获 `EnterpriseConfigError`，不进入空模型工作区：向 stderr 输出脱敏结构化诊断，并在目标监听地址挂载仅返回 HTTP 503“企业配置缺失或无效，请联系管理员”（不含任何 `clientKey`）的最小只读错误页（桌面主进程仍走原生错误对话框，见 `desktop-app-D3`）。正常通过时，在 `apps/cli/src/profile-boot.ts:326-342` 的 `boot` `prepare` 回调中执行 `hostCtx.provide('enterpriseConfig', options.enterprise)`，并通过 `@deepseek-ai/cordis` 声明合并注册 `Context.enterpriseConfig?: EnterpriseConfig`。
 - 在 `apps/desktop-host/src/index.ts:26-38` 接收主进程传入的内嵌配置路径（环境变量 `DSH_DESKTOP_ENTERPRISE_CONFIG`），在 `runProfile` 前调用 `readEnterpriseConfig({ embeddedPath, deployPath: process.env.DSH_ENTERPRISE_DEPLOY_PATH ?? '/etc/dsh-kylin/deploy.yml' })`；若捕获 `EnterpriseConfigError`，在 `apps/desktop-host/src/index.ts:149-159` 的 `fatal` IPC 消息附带 `{ errorKind: 'enterprise-config', code: error.code, path: error.path, field: error.field }` 供 `desktop-app` 展示"请联系管理员"错误页。
 - 没动的相关模块和原因：`enterprise-server` profile 与 `sdk` / `acp` profile 不传 `enterprise`，保持零影响；`packages/llm/dsh-llm-intranet-sync` 的配置字段删除在 `intranet-gateway` 方案中落实。
 
@@ -89,10 +88,13 @@ readSystemPolicy({ embeddedPath, overridePath })  packages/boot/app-boot/src/sys
 
 ### 改什么
 
-- 新增 `packages/boot/app-boot/src/system-policy.ts` 并从 `packages/boot/app-boot/src/index.ts` 导出：
-  - 数据来源（R80、R81、R107）：接受 `{ embeddedPath: string; overridePath?: string }`（`overridePath` 默认 `/etc/dsh-kylin/policy.yml`）。先检查 `overridePath`：存在则整份读取并完全取代内嵌策略（不与内嵌策略合并）；`ENOENT` 时读取 `embeddedPath`（安装包内嵌的默认策略 `resources/runtime/enterprise/policy.yml`，在 DEB 与 AppImage 上均强制存在）。若 `overridePath` 存在但不可读、非合法 YAML、不是顶层数组（包括已删除的顶层 `plugins:` 简写）、或含任意 `!!js` 标签，立刻抛出类型化 `SystemPolicyError`（含 `path`、`field`、`reason`），不回退到内嵌策略（R81、R108、Q25）。
-  - 策略文件格式：标准 Loader patch 数组（每项为 `{ id, name?, disabled?, config? }`），使用 `yaml.JSON_SCHEMA`（不启用 `entryListSchema` 的 `!!js` 标签）解析，彻底禁止策略文件自身出现 `!!js` 表达式（`app-boot-T13`）。
-  - 锁定元数据提取（跨模块批二契约）：从策略 patch 列表编译出冻结的 `SystemPolicy` 对象并作为只读 Cordis 服务 `ctx.systemPolicy` 提供：
+- 新增 `packages/boot/app-boot/src/system-policy.ts` 并从 `packages/boot/app-boot/src/index.ts` 导出 `readSystemPolicy`、`resolveDefaultEmbeddedPolicyPath`、`SystemPolicy`、`SystemPolicyError`、`PolicyLockedError`（引用 `shared-D9`）：
+  - 数据来源与内置兜底（R80、R81、R107）：`resolveDefaultEmbeddedPolicyPath()` 通过 `fileURLToPath(new URL('../resources/default-policy.yml', import.meta.url))` 指向随 `@deepseek-ai/dsh-app-boot` 打包的 `resources/default-policy.yml`（已由 `packages/boot/app-boot/package.json#files` 包含 `"resources/**"`）。`readSystemPolicy({ embeddedPath = resolveDefaultEmbeddedPolicyPath(), overridePath = '/etc/dsh-kylin/policy.yml' })` 先检查 `overridePath`：存在则整份读取并完全取代内嵌策略（不与内嵌策略合并）；`ENOENT` 时读取 `embeddedPath`（桌面打包产物同时在 `resources/runtime/enterprise/policy.yml` 放置同源副本并在 DEB 与 AppImage 上强制校验）。若 `overridePath` 存在但不可读、非合法 YAML、含未知顶层键（包括已删除的顶层 `plugins:` 简写）、或含任意 `!!js` 标签，立刻抛出类型化 `SystemPolicyError`（含 `path`、`field`、`reason`），不回退到内嵌策略（R81、R108、Q25）。
+  - 策略文件格式（消除将网关元键塞入 `patches[].config` 再剥离的绕行）：使用 `yaml.JSON_SCHEMA`（彻底禁止 `!!js` 标签，`app-boot-T13`）解析，支持两种干净形态：
+    1. 纯标准 Loader patch 数组 `[ { id, name?, disabled?, config? }, ... ]`（兼容纯 patch 列表写法）；
+    2. 顶层对象 `{ gatewayBase?: string, allowedModelIds?: string[], patches: PatchOptions[] }`（仅允许 `gatewayBase`、`allowedModelIds`、`patches` 三个顶层键；出现 `plugins` 等其他顶层键立即抛 `SystemPolicyError`）。
+  - **R85 网关地址与可用模型锁定提取**：当顶层声明了 `gatewayBase` 或 `allowedModelIds` 时，校验 `gatewayBase` 为不含用户信息/查询/片段的 `https:` URL（与 `shared-D4` 同规）、`allowedModelIds` 为字符串数组，写入 `SystemPolicy.lockedGatewayBase` / `SystemPolicy.allowedModelIds`，并在 `lockedConfigPaths['llm-intranet-sync']` 中登记 `['baseUrl']`、`['gatewayBase']`、`['allowedModelIds']`（供 `ConfigEditor.edit` 与 `SettingsController` 拒写）；`policy.patches` 本身只保存合法的 Cordis Loader patch，无需做任何插件私有键剥离。
+  - 锁定元数据提取（跨模块第二批契约，对齐 `shared-D9`）：编译出深度冻结的 `SystemPolicy` 对象并作为只读 Cordis 服务 `ctx.systemPolicy` 提供：
     ```ts
     export interface LockedPluginRule {
       readonly id: string
@@ -104,23 +106,23 @@ readSystemPolicy({ embeddedPath, overridePath })  packages/boot/app-boot/src/sys
       readonly sourcePath: string
       readonly patches: readonly PatchOptions[]
       readonly lockedPlugins: readonly LockedPluginRule[]
-      /** Locked config paths per plugin id, e.g. `sandbox-policy` -> `['mode']`, `permission` -> `['presets']`. */
       readonly lockedConfigPaths: Readonly<Record<string, readonly (readonly string[])[]>>
-      /** Allowed permission preset names when policy restricts `permission.presets` or `sandbox-policy.mode`. */
       readonly allowedPermissionPresets: readonly string[] | undefined
-      /** Locked default approval policy when policy pins `approval.policy`. */
       readonly lockedApprovalPolicy: string | undefined
-      /** Locked gateway base URL and allowed model ids when policy constrains intranet gateway (R85). */
       readonly lockedGatewayBase: string | undefined
       readonly allowedModelIds: readonly string[] | undefined
       isPluginLocked(id: string, moduleName?: string): LockedPluginRule | undefined
       isConfigPathLocked(ns: string, path: readonly string[]): boolean
     }
     ```
-  - **R85 网关地址与可用模型锁定提取**：当策略数组包含针对 `id: 'llm-intranet-sync'` 的规则且其 `config` 声明了 `gatewayBase` 或 `allowedModelIds` 时，`extractPolicyLocks` 校验 `gatewayBase` 为不含用户信息/查询/片段的 `https:` URL（与 `shared-D4` 同规）、`allowedModelIds` 为非空字符串数组（或空数组），将其写入 `SystemPolicy.lockedGatewayBase` / `SystemPolicy.allowedModelIds`，并在 `lockedConfigPaths['llm-intranet-sync']` 中登记 `['baseUrl']`、`['gatewayBase']`、`['allowedModelIds']`（供 `ConfigEditor.edit` 与 `SettingsController` 拒写）；同时**从发给 `readProfilePatches` 的 Cordis patch `config` 中剥离 `gatewayBase` 与 `allowedModelIds` 策略元键**，避免传入 `dsh-llm-intranet-sync` 的严格 Cordis `Config`（已按 `intranet-gateway-D1` 移除 `baseUrl`）。
-  - 默认内嵌策略文件（仓库随包模板 `packages/boot/app-boot/resources/default-policy.yml`，由 `desktop-app` 打包进 `resources/runtime/enterprise/policy.yml`）：
-    - 锁定 R60–R64 移除清单全部插件为 `disabled: true`（按 `id` 和 `name` 双重标记：`deepseek-account`/`@deepseek-ai/dsh-deepseek-account-platform`、`llm-deepseek`/`@deepseek-ai/dsh-llm-deepseek-api-key`、`llm-deepseek-account`/`@deepseek-ai/dsh-llm-deepseek-account`、`session-telemetry-otel`/`@deepseek-ai/dsh-session-telemetry-otel`、`desktop-product-telemetry`/`@deepseek-ai/dsh-host-product-telemetry-otel`、`product-analytics`/`@deepseek-ai/dsh-client-product-analytics`、`message-feedback`/`@deepseek-ai/dsh-message-feedback`、`web-search-deepseek`/`@deepseek-ai/dsh-web-search-deepseek`、`web-deepseek-api`/`@deepseek-ai/dsh-web-deepseek-api`），并锁定 `ui-plugin-manager` 的 `registryProbeEnabled: false`。
-    - 锁定 `sandbox-policy.mode` 为 `'workspace-write'`、`approval.policy` 为 `'ask'`、`permission.presets` 不含 `danger-full-access`（与 `tool-execution` 配合）。
+  - 默认内嵌策略文件（仓库随包模板 `packages/boot/app-boot/resources/default-policy.yml`，并由 `desktop-app` 复制到 `resources/runtime/enterprise/policy.yml`）：
+    - 锁定 R60–R64 及危险实验能力全部移除清单插件为 `disabled: true`（按 `id` 和 `name` 双重标记）：
+      - 官方账号与模型（R60）：`deepseek-account`/`@deepseek-ai/dsh-deepseek-account-platform`、`llm-deepseek`/`@deepseek-ai/dsh-llm-deepseek-api-key`、`llm-deepseek-account`/`@deepseek-ai/dsh-llm-deepseek-account`；
+      - 遥测、会话日志上传、产品统计与反馈（R62）：`session-log-deepseek`/`@deepseek-ai/dsh-session-log-deepseek`、`ui-settings-session-log`/`@deepseek-ai/dsh-client-ui-settings-session-log`、`otel`/`@deepseek-ai/dsh-otel`、`session-telemetry-otel`/`@deepseek-ai/dsh-session-telemetry-otel`、`desktop-product-telemetry`/`@deepseek-ai/dsh-host-product-telemetry-otel`、`product-analytics`/`@deepseek-ai/dsh-client-product-analytics`、`message-feedback`/`@deepseek-ai/dsh-message-feedback`、`ui-message-feedback`/`@deepseek-ai/dsh-client-ui-message-feedback`、`command-feedback`/`@deepseek-ai/dsh-command-feedback`；
+      - 公网搜索与搜索设置页（R63）：`web-search-deepseek`/`@deepseek-ai/dsh-web-search-deepseek`、`web-deepseek-api`/`@deepseek-ai/dsh-web-deepseek-api`、`web-search-exa`/`@deepseek-ai/dsh-web-search-exa`、`web-search-perplexity`/`@deepseek-ai/dsh-web-search-perplexity`、`ui-settings-web-search`/`@deepseek-ai/dsh-client-ui-settings-web-search`；
+      - 插件推荐（`packages/experimental/personalized-recommendations/cordis.patch.yml:1-13` 内的真实推荐插件行）与硬编码 `danger-full-access` 的实验自动审查（R64、R74）：`creation-recommendations`/`@deepseek-ai/dsh-creation-recommendations`、`client-ui-creation-recommendations`/`@deepseek-ai/dsh-client-ui-creation-recommendations`、`plugin-recommendations`/`@deepseek-ai/dsh-plugin-recommendations`、`client-ui-plugin-recommendations`/`@deepseek-ai/dsh-client-ui-plugin-recommendations`、`action-cards`/`@deepseek-ai/dsh-action-cards`、`client-ui-action-cards`/`@deepseek-ai/dsh-client-ui-action-cards`、`auto-review`/`@deepseek-ai/dsh-experimental-auto-review`。
+    - 锁定安全执行核心插件为 `disabled: false`（防止用户补丁通过 `disabled: true` 卸掉沙箱与审批防线）：`sandbox`/`@deepseek-ai/dsh-sandbox-local`、`sandbox-policy`/`@deepseek-ai/dsh-sandbox-policy`、`fs-sandbox`/`@deepseek-ai/dsh-fs-sandbox`、`approval`/`@deepseek-ai/dsh-user-approval`、`permission`/`@deepseek-ai/dsh-permission-presets`。
+    - 锁定 `tool-web`（含顶层与 `agent-preset` 子树内 `tool-web`）的 `config.search: false`（R63），锁定 `ui-plugin-manager` 的 `config.registryProbeEnabled: false`（R64），锁定 `sandbox-policy.mode` 为 `'workspace-write'`、`approval.policy` 为 `'ask'`、`permission.presets` 仅含 `read-only` 与 `workspace-write`（不含 `danger-full-access`，并在 `S82` 为 `tool-bash`/`tool-pwsh` 新增 `requireApprovalPerCommand` Schema 后，补充锁定交互式 `preset-standard`/`preset-ptc`/`preset-cordis` 子树内 `tool-bash` 与 `tool-pwsh` 的 `requireApprovalPerCommand: true`，不影响无 `preset-*` 的非交互 `headless`）。
 - 没动的相关模块和原因：不增加文件监听（热更新策略需重启进程，`app-boot-T15`）；`client-ui` 如何渲染"由管理员配置"文案由 `client-ui` 消费 `SettingsController.describe` 和 `PluginManager.listPlugins` 落实。
 
 ### 契约
@@ -128,7 +130,7 @@ readSystemPolicy({ embeddedPath, overridePath })  packages/boot/app-boot/src/sys
 - 接口：Cordis 只读服务 `systemPolicy`（`@deepseek-ai/cordis` 声明合并 `Context.systemPolicy?: SystemPolicy`），在第一个插件挂载之前注入，与 `enterpriseConfig` 同生命周期。
   - `client-ui` 通过 `SettingsController.describe` 返回的 `SettingsNamespaceView.lockedFields`（每项含 `{ readonly value: JsonValue; readonly source: 'embedded' | 'override' }`）与 `PluginManager.listPlugins` 的 `readOnlyReason: 'policy-locked'` 读取，无需直接访问文件（R87，均由本模块 `app-boot-D4` 作为 Host 唯一属主产出）。
   - `tool-execution` 的 `permission-presets` 和 `user-approval` 通过 `ctx.get('systemPolicy')` 读取 `allowedPermissionPresets` 和 `lockedApprovalPolicy`，强制限制运行时切预设与审批策略（R82）。
-  - R85 运行时消费：`app-boot-D3` 在 `runProfile` 注入 `enterpriseConfig` 前经 `applySystemPolicyToEnterpriseConfig` 将 `systemPolicy.lockedGatewayBase` 覆盖到只读 `enterpriseConfig.gatewayBase`；`intranet-gateway-D6`（`S70`）消费 `ctx.get('systemPolicy')`，以 `lockedGatewayBase` 作为网关基址（双保险）并按 `allowedModelIds` 过滤模型列表与拦截越界推理。
+  - R85 运行时消费：`app-boot-D3` 在 `runProfile` 注入 `enterpriseConfig` 前经 `applySystemPolicyToEnterpriseConfig` 将 `systemPolicy.lockedGatewayBase` 覆盖到只读 `enterpriseConfig.gatewayBase`；`intranet-gateway-D6`（`S79`）消费 `ctx.get('systemPolicy')`，以 `lockedGatewayBase` 作为网关基址（双保险）并按 `allowedModelIds` 过滤模型列表与拦截越界推理。
 
 ### 数据与迁移
 
@@ -165,17 +167,20 @@ packages/bundle/headless/src/index.ts:339-346  headless runner 校验 --permissi
 - **`ProfileContext` 扩展**（`packages/boot/app-boot/src/profile-context.ts:25-42`）：新增可选只读字段 `readonly systemPolicy?: SystemPolicy`。
 - **`readProfilePatches` 策略层叠加与防绕过校验**（`packages/boot/app-boot/src/profile-context.ts:114-131`）：
   1. 既有层序保持不变：bundles → profile `cordis.patch.yml` → `$DSH_HOME/cordis.patch.yml` → `--patch` overlays → `resourceStores` → `telemetryPatch`。
-  2. 若 `context.systemPolicy !== undefined`，先在所有上述层之后执行 `applySystemPolicyPatches(composedBeforePolicy, context.systemPolicy)`：
-     - **剥离锁定字段上的 `!!js` 与下层覆盖（R108、R85）**：对每条策略 patch，若 `disabled` 被锁定，直接以字面量布尔值覆盖目标行 `disabled`；若 `config` 字段被锁定，先取当前合成行的 `config` 对象，将策略中声明的锁定路径以字面量值强制覆盖（替换掉用户层或 base 层写入的 `{ __jsExpr: ... }` 表达式，包括 `packages/bundle/base/cordis.patch.yml:246` 的 `!!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'` 和 `:262` 的 `approval.policy` 表达式，从而让 `DSH_PERMISSION_MODE` 无法绕过锁定预设，`app-boot-T28`、`app-boot-T34`、`app-boot-T36`）；对 `llm-intranet-sync` 行，清除用户层企图注入的 `baseUrl`/`gatewayBase`/`allowedModelIds` 字段，不将其传入插件严格 `Config`（`app-boot-T27`）。
-     - **防 `insert` 冒充锁定插件（R84、R108）**：扫描合成后全部行（含嵌套 group），凡是 `row.name` 匹配某条 `disabled: true` 的锁定规则（即使 `row.id` 是用户通过 `--patch` `insert` 伪造的新 id），追加 `{ id: row.id, disabled: true }` 强制禁用（`app-boot-T29`）。
-     - **缺失目标校验（`app-boot-T31`）**：策略锁定 `disabled: true` 的 id 在组合中不存在时静默通过（目标本就不存在）；策略锁定 `disabled: false`（强制启用）的 id 在组合中不存在时抛出 `SystemPolicyError`，指出缺失插件 id 并中止启动。
-  3. **合成后终检**：对最终 `patches` 再运行一次 `composeEntries([patches])`，断言每个锁定插件的 `disabled` 和每个锁定字段的字面量值与 `systemPolicy` 完全相等且不含 `__jsExpr`；任一不符即抛错中止启动。
-  4. **热重载幂等（`app-boot-T14`）**：`readProfilePatches` 每次从干净的 `structuredClone` 重新合成并生成策略 tail patch，不会重复叠加。
+  2. 若 `context.systemPolicy !== undefined`，先在用户层补丁（profile、`DSH_HOME`、`--patch`、`resourceStores`）做**前置净化**，再在合成结果上执行 `applySystemPolicyPatches(composedBeforePolicy, context.systemPolicy)`：
+     - **封堵 4 条补丁绕过路径（R83、R84、R108）**：
+       1. **匿名 `insert` 与嵌套子树全覆盖**：递归扫描所有层中的顶层行、`insert` 数组、`cordis:group` 的 `config` 数组、`@deepseek-ai/dsh-agent-preset` 的 `config.plugins` 子树以及 `cordis:include`/`@deepseek-ai/cordis-plugin-include`（对用户层补丁引入的外部 `cordis:include` 若包含或指向被策略禁用的插件，直接抛出 `SystemPolicyError` 拒绝启动；对任何匿名 `insert` 条目在合成前赋予确定性合成 `id: __policy_anon_${layer}_${index}` 或原地标记 `disabled: true`），杜绝挂载期随机赋 `id` 逃逸（`app-boot-T29`）。
+       2. **重复 `id` 全量覆盖**：扫描合成树中同一 `id` 或同一 `moduleName` 的全部出现位置（而非仅最后一条），逐一施加禁用或字段覆盖；若用户补丁恶意制造重复核心安全插件 `id` 企图遮蔽策略，直接抛 `SystemPolicyError`。
+       3. **整块 `config: !!js` 与锁定字段 `__jsExpr` 剥离**：当某插件存在任何策略锁定配置路径（含顶层与 `agent-preset.config.plugins` 内的 `tool-web.search`、`sandbox-policy.mode`、`approval.policy`、`permission.presets`、`ui-plugin-manager.registryProbeEnabled`）时，若下层将整块 `row.config` 写成 `{ __jsExpr: ... }`，先将其重置为空对象 `{}` 再写入锁定字面量，并递归剥离所有锁定路径上的 `{ __jsExpr: ... }`（包括覆盖 `packages/bundle/base/cordis.patch.yml:250` 与 `:266` 的 `DSH_PERMISSION_MODE` 表达式，使 `DSH_PERMISSION_MODE` 无法绕过锁定预设，`app-boot-T28`、`app-boot-T34`、`app-boot-T36`）；对 `llm-intranet-sync` 行清除用户层企图注入的 `baseUrl`/`gatewayBase`/`allowedModelIds`（`app-boot-T27`）。
+       4. **已移除插件零告警跳过与必启插件强校验（`app-boot-T31`）**：当某条 `disabled: true` 锁定规则在 `composedBeforePolicy`（含全部子树）中根本不存在时，**不追加冗余 `{ id, disabled: true }` patch 行**，避免 `vendor/include/src/patch.ts:88` 打印 `"entry ... not found"` 告警；仅当合成树中实际出现了匹配的 `id` 或 `name` 时才原地或追加覆盖为 `disabled: true`。反之，对策略锁定 `disabled: false`（如 `sandbox`、`sandbox-policy`、`fs-sandbox`、`approval`、`permission`）的插件，若用户补丁将其设为 `disabled: true` 则强制覆写回 `disabled: false`，若在发布组合（`web`/`desktop`/`headless`）中缺失该核心插件则抛出 `SystemPolicyError` 中止启动。
+  3. **合成后终检**：对最终 `patches` 再运行一次 `composeEntries([patches])` 并递归遍历全部子树（含 `cordis:group` 与 `agent-preset.config.plugins`），断言不存在任何处于启用态的被禁 `id`/`moduleName`、所有 `disabled: false` 核心插件均处于启用态、且每个锁定配置路径的字面量值与 `systemPolicy` 完全相等且不含 `__jsExpr`；任一不符即抛 `SystemPolicyError` 中止启动。
+  4. **热重载幂等（`app-boot-T14`）**：`readProfilePatches` 每次从干净的 `structuredClone` 重新合成并生成策略层，不会重复叠加。
 - **双路径启动接入与 R85 `enterpriseConfig` 合并（R85、R101、R107）**：
   - 在 `packages/boot/app-boot/src/enterprise-config.ts` 新增纯函数 `applySystemPolicyToEnterpriseConfig(enterprise: EnterpriseConfig, policy?: SystemPolicy): EnterpriseConfig`：当 `policy?.lockedGatewayBase !== undefined` 时返回新的深度冻结 `EnterpriseConfig`（将 `gatewayBase` 覆盖为 `policy.lockedGatewayBase`，优先级高于内嵌 `enterprise.json` 与 `/etc/dsh-kylin/deploy.yml`），确保 R85 在启动注入点即刻生效（`app-boot-T27`）。
-  - CLI：`apps/cli/src/profile-boot.ts:224-236` 的 `composeProfile` 与 `:316-326` 的 `runProfile` 读取 `systemPolicy`（当 `options.systemPolicy` 未传入且存在内嵌策略路径或 `/etc/dsh-kylin/policy.yml` 时调用 `readSystemPolicy`），写入 `profileContext.systemPolicy`、在 `hostCtx.provide('enterpriseConfig', ...)` 前应用 `applySystemPolicyToEnterpriseConfig(options.enterprise, policy)` 并 `hostCtx.provide('systemPolicy', policy)`；策略无效时进程非 0 退出并在 stderr 指出文件路径（`app-boot-T18`）。
-  - 桌面 Host：`apps/desktop-host/src/index.ts:30-38` 强制要求主进程传入内嵌策略路径（`DSH_DESKTOP_SYSTEM_POLICY`），未传入时直接启动失败并报错（`app-boot-T22`），绝不在无策略状态下继续运行；读取后传入 `runProfile({ ..., enterprise, systemPolicy })`，与 CLI 共享完全相同的 `applySystemPolicyToEnterpriseConfig` 与 `readProfilePatches` 逻辑（`app-boot-T21`、`app-boot-T24`）。
-- **`dump-config` 导出策略层（`app-boot-T19`）**：`apps/cli/src/dump-config.ts:51-75` 的 `collectConfigDumpLayers` 在 `patches` 之后追加 `{ label: `system-policy (${policy.sourcePath})`, patches: [...policy.patches] }`，使 `dsh --dump-config` 稳定输出策略层与来源注释。
+  - 打包态桌面 CLI（`apps/desktop-host/src/cli.ts:19-33`）：当 `process.env.DSH_DESKTOP_SYSTEM_POLICY` 未设置时，默认传入 `join(supportDir, 'enterprise', 'policy.yml')`。
+  - CLI：`apps/cli/src/profile-boot.ts:224-236` 的 `composeProfile` 与 `:316-326` 的 `runProfile` 对发布组合（`web`、`desktop`、`headless`）默认调用 `readSystemPolicy({ embeddedPath: process.env.DSH_DESKTOP_SYSTEM_POLICY ?? resolveDefaultEmbeddedPolicyPath(), overridePath: process.env.DSH_SYSTEM_POLICY_OVERRIDE ?? '/etc/dsh-kylin/policy.yml' })`（非企业组合如 `sdk`/`acp` 在未显式配置策略路径时不强制加载），写入 `profileContext.systemPolicy`、在 `hostCtx.provide('enterpriseConfig', ...)` 前应用 `applySystemPolicyToEnterpriseConfig(options.enterprise, policy)` 并 `hostCtx.provide('systemPolicy', policy)`；策略无效时进程非 0 退出并在 stderr 指出文件路径（`app-boot-T18`）。
+  - 桌面 Host：`apps/desktop-host/src/index.ts:30-38` 强制要求主进程传入内嵌策略路径（`DSH_DESKTOP_SYSTEM_POLICY`），未传入或文件缺失时直接启动失败并报错（`app-boot-T22`），绝不在无策略状态下继续运行；读取后传入 `runProfile({ ..., enterprise, systemPolicy })`，与 CLI 共享完全相同的 `applySystemPolicyToEnterpriseConfig` 与 `readProfilePatches` 逻辑（`app-boot-T21`、`app-boot-T24`）。
+- **`dump-config` 导出策略层且不污染 `--dump-config-schema`（`app-boot-T19`）**：`apps/cli/src/dump-config.ts:51-75` 的 `collectConfigDumpLayers` 追加由 `buildSystemPolicyPatchLayer(composeEntries(layersBeforePolicy), policy)` 生成的合成后策略层 `{ label: \`system-policy (\${policy.sourcePath})\`, patches: synthesizedPolicyPatches }`（仅含作用在已存在目标上且保留同节未锁定字段的标准 Cordis patch，不直接塞入未合并的原始 `policy.patches`），使共用 `collectConfigDumpLayers` 的 `--dump-config-schema` 零报错、零告警通过；同时在 `formatConfigDump` 输出头部/尾部附加只读 `# systemPolicy summary` 注释块，稳定展示 `source`、`sourcePath`、`lockedGatewayBase` 与 `allowedModelIds`。
 - **headless `--permission-mode` 与 `--approval-policy` 受策略约束（R82、`app-boot-T35`、`app-boot-T38`）**：在 `packages/bundle/headless/src/index.ts:339-349`，无论首次运行还是 `--session-id` 恢复会话，解析 `permissionMode` 后若 `ctx.get('systemPolicy')?.allowedPermissionPresets` 已定义且不含该预设，立即抛出错误并指出该预设被系统策略禁止（不静默回退）；`approvalPolicy` 同理校验 `lockedApprovalPolicy`。
 - 没动的相关模块和原因：`packages/boot/app-boot/src/index.ts:236` 的 `loadLayeredEnv` 已经拒绝 `.env` 设置 `DSH_*`（`app-boot-T37`），无需改动；`vendor/include/src/patch.ts:101-105` 的整键替换语义不变，锁定覆盖通过生成完整的策略 patch 行并做合成后终检完成，避免分叉 vendored Cordis。
 
@@ -212,19 +217,20 @@ PluginManager.setBundleEnabled                packages/boot/plugin-manager/src/i
 
 ### 改什么
 
-- **唯一 Host 属主边界**：本节（`S22`、`S23`）是 Host 侧 `SettingsNamespaceView.lockedFields`、`SettingsController` 系统策略执行与 `PluginManager` `'policy-locked'` 执行的唯一属主；`client-ui`（`S58`、`S59`）仅在前端消费这些字段与错误码，不再重复修改任何 Host 文件。（注：`packages/api/settings-controller/src/index.ts` 中第一批的 `enterpriseConfig` 模型配置写保护由 `model-access-D5` / `S49` 负责，与本节第二批通用 `systemPolicy` 锁定正交、互不重复。）
+- **唯一 Host 属主边界**：本节（`S80`、`S81`）是 Host 侧 `SettingsNamespaceView.lockedFields`、`SettingsController` 系统策略执行与 `PluginManager` `'policy-locked'` 执行的唯一属主；`client-ui`（`S86`、`S87`）在前端消费这些字段与错误码，不再重复修改任何 Host 文件。（注：`packages/api/settings-controller/src/index.ts` 中第一批的 `enterpriseConfig` 模型配置写保护由 `model-access-D5` / `S49` 负责，与本节第二批通用 `systemPolicy` 锁定正交、互不重复。）
 - **类型化错误 `PolicyLockedError`**（导出自 `packages/boot/app-boot/src/system-policy.ts`）：携带 `code = 'policy-locked'`、`target`（插件 id 或命名空间）、`paths`（被锁定的字段路径列表）、`source`（`'embedded' | 'override'`）、`sourcePath`。
-- **`ConfigEditor.edit`**（`packages/boot/config-editor/src/index.ts:87-148`）：
-  - 在写入 `cordis.patch.yml` 之前，检查 `this.ownerContext.profileContext.systemPolicy`：若 `next` 改写了 `entry.options.id` 下任一被策略锁定的路径（含 `llm-intranet-sync` 的 `baseUrl`/`gatewayBase`/`allowedModelIds` 或其他锁定配置路径，与当前策略锁定值不等），或者 `:136-140` 合成后 `effective.config` 与 `next` 差异落入策略锁定字段，立即抛出 `PolicyLockedError`，不修改补丁文件（`app-boot-T41`、`app-boot-T42`、`app-boot-T44`、`app-boot-T45`）。
-  - 因为一次提交同时包含锁定与未锁定字段时会在 `writeFileAtomic` 之前整体拒绝，所以保持原子性（`app-boot-T42`）；并发写入已由 `:93` `withFileLock` 和 `:152` `hmr.runExclusive` 串行化（`app-boot-T45`、`client-ui-T5`）。
+- **`ConfigEditor.edit`（值感知锁定比对）**（`packages/boot/config-editor/src/index.ts:87-148`）：
+  - 在写入 `cordis.patch.yml` 之前，检查 `this.ownerContext.profileContext.systemPolicy`：对 `entry.options.id` 下被策略锁定的每条字段路径，**比对 `next` 中的目标值与策略锁定的生效值（深度 JSON 值相等）**。仅当 `next` 试图改变任一锁定路径的生效值（或向 `llm-intranet-sync` 写入 `baseUrl`/`gatewayBase`/`allowedModelIds`），或者 `:136-140` 合成后 `effective.config` 在锁定字段上与 `next` 不一致时，立即抛出 `PolicyLockedError`，不修改补丁文件（`app-boot-T41`、`app-boot-T42`、`app-boot-T44`、`app-boot-T45`）。当整节保存仅修改了同命名空间下的**未锁定字段**且所有锁定字段保持策略生效值不变时，放行未锁定字段写入（避免整节 `replace` 误杀未锁定字段修改）。
+  - 因为一次提交若同时改写了锁定字段值与未锁定字段会在 `writeFileAtomic` 之前整体拒绝，所以保持原子性（`app-boot-T42`）；并发写入已由 `:93` `withFileLock` 和 `:152` `hmr.runExclusive` 串行化（`app-boot-T45`、`client-ui-T5`）。
 - **`SettingsNamespaceView` 与 `SettingsController`**（`packages/settings/settings/src/types.ts:22-45`、`packages/api/settings-controller/src/index.ts:98-158,187-268`）：
   - 在 `packages/settings/settings/src/types.ts:22-45` 的 `SettingsNamespaceView` 新增可选只读字段 `lockedFields?: Readonly<Record<string, { readonly value: JsonValue; readonly source: 'embedded' | 'override' }>>`（纯 wire DTO 类型，不引入对 `app-boot` 的运行时依赖）。
   - `SettingsController#describe`（`packages/api/settings-controller/src/index.ts:98-105`）：可选读取 `this.ctx.get('systemPolicy')`；若策略锁定了某命名空间的字段，则在对应的 `SettingsNamespaceView` 上填充 `lockedFields`（键为点分路径如 `'defaultPreset'`）；策略未加载或锁定表为空时不附加该字段，保持返回结构与改动前一致（`app-boot-T43`、`client-ui-T1`、`T2`、`T4`、R87）。
   - `SettingsController#write` 与 `rejected()`（`packages/api/settings-controller/src/index.ts:187-268`）：
-    - 在调用 `settings.update/replace/mutate` 前，若 `ctx.get('systemPolicy')` 存在，校验本次写入涉及路径是否命中 `isConfigPathLocked(ns, path)`（以及权限预设修改是否违反 `allowedPermissionPresets`）；同时捕获底层 `ConfigEditor.edit` 抛出的 `PolicyLockedError`；统一转换为 `RemoteError('settings/policy-locked', ..., { ns, fields, reason: 'policy-locked', source })` 并记录一条 `settings.write.policy_locked`（`info`，含 `ns`、`fields`、`op`，不含字段值），不修改设置文档；并发到达的对未锁定字段的写入照常独立成功（`app-boot-T40`、`T42`、`T44`、`client-ui-T3`、`T5`）。
-- **`PluginManager`**（`packages/boot/plugin-manager/src/types.ts:26,38-43,55-58`、`packages/boot/plugin-manager/src/index.ts:465-481,832-856`）：
+    - 在调用 `settings.update/replace/mutate` 前，若 `ctx.get('systemPolicy')` 存在：对 `mutate` 操作拒绝任何针对锁定路径且新值与策略锁定值不等（或 `unset` 锁定路径）的变更；对整节 `replace`/`update` 操作，比对提交对象与策略锁定值，**仅当某锁定字段的值发生实际变更（或权限预设超出 `allowedPermissionPresets`）时拒绝**；同时捕获底层 `ConfigEditor.edit` 抛出的 `PolicyLockedError`；统一转换为 `RemoteError('settings/policy-locked', ..., { ns, fields, reason: 'policy-locked', source })` 并记录一条 `settings.write.policy_locked`（`info`，含 `ns`、`fields`、`op`，不含字段值），不修改设置文档；并发或同节中未改写锁定值的普通字段写入照常成功（`app-boot-T40`、`T42`、`T44`、`client-ui-T3`、`T5`）。
+- **`PluginManager` 及穷举消费端同步**（`packages/boot/plugin-manager/src/types.ts:26,38-43,55-58`、`packages/boot/plugin-manager/src/index.ts:465-481,832-856`、`packages/boot/plugin-manager/src/tools.ts:13`、`packages/client/ui-plugin-manager/src/client/presentation.ts:49`）：
   - `ReadOnlyReason` 联合类型扩展为 `'management-required' | 'unaddressable' | 'policy-locked'`（`PluginInfo.readOnlyReason` 与 `ManagementError.code` 自动复用该联合类型）。
-  - `listPlugins()` 在 `:472` 检查 `PROTECTED_PLUGINS` 之后，查询 `this.ctx.get('systemPolicy')?.isPluginLocked(candidate?.id ?? entry.entryId, entry.moduleName)`；命中时返回 `{ ...entry, readOnlyReason: 'policy-locked' as const }`（`app-boot-T46`、`app-boot-T48`、R87）。
+  - **剥离 `'include:'` 前缀匹配**：`listPlugins()` 在 `:472` 检查 `PROTECTED_PLUGINS` 之后，先将 `candidate?.id ?? entry.entryId` 去掉前导 `'include:'` 前缀（`rawId = raw.replace(/^include:/u, '')`），再调用 `this.ctx.get('systemPolicy')?.isPluginLocked(rawId, entry.moduleName)`，确保被组合卸下但由用户补丁引入或出现在 include 视图中的插件也能准确命中 `'policy-locked'`（`app-boot-T46`、`app-boot-T48`、R87）。
+  - **同一步补齐穷举映射表**：在扩展 `ReadOnlyReason` 的同一步（`S81`）同步在 `packages/boot/plugin-manager/src/tools.ts:13` 的 `ERROR_STEPS` 和 `packages/client/ui-plugin-manager/src/client/presentation.ts:49` 的 `CODE_KEYS`（及 locale 字典）补上 `'policy-locked'` 分支，确保全仓 `pnpm run typecheck` 零中间态编译断裂。
   - `setPluginEnabled()`（`:832-843`）在 `:837` `if (row.readOnlyReason !== undefined) throw new ManagementFailure(row.readOnlyReason)` 自动以 `'policy-locked'` 拒绝改写，补丁文件不发生变更（`app-boot-T46`、`app-boot-T48`、`app-boot-T49`）。
   - `setBundleEnabled()`（`:850-856`）启用含已锁定禁用插件的 bundle 时，bundle 内其他未锁定插件照常启用，锁定插件经 `readProfilePatches` 策略层与 `publishAndReload` 保持禁用状态（`app-boot-T47`）；与热重载并发时共享 `hmr.runExclusive`（`app-boot-T50`）。
 - 没动的相关模块和原因：`packages/settings/settings/src/index.ts`（`SettingsForms`）不感知企业策略文件，保持核心文档读写与 schema 投影无耦合（通过委托 `configEditor.edit` 自动受 `PolicyLockedError` 保护）；`packages/boot/plugin-manager/src/patch.ts:25` 的 `writePluginEnabled` 只在 `setPluginEnabled` 通过 `readOnlyReason` 校验后才被调用，无需改动。
@@ -259,17 +265,22 @@ apps/cli/src/profile-boot.ts:194-200             prepareProfile() -> loadProfile
 ### 改什么
 
 - 按 Q34 决定，官方包保留在仓库中以降低上游同步冲突，仅从发布的桌面、Web、headless 组合卸下，并由默认内嵌系统策略双重锁定禁用（R65、R84）：
-  - `packages/bundle/base/cordis.patch.yml`：
-    - 移除 `deepseek-account`（`:120-123`）、`llm-deepseek`（`:531-532`）、`llm-deepseek-account`（`:534-535`）（R60；企业插件 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync` 已在第一批 `S43` 挂载于 `packages/bundle/web-app/cordis.patch.yml`，见 `shared-D7`、`intranet-gateway-D1`）。
-    - 移除 `session-telemetry-otel`（`:218-232`）（R62）。
-    - 移除 `web-search-deepseek`（`:473-476`）、`web-deepseek-api`（`:478-481`），并将 `web`（`:467-471`）的 `searchProvider` 移除（只保留 `fetchProvider: http`，工具列表不再暴露公网搜索工具）（R63）。
-  - `packages/bundle/web-app/cordis.patch.yml`：
-    - 移除 `desktop-product-telemetry`（`:37-47`）、`product-analytics`（`:49-54`）、`message-feedback`（`:61-64`）（R62）。
-    - `ui-plugin-manager`（`:317-318`）显式配置 `registryProbeEnabled: false`，并从 `packages/util/official-bundles/src/bundles.ts:55-72` 的 `OPTIONAL_BUNDLES` 移出 `@deepseek-ai/dsh-personalized-recommendations`（R64）。
+  - `packages/bundle/base/cordis.patch.yml`（同步清理 `packages/bundle/base/package.json` 中已卸除插件依赖）：
+    - 移除 `session-log-deepseek`（`:43-44`）（R60、R62）。
+    - 移除 `deepseek-account`（`:120-123`）、`llm-deepseek`（`:537-538`）、`llm-deepseek-account`（`:540-543`）（R60；企业插件 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync` 已在第一批挂载于 `packages/bundle/web-app/cordis.patch.yml`，见 `shared-D7`、`intranet-gateway-D1`）。
+    - 移除 `otel`（`:202-205`）、`session-telemetry-otel`（`:220-236`）、`command-feedback`（`:328-329`）（R62）。
+    - 移除 `web-search-deepseek`（`:477-482`）、`web-deepseek-api`（`:484-487`），将 `web`（`:471-475`）改为仅保留 `fetchProvider: http`（移除 `searchProvider`），**并将 `tool-web`（`:492-496`）显式配置为 `config: { fetch: true, search: false }`**（因为 `packages/web/tool-web/src/index.ts:58-60` 默认 `search: true` 且无 Provider 时仍会向模型暴露 `web_search` 工具，必须显式置 `search: false` 才能从工具列表彻底移除 `web_search`，R63）。
+  - `packages/bundle/web-app/cordis.patch.yml` 与 `packages/bundle/web-app/presets/{standard,ptc,cordis}.patch.yml`（同步清理 `packages/bundle/web-app/package.json` 依赖）：
+    - 从 `web-app/cordis.patch.yml` 移除 `desktop-product-telemetry`（`:37-48`）、`product-analytics`（`:50-56`）、`message-feedback`（`:63-68`）、`ui-message-feedback`（`:422-425`，避免缺失 Host `messageFeedback` Remote 导致悬空告警）、`ui-settings-session-log`（`:444-445`，移除设置页官方 Session Log 上传开关）、`ui-settings-web-search`（`:465-466`，移除公网搜索设置页）（R60、R62、R63）。
+    - 在 `packages/bundle/web-app/presets/standard.patch.yml:118-122`、`ptc.patch.yml` 与 `cordis.patch.yml` 三个 Agent Preset 的 `tool-web` 条目中，全部显式配置 `config: { fetch: true, search: false }`（仅保留内网可用的 `web_fetch`，彻底移除 `web_search`，R63）。
+    - `ui-plugin-manager`（`web-app/cordis.patch.yml:323-324`）显式配置 `registryProbeEnabled: false`；从 `packages/util/official-bundles/src/bundles.ts:55,65` 的 `OPTIONAL_BUNDLES` 及 `packages/util/official-bundles/src/plugin-manager.ts:43,51,65,69`（`EXTENSION_BUNDLES`、`MORE_BUNDLES`、`EXPERIMENTAL_BUNDLES`）同步移出 `@deepseek-ai/dsh-personalized-recommendations`（R64）与硬编码注册 `danger-full-access` 的 `@deepseek-ai/dsh-experimental-auto-review`（R74），将两者加入 `bundles.ts:37-40` 的 `RETIRED_BUNDLES`，**并同步从 `apps/cli/package.json` 的 `dependencies` 移除这两个包**（避免残留在 `apps/cli` 默认运行时依赖图中触发 `verify-default-product-isolation` 报错）。
+  - `packages/bundle/headless/cordis.patch.yml`：删除 `:45-46` 针对已从 `base` 卸除的 `- id: deepseek-account / disabled: true` 悬空补丁行。
+  - **保持非发布内部组合 `acp` / `sdk` 可工作**：在 `packages/bundle/acp-app/cordis.patch.yml` 与 `packages/bundle/sdk-app/cordis.patch.yml`（及其 `package.json`）中显式补回 `llm-deepseek`（`@deepseek-ai/dsh-llm-deepseek-api-key`），使不对外发布的内部 `acp` 与 `sdk` 组合不受 `base` 移除官方模型适配器的影响。
+  - **精确维护 `scripts/product-package-policy.ts` 与升级指南/快照**：严格按 `scripts/verify-product-use.ts` 规则，仅登记本次卸除后真正脱离全部默认可达闭包（`PROFILE_TEMPLATES` 含 `acp`/`web`/`headless`/`sdk`/`sdk-minimal`、`apps/desktop`、`api/remotes`）的 **11 个非实验仓库目录**（`category: 'optional'`）：`packages/client/ui-message-feedback`、`packages/client/ui-settings-session-log`、`packages/client/ui-settings-web-search`、`packages/credentials/deepseek-account-platform`、`packages/host/product-telemetry-otel`、`packages/llm/llm-deepseek-account`、`packages/session/session-telemetry`、`packages/session/session-telemetry-otel`、`packages/telemetry/otel`、`packages/web/web-deepseek-api`、`packages/web/web-search-deepseek`（**严禁写入** `packages/experimental/*`，严禁写入仍经保留的 `sdk-minimal` 或 `acp-app`/`sdk-app`/`sdk-minimal` → `llm-deepseek-api-key` → `llm-deepseek/src/host.ts` 处于 `defaults.packages` 默认闭包内的 `packages/session/session-log-deepseek` 与 `packages/identity/anonymous-user-id`，以及仍被 `apps/desktop/src/main.ts` 或 `packages/api/remotes/src/client/index.ts` 默认触达的 `packages/credentials/deepseek-account`、`packages/client/product-analytics`、`packages/feedback/message-feedback`、`packages/feedback/command-feedback`）；同步更新 `docs/upgrade-guide/` 与受影响的组合/工具列表快照。
   - `packages/client/ui-plugin-manager/src/index.ts:27`：`registryProbeEnabled` 默认值改为 `false`，避免任何未显式覆写的组合在打开插件页时向 npmjs/npmmirror 发起 ping（R64）。
-  - 升级兼容（`app-boot-T56`）：旧版本用户目录补丁若曾启用 `web-search` 或 `deepseek-account`，因组合已卸下且默认内嵌策略锁定 `disabled: true`，新版本启动两次均不会恢复这些插件（R65）。
+  - 升级兼容（`app-boot-T56`）：旧版本用户目录补丁若曾启用 `web-search` 或 `deepseek-account`，因组合已卸下、`tool-web.search` 已锁为 `false` 且默认内嵌策略锁定禁用，新版本启动两次均不会恢复这些插件或 `web_search` 工具（R65）。
   - 依赖清理（`app-boot-T55`）：`packages/api/session-controller` 的默认模型初始化不再假设 `deepseek-account` 存在（具体改法在 `model-access` 方案中落实，本模块测试覆盖组合缺失 `deepseek-account` 时新建会话不抛错）。
-- 没动的相关模块和原因：`sdk`、`sdk-minimal`、`acp` 组合及测试 fixture 不做强制移除（Q34），避免破坏内部自动化与测试夹具。
+- 没动的相关模块和原因：`sdk-minimal` 及测试 fixture 不做强制移除（Q34），`acp` 与 `sdk` 通过显式挂载 `llm-deepseek` 保持既有自动化测试不受破坏。
 
 ### 契约
 
@@ -286,19 +297,21 @@ apps/cli/src/profile-boot.ts:194-200             prepareProfile() -> loadProfile
 ### 调用链
 
 ```
-pnpm run doc-sync / CI 静态门禁：
+pnpm run hygiene / CI 静态门禁：
 scripts/run-gates.ts:384-401                 ciSharedStaticGates()
   -> scripts/run-gates.ts:387                verify-default-product-isolation
     -> scripts/verify-default-product-isolation.ts:61  verifyDefaultProductIsolation(root)  <- 这里改
-      -> 校验 PROFILE_TEMPLATES.web / headless 合成结果不含 FORBIDDEN_SHIPPED_PLUGINS      <- 新增
+      -> 校验 PROFILE_TEMPLATES.web（含 web-app/presets/*.patch.yml）与 headless 合成结果不含 FORBIDDEN_SHIPPED_PLUGINS 且 tool-web.config.search === false <- 新增
 ```
 
 ### 改什么
 
-- 扩展 `scripts/verify-default-product-isolation.ts:61`（已注册在 `scripts/run-gates.ts:387` 的 `ciSharedStaticGates` 中）：
-  - 定义常量 `FORBIDDEN_SHIPPED_PLUGINS`（包含 R60–R63 全部移除的插件包名与行 id：`@deepseek-ai/dsh-deepseek-account-platform`、`@deepseek-ai/dsh-llm-deepseek-api-key`、`@deepseek-ai/dsh-llm-deepseek-account`、`@deepseek-ai/dsh-session-telemetry-otel`、`@deepseek-ai/dsh-host-product-telemetry-otel`、`@deepseek-ai/dsh-client-product-analytics`、`@deepseek-ai/dsh-message-feedback`、`@deepseek-ai/dsh-web-search-deepseek`、`@deepseek-ai/dsh-web-deepseek-api`、`@deepseek-ai/dsh-personalized-recommendations`）。
-  - 仅检查发布的组合：`PROFILE_TEMPLATES.web`（同时服务桌面与 Web）和 `PROFILE_TEMPLATES.headless`（不检查测试 fixture 与 `sdk`/`acp`，满足 `app-boot-T60`）。
-  - 对每个发布组合按 `bundlePatchPaths` 合成有效 entry 列表，若出现任一禁用列表中的插件（未禁用状态或作为启用行存在），向 `failures` 追加明确报错（含组合名、bundle 名、插件包名与行 id），导致门禁非 0 退出（`app-boot-T58`、`app-boot-T59`）。
+- 扩展 `scripts/verify-default-product-isolation.ts:61`（已注册在 `scripts/run-gates.ts:387` 的 `ciSharedStaticGates` 中，由 `pnpm run hygiene` 调度执行）：
+  - 定义常量 `FORBIDDEN_SHIPPED_PLUGINS`（覆盖 R60–R64 与 R74 全部禁止随发布组合启用的真实插件包名：`@deepseek-ai/dsh-deepseek-account-platform`、`@deepseek-ai/dsh-llm-deepseek-api-key`、`@deepseek-ai/dsh-llm-deepseek-account`、`@deepseek-ai/dsh-session-log-deepseek`、`@deepseek-ai/dsh-client-ui-settings-session-log`、`@deepseek-ai/dsh-otel`、`@deepseek-ai/dsh-session-telemetry-otel`、`@deepseek-ai/dsh-host-product-telemetry-otel`、`@deepseek-ai/dsh-client-product-analytics`、`@deepseek-ai/dsh-message-feedback`、`@deepseek-ai/dsh-client-ui-message-feedback`、`@deepseek-ai/dsh-command-feedback`、`@deepseek-ai/dsh-web-search-deepseek`、`@deepseek-ai/dsh-web-deepseek-api`、`@deepseek-ai/dsh-web-search-exa`、`@deepseek-ai/dsh-web-search-perplexity`、`@deepseek-ai/dsh-client-ui-settings-web-search`、`@deepseek-ai/dsh-creation-recommendations`、`@deepseek-ai/dsh-client-ui-creation-recommendations`、`@deepseek-ai/dsh-plugin-recommendations`、`@deepseek-ai/dsh-client-ui-plugin-recommendations`、`@deepseek-ai/dsh-action-cards`、`@deepseek-ai/dsh-client-ui-action-cards`、`@deepseek-ai/dsh-experimental-auto-review`）。
+  - 仅检查发布的组合：`PROFILE_TEMPLATES.web`（含 `packages/bundle/web-app/presets/*.patch.yml`，同时服务桌面与 Web）和 `PROFILE_TEMPLATES.headless`（不检查测试 fixture 与 `sdk`/`acp`，满足 `app-boot-T60`）。
+  - 对每个发布组合（及 Web Agent Presets）合成有效 entry 列表：
+    1. 若出现任一 `FORBIDDEN_SHIPPED_PLUGINS` 中的插件（未禁用状态或作为启用行存在），向 `failures` 追加明确报错（含组合名、bundle/preset 名、插件包名与行 id）；
+    2. 对任何未禁用的 `@deepseek-ai/dsh-tool-web` 条目，校验其 `config?.search === false`，若未显式关闭公网搜索同样向 `failures` 追加报错，导致门禁非 0 退出（`app-boot-T58`、`app-boot-T59`）。
 - 没动的相关模块和原因：不新建独立顶层脚本，直接复用已接入 `ciSharedStaticGates` 的 `verify-default-product-isolation`，减少维护面。
 
 ### 契约
@@ -323,13 +336,15 @@ packages/experimental/webworker-runtime/src/worker-host.ts:225  require('@deepse
 
 ### 改什么
 
-- 在 `packages/experimental/webworker-runtime/src/worker-host.ts` 引入 `import type * as AppBootModule from '@deepseek-ai/dsh-app-boot'`（纯类型导入，不产生运行时打包依赖，保持 Worker 模块加载器不变）。
-- 增加编译期静态断言：
+- 在 `packages/experimental/webworker-runtime/src/worker-host.ts` 引入 `type AppBootModule = typeof import('@deepseek-ai/dsh-app-boot')`（纯类型导入，不产生运行时打包依赖，保持 Worker 模块加载器不变）。
+- 将原本手写、在 `strictFunctionTypes` 参数逆变下因 `unknown[]` / `LoadedProfile` 窄化而无法直接与 `typeof AppBootModule` 做双向函数赋值的 `AppBootFace`（`:350-362`），改为直接从 `@deepseek-ai/dsh-app-boot` 真实导出签名 `Pick` 派生：
   ```ts
-  type AssertAppBootAssignable<T extends AppBootFace> = T
-  type _CheckAppBootFace = AssertAppBootAssignable<typeof AppBootModule>
+  type AppBootFace = Pick<
+    typeof import('@deepseek-ai/dsh-app-boot'),
+    'boot' | 'loadProfile' | 'reportSkippedBundles' | 'readProfilePatches' | 'loadLayeredEnv' | 'PluginPackages'
+  >
   ```
-- 同步核对 `AppBootFace`（`:350-362`）的 `readProfilePatches`、`loadLayeredEnv`、`loadProfile`、`boot` 参数类型，使 `app-boot` 新增可选参数时不误报（`app-boot-T65`），而一旦给 `readProfilePatches` 等函数新增必填参数或破坏返回值兼容性，`pnpm run typecheck` 立即在 `worker-host.ts` 报错（`app-boot-T63`、`app-boot-T64`）。
+- Worker 内部调用点直接按 `AppBootFace` 真实参数与返回值类型校验：当 `app-boot` 给 `readProfilePatches` 等函数新增可选参数时完全兼容不误报（`app-boot-T65`），而一旦新增必填参数、重命名导出或破坏返回值兼容性，`worker-host.ts` 的 `Pick` 或调用点在 `pnpm run typecheck` 下立即编译报错（`app-boot-T63`、`app-boot-T64`），同时彻底避免手写窄化签名导致的 `strictFunctionTypes` 逆变失败。
 - 没动的相关模块和原因：运行时仍通过 `loader.requireFrom(root)('@deepseek-ai/dsh-app-boot')` 从镜像 VFS 加载，不改变 Worker 运行时行为。
 
 ### 契约

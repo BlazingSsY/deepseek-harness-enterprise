@@ -9,7 +9,7 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {
-  CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, SettingsNamespaceView,
+  CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, ModelCatalog, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -109,6 +109,10 @@ export interface ModelsSettingsState {
   credentialError: string | null
   /** Whether the settings provider accepts writes. */
   writable: boolean
+  /** Whether the deployment runs in read-only enterprise intranet mode. */
+  enterpriseMode: boolean
+  /** Host-provided model catalog snapshot when running in enterprise mode. */
+  enterpriseCatalog: ModelCatalog | null
   /** Every configurable provider joined with its configured/credential state. */
   rows: readonly ProviderRow[]
   /** Namespace views by ns, for the editor's schema/layers/secrets. */
@@ -184,9 +188,7 @@ function apiKeyEnvOf(
 /** The models settings page controller (one per settings surface). */
 export class ModelsSettingsStore {
   /** The snapshot the section renders from (uSES-safe store). */
-  readonly store: SnapshotStore<ModelsSettingsState> = createSnapshotStore<ModelsSettingsState>({
-    status: 'idle', error: null, credentialError: null, writable: false, rows: [], namespaces: new Map(),
-  })
+  readonly store: SnapshotStore<ModelsSettingsState>
 
   /** Latest load wins; an older response never overwrites a newer one. */
   private generation = 0
@@ -198,12 +200,25 @@ export class ModelsSettingsStore {
    * `remote.credentials` namespaces carry the directory and credential reads.
    * @param schema - settings-owned schema and immutable path operations.
    * @param describeFace - the shared mirror's describe face (namespace views and writability).
+   * @param enterpriseMode - whether the deployment runs in read-only enterprise intranet mode.
    */
   constructor(
     private readonly ctx: ClientContext,
     private readonly schema: SettingsSchemaOperations,
     private readonly describeFace: SettingsDescribeFace,
-  ) {}
+    private readonly enterpriseMode = false,
+  ) {
+    this.store = createSnapshotStore<ModelsSettingsState>({
+      status: 'idle',
+      error: null,
+      credentialError: null,
+      writable: false,
+      enterpriseMode,
+      enterpriseCatalog: null,
+      rows: [],
+      namespaces: new Map(),
+    })
+  }
 
   /**
    * Refresh the whole page snapshot: the provider directory and the mirror's
@@ -229,6 +244,21 @@ export class ModelsSettingsStore {
   /** Publish one joined answer; stale answers leave the current refresh in charge. */
   private async read(generation: number): Promise<void> {
     this.store.update((s) => { s.status = 'loading'; s.error = null })
+    if (this.enterpriseMode) {
+      const catalog = await this.ctx.remote.session.modelCatalog()
+      if (generation !== this.generation) return
+      if (!catalog.ok) { this.failLoad(catalog.error.message); return }
+      this.store.update((s) => {
+        s.status = 'ready'
+        s.error = null
+        s.credentialError = null
+        s.writable = false
+        s.enterpriseCatalog = catalog.value
+        s.rows = []
+        s.namespaces = new Map()
+      })
+      return
+    }
     const [registered, declared] = await Promise.all([
       this.ctx.remote.llm.listProviders(),
       this.ctx.remote.llm.listConfigurableProviders(),

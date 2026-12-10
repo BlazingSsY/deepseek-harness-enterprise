@@ -8,11 +8,18 @@ import { LinuxTargetHelper } from 'app-builder-lib/out/targets/LinuxTargetHelper
 import FpmTarget from 'app-builder-lib/out/targets/FpmTarget.js'
 import { createLinuxElectronBuilderConfig } from '../linux-electron-builder.config.mjs'
 import { runtimeFixture } from './runtime-fixture.ts'
+import { smokeDesktopRuntime } from '../scripts/smoke-runtime.ts'
+import { DesktopHostProcess } from '../src/host-process.ts'
+
+vi.mock('../src/host-process.ts', { spy: true })
 
 vi.mock('/apps/desktop/lib/types/runtime-tree.js', async () => import('../src/runtime-tree.ts'))
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
 const nativeBinary = 'ELF fixture dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x0200'
+const embed = { schema: 1, authBase: 'https://auth.intra.test/auth', gatewayBase: 'https://gw.intra.test/v1', clientKey: 'k-s60-builder-fixture' }
+const defaultPolicy = readFileSync(new URL('../../../packages/boot/app-boot/resources/default-policy.yml', import.meta.url), 'utf8')
+const thirdPartyNotices = readFileSync(new URL('../../../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8')
 const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
@@ -46,9 +53,14 @@ async function fixture(includeRuntime: boolean) {
   const appOutDir = join(target, 'artifacts/linux-unpacked')
   const resources = join(appOutDir, 'resources')
   const source = join(target, 'dsh')
-  const descriptor = { ...runtimeFixture(source, manifest.version), platform: 'linux', arch: 'x64' }
+  const descriptor = { ...runtimeFixture(source, manifest.version), platform: 'linux' as const, arch: 'x64' }
   await writeFile(join(source, 'desktop-runtime.json'), `${JSON.stringify(descriptor, undefined, 2)}\n`)
   for (const [path, body] of [
+    [join(target, 'runtime/enterprise/enterprise.json'), JSON.stringify(embed)],
+    [join(resources, 'runtime/enterprise/enterprise.json'), JSON.stringify(embed)],
+    [join(target, 'runtime/enterprise/policy.yml'), defaultPolicy],
+    [join(resources, 'runtime/enterprise/policy.yml'), defaultPolicy],
+    [join(resources, 'THIRD_PARTY_NOTICES.md'), thirdPartyNotices],
     [join(resources, 'app/lib/main.js'), 'export {}'],
     [join(appOutDir, 'deepseek-harness'), nativeBinary],
     [join(resources, 'runtime/primary-runtime/runtime.json'), '{}'],
@@ -60,7 +72,7 @@ async function fixture(includeRuntime: boolean) {
   await chmod(appOutDir, 0o700)
   await chmod(join(appOutDir, 'deepseek-harness'), 0o700)
   if (includeRuntime) await cp(source, join(resources, 'app/dsh'), { recursive: true })
-  return { root, target, appOutDir, resources, config: createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64' }, target) }
+  return { root, target, appOutDir, resources, descriptor, config: createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64' }, target) }
 }
 
 it.each(['x64', 'arm64'])('maps the complete prepared Linux %s runtime and shell files', (arch) => {
@@ -75,6 +87,8 @@ it.each(['x64', 'arm64'])('maps the complete prepared Linux %s runtime and shell
   expect(mappings.some(file => file.to === 'dsh/node_modules' && file.from?.endsWith(`linux-${arch}/dsh/node_modules`))).toBe(true)
   expect(config.extraResources.some(file => typeof file !== 'string' && file.to === 'runtime'
     && file.from?.endsWith(`linux-${arch}/runtime`))).toBe(true)
+  expect(config.extraResources.some(file => typeof file !== 'string' && file.to === 'THIRD_PARTY_NOTICES.md'
+    && file.from?.endsWith('THIRD_PARTY_NOTICES.md'))).toBe(true)
 })
 
 it('packages lifecycle hooks and the system interpreter for DEB-only voice cleanup', () => {
@@ -116,14 +130,25 @@ it('associates Linux windows with the installed desktop entry and application ic
   }
   const helper = { packager, getDescription: () => linux.description }
   expect(LinuxTargetHelper.prototype.getDesktopFileName.call(helper)).toBe('deepseek-harness')
+  expect(config.productName).toBe('DeepSeek Harness')
+  expect(config.appId).toBe('com.deepseek.harness.desktop')
+  expect(linux.executableName).toBe('deepseek-harness')
+  expect(config.deb?.packageName).toBe('deepseek-harness')
+  expect(config.protocols).toEqual([{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }])
   const entry = await LinuxTargetHelper.prototype.computeDesktopEntry.call(helper, linux)
+  expect(entry).toContain('Name=JZ_Harness_Assistant\n')
+  expect(entry).toContain('Comment=专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端\n')
   expect(entry).toContain('StartupWMClass=deepseek-harness\n')
+  expect(entry).toContain('MimeType=x-scheme-handler/dsh;\n')
   expect(entry).toContain('Icon=deepseek-harness\n')
   expect(entry).toContain('Exec="/opt/DeepSeek Harness/deepseek-harness" %U\n')
   const appImageEntry = await LinuxTargetHelper.prototype.computeDesktopEntry.call(
     helper, { ...linux, ...config.appImage }, 'AppRun %U',
   )
+  expect(appImageEntry).toContain('Name=JZ_Harness_Assistant\n')
+  expect(appImageEntry).toContain('Comment=专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端\n')
   expect(appImageEntry).toContain('StartupWMClass=deepseek-harness-appimage\n')
+  expect(appImageEntry).toContain('MimeType=x-scheme-handler/dsh;\n')
   expect(appImageEntry).toContain('Icon=deepseek-harness\n')
   expect(appImageEntry).toContain('Exec=AppRun %U\n')
 })
@@ -198,4 +223,103 @@ it.skipIf(process.platform === 'win32')('verifies every installed runtime file a
   const input = await fixture(true)
   await writeFile(join(input.resources, 'app/dsh/node_modules/@deepseek-ai/dsh-base/index.js'), 'changed bytes')
   await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow('integrity verification failed')
+})
+
+it.each(['beforePack', 'afterPack'] as const)('T3 %s rejects missing and damaged enterprise resources at its own root', async stage => {
+  const input = await fixture(true)
+  const file = join(stage === 'beforePack' ? input.target : input.resources, 'runtime/enterprise/enterprise.json')
+  const run = () => stage === 'beforePack' ? input.config.beforePack() : input.config.afterPack({ appOutDir: input.appOutDir })
+  await rm(file)
+  await expect(run()).rejects.toThrow(/enterprise\.json/u)
+  await writeFile(file, '{"clientKey":"k-s60-builder-fixture" broken}')
+  const damaged = run()
+  await expect(damaged).rejects.toThrow(/enterprise\.json/u)
+  await expect(damaged).rejects.not.toThrow(/s60-builder/u)
+  await writeFile(file, JSON.stringify({ ...embed, gatewayBase: 'http://gw.intra.test' }))
+  await expect(run()).rejects.toThrow(/gatewayBase/u)
+})
+
+it('T4 rejects a valid installed configuration that differs from the prepared bytes', async () => {
+  const input = await fixture(true)
+  await writeFile(join(input.resources, 'runtime/enterprise/enterprise.json'), JSON.stringify(embed, undefined, 2))
+  await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/enterprise\.json.*differs/u)
+})
+
+it.each(['beforePack', 'afterPack'] as const)('S78 %s rejects missing, blank, or unsafe policy.yml at its own root', async stage => {
+  const input = await fixture(true)
+  const file = join(stage === 'beforePack' ? input.target : input.resources, 'runtime/enterprise/policy.yml')
+  const run = () => stage === 'beforePack' ? input.config.beforePack() : input.config.afterPack({ appOutDir: input.appOutDir })
+  await rm(file)
+  await expect(run()).rejects.toThrow(/policy\.yml/u)
+  await writeFile(file, '   \n')
+  await expect(run()).rejects.toThrow(/policy\.yml/u)
+  await writeFile(file, '- id: sandbox\n  disabled: !!js "false"\n')
+  await expect(run()).rejects.toThrow(/policy\.yml/u)
+  await writeFile(file, 'invalid: [unclosed\n')
+  await expect(run()).rejects.toThrow(/policy\.yml/u)
+})
+
+it('S78 rejects a valid installed policy.yml that differs from the prepared bytes', async () => {
+  const input = await fixture(true)
+  await writeFile(join(input.resources, 'runtime/enterprise/policy.yml'), '[]\n')
+  await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/policy\.yml.*differs/u)
+})
+
+it.each(['prepared', 'installed'] as const)('T2 smoke passes the %s enterprise resource to the Host and CLI', async stage => {
+  const input = await fixture(true)
+  const dsh = stage === 'prepared' ? join(input.target, 'dsh') : join(input.resources, 'app/dsh')
+  const runtime = join(stage === 'prepared' ? input.target : input.resources, 'runtime')
+  const expected = join(runtime, 'enterprise/enterprise.json')
+  const expectedPolicy = join(runtime, 'enterprise/policy.yml')
+  const trace = join(input.root, 'cli-inputs.json')
+  const cli = join(dsh, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')
+  await writeFile(cli, [
+    "void import('node:fs').then(({ readFileSync, writeFileSync }) => {",
+    "  const path = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG",
+    "  const policyPath = process.env.DSH_DESKTOP_SYSTEM_POLICY",
+    "  const config = JSON.parse(readFileSync(path, 'utf8'))",
+    "  writeFileSync(process.env.S60_TRACE, JSON.stringify({ path, schema: config.schema, deploy: process.env.DSH_ENTERPRISE_DEPLOY_PATH, policyPath, policyOverride: process.env.DSH_SYSTEM_POLICY_OVERRIDE }))",
+    "  process.stderr.write('S60 captured CLI inputs')",
+    "  process.exitCode = 42",
+    "})",
+  ].join('\n'))
+  const environment = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, S60_TRACE: trace,
+    DSH_DESKTOP_ENTERPRISE_CONFIG: join(input.root, 'decoy.json'), DSH_ENTERPRISE_DEPLOY_PATH: join(input.root, 'decoy.yml'),
+    DSH_DESKTOP_SYSTEM_POLICY: join(input.root, 'decoy-policy.yml'), DSH_SYSTEM_POLICY_OVERRIDE: join(input.root, 'decoy-override.yml') }
+  await expect(smokeDesktopRuntime(dsh, process.execPath, input.descriptor, environment, runtime))
+    .rejects.toThrow(/S60 captured CLI inputs/u)
+  const host = vi.mocked(DesktopHostProcess).mock.calls.at(-1)?.[4]
+  expect(host?.DSH_DESKTOP_ENTERPRISE_CONFIG).toBe(expected)
+  expect(host?.DSH_DESKTOP_SYSTEM_POLICY).toBe(expectedPolicy)
+  expect(host?.DSH_SYSTEM_POLICY_OVERRIDE).toBe(join(host!.DSH_HOME!, 'policy.yml'))
+  const observation = JSON.parse(await readFile(trace, 'utf8'))
+  expect(observation).toEqual({
+    path: expected,
+    schema: 1,
+    deploy: join(host!.DSH_HOME!, 'deploy.yml'),
+    policyPath: expectedPolicy,
+    policyOverride: join(host!.DSH_HOME!, 'policy.yml'),
+  })
+  expect(host?.DSH_ENTERPRISE_DEPLOY_PATH).toBe(observation.deploy)
+})
+
+it.skipIf(process.platform === 'win32')('T2 both Linux hooks accept the same valid staged and installed resource', async () => {
+  const input = await fixture(true)
+  await mkdir(join(input.target, 'electron'))
+  await input.config.beforePack()
+  await input.config.afterPack({ appOutDir: input.appOutDir })
+  const resource = join('runtime/enterprise/enterprise.json')
+  expect((await readFile(join(input.target, resource))).equals(await readFile(join(input.resources, resource)))).toBe(true)
+  const policyResource = join('runtime/enterprise/policy.yml')
+  expect((await readFile(join(input.target, policyResource))).equals(await readFile(join(input.resources, policyResource)))).toBe(true)
+  expect(await readFile(join(input.resources, 'THIRD_PARTY_NOTICES.md'), 'utf8')).toBe(thirdPartyNotices)
+})
+
+it('S88 rejects missing or modified THIRD_PARTY_NOTICES.md in afterPack', async () => {
+  const input = await fixture(true)
+  const packagedNotices = join(input.resources, 'THIRD_PARTY_NOTICES.md')
+  await rm(packagedNotices)
+  await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/THIRD_PARTY_NOTICES\.md/u)
+  await writeFile(packagedNotices, 'modified notices\n')
+  await expect(input.config.afterPack({ appOutDir: input.appOutDir })).rejects.toThrow(/THIRD_PARTY_NOTICES\.md.*differs/u)
 })

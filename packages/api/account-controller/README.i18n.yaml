@@ -3,35 +3,35 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/api/account-controller/README.md
 /:
-  en: 7ba95936e0bd5c50
-  zh: 6ded94fff9da8cbe
+  en: 4f05abecbaa17134
+  zh: 16fc61bd2c0f4a3d
 /deepseek-ai-dsh-api-account-controller:
   en: 8a461bd0ed327ba1
   zh: 456b7cea744b1f3a
 /deepseek-ai-dsh-api-account-controller/summary:
-  en: 76e317532dcd45a4
-  zh: 4571ca03d06f04a1
+  en: 1e838e18497c35dc
+  zh: 066e6a2806e2d32b
 /deepseek-ai-dsh-api-account-controller/table-of-contents:
-  en: af856ba79fe31b8e
-  zh: 15b7d1a5d1856de2
+  en: 7d1fcea122001e0e
+  zh: 3e9d9dfda6f1fb7c
 /deepseek-ai-dsh-api-account-controller/use-this-package:
-  en: 5ad12300bbc151ef
-  zh: 3ccfb6046ab423ef
+  en: 133644bc2992610c
+  zh: af1d388a639acff3
 /deepseek-ai-dsh-api-account-controller/understand-the-implementation:
-  en: d76d0fa4dc48033d
-  zh: e193caafd78250e9
+  en: 3f39c0784b2d8b24
+  zh: 1d3dde20c72971c8
 /deepseek-ai-dsh-api-account-controller/further-exploration:
-  en: e5d7405e19fb6d00
-  zh: f92bdfe5247d758b
+  en: 1e7274f16398ddf5
+  zh: 7ad4295acc27188d
 /deepseek-ai-dsh-api-account-controller/model-experience:
-  en: ee1df7ca3467ee3f
-  zh: 84904a5148da3862
+  en: 108ab64341bfc2cf
+  zh: 14c8385bac49b63e
 /deepseek-ai-dsh-api-account-controller/model-experience/kv-cache-effect:
-  en: ca3015e252db0114
-  zh: ebca9253cf15e8e9
+  en: 12bd90b91762e381
+  zh: ebf658cceb896476
 /deepseek-ai-dsh-api-account-controller/known-limitations-and-deferred-work:
-  en: ae26f88d13444103
-  zh: d875f0909e03e160
+  en: 5c919bdeded73eb1
+  zh: 16319d8d9d5f7161
 /deepseek-ai-dsh-api-account-controller/known-limitations-and-deferred-work/dev-note:
-  en: 68dabcdc229fcb50
-  zh: 85514a7f6087abc3
+  en: 20a09dfcf1326840
+  zh: b5ab52301474f919

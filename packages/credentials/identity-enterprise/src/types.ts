@@ -1,0 +1,97 @@
+/** Client-safe enterprise account views and Cordis lifecycle events. */
+import type { Branded } from '@deepseek-ai/dsh-brand'
+
+/** Server-assigned user id with the `usr_` prefix. */
+export type EnterpriseUserId = Branded<'EnterpriseUserId'>
+
+/** Monotonic id for an enterprise sign-in attempt. */
+export type EnterpriseSignInAttemptId = Branded<'EnterpriseSignInAttemptId'>
+
+/** Credentials submitted for one enterprise sign-in request. */
+export interface EnterpriseSignInInput {
+  readonly username: string
+  readonly password: string
+}
+
+/** Credentials submitted for one enterprise password change request. */
+export interface EnterpriseChangePasswordInput {
+  readonly oldPassword: string
+  readonly newPassword: string
+}
+
+/** Progress of one enterprise sign-in attempt. */
+export type EnterpriseSignInPhase =
+  | 'initializing'
+  | 'exchanging'
+  | 'committing'
+  | 'succeeded'
+  | 'cancelled'
+  | 'failed'
+
+/** Sign-in failure code for client presentation. */
+export type EnterpriseSignInErrorCode =
+  | 'invalid-credentials'
+  | 'account-locked'
+  | 'account-disabled'
+  | 'password-unchanged'
+  | 'session-expired'
+  | 'session-revoked'
+  | 'insecure-auth-url'
+  | 'tls-cert-error'
+  | 'auth-unreachable'
+  | 'protocol'
+
+/** Client-visible progress and retry information for one sign-in attempt. */
+export interface EnterpriseSignInAttemptView {
+  readonly attemptId: EnterpriseSignInAttemptId
+  readonly phase: EnterpriseSignInPhase
+  readonly errorCode?: EnterpriseSignInErrorCode
+  readonly retryAfterSeconds?: number
+}
+
+/** Account profile supplied by the enterprise identity server. */
+export interface EnterpriseProfile {
+  readonly userId: EnterpriseUserId
+  readonly username: string
+  readonly displayName: string
+  readonly company: string
+  readonly department: string
+}
+
+/** Why the local enterprise account session ended. */
+export type EnterpriseSignOutReason = 'user' | 'expired' | 'disabled' | 'revoked'
+
+/** Whether the account has completed enterprise sign-in. */
+export type EnterpriseAccountStatus = 'signed-out' | 'password-change-required' | 'signed-in'
+
+/** Credential-free enterprise account snapshot for `account/watch`. */
+export interface EnterpriseAccountView {
+  readonly status: EnterpriseAccountStatus
+  readonly attempt: EnterpriseSignInAttemptView | null
+  readonly profile: EnterpriseProfile | null
+  /** Whether a startup refresh blocked by a network or TLS failure can be retried. */
+  readonly canRetryStartupRefresh?: boolean
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Enterprise sign-in or startup refresh has established an account session.
+     * @mode emit
+     * @param profile - current enterprise account profile.
+     */
+    'enterprise-identity/signed-in'(profile: EnterpriseProfile): void
+    /**
+     * Local enterprise credentials have been removed.
+     * @mode emit
+     * @param reason - why the local account session ended.
+     * @param previousUsername - username before sign-out, when available.
+     */
+    'enterprise-identity/signed-out'(reason: EnterpriseSignOutReason, previousUsername?: string): void
+    /**
+     * A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+     * @mode emit
+     */
+    'enterprise-identity/session-expired'(): void
+  }
+}

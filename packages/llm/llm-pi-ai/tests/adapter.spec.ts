@@ -11,7 +11,8 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, { createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
-import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import { MODEL_NOT_FOUND_CODE, PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import { MODEL_NOT_FOUND_CODE as SUPPORT_MODEL_NOT_FOUND_CODE } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import { DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM, DEFAULT_MAX_REQUEST_IMAGE_BYTES, DEFAULT_MAX_REQUEST_IMAGES, resolveProfiles } from '../src/config.ts'
@@ -113,6 +114,67 @@ beforeEach(() => {
 })
 
 describe('PiAiAdapter provider routing', () => {
+
+  it.each(['default', 'legacy route', 'legacy model'] as const)('retains standard OpenAI text/image_url blocks with %s settings', async placement => {
+    const server = await mockServer([
+      { status: 400, body: JSON.stringify({ error: { message: 'content[].text is not provided; roles must alternate' } }) },
+      { events: textEvents },
+    ])
+    const legacy = { strictRoleAlternation: true, imagePartText: true }
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, { providers: { vision: { api: 'openai-completions', apiKeyEnv: 'PI_TEST_KEY',
+      baseURL: server.url + '/v1', ...(placement === 'legacy route' ? legacy : {}),
+      models: [{ id: 'vision-model', input: ['text', 'image'], ...(placement === 'legacy model' ? legacy : {}) }] } } })
+    await ctx.plugin(RequestImageStore)
+    const options = { provider: 'vision', model: 'vision-model', messages: [
+      createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first turn' }] }),
+      createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'describe the image' }, { type: 'image', attachment: IMAGE_REF }] }),
+    ] }
+    expect((await assemble(ctx, options)).finish.kind).toBe('error')
+    expect(server.paths).toEqual(['/v1/chat/completions'])
+    expect((await assemble(ctx, options)).finish.kind).toBe('stop')
+    expect(server.paths).toEqual(['/v1/chat/completions', '/v1/chat/completions'])
+    for (const body of server.requests) {
+      const { messages } = body as { messages: { role: string; content: unknown }[] }
+      expect(messages.map(message => message.role)).toEqual(['user', 'user'])
+      expect(messages[1]?.content).toEqual([
+        { type: 'text', text: 'describe the image' }, { type: 'text', text: expect.stringContaining(IMAGE_REF.attachmentId) },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
+      ])
+    }
+    expect(server.requests[1]).toEqual(server.requests[0])
+  })
+
+  it('retains a structured upstream SSE error instead of treating the stream as truncated', async () => {
+    const server = await mockServer([{ events: [JSON.stringify({ error: { code: 'upstream_error', message: 'private fixture detail' } }), '[DONE]'] }])
+    const ctx = await harness(server.url)
+    onTestFinished(() => ctx.fiber.dispose())
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'SERVER', message: expect.stringContaining('upstream_error') } })
+    expect(JSON.stringify(result.finish)).not.toContain('private fixture detail')
+  })
+
+  it.each(['\n', '\r\n', '\r'])('reads a fragmented multiline SSE error with %j line endings', async eol => {
+    const ctx = await harness('https://gateway.invalid')
+    onTestFinished(() => ctx.fiber.dispose())
+    const lines = [': heartbeat', '', 'data: {"error":', 'data: {"message":"私有详情","code":"token_expired"}}', '', 'data: [DONE]', '', '']
+    const bytes = new TextEncoder().encode(lines.join(eol))
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response)
+    onTestFinished(() => { fetchSpy.mockRestore() })
+    const { finish } = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH', serverCode: 'token_expired', status: 401 } })
+    expect(JSON.stringify(finish)).not.toContain('私有详情')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url)
@@ -521,6 +583,107 @@ describe('PiAiAdapter provider routing', () => {
 
     expect(server.paths).toEqual(['/chat/completions'])
     expect(server.closedResponses).toBe(1)
+  })
+
+  async function credentialBoundContext(baseURL: string): Promise<Context> {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    ctx.llm.registerAdapter(['deepseek'], new PiAiAdapter({
+      profiles: () => resolveProfiles({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', baseURL } }),
+      resolveApiKey: () => Promise.resolve('test-key'),
+      withStreamCredential: send => send('test-key'),
+      auth: memoryAuth(),
+    }))
+    return ctx
+  }
+
+  it.each([
+    {
+      label: '403 model_not_permitted',
+      status: 403,
+      body: { error: { code: 'model_not_permitted', message: 'model not permitted' } },
+      code: MODEL_NOT_FOUND_CODE,
+    },
+    {
+      label: '404 model_not_found',
+      status: 404,
+      body: { error: { code: 'model_not_found', message: 'not found' } },
+      code: MODEL_NOT_FOUND_CODE,
+    },
+    {
+      label: '404 model does not exist',
+      status: 404,
+      body: { error: { message: 'The model `deepseek-flash` does not exist' } },
+      code: MODEL_NOT_FOUND_CODE,
+    },
+    {
+      label: '403 account_disabled',
+      status: 403,
+      body: { error: { code: 'account_disabled', message: 'account disabled' } },
+      code: 'AUTH',
+    },
+    {
+      label: '404 unknown route',
+      status: 404,
+      body: { error: { message: 'endpoint route not found' } },
+      code: 'PI_AI_ERROR',
+    },
+  ])('T27 classifies HTTP $label as $code', async ({ status, body, code }) => {
+    const server = await mockServer([{ status, body: JSON.stringify(body) }])
+    const ctx = await harness(server.url)
+    onTestFinished(() => ctx.fiber.dispose())
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code } })
+    expect(server.paths).toEqual(['/chat/completions'])
+  })
+
+  it.each([
+    { status: 403, serverCode: 'model_not_permitted', code: MODEL_NOT_FOUND_CODE },
+    { status: 404, serverCode: 'model_not_found', code: MODEL_NOT_FOUND_CODE },
+    { status: 403, serverCode: 'account_disabled', code: 'AUTH' },
+  ])('T27 classifies gateway HTTP $status $serverCode and SSE frames as $code', async ({ status, serverCode, code }) => {
+    const server = await mockServer([
+      { status, body: JSON.stringify({ error: { code: serverCode, message: 'private gateway detail' } }) },
+      { events: [JSON.stringify({ error: { code: serverCode, message: 'private gateway detail' } }), '[DONE]'] },
+    ])
+    const ctx = await credentialBoundContext(server.url)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+      expect(result.finish).toMatchObject({ kind: 'error', failure: { code, status, serverCode } })
+      expect(JSON.stringify(result.finish)).not.toContain('private gateway detail')
+    }
+  })
+
+  it('T28 keeps 502 and timeouts as retryable SERVER or TIMEOUT failures, unlike MODEL_NOT_FOUND', async () => {
+    expect(LlmPiAi.MODEL_NOT_FOUND_CODE).toBe('MODEL_NOT_FOUND')
+    expect(SUPPORT_MODEL_NOT_FOUND_CODE).toBe('MODEL_NOT_FOUND')
+    const server = await mockServer([
+      { status: 502, body: JSON.stringify({ error: { message: 'bad gateway' } }) },
+      { status: 408, body: JSON.stringify({ error: { message: 'Request timed out' } }) },
+      { status: 502, body: JSON.stringify({ error: { code: 'upstream_error', message: 'private gateway detail' } }) },
+      { status: 408, body: JSON.stringify({ error: { message: 'private gateway detail' } }) },
+    ])
+    const ctx = await harness(server.url)
+    onTestFinished(() => ctx.fiber.dispose())
+    expect((await assemble(ctx, { model: 'deepseek-flash', messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'SERVER' } })
+    expect((await assemble(ctx, { model: 'deepseek-flash', messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
+
+    const gatewayCtx = await credentialBoundContext(server.url)
+    expect((await assemble(gatewayCtx, { model: 'deepseek-flash', messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'SERVER', status: 502, serverCode: 'upstream_error' } })
+    expect((await assemble(gatewayCtx, { model: 'deepseek-flash', messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT', status: 408 } })
+
+    const policy = ctx.llm.providerRetryPolicy('deepseek')
+    expect(policy.mode).toBe('normal')
+    if (policy.mode === 'normal') {
+      expect(policy.retryableCodes).toContain('SERVER')
+      expect(policy.retryableCodes).toContain('TIMEOUT')
+      expect(policy.retryableCodes).not.toContain(MODEL_NOT_FOUND_CODE)
+    }
   })
 })
 

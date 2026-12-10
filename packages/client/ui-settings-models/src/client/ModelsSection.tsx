@@ -23,14 +23,14 @@
 
 import { useId, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, IconPlusOutlineRegular, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
+import { AdminLockedBadge, Button, IconPlusOutlineRegular, Modal, SegmentedControl, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
-import type { LlmNativeAuth, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { LlmNativeAuth, ModelCatalogModel, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 // Type-only: pulls this package's SlotMap merge (the two Models child slots).
 import type {} from './slot-contract.ts'
 import { CustomProviderCard } from './CustomProviderCard.tsx'
 import { deriveKeyRef, protocolChoices, providerUsable, reasoningLevelChoices } from './store.ts'
-import type { ModelsSettingsStore, ProviderRow } from './store.ts'
+import type { ModelsSettingsState, ModelsSettingsStore, ProviderRow } from './store.ts'
 import type { ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import { ProviderEditor, type ProviderEditorProps } from './ProviderEditor.tsx'
@@ -51,6 +51,10 @@ export interface ModelsSectionInjected {
   schema: SettingsSchemaOperations
   /** Section copy. */
   t: (key: keyof typeof en) => string
+  /** Open the Settings -> Intranet diagnostics section when available. */
+  openDiagnostics?: () => void
+  /** Resolve a provider-authored localized badge label against the active locale. */
+  resolveText?: (text: NonNullable<ModelCatalogModel['badge']>['text']) => string
 }
 
 /**
@@ -236,12 +240,195 @@ export function providerCopy(template: string, target: ProviderIdentity): string
  * @returns the section, or null while the shell has not injected yet.
  */
 export function ModelsSection(props: ModelsSectionProps): ReactNode {
-  const { controller, useSnapshot, operations, schema, t, renderSlot } = props
+  const { controller, useSnapshot, operations, schema, t, openDiagnostics, resolveText, renderSlot } = props
   if (
     controller === undefined || useSnapshot === undefined || operations === undefined
     || schema === undefined || t === undefined
   ) return null
-  return <Loaded injected={{ controller, useSnapshot, operations, schema, t }} renderSlot={renderSlot} />
+  return (
+    <Loaded
+      injected={{
+        controller,
+        useSnapshot,
+        operations,
+        schema,
+        t,
+        ...openDiagnostics === undefined ? {} : { openDiagnostics },
+        ...resolveText === undefined ? {} : { resolveText },
+      }}
+      renderSlot={renderSlot}
+    />
+  )
+}
+
+/** Resolve the localized "Configured by administrator" label via `common` fallback, or the section's read-only tag in isolated tests. */
+function adminLockedLabel(t: ModelsSectionFace['t']): string {
+  const translate = t as (key: string) => string | undefined
+  const resolved = translate('settings.configuredByAdmin')
+  if (resolved !== undefined && resolved !== 'settings.configuredByAdmin') return resolved
+  return t('enterpriseReadOnlyTag')
+}
+
+/** Check whether any entry in `namespace.lockedFields` covers or sits under `path`. */
+function isPathLocked(namespace: SettingsNamespaceView | undefined, path: readonly string[]): boolean {
+  const locked = namespace?.lockedFields
+  if (locked === undefined) return false
+  const keys = Object.keys(locked)
+  if (keys.length === 0) return false
+  if (path.length === 0) return true
+  const prefix = path.join('.')
+  return keys.some((key) => {
+    if (key === prefix || key.startsWith(`${prefix}.`)) return true
+    const keyParts = key.split('.')
+    return keyParts.length < path.length && keyParts.every((part, index) => part === path[index])
+  })
+}
+
+/** Check whether an entire root key (e.g. `providers`) is directly locked in `namespace.lockedFields`. */
+function isNamespaceRootLocked(namespace: SettingsNamespaceView | undefined, rootKey: string): boolean {
+  const locked = namespace?.lockedFields
+  return locked !== undefined && Object.hasOwn(locked, rootKey)
+}
+
+/** Format a localized badge value, falling back to English when no resolver is injected. */
+function formatBadgeText(
+  text: NonNullable<ModelCatalogModel['badge']>['text'],
+  resolveText: ModelsSectionInjected['resolveText'],
+): string {
+  if (resolveText !== undefined) return resolveText(text)
+  return typeof text === 'string' ? text : text.en
+}
+
+/** Render the read-only enterprise intranet model catalog view without any write or credential controls. */
+function EnterpriseModelsView({
+  controller, state, t, openDiagnostics, resolveText,
+}: {
+  controller: ModelsSettingsStore
+  state: ModelsSettingsState
+  t: ModelsSectionFace['t']
+  openDiagnostics?: (() => void) | undefined
+  resolveText?: ModelsSectionInjected['resolveText'] | undefined
+}): ReactNode {
+  if (state.status === 'error') {
+    /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
+    const errorText = state.error ?? ''
+    return (
+      <div className={styles['section']}>
+        <div className={styles['enterpriseHeader']}>
+          <h2 className={styles['title']}>{t('title')}</h2>
+          <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
+        </div>
+        <p className={styles['intro']}>{t('enterpriseIntro')}</p>
+        <p className={styles['error']} role="alert">{`${t('enterpriseLoadFailed')}: ${errorText}`}</p>
+        <div className={styles['enterpriseEmptyActions']}>
+          <Button variant="outline" onClick={() => { void controller.load() }}>
+            {t('retry')}
+          </Button>
+          <Button variant="primary" onClick={() => { openDiagnostics?.() }}>
+            {t('enterpriseOpenDiagnostics')}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  const catalog = state.enterpriseCatalog
+  if (catalog === null) {
+    return (
+      <div className={styles['section']}>
+        <div className={styles['enterpriseHeader']}>
+          <h2 className={styles['title']}>{t('title')}</h2>
+          <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
+        </div>
+        <p className={styles['intro']}>{t('enterpriseIntro')}</p>
+      </div>
+    )
+  }
+
+  const status = catalog.catalogStatus
+  const showEmptyDiagnostics = status === 'never-fetched' || status === 'invalid-client-config'
+  const emptyKey: keyof typeof en = status === 'never-fetched'
+    ? 'enterpriseEmptyUnreachable'
+    : status === 'invalid-client-config'
+      ? 'enterpriseEmptyInvalidConfig'
+      : status === 'signed-out'
+        ? 'enterpriseEmptySignedOut'
+        : 'enterpriseEmptyModels'
+
+  return (
+    <div className={styles['section']}>
+      <div className={styles['enterpriseHeader']}>
+        <h2 className={styles['title']}>{t('title')}</h2>
+        <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
+      </div>
+      <p className={styles['intro']}>{t('enterpriseIntro')}</p>
+      {catalog.groups.length === 0
+        ? (
+          <div className={styles['enterpriseEmptyCard']}>
+            <p className={styles['enterpriseEmptyText']} role="status">{t(emptyKey)}</p>
+            {showEmptyDiagnostics
+              ? (
+                <div className={styles['enterpriseEmptyActions']}>
+                  {status === 'never-fetched'
+                    ? (
+                      <Button variant="outline" onClick={() => { void controller.load() }}>
+                        {t('retry')}
+                      </Button>
+                    )
+                    : null}
+                  <Button variant="primary" onClick={() => { openDiagnostics?.() }}>
+                    {t('enterpriseOpenDiagnostics')}
+                  </Button>
+                </div>
+              )
+              : null}
+          </div>
+        )
+        : (
+          <ul className={styles['rows']}>
+            {catalog.groups.map(group => (
+              <li key={group.id} className={styles['rowCard']}>
+                <div className={styles['rowHead']}>
+                  <span className={styles['rowIdentity']}>
+                    <span className={styles['rowName']}>{group.name}</span>
+                  </span>
+                </div>
+                <ul className={styles['enterpriseModelList']}>
+                  {group.models.map(model => (
+                    <li key={model.id} className={styles['enterpriseModelItem']}>
+                      <div className={styles['enterpriseModelMain']}>
+                        <span className={styles['enterpriseModelName']}>{model.name}</span>
+                        {model.id === model.name
+                          ? null
+                          : <code className={styles['enterpriseModelId']}>{model.id}</code>}
+                        {model.badge !== undefined || (model.reasoning !== undefined && model.reasoning.efforts.length > 0)
+                          ? (
+                            <div className={styles['enterpriseModelTags']}>
+                              {model.badge === undefined
+                                ? null
+                                : <Tag tone={model.badge.tone}>{formatBadgeText(model.badge.text, resolveText)}</Tag>}
+                              {model.reasoning !== undefined && model.reasoning.efforts.length > 0
+                                ? <Tag tone="info">{t('enterpriseCapabilityReasoning')}</Tag>
+                                : null}
+                            </div>
+                          )
+                          : null}
+                      </div>
+                      {model.description === undefined || model.description.length === 0
+                        ? null
+                        : <p className={styles['enterpriseModelDescription']}>{model.description}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        )}
+      {catalog.failures.map(failure => (
+        <p key={failure.id} role="alert" className={styles['error']}>{`${failure.name}: ${failure.message}`}</p>
+      ))}
+    </div>
+  )
 }
 
 function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
@@ -330,6 +517,17 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   }
 
   if (state.status === 'idle') void controller.load()
+  if (state.enterpriseMode) {
+    return (
+      <EnterpriseModelsView
+        controller={controller}
+        state={snapshot}
+        t={t}
+        openDiagnostics={injected.openDiagnostics}
+        resolveText={injected.resolveText}
+      />
+    )
+  }
   if (state.status === 'error') {
     /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
     const errorText = state.error ?? ''
@@ -375,6 +573,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   // one whose schema names the protocols one may speak; without it mounted
   // there is nothing to declare and the mode is not offered.
   const piAi = state.namespaces.get('llm-pi-ai')
+  const piAiProvidersLocked = isNamespaceRootLocked(piAi, 'providers')
   const protocols = protocolChoices(piAi, schema)
   const reasoningLevels = reasoningLevelChoices(piAi, schema)
   // Each mode is offered while its namespace is mounted and enabled while it
@@ -431,11 +630,22 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           const error = row.entry.error === undefined
             ? null
             : <p role="alert" className={styles['error']}>{row.entry.error}</p>
+          const rowLocked = isPathLocked(namespace, target.settingsPath)
+          const rowReadOnly = !state.writable || rowLocked
           if (needsSetup(row, anyUsable) && !dismissedSetup.has(row.entry.provider)) {
             // First-run posture: the provider exists but has no key — the
             // setup card IS its presence on the page, until the user closes it.
             return (
               <li key={row.entry.provider} className={styles['setupCard']}>
+                {rowLocked
+                  ? (
+                    <div className={styles['rowHead']}>
+                      <span className={styles['rowIdentity']}>
+                        <AdminLockedBadge label={adminLockedLabel(t)} />
+                      </span>
+                    </div>
+                  )
+                  : null}
                 {error}
                 {renderProviderEditor({
                   target,
@@ -444,7 +654,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   schema,
                   operations,
                   t,
-                  readOnly: !state.writable,
+                  readOnly: rowReadOnly,
                   onClose: (changed) => { closeSetup(changed, target) },
                 })}
                 {renderSlot(
@@ -470,6 +680,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       follows its answer and stays off when it gives none. */}
                   {row.entry.declared === true
                     ? <span className={styles['rowTag']}>{t('customTag')}</span>
+                    : null}
+                  {rowLocked
+                    ? <AdminLockedBadge label={adminLockedLabel(t)} />
                     : null}
                   {/* The store keeps the account row only while the account lists models. */}
                   {row.entry.provider === 'deepseek-account'
@@ -529,7 +742,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                         type="button"
                         className={styles['dangerButton']}
                         aria-label={providerCopy(t('removeProvider'), target)}
-                        disabled={!state.writable || state.status !== 'ready'}
+                        disabled={!state.writable || state.status !== 'ready' || rowLocked}
                         onClick={() => {
                           if (controller.store.getSnapshot().status !== 'ready') return
                           setSavedTarget(undefined)
@@ -557,7 +770,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   schema,
                   operations,
                   t,
-                  readOnly: !state.writable,
+                  readOnly: rowReadOnly,
                   onClose: (changed) => { closeEditor(changed, target) },
                 })
                 : null}
@@ -649,7 +862,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       {...draft.target.nativeAuth === undefined ? {} : { nativeAuth: draft.target.nativeAuth }}
                       {...addRow?.credentialChecks === undefined ? {} : { credentialChecks: addRow.credentialChecks }}
                       t={t}
-                      readOnly={!state.writable}
+                      readOnly={!state.writable || piAiProvidersLocked}
                       onClose={(changed) => { closeEditor(changed, draft.target) }}
                       onBusyChange={setCatalogBusy}
                     />
@@ -678,7 +891,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       revision={piAi.revision}
                       operations={operations}
                       t={t}
-                      readOnly={!state.writable}
+                      readOnly={!state.writable || piAiProvidersLocked}
                       onClose={(changed) => {
                         closeAdd()
                         if (changed) void controller.load()
@@ -695,10 +908,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
               // One entry for both ways to gain a provider; the card behind it
               // splits them. Full width, so it lines up with the rows above.
               <div className={styles['addActions']}>
+                {piAiProvidersLocked ? <AdminLockedBadge label={adminLockedLabel(t)} /> : null}
                 <button
                   type="button"
                   className={styles['addButton']}
-                  disabled={!state.writable || state.status !== 'ready' || (!catalogEnabled && !customEnabled)}
+                  disabled={!state.writable || state.status !== 'ready' || piAiProvidersLocked || (!catalogEnabled && !customEnabled)}
                   onClick={() => {
                     if (controller.store.getSnapshot().status !== 'ready') return
                     const first = addable[0]

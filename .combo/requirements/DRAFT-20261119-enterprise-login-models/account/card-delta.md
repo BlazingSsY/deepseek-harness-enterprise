@@ -18,7 +18,7 @@
 
 ### 2026-11-19 发布的组合不挂载 DeepSeek 账户插件，包留在仓库
 
-`deepseek-account`、`deepseek-account-platform`、`account-controller` 只从发布的桌面、Web 组合中卸下，不删包；构建时检查拦截重新加回（Q34，R60、R111）。状态：已定，待实现
+`deepseek-account`、`deepseek-account-platform` 从发布的桌面、Web、headless 组合中卸下（源码包留在仓库以保持 SDK 与历史测试兼容），而 `account-controller` 保留并切换依赖至企业身份服务 `enterpriseIdentity`；构建门禁检查拦截官方账号插件重新加回（Q34，R60、R111）。状态：已定，待实现
 
 ### 2026-11-19 内网走 HTTPS，信任系统证书库，不内嵌 CA
 

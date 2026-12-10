@@ -1,5 +1,6 @@
 /** Models section registration: slot declaration injection, the locale-following label thunk, and HMR recovery. */
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
 import Schema from '@deepseek-ai/schemastery'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -19,7 +20,9 @@ import { DeepSeekOnboardingDialog } from '../src/client/DeepSeekOnboardingDialog
 import { WelcomeNotice } from '../src/client/WelcomeNotice.tsx'
 import type { IndexInjection, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import * as hostPlugin from '../src/index.ts'
-import { ONBOARDING_CONFIG_GLOBAL } from '../src/onboarding-config.ts'
+import type { EnterpriseConfig } from '@deepseek-ai/dsh-app-boot'
+import { ONBOARDING_CONFIG_GLOBAL, OnboardingBootstrapConfig } from '../src/onboarding-config.ts'
+import type { ModelsSectionInjected } from '../src/client/ModelsSection.tsx'
 
 /** The Peer an index render speaks for; this listener reads no field of it. */
 const PAGE_PEER = { principal: { kind: 'owner' } } as Parameters<WebServer['renderIndex']>[1]
@@ -30,7 +33,11 @@ afterEach(() => { vi.unstubAllGlobals() })
 // so browser-language detection never runs and a fresh LocaleRuntime opens on
 // FALLBACK_LOCALE (en); bench stages zh explicitly on the locale instead.
 
-async function bench(mock = RemoteMock.create().load(remoteDefaultResponses), services: object = {}) {
+async function bench(
+  mock = RemoteMock.create().load(remoteDefaultResponses),
+  services: object = {},
+  sessionServices: object = {},
+) {
   onTestFinished(() => { mock.assertNoUnmatched() })
   const ctx = new Context()
   await ctx.plugin(SlotRegistry).await()
@@ -50,7 +57,14 @@ async function bench(mock = RemoteMock.create().load(remoteDefaultResponses), se
       ...services,
     },
     settings: mock.remote.settings,
-    session: { initializeDefaultModel: vi.fn(async () => ({ ok: true, value: undefined })) },
+    session: {
+      initializeDefaultModel: vi.fn(async () => ({ ok: true, value: undefined })),
+      modelCatalog: vi.fn(async () => ({
+        ok: true,
+        value: { default: null, routableProviders: [], groups: [], failures: [] },
+      })),
+      ...sessionServices,
+    },
   })
   await ctx.plugin({ inject: [...settingsInject], apply: settingsApply }).await()
   return { ctx, slots: ctx.get('slots') as SlotRegistry, locale, remote }
@@ -352,5 +366,137 @@ describe('pushed invalidations', () => {
       expect(injected.hooks.snapshot.getSnapshot().namespaces.get('llm-test')?.revision).toBe(2)
     })
     expect(describe).toHaveBeenCalledTimes(2)
+  })
+})
+
+const TEST_ENTERPRISE_CONFIG: EnterpriseConfig = {
+  authBase: 'https://sso.intra.test/auth',
+  gatewayBase: 'https://gw.intra.test/v1',
+  clientKey: 'k-test-client',
+  models: [],
+}
+
+function isModelsSectionInjected(value: unknown): value is ModelsSectionInjected {
+  return typeof value === 'object' && value !== null && 'controller' in value && 'hooks' in value && 't' in value
+}
+
+describe('enterprise mode bootstrap and onboarding suppression', () => {
+  it('injects enterpriseMode: true from Host when enterpriseConfig is present', async () => {
+    expect(OnboardingBootstrapConfig({ enterpriseMode: true })).toEqual({
+      credentialOnboarding: true,
+      enterpriseMode: true,
+    })
+    expect(OnboardingBootstrapConfig['~standard'].validate({ enterpriseMode: 'true' })).toHaveProperty('issues')
+
+    const { ctx } = await bench()
+    try {
+      ctx.provide('enterpriseConfig', TEST_ENTERPRISE_CONFIG)
+      const host = ctx.plugin(hostPlugin, { credentialOnboarding: true })
+      await host.await()
+      const rows: IndexInjection[] = []
+      ctx.emit('webserver/index-inject', rows, PAGE_PEER)
+      expect(rows).toEqual([
+        {
+          kind: 'global',
+          name: ONBOARDING_CONFIG_GLOBAL,
+          value: { credentialOnboarding: true, enterpriseMode: true },
+        },
+      ])
+      expect(JSON.stringify(rows)).not.toContain('gw.intra.test')
+      expect(JSON.stringify(rows)).not.toContain('sso.intra.test')
+      expect(JSON.stringify(rows)).not.toContain('k-test-client')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('skips WelcomeNotice and DeepSeekOnboardingDialog and wires navigation & catalog refreshes', async () => {
+    const discoverModels = vi.fn(() => Promise.resolve({ ok: true as const, value: [] }))
+    const modelCatalog = vi.fn(async (): Promise<{ ok: true; value: ModelCatalog }> => ({
+      ok: true,
+      value: {
+        default: null,
+        routableProviders: ['intranet'],
+        groups: [{ id: 'intranet', name: '内网模型', models: [{ id: 'model-a', name: 'Model A' }] }],
+        failures: [],
+        catalogStatus: 'ok',
+      },
+    }))
+    const { ctx, slots, remote } = await bench(undefined, { discoverModels }, { modelCatalog })
+    declare(slots)
+    try {
+      ctx.provide('enterpriseConfig', TEST_ENTERPRISE_CONFIG)
+      const host = ctx.plugin(hostPlugin, { credentialOnboarding: true })
+      await host.await()
+      const rows: IndexInjection[] = []
+      ctx.emit('webserver/index-inject', rows, PAGE_PEER)
+      for (const row of rows) if (row.kind === 'global') vi.stubGlobal(row.name, row.value)
+
+      const plugin = ctx.plugin({ inject: [...inject], apply })
+      await plugin.await()
+
+      expect(slots.entries('settings.onboarding')).toEqual([])
+      expect(slots.entries('settings.section').map(entry => entry.options.id)).toEqual(['models'])
+
+      const section = slots.entries('settings.section')[0]
+      expect(section).toBeDefined()
+      const rawInjected = section?.inject?.()
+      if (!isModelsSectionInjected(rawInjected)) {
+        throw new Error('expected models section inject face')
+      }
+      expect(rawInjected.hooks.snapshot.getSnapshot().enterpriseMode).toBe(true)
+
+      expect(() => { rawInjected.openDiagnostics?.() }).not.toThrow()
+      const openSection = vi.fn()
+      ctx.provide('settingsNavigation', { openSection })
+      rawInjected.openDiagnostics?.()
+      expect(openSection).toHaveBeenCalledWith('intranet')
+      expect(rawInjected.resolveText?.({ en: 'Fast', zh: '快速' })).toBe('快速')
+
+      remote.emit('llm/models-updated', ['intranet'])
+      remote.emit('enterprise-identity/signed-out', ['user'])
+      expect(modelCatalog).not.toHaveBeenCalled()
+
+      await rawInjected.controller.load()
+      expect(modelCatalog).toHaveBeenCalledTimes(1)
+      expect(rawInjected.hooks.snapshot.getSnapshot().enterpriseCatalog?.groups[0]?.models).toHaveLength(1)
+
+      modelCatalog.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          default: null,
+          routableProviders: ['intranet'],
+          groups: [{
+            id: 'intranet',
+            name: '内网模型',
+            models: [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }],
+          }],
+          failures: [],
+          catalogStatus: 'ok',
+        },
+      })
+      remote.emit('llm/models-updated', ['intranet'])
+      await vi.waitFor(() => {
+        expect(rawInjected.hooks.snapshot.getSnapshot().enterpriseCatalog?.groups[0]?.models).toHaveLength(2)
+      })
+
+      modelCatalog.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          default: null,
+          routableProviders: [],
+          groups: [],
+          failures: [],
+          catalogStatus: 'signed-out',
+        },
+      })
+      remote.emit('enterprise-identity/signed-out', ['user'])
+      await vi.waitFor(() => {
+        expect(rawInjected.hooks.snapshot.getSnapshot().enterpriseCatalog?.catalogStatus).toBe('signed-out')
+      })
+      expect(discoverModels).not.toHaveBeenCalled()
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

@@ -108,6 +108,15 @@ describe('parseDevWebArguments', () => {
   })
 })
 
+it('account-T40 launches the Web Host with system CAs through both workspace commands', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
+    scripts: Record<string, string>
+  }
+  expect(manifest.scripts['start:web']).toBe('node --use-system-ca --import tsx/esm apps/cli/src/bin.ts web')
+  const source = await readFile(new URL('./dev-web.ts', import.meta.url), 'utf8')
+  expect(source).toMatch(/spawnStage\(supervisor, 'dsh web', process\.execPath, \[\s*'--use-system-ca', '--import', 'tsx\/esm', 'apps\/cli\/src\/bin\.ts', 'web', \.\.\.options\.appArgs/u)
+})
+
 it('samples one local environment at startup without validating watcher outputs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dev-web-environment-'))
   try {

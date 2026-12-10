@@ -4,16 +4,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（落实：由 `enterprise-server` 落实，`desktop-app-D1` 打包注入的 `enterprise.json` 只包含认证地址、网关地址、内置 key 和可选能力清单，不接受上游 key；验证：`desktop-app-T1`、`desktop-app-T3`）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（落实：由 `enterprise-server` 和 `intranet-gateway` 落实，本模块只负责在打包时把内置 key 注入安装包；验证：`desktop-app-T1`）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（落实：由 `account` 落实，本模块不接触密码与刷新令牌；验证：见 `account` 测试计划）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（落实：由 `enterprise-server` 落实，本模块打包注入不写入任何默认模型；验证：`desktop-app-T3`）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（落实：`desktop-app-D1`、`desktop-app-D2`；验证：`desktop-app-T2`、`desktop-app-T6`–`desktop-app-T10`、`desktop-app-T11`、`desktop-app-T31`、`desktop-app-T32`）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（落实：由 `model-access` 与 `app-boot` 落实，`desktop-app-D3` 在错误页中也严禁回显内置 key；验证：`desktop-app-T18`）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（落实：由 `app-boot` 与 `desktop-app-D1` 随包附带内嵌配置和默认策略共同保障；验证：见 `app-boot-T53`）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（落实：由 `tool-execution` 与 `app-boot` 落实，本模块随包打入默认策略；验证：见 `tool-execution` 与 `app-boot` 测试计划）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（落实：由 `app-boot` 落实，`desktop-app-D1` 将默认策略打入安装包、`desktop-app-D3` 由主进程把策略路径传给 Host；验证：见 `app-boot-T11`、`app-boot-T21`）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：`desktop-app-D4` 保持 `productName`、`StartupWMClass`、`dsh://` 协议与用户数据目录不变，升级后原有会话与设置仍在；验证：`desktop-app-T22`、`desktop-app-T27`）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -44,7 +35,7 @@ apps/desktop/scripts/package-kylin.ts:90-136         main()
   -> writeEnterpriseEmbedResources(targetRuntimeDir) apps/desktop/scripts/enterprise-embed.mjs          <- 新增
   -> electron-builder --config linux-electron-builder.config.mjs                                        <- :126-129
     -> createLinuxElectronBuilderConfig(env)         apps/desktop/linux-electron-builder.config.mjs:23  <- 这里改
-      -> beforePack() 校验 runtime/enterprise/enterprise.json（第二批 S69 追加 policy.yml）存在且合法 <- :102-109
+      -> beforePack() 校验 runtime/enterprise/enterprise.json（第二批 S78 追加 policy.yml）存在且合法 <- :102-109
       -> extraResources 拷贝 runtime/（含 enterprise/）进 resources/runtime/                             <- :97-100
       -> afterPack() 校验产物 resources/runtime/enterprise/enterprise.json 存在                          <- :110-131
 ```
@@ -52,18 +43,20 @@ apps/desktop/scripts/package-kylin.ts:90-136         main()
 ### 改什么
 
 - 新增 `apps/desktop/scripts/enterprise-embed.mjs`（参考 `apps/desktop/scripts/desktop-policy-environment.mjs:4-44` 的校验风格）：
-  - **来源与优先级（R106）**：读取可选本地未提交文件 `apps/desktop/enterprise.local.json`（若存在）和环境变量 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY`、可选 `DSH_ENTERPRISE_MODELS_FILE`。按字段合并：环境变量非空（`trim() !== ''`）时覆盖本地文件同名字段；空字符串按"未提供"处理（`desktop-app-T1`、`desktop-app-T2`、`desktop-app-T12`）。
-  - **校验与 fail-loud（R110）**：与 `shared-D4` 保持完全一致的字段规则——`authBase` 与 `gatewayBase` 必须是 `https:` URL 且不含用户信息/查询/片段；`clientKey` 非空；`models`（若提供）逐项校验；拒绝 `defaultModel` 等未知字段。任一必填项缺失或非法即抛出包含缺失/错误字段名的错误，且错误消息严禁输出 `clientKey` 原文，导致 `package-kylin.ts` 在调用 `electron-builder` 之前以非 0 退出、不产出安装包（`desktop-app-T3`）。
-  - **确定性写出（`desktop-app-T4`、`desktop-app-T5`）**：写出到架构独立的制备目录 `join(paths.runtime, 'enterprise', 'enterprise.json')`（不修改工作区已跟踪文件，也不在源码树留下临时文件），键固定按 `schema`、`authBase`、`gatewayBase`、`clientKey`、`models`（仅当存在）顺序，2 空格缩进、末尾单个换行符，权限 `0o644`；第二批接入系统策略后（步骤 `S69`），再将 `packages/boot/app-boot/resources/default-policy.yml` 一并复制到 `join(paths.runtime, 'enterprise', 'policy.yml')`。
-- 修改 `apps/desktop/scripts/package-kylin.ts:96-129`：在 `prepare:dsh` 之后、`electron-builder` 之前调用 `writeEnterpriseEmbedResources(paths.runtime, environment, join(APP_ROOT, 'enterprise.local.json'))`。
+  - **来源与优先级（R106）**：读取可选本地未提交文件 `apps/desktop/enterprise.local.json`（若存在）和环境变量 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY`、可选 `DSH_ENTERPRISE_MODELS_JSON`（JSON 数组字符串，供 CI/Docker 容器无宿主机文件依赖直传）及可选 `DSH_ENTERPRISE_MODELS_FILE`（本地文件路径）。按字段合并：环境变量非空（`trim() !== ''`）时覆盖本地文件同名字段（其中 `DSH_ENTERPRISE_MODELS_JSON` 优先于 `DSH_ENTERPRISE_MODELS_FILE`，再优先于本地文件的 `models`）；空字符串按"未提供"处理（`desktop-app-T1`、`desktop-app-T2`、`desktop-app-T12`）。
+  - **校验与 fail-loud（R110）**：与 `shared-D4` 保持完全一致的字段规则——`authBase` 与 `gatewayBase` 必须是 `https:` URL 且不含用户信息/查询/片段；`clientKey` 非空；`models`（若提供）逐项校验；拒绝 `defaultModel` 等未知字段。任一必填项缺失或非法即抛出包含缺失/错误字段名的错误，且错误消息（含 JSON 解析异常）严禁输出 `clientKey` 原文或片段，导致 `package-kylin.ts` 在调用 `electron-builder` 之前以非 0 退出、不产出安装包（`desktop-app-T3`）。
+  - **确定性写出（`desktop-app-T4`、`desktop-app-T5`）**：写出到架构独立的制备目录 `join(paths.runtime, 'enterprise', 'enterprise.json')`（不修改工作区已跟踪文件，也不在源码树留下临时文件），键固定按 `schema`、`authBase`、`gatewayBase`、`clientKey`、`models`（仅当存在）顺序，2 空格缩进、末尾单个换行符，权限 `0o644`；第二批接入系统策略后（步骤 `S78`），再将 `packages/boot/app-boot/resources/default-policy.yml` 一并复制到 `join(paths.runtime, 'enterprise', 'policy.yml')`。
+- 修改 `apps/desktop/scripts/package-kylin.ts:96-135` 与 `apps/desktop/scripts/smoke-runtime.ts:37-40`：
+  - 在 `prepare:dsh` 之后、`smokePreparedRuntime` 与 `electron-builder` 之前调用 `writeEnterpriseEmbedResources(paths.runtime, environment, join(APP_ROOT, 'enterprise.local.json'))`。
+  - 在 `smoke-runtime.ts` 启动 `DesktopHostProcess` 与打包态 `cli.js` 时，第一批传入 `join(resourcesRuntime, 'enterprise', 'enterprise.json')`（`DSH_DESKTOP_ENTERPRISE_CONFIG`），第二批（`S78`）同步传入 `join(resourcesRuntime, 'enterprise', 'policy.yml')`（`DSH_DESKTOP_SYSTEM_POLICY`），确保打包期 `smokePreparedRuntime` 冒烟自洽通过。
 - 修改 `apps/desktop/linux-electron-builder.config.mjs:102-131`：
   - `extraResources`（`:97-100`）已包含 `{ from: runtime, to: 'runtime' }`，因此 `runtime/enterprise/enterprise.json`（以及第二批新增的 `runtime/enterprise/policy.yml`）自动同时进入 DEB 与 AppImage。
-  - `beforePack`（`:102-109`）与 `afterPack`（`:110-131`）第一批校验 `enterprise.json` 已被正确写入且合法，第二批（`S69`）追加 `policy.yml` 存在性校验，防止绕过 `package-kylin.ts` 直接调用 `electron-builder` 产出缺少内嵌资源的安装包。
+  - `beforePack`（`:102-109`）与 `afterPack`（`:110-131`）第一批校验 `enterprise.json` 已被正确写入且合法，第二批（`S78`）追加 `policy.yml` 存在性校验，防止绕过 `package-kylin.ts` 直接调用 `electron-builder` 产出缺少内嵌资源的安装包。
 - 没动的相关模块和原因：不改动 macOS/Windows 的 `desktop-policy-environment.mjs` 与打包脚本（一期非目标）。
 
 ### 契约
 
-- 接口：环境变量名固定为 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY`、`DSH_ENTERPRISE_MODELS_FILE`；本地文件固定为 `apps/desktop/enterprise.local.json`；打包产物路径固定为 `resources/runtime/enterprise/enterprise.json` 和 `resources/runtime/enterprise/policy.yml`（引用 `shared-D4`）。
+- 接口：环境变量名固定为 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY`、`DSH_ENTERPRISE_MODELS_JSON`（优先）、`DSH_ENTERPRISE_MODELS_FILE`；本地文件固定为 `apps/desktop/enterprise.local.json`；打包产物路径固定为 `resources/runtime/enterprise/enterprise.json` 和 `resources/runtime/enterprise/policy.yml`（引用 `shared-D4`）。
 
 ### 数据与迁移
 
@@ -95,15 +88,16 @@ scripts/kylin-package-workflow.spec.ts       解析 .github/workflows/kylin-pack
   - 只扫描 `git ls-files` 返回的已跟踪文件（忽略 `.gitignore` 中的本地文件，`desktop-app-T7`）。
   - 拒绝任何已跟踪的 `enterprise.local.json` 或 `enterprise.json`（除允许的带 `.example` 后缀或明确夹具目录外）。
   - 扫描配置与 YAML/JSON/源码文件：凡出现 `authBase`/`gatewayBase`/`DSH_ENTERPRISE_*`/`clientKey` 赋值且值不属于允许占位（`*.intra.test`、`*.example.test`、`<REDACTED>`、`k-` 测试假 key），门禁失败并输出文件路径与行号；输出中对疑似 key 值做脱敏掩码，不回显原文（`desktop-app-T6`、`desktop-app-T8`）。
-- **CI 预检与透传**：
-  - `.github/workflows/kylin-package.yml:119-129`（仓库根目录工作流；若同步维护 `enterprise/.github/workflows/kylin-package.yml` 则同步更新其 `:79-87`）：在 `Test, package and verify native runtime` 步骤的 `env:` 中加入：
-    - `DSH_ENTERPRISE_AUTH_BASE: ${{ secrets.DSH_ENTERPRISE_AUTH_BASE }}`
-    - `DSH_ENTERPRISE_GATEWAY_BASE: ${{ secrets.DSH_ENTERPRISE_GATEWAY_BASE }}`
-    - `DSH_ENTERPRISE_CLIENT_KEY: ${{ secrets.DSH_ENTERPRISE_CLIENT_KEY }}`
-    并在 `docker run` 命令中为这三项各增加一个 `--env`（以及可选的 `DSH_ENTERPRISE_MODELS_FILE`），不写任何明文值（`desktop-app-T31`）。
+- **CI 双工作流同步透传与打包后冒烟适配**：
+  - **同步更新双工作流**：
+    1. 子树工作流 `enterprise/.github/workflows/kylin-package.yml:79-87`：在 `Test, package and verify native runtime` 步骤的 `env:` 中从 `secrets.*` 注入 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY` 与可选 `DSH_ENTERPRISE_MODELS_JSON`，并在 `docker run` 命令中为这四项各加 `--env`（使用 `DSH_ENTERPRISE_MODELS_JSON` 避免容器内宿主机文件路径 `ENOENT`）。
+    2. 仓库根工作流 `.github/workflows/kylin-package.yml:119-129`（支持 `inputs.edition` 选择 `enterprise` 或 `0.2.1-rc.5`）：同样从 `secrets.*` 映射上述四个环境变量并在 `docker run` 中透传（`kylin-ci.mjs` 仅在企业版分支做强预检，不影响 `0.2.1-rc.5` 构建）。
   - `scripts/kylin-ci.mjs:118-127`：在 `build(inputs)` 执行 `install` 与 `package:kylin:${arch}` 之前先调用 `resolveEnterpriseEmbedConfig(process.env, ...)` 做预检；缺失或空字符串立即报错点名字段并以非 0 退出，避免耗时的构建流程空转（`desktop-app-T11`、`desktop-app-T12`、`desktop-app-T13`）。日志中不打印 `DSH_ENTERPRISE_CLIENT_KEY`。
+  - **打包产物 GUI 与原生冒烟适配**：
+    - `apps/desktop/scripts/smoke-kylin-native.mjs:245-250`：企业版全新测试目录（未持刷新令牌）启动后渲染的是企业登录门禁界面（`[data-enterprise-signin-gate]`）而非直接暴露未登录工作区（`[data-conversation-content]`）；更新可见窗口就绪断言为等待 `[data-enterprise-signin-gate]`（或已注入测试会话时的工作区）可见并完成 3 次 X11 尺寸缩放截图校验，第二批（`S78`）同时断言解包/安装目录内 `resources/runtime/enterprise/policy.yml` 存在且生效（`app-boot-T11`）。
+    - `apps/web/tests/local-plugin-install.e2e.ts:57-75`（被 `kylin-ci.mjs gui` 与 `deb-gui` 调用）：在测试临时目录 `this.world` 生成合法的测试夹具 `enterprise.json`（通过 `DSH_DESKTOP_ENTERPRISE_CONFIG` 传入，并在测试目录预置有效登录态夹具），确保插件安装 E2E 在企业登录门禁启用后仍端到端通过。
 - **工作流回归单测 `scripts/kylin-package-workflow.spec.ts`（Q50）**：
-  - 导出纯检查函数 `verifyKylinPackageWorkflow(yamlText)`：解析 `.github/workflows/kylin-package.yml`，定位 `docker run` 打包步骤，断言三项 `DSH_ENTERPRISE_*` 均在 `env` 中引用 `secrets.*`、均在 `docker run` 中有对应 `--env`、工作流全文不含明文 URL 或 key（`desktop-app-T31`）；并用删掉 `--env` 和写成明文 URL 的两份修改副本断言检查均准确失败并点名原因（`desktop-app-T32`）。
+  - 导出纯检查函数 `verifyKylinPackageWorkflow(yamlText)`：同时校验 `enterprise/.github/workflows/kylin-package.yml` 与（当外层单仓根 `.github/workflows/kylin-package.yml` 存在时）仓库根工作流，定位 `docker run` 打包步骤，断言三项必填 `DSH_ENTERPRISE_*`（及可选 `DSH_ENTERPRISE_MODELS_JSON`）均在 `env` 中引用 `secrets.*`、均在 `docker run` 中有对应 `--env`、工作流全文不含明文 URL 或 key（`desktop-app-T31`）；并用删掉 `--env` 和写成明文 URL 的两份修改副本断言检查均准确失败并点名原因（`desktop-app-T32`）。
 
 ### 契约
 
@@ -113,38 +107,40 @@ scripts/kylin-package-workflow.spec.ts       解析 .github/workflows/kylin-pack
 
 无数据变更。
 
-## desktop-app-D3 desktop-app：主进程路径传递与内嵌配置错误页（第一批 `S63`；第二批 `S69` 追加策略路径）
+## desktop-app-D3 desktop-app：主进程内嵌配置预检、可重复重试错误页与路径传递（第一批 `S63`；第二批 `S78` 追加策略路径）
 
-- 需求：R110（第一批 `S63`）；R80、R107（第二批 `S69` 追加 `DSH_DESKTOP_SYSTEM_POLICY`）
+- 需求：R110（第一批 `S63`）；R80、R107（第二批 `S78` 追加 `DSH_DESKTOP_SYSTEM_POLICY`）
 
 ### 调用链
 
 ```
 桌面启动：
-apps/desktop/src/main.ts:251-261             runtimeResources()          <- 第一批 S63 增 enterpriseConfig；第二批 S69 增 systemPolicy
-  -> apps/desktop/src/host-process.ts:209-224  DesktopHostProcess.start() <- 第一批 S63 传 DSH_DESKTOP_ENTERPRISE_CONFIG；第二批 S69 追加传 DSH_DESKTOP_SYSTEM_POLICY
-    -> apps/desktop-host/src/index.ts:30-38    读取内嵌配置/策略
-      -> 失败发 IPC { type: 'fatal', errorKind: 'enterprise-config', code, path, field, message }
-        -> apps/desktop/src/host-process.ts:242-260  解析 fatal IPC 为带 errorKind 的错误
-          -> apps/desktop/src/fatal-recovery.ts:52-95  DesktopFatalRecovery.report()  <- 展示"请联系管理员"错误页
+apps/desktop/src/main.ts:254-271             runtimeResources()          <- 第一批 S63 增 enterpriseConfig；第二批 S78 增 systemPolicy
+  -> apps/desktop/src/main.ts                主进程启动 Host 前直接调用 readEnterpriseConfig({ embeddedPath, deployPath }) 预检 <- 新增
+    -> 预检失败：进程内循环展示原生错误框（退出 / 重试 / 获取诊断报告），0 个 Host 子进程启动，重试直接重读磁盘文件
+    -> 预检通过：apps/desktop/src/host-process.ts:209-224  DesktopHostProcess.start() <- 传 DSH_DESKTOP_ENTERPRISE_CONFIG（第二批 S78 追加 DSH_DESKTOP_SYSTEM_POLICY）
+      -> apps/desktop-host/src/index.ts:30-38  读取内嵌配置/策略（兜底：若启动间隙损坏发 IPC { type: 'fatal', errorKind: 'enterprise-config', ... }）
+        -> apps/desktop/src/host-process.ts:16-21,64-85  FatalEvent 保留 errorKind/code/path/field
 ```
 
 ### 改什么
 
-- **`runtimeResources()`**（`apps/desktop/src/main.ts:244-261`）：
+- **`runtimeResources()`**（`apps/desktop/src/main.ts:254-271`）：
   - 第一批（`S63`）：在 `RuntimeResources` 接口新增 `readonly enterpriseConfig: string`；打包态（`app.isPackaged === true`）解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')`，开发态（`!app.isPackaged`）支持 `process.env.DSH_DESKTOP_ENTERPRISE_CONFIG` / `apps/desktop/enterprise.local.json`。
-  - 第二批（`S69`）：追加 `readonly systemPolicy: string`；打包态解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml')`，开发态支持 `process.env.DSH_DESKTOP_SYSTEM_POLICY` / `packages/boot/app-boot/resources/default-policy.yml`。
-- **`DesktopHostProcess.start()`**（`apps/desktop/src/host-process.ts:195-245`）：
-  - 第一批（`S63`）：构造函数接收 `enterpriseConfig` 路径，在 `:222` 传入 `desktopNodeEnvironment(...)` 派生的子进程 `env`（`DSH_DESKTOP_ENTERPRISE_CONFIG`）（`desktop-app-T16`）；收到 Host `fatal` IPC 消息时，保留 `errorKind`、`code`、`path`、`field` 结构化属性附着在 `Error` 实例上传递给 `onFailure`。
-  - 第二批（`S69`）：追加接收 `systemPolicy` 路径并向子进程 `env` 注入 `DSH_DESKTOP_SYSTEM_POLICY`（与 `app-boot-D3` / `S19` 全链路统一环境变量名，不在第一批 `S63` 注入）。
-- **原生错误页与重试**（`apps/desktop/src/fatal-recovery.ts:52-95`、`apps/desktop/src/startup-error.ts:8-13`、`apps/desktop/src/locale.ts:83-96`）：
-  - `DesktopFatalRecovery.report()` 检测到 `errorKind === 'enterprise-config'`（含文件 0 字节、缺失、JSON 损坏或字段非法）时，显示专属中文/英文文案："企业配置缺失或无效，请联系管理员重新获取安装包"（不显示"禁用第三方插件"按钮，只提供"退出"与"重试"以及"获取诊断报告"），且 `detail` 与诊断报告中不含任何 `clientKey` 值，不进入空白工作区或空模型列表（`desktop-app-T17`、`desktop-app-T18`）。
-  - 用户在错误页点击"重试"时，触发一次全新的 Host 启动并重新读取磁盘上的配置文件；若依然损坏则继续停留在错误页，且确保同时最多只有一个 Host 子进程存活（`desktop-app-T19`）。单实例锁保持现有 `app.requestSingleInstanceLock()` 机制（`desktop-app-T20`）。
-- 没动的相关模块和原因：不另起渲染进程页面，复用已有的原生 `DesktopFatalRecovery` 通道，保证在 Host 尚未监听端口前就能可靠展示错误。
+  - 第二批（`S78`）：追加 `readonly systemPolicy: string`；打包态解析为 `join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml')`，开发态支持 `process.env.DSH_DESKTOP_SYSTEM_POLICY` / `packages/boot/app-boot/resources/default-policy.yml`。
+- **主进程前置预检与进程内可重复重试错误页**（`apps/desktop/src/main.ts`、`apps/desktop/src/startup-error.ts`、`apps/desktop/src/locale.ts:83-96`）：
+  - 在 `main.ts` 创建并启动 `DesktopHostProcess` **之前**，由主进程直接调用 `@deepseek-ai/dsh-app-boot` 的 `readEnterpriseConfig({ embeddedPath: resources.enterpriseConfig, deployPath: process.env.DSH_ENTERPRISE_DEPLOY_PATH ?? '/etc/dsh-kylin/deploy.yml' })`。
+  - 若抛出 `EnterpriseConfigError`（含文件 0 字节、缺失、JSON 语法损坏、非 `https:` URL 或 `deploy.yml` 越权字段），主进程不锁死 `DesktopFatalRecovery` 的单次 `this.reported` 标志，也不调用 `app.relaunch()`，而是进入专用的进程内循环对话框 `runEnterpriseConfigErrorLoop`：
+    - 展示专属多语言文案："企业配置缺失或无效，请联系管理员重新获取安装包"（仅提供"退出"、"重试"、"获取诊断报告"按钮，不显示"禁用第三方插件"），且 `detail` 与诊断报告经 `readEnterpriseConfig` 固定脱敏消息和 `redact` 双重清洗，绝不含任何 `clientKey` 原文或片段，不打开空白工作区或空模型列表（`desktop-app-T17`、`desktop-app-T18`）。
+    - 用户点击"重试"时，在当前主进程内直接重新读取磁盘上的 `enterprise.json` 与 `deploy.yml`：若依然损坏，**0 个 Host 子进程被启动**并继续停留在错误页；若管理员已修复 `/etc/dsh-kylin/deploy.yml`，重试立即通过并启动唯一的 `DesktopHostProcess`（`desktop-app-T19`）。单实例锁保持现有 `app.requestSingleInstanceLock()` 机制（`desktop-app-T20`）。
+- **`DesktopHostProcess` 透传与 `FatalEvent` 兜底扩展**（`apps/desktop/src/host-process.ts:16-21,64-85,195-260`）：
+  - 第一批（`S63`）：`DesktopHostProcess` 接收 `enterpriseConfig` 路径并写入子进程 `env.DSH_DESKTOP_ENTERPRISE_CONFIG`（`desktop-app-T16`）；同时在 `FatalEvent` 接口与 `isDesktopHostEvent` 校验中保留可选 `errorKind?: 'enterprise-config'`、`code?: string`、`path?: string`、`field?: string`，防止预检通过后极窄时间窗内文件变化时信息丢失。
+  - 第二批（`S78`）：追加接收 `systemPolicy` 路径并向子进程 `env` 注入 `DSH_DESKTOP_SYSTEM_POLICY`（与 `app-boot-D3` 全链路统一环境变量名，不在第一批 `S63` 注入）。
+- 没动的相关模块和原因：一般运行期致命崩溃仍走原有单次幂等的 `DesktopFatalRecovery.report()`（`apps/desktop/src/fatal-recovery.ts:70`），互不干扰。
 
 ### 契约
 
-- 接口：主进程与 `desktop-host` 之间通过环境变量 `DSH_DESKTOP_ENTERPRISE_CONFIG`（第一批 `S63`）与 `DSH_DESKTOP_SYSTEM_POLICY`（第二批 `S69`）传递绝对路径；`fatal` IPC 协议向后兼容扩展 `errorKind?: 'enterprise-config'`。
+- 接口：主进程与 `desktop-host` 之间通过环境变量 `DSH_DESKTOP_ENTERPRISE_CONFIG`（第一批 `S63`）与 `DSH_DESKTOP_SYSTEM_POLICY`（第二批 `S78`）传递绝对路径；`FatalEvent` IPC 协议向后兼容扩展 `errorKind?: 'enterprise-config'`。
 
 ### 数据与迁移
 
@@ -158,31 +154,38 @@ apps/desktop/src/main.ts:251-261             runtimeResources()          <- 第�
 
 ```
 桌面界面文案与托盘：
-apps/desktop/src/locale.ts:53-102            en-US / zh-CN 等字典中的品牌显示名      <- 改为 JZ_Harness_Assistant
+apps/desktop/src/locale.ts:53-102            全部 8 个内置语种字典中的品牌显示名   <- 改为 JZ_Harness_Assistant
 apps/desktop/src/tray.ts:30-40               DesktopTray.relabel() 读 messages.aboutProduct  <- 自动生效
-apps/desktop/src/main.ts:1120-1127           app.setAboutPanelOptions({ applicationName })   <- 改为 JZ_Harness_Assistant
+apps/desktop/src/main.ts:1131-1138           app.setAboutPanelOptions + win32 showAbout()    <- 改为 JZ_Harness_Assistant
 
-Web 页面标题：
+Web 页面标题与侧边栏左上角品牌名：
 scripts/client-build-environment.ts:20-23    OFFICIAL_CLIENT_BUILD_ENVIRONMENT.DSH_CLIENT_TITLE <- 改为 JZ_Harness_Assistant
+apps/web/vite.config.ts:15,28 & index.html:12 DEFAULT_CLIENT_TITLE / <title>                <- 改为 JZ_Harness_Assistant
+packages/client/locale/src/locales/*.ts      brand.localBuild                              <- 改为 JZ_Harness_Assistant
+packages/client/ui-brand-official/src/client/Brand.tsx:17-19  OfficialBrandName 文字商标   <- 改为 JZ_Harness_Assistant（保留 FishLogo 鲸鱼图标）
 
-Linux .desktop 快捷方式：
-apps/desktop/linux-electron-builder.config.mjs:56-69  linux.desktop.entry.Name / appImage.desktop.entry.Name <- 改为 JZ_Harness_Assistant
-apps/desktop/src/appimage-shortcut.ts:87-90           Name=JZ_Harness_Assistant (AppImage)   <- 这里改，StartupWMClass 与 MimeType 不变
+Linux .desktop 快捷方式与包摘要：
+apps/desktop/electron-builder.yml:14-15               linux.synopsis / description         <- 改为 JZ_Harness_Assistant
+apps/desktop/linux-electron-builder.config.mjs:56-69  linux/appImage desktop.entry Name & Comment <- 改为 JZ_Harness_Assistant
+apps/desktop/src/appimage-shortcut.ts:87-90           Name=JZ_Harness_Assistant            <- 这里改，StartupWMClass 与 MimeType 不变
 
 保持不变的内部标识（R109、Q30、Q39、Q42）：
 apps/desktop/electron-builder.yml:2-5                 appId / productName: DeepSeek Harness / executableName: deepseek-harness  <- 不改
-apps/desktop/src/main.ts:1473                         app.setAsDefaultProtocolClient('dsh')  <- 不改
+apps/desktop/src/main.ts:1484                         app.setAsDefaultProtocolClient('dsh')  <- 不改
 apps/desktop/src/linux-distribution.ts:39             StartupWMClass=deepseek-harness-appimage <- 不改
 ```
 
 ### 改什么
 
-- **界面与文案（R90）**：
-  - `apps/desktop/src/locale.ts`（所有内置语言字典，含 `en-US`、`zh-CN` 等）：将用户可见的品牌名项（`aboutMenu`、`aboutProduct`、`hideApplication`、`quitApplication`、`openApplication`、`quitTitle`、`linuxCloseTitle`、`startupFailed`、`welcomeTitle`、`welcomeBrand`、`welcomeTaglineBrand` 等）统一替换为 `JZ_Harness_Assistant`；缺少特定语言时仍按既有机制回退到 `en-US`，确保不会出现空串或旧品牌名（`desktop-app-T21`、`desktop-app-T23`）。
+- **界面、侧边栏文字商标与全路径 Web 标题（R90）**：
+  - `apps/desktop/src/locale.ts`（全部 8 个内置语种字典：`en-US`、`zh-CN`、`zh-TW`、`ja-JP`、`ko-KR`、`es-ES`、`fr-FR`、`de-DE`）：将所有用户可见的品牌名项（`aboutMenu`、`aboutProduct`、`hideApplication`、`quitApplication`、`openApplication`、`quitTitle`、`linuxCloseTitle`、`startupFailed`、`welcomeTitle`、`welcomeBrand`、`welcomeTaglineBrand` 等）统一替换为 `JZ_Harness_Assistant`；缺少特定语言时仍按既有机制回退到 `en-US`，确保不会出现空串或旧品牌名（`desktop-app-T21`、`desktop-app-T23`）。
   - `apps/desktop/src/tray.ts:34` 已读取 `messages.aboutProduct`、`messages.openApplication`、`messages.quitApplication`，随字典更新自动生效，图标路径 `options.iconPath` 不改（Q24）。
-  - `scripts/client-build-environment.ts:22`：`DSH_CLIENT_TITLE` 改为 `'JZ_Harness_Assistant'`，使 Web 页面 `<title>` 显示新品牌（`desktop-app-T21`）。
-- **`.desktop` 显示名（R109）**：
-  - `apps/desktop/linux-electron-builder.config.mjs:56-69`：在 `linux.desktop.entry` 设置 `Name: 'JZ_Harness_Assistant'`，在 `appImage.desktop.entry` 设置 `Name: 'JZ_Harness_Assistant'`，同时保持 `StartupWMClass: 'deepseek-harness-appimage'` 与 `protocols: [{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }]`（`dsh://` scheme 不变）。
+  - **侧边栏左上角品牌名**：`packages/client/ui-brand-official/src/client/Brand.tsx:9-19` 保持 `OfficialBrandMark`（`<FishLogo size={size} />` 鲸鱼图标，Q24）不变，将 `OfficialBrandName` 从硬编码绘制 `"deepseek HARNESS"` 的 SVG `<BrandWordmark includeMark={false} />` 改为渲染文本商标 `'JZ_Harness_Assistant'`，使工作区左上角不再残留 `deepseek HARNESS`。
+  - **官方与本地构建 Web 标题统一**：同时将 `scripts/client-build-environment.ts:22` 的 `DSH_CLIENT_TITLE`、`apps/web/vite.config.ts:15,28` 的 `DEFAULT_CLIENT_TITLE`、`apps/web/index.html:12` 的初始 `<title>` 以及 `packages/client/locale/src/locales/*.ts` 的 `'brand.localBuild'` 统一更新为 `'JZ_Harness_Assistant'`，确保无论 `build:official` 还是本地 `dsh web` / 未签名构建均显示 `JZ_Harness_Assistant`（`desktop-app-T21`）。
+  - 同步更新受品牌文案影响的既有单测与快照基线（`packages/client/ui-brand-official/tests/browser-plugin.client.spec.tsx`、`apps/desktop/tests/pack-local-packages.spec.ts`、`apps/desktop/tests/fatal-recovery.spec.ts`、`apps/web/tests/built-boot.expected.e2e.ts` 等）。
+- **`.desktop` 显示名与包描述（R109）**：
+  - `apps/desktop/electron-builder.yml:14-15`：将 `linux.synopsis` 与 `linux.description` 中的 `DeepSeek Harness` / `DeepSeek` 更新为 `JZ_Harness_Assistant`（使生成的 `.desktop` `Comment=` 与 `dpkg -I` 描述不再残留旧品牌名），同时保持 `:3` 的 `productName: DeepSeek Harness` 不变。
+  - `apps/desktop/linux-electron-builder.config.mjs:56-69`：在 `linux.desktop.entry` 与 `appImage.desktop.entry` 均设置 `Name: 'JZ_Harness_Assistant'` 及匹配的 `Comment`，同时保持 `StartupWMClass: 'deepseek-harness-appimage'` 与 `protocols: [{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }]`（`dsh://` scheme 不变）。
   - `apps/desktop/src/appimage-shortcut.ts:87-90`：将 `Name=DeepSeek Harness (AppImage)` 改为 `Name=JZ_Harness_Assistant`，保留 `StartupWMClass=deepseek-harness-appimage`、`MimeType=x-scheme-handler/dsh;` 与原有 `desktopPath` 文件名和 `OWNERSHIP` 标记，这样旧版已生成的快捷方式会被原地原子覆盖，不会留下第二个重复图标（`desktop-app-T26`、`desktop-app-T28`、`desktop-app-T29`）。
 - **明确不改的项（Q24、Q30、Q39、Q42）**：
   - `apps/desktop/electron-builder.yml:3` 的 `productName: DeepSeek Harness`、`appId`、`executableName: deepseek-harness`、`deb.packageName: deepseek-harness` 保持不变，保证 Electron `userData` 目录与 `/opt/DeepSeek Harness` 安装路径不变，旧版升级后会话与设置全部保留（`desktop-app-T22`、`desktop-app-T27`）。
@@ -213,10 +216,10 @@ apps/desktop/src/main.ts:1120-1127                     app.setAboutPanelOptions(
 ### 改什么
 
 - 在 `apps/desktop/linux-electron-builder.config.mjs:97-100` 的 `extraResources` 中新增 `{ from: join(APP_ROOT, '..', '..', 'THIRD_PARTY_NOTICES.md'), to: 'THIRD_PARTY_NOTICES.md' }`，并在 `afterPack` 中校验该文件存在。
-- 在 `apps/desktop/src/main.ts:1120-1127` 更新 `app.setAboutPanelOptions(...)`：
+- 在 `apps/desktop/src/main.ts:1131-1138` 更新 `app.setAboutPanelOptions(...)`，**并同步更新 `main.ts` 中的自定义 `showAbout()` 对话框**（使 Linux/macOS 原生面板与 Windows/跨平台单测调用的 `showAbout()` 输出完全一致）：
   - `applicationName`: `'JZ_Harness_Assistant'`（R90）。
   - `applicationVersion`: `app.getVersion()`。
-  - `copyright`: `'Copyright © 2026 DeepSeek AI (MIT License)'`，并附带 `THIRD_PARTY_NOTICES.md` 的实际路径（打包态为 `join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')`，开发态为仓库根路径），确保每次打开原生"关于"面板均展示一致的上游版权、MIT 许可声明与许可文件位置（R93、`desktop-app-T24`）。
+  - `copyright` / 对话框详情：`'Copyright © 2026 DeepSeek AI (MIT License)'`，并附带 `THIRD_PARTY_NOTICES.md` 的实际路径（打包态为 `join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')`，开发态为仓库根路径），确保任何平台每次打开"关于"面板均展示一致的上游版权、MIT 许可声明与许可文件位置（R93、`desktop-app-T24`）。
 - 没动的相关模块和原因：按 Q29 不新做自定义前端"关于"页，直接复用 Electron 原生"关于"面板；不涉及 bubblewrap 许可（Q28）。
 
 ### 契约

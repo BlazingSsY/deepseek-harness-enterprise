@@ -4,16 +4,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（落实：`shared-D3`、`shared-D4`、`intranet-gateway-D2`，本模块不保存、不透传上游 key，日志与诊断报告不含凭据和地址；验证：`intranet-gateway-T18`、`intranet-gateway-T43`、`intranet-gateway-T53`）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（落实：`intranet-gateway-D2`、`shared-D3`，发现与推理请求同时携带用户访问令牌和内置 key，401 后不降级重试；验证：`intranet-gateway-T11`、`intranet-gateway-T13`）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（由 `account` 模块落实；本模块仅通过 `enterpriseIdentity.accessToken()` 取内存访问令牌，不接触密码或刷新令牌）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（落实：`intranet-gateway-D3`、`intranet-gateway-D4`、`shared-D3`，拉取与推理均带当前用户令牌，按 `userId` 隔离本地缓存，越权 403 立即重拉并移除模型；验证：`intranet-gateway-T26`、`intranet-gateway-T35`）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（落实：`intranet-gateway-D1`、`shared-D4`，发布组合 `cordis.patch.yml` 不含 `baseUrl` 与 `apiKey`；验证：`intranet-gateway-T46`）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（落实：`intranet-gateway-D1`、`shared-D4`，删除 `Config` 的 `baseUrl`、`apiKey`、`fallbackModels`，改从只读服务 `enterpriseConfig` 注入；验证：`intranet-gateway-T1`、`intranet-gateway-T46`、`intranet-gateway-T48`）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（落实：`intranet-gateway-D1`、`shared-D4`，所有模型发现与推理请求只发往内嵌 `enterpriseConfig.gatewayBase`；公网插件移除由 `app-boot` 模块落实；验证：`intranet-gateway-T1`）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（属于第二批，由 `tool-execution` 模块落实）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（属于第二批，由 `app-boot` 模块落实；本模块已将 `gatewayBase` 与 `clientKey` 移出 Cordis `Config`，补丁无法改写，且在 `intranet-gateway-D6` 消费 `systemPolicy.lockedGatewayBase` 与 `allowedModelIds` 落实 R85；验证：`intranet-gateway-T56`–`T59`）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：`shared-D8`，本模块仅更新 `llm` 注册表并发出既有 `llm/models-updated` 事件，不改会话事件格式；由 `sessions` 模块验证）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -40,16 +31,16 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
 ### 改什么
 
 1. `packages/llm/dsh-llm-intranet-sync/src/config.ts:9-44`：
-   - 删除 `baseUrl`、`apiKey`、`fallbackModels` 三个配置字段（`Config` 用严格对象校验拒绝残留的 `fallbackModels`、`baseUrl`、`apiKey` 并报出字段名，验证 `intranet-gateway-T3`）。
-   - 新增可配置字段：`refreshIntervalMs`（正整数，默认 `1_800_000`，即 30 分钟）、`probeInitialBackoffMs`（正整数，默认 `5_000`）、`probeMaxBackoffMs`（正整数，默认 `1_800_000`）。保留 `providerId`（默认 `intranet-gateway`）、`displayName`、`discoveryTimeoutMs`（默认 `3_000`）、`defaultContextWindow`（默认 `131_072`）、`defaultMaxTokens`（默认 `16_384`）、`headers`。
+   - 删除 `baseUrl`、`apiKey`、`fallbackModels`、`models` 四个配置字段（能力兜底统一从只读 `ctx.enterpriseConfig.models` 读取，防止用户补丁覆写模型能力；`Config` 用严格对象校验拒绝残留的 `fallbackModels`、`baseUrl`、`apiKey`、`models` 并报出字段名，验证 `intranet-gateway-T3`）。
+   - 新增可配置字段：`refreshIntervalMs`（正整数，默认 `1_800_000`，即 30 分钟）、`probeInitialBackoffMs`（正整数，默认 `5_000`）、`probeMaxBackoffMs`（正整数，默认 `1_800_000`）。保留 `providerId`（默认 `ENTERPRISE_LLM_PROVIDER_ID = 'intranet'`，见 `shared-D5`）、`displayName`、`discoveryTimeoutMs`（默认 `3_000`）、`defaultContextWindow`（默认 `131_072`）、`defaultMaxTokens`（默认 `16_384`）、`headers`。
 2. `packages/llm/dsh-llm-intranet-sync/src/index.ts:49-53,106`：
    - `inject` 改为 `['llm', 'enterpriseConfig', 'enterpriseIdentity']`。
-   - 删去激活时的 `assertUsableApiKey` 静态 key 校验；从 `ctx.enterpriseConfig` 读取 `gatewayBase`、`clientKey`、`models`，经既有 `gatewayBase()`（`packages/llm/dsh-llm-intranet-sync/src/config.ts:51-60`）规范化为以 `/v1` 结尾的网关基址。
+   - 删去激活时的 `assertUsableApiKey` 静态 key 校验；从 `ctx.enterpriseConfig` 读取 `gatewayBase`、`clientKey`、`models`，经既有 `gatewayBase()`（`packages/llm/dsh-llm-intranet-sync/src/config.ts:51-60`，内部保留 `http:` 以支持本机单测 mock 网关）规范化为以 `/v1` 结尾的网关基址。
    - 若部署组合缺少 `enterpriseConfig` 服务，Cordis 注入阶段即报错激活失败，不弹出任何地址或 key 配置界面。
-3. 发布组合挂载（落实 `shared-D7` 阶段 2）：
-   - 在 `packages/bundle/web-app/cordis.patch.yml:143-144` 旁新增 `dsh-identity-enterprise` 挂载项（`id: identity-enterprise`、`name: '@deepseek-ai/dsh-identity-enterprise'`），在 `:311-312` 旁新增 `dsh-llm-intranet-sync` 挂载项（`id: llm-intranet-sync`、`name: '@deepseek-ai/dsh-llm-intranet-sync'`，不写 `baseUrl`、`apiKey`）。
-   - 在 `packages/bundle/web-app/package.json` 与 `apps/desktop/package.json` 的 `dependencies` 中声明 `@deepseek-ai/dsh-identity-enterprise` 与 `@deepseek-ai/dsh-llm-intranet-sync`（`workspace:*`）。
-   - 桌面端与 Web 端通过同一发布组合同时激活 `enterpriseIdentity`、`account-controller` 和 `dsh-llm-intranet-sync`；`headless`、`sdk`、`sdk-minimal` 组合保持不挂载。
+3. 发布组合挂载、命名空间与 `providerId` 对齐（落实 `shared-D7` 阶段 2）：
+   - `dsh-identity-enterprise` 已在 `S32` 挂载进 `packages/bundle/web-app/cordis.patch.yml:143-144`；本模块 `S43` 在 `packages/bundle/web-app/cordis.patch.yml:311-312` 旁新增 `dsh-llm-intranet-sync` 挂载项（`id: llm-intranet-sync`、`name: '@deepseek-ai/dsh-llm-intranet-sync'`，不写 `baseUrl`、`apiKey`），并在同文件 `:317-318` 的 `ui-settings-intranet` 条目同时显式设置 **`config: { discoveryNamespace: llm-intranet-sync, providerId: intranet }`**，消除 `ui-settings-intranet` 默认 `discoveryNamespace: 'dsh-llm-intranet-sync'` 与默认 `providerId: 'intranet-gateway'` 失配导致的 `'not-configured'` 报错。
+   - 在 `packages/bundle/web-app/package.json` 的 `dependencies` 中声明 `@deepseek-ai/dsh-llm-intranet-sync`（`workspace:*`；不写入只承载 Electron 主进程的 `apps/desktop/package.json`），并从 `scripts/product-package-policy.ts:25` 移除 `dsh-llm-intranet-sync` 的旧 `optional` 声明（满足 `verify-product-use`）。
+   - `headless`（显式 `credentials: { disabled: true }`，无交互身份存储）、`sdk`、`sdk-minimal`、`acp` 组合保持不挂载 `dsh-identity-enterprise` 与 `dsh-llm-intranet-sync`（满足 `intranet-gateway-T47`）。
 4. 没动的相关模块和原因：`packages/web/web-fetch-http/src/intranet.ts`（内网抓取本期无需求变更）；`packages/llm/dsh-llm-intranet-sync/src/config.ts:51-60` 的 `gatewayBase()` 保留复用。
 
 ### 契约
@@ -98,7 +89,8 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
        - 未登录（`ctx.enterpriseIdentity.profile === undefined`）、`never-fetched` 或合法 0 模型用户（`currentProfiles` 为空 `Map`）时直接返回 `Promise.resolve([])`；
        - 已登录且有模型时（含在线 `'ok'` 与离线缓存 `'cached'`），直接返回分离后的 `LlmModelInfo[]`，**不触发** `enterpriseIdentity.accessToken()`（随后 `buildModelCatalog` 调 `ctx.llm.resolveModelInfo` 时走 `PiAiAdapter#resolveModel`，`adapter.ts:356-384` 不调用 `resolveApiKey()`，离线缓存可完整呈现上下文窗口、模态与推理配置）。
      - **请求头 waterfall**：在 `apply()` 中通过 `ctx.on('llm-pi-ai/request-headers', (request, headers, next) => ...)` 注册监听（声明于 `packages/llm/llm-pi-ai/src/index.ts:114`）：仅当 `request.provider === config.providerId` 时设置 `headers.set('x-dsh-client-key', ctx.enterpriseConfig.clientKey)`，最后必须 `return next()`，不截断后续监听。
-     - 当网关返回 401（`unauthorized` / `token_expired`）或 403（`account_disabled`）时，调用 `ctx.enterpriseIdentity.invalidateAccessToken(usedToken, serverCode)` 交由 `account` 续期或直接退出回登录页（`account_disabled` 短路退出，不与 403 `model_not_permitted` 混淆）；**绝不**发出只带内置 key、不带用户令牌的降级重试请求。
+     - **推理 401 闭包捕获与单次续期重试（对齐 `shared-D1` 与 `account-T14`）**：`IntranetAdapter#prepareCall` / `#stream` 每次调用在闭包内记录当次 `resolveApiKey` 返回的 `usedToken`；若在**尚未向调用方吐出任何有效文本或工具增量块**前收到终态 `'AUTH'` 且错误码为 401 `unauthorized` / `token_expired`（非 `client_key_invalid`），`await ctx.enterpriseIdentity.invalidateAccessToken(usedToken, serverCode)`；若续期完成后仍为同一 `userId` 登录态且新令牌不同于 `usedToken`，用新令牌重试一次底层调用（最多 1 次，且全程携带双凭据，绝不降级为只带内置 key 重试）；若收到 403 `account_disabled` 则短路调用 `invalidateAccessToken(usedToken, 'account_disabled')` 退回登录页。
+     - **SSE 流内结构化错误提取**：在 `packages/llm/llm-pi-ai` 传入 `@earendil-works/pi-ai` 的 `onProviderStreamEvent` 回调中检测 `'error' in chunk`，主动提取服务端写出的 `data: {"error":{...}}` 错误码终止流，避免被 `pi-ai` 的 `if (!choice) continue` 丢弃后误判为 `'TRANSPORT'` 断流重试。
 2. **发现请求双凭据、错误码解析与 URL 脱敏（R46、R34、R13）**：
    - `packages/llm/llm-pi-ai/src/discovery.ts:130-230` 与 `packages/llm/llm-pi-ai/src/provider-support.ts:1-7`：导出 `readBounded(response, label)` 与 `readListing(body, onInvalidCapability?)` 供 `dsh-llm-intranet-sync` 复用；保留 `discoverModels()` 对普通用户自配 provider 的既有行为不变，不破坏既有单测。
    - `packages/llm/dsh-llm-intranet-sync/src/discovery.ts:16-36`：`probeIntranetModels` 改为接收 `{ baseURL, accessToken, clientKey, headers, discoveryTimeoutMs, onInvalidCapability? }`，直接发起 `GET ${baseURL}/models`（携带 `Accept: application/json`、`Authorization: Bearer <accessToken>`、`X-DSH-Client-Key: <clientKey>`、`attributionHeaders()` 及配置 `headers`），结合 `AbortSignal.timeout(discoveryTimeoutMs)` 与调用方 `signal`：
@@ -106,11 +98,11 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
      - **首次出现去重与合法空列表**：修改 `packages/llm/dsh-llm-intranet-sync/src/discovery.ts:33-35`——
        - 删除 `new Map(models.map(...))` 后者覆盖前者的写法，改为按 `id` **保留首次出现**（`const seen = new Set<string>()` 顺序收集，满足 `intranet-gateway-T39`）；
        - 删除 `if (unique.length === 0) throw new LlmError(..., 'INTRANET_DISCOVERY_EMPTY')`，网关返回 HTTP `200 { "data": [] }` 时正常返回 `[]`（满足 `shared-D3`、`enterprise-server-T37`、`model-access-T18`，且与 `packages/client/ui-settings-intranet/src/index.ts:110` 的 `empty-catalog` 分支对齐）。
-   - `ctx.llm.registerModelDiscovery`（`packages/llm/dsh-llm-intranet-sync/src/index.ts:88-100`）：显式探测（如内网诊断页触发）同样从 `ctx.enterpriseIdentity.accessToken()` 与 `ctx.enterpriseConfig.clientKey` 取双凭据，不接受客户端覆盖 `baseURL` 或 `apiKey`。
+   - `ctx.llm.registerModelDiscovery`（`packages/llm/dsh-llm-intranet-sync/src/index.ts:88-100`）：显式探测（如内网诊断页触发）同样从 `ctx.enterpriseIdentity.accessToken()` 与 `ctx.enterpriseConfig.clientKey` 取双凭据，不接受客户端覆盖 `baseURL` 或 `apiKey`；捕获 `EnterpriseIdentityError('signed-out' | 'expired' | 'disabled')` 时映射为带脱敏说明的 `LlmError(..., 'MISSING_CREDENTIAL' | 'INVALID_CREDENTIAL')`，使诊断页准确归类为 `'authentication'` 而非网关 `'unavailable'`。
 3. **模型能力解析与合并（R53）**：
-   - `packages/llm/llm/src/types.ts:341-352`：`LlmDiscoveredModel` 新增可选字段 `reasoning?: boolean`。
-   - `packages/llm/llm-pi-ai/src/discovery.ts:181-230`：`readListing(body, onInvalidCapability?)` 在 `capacity(...)` 参数列表最前面补充 `entry?.contextLength`（忽略 `<= 0` 或非有限数并回调 `onInvalidCapability(id, 'contextLength')`）；识别 `entry?.capabilities` 对象：`capabilities.image === true` 时生成 `inputModalities: ['text', 'image']`，`capabilities.image === false` 时生成 `inputModalities: ['text']`；`capabilities.reasoning` 为布尔值时写入 `reasoning`。对非法能力值（如负数 `contextLength`、非布尔 `capabilities.image` 或 `capabilities.reasoning`）忽略该字段并回调 `onInvalidCapability` 由调用方记录一条 `intranet.capability.invalid` warn 日志，不阻断同批次其他模型（`intranet-gateway-T38`）。
-   - `packages/llm/dsh-llm-intranet-sync/src/index.ts:18-41`：`configuredModels(discovered, embeddedModels)` 反转覆盖方向——
+   - `packages/llm/llm/src/types.ts:341-352` 与 `packages/llm/llm/src/index.ts:623-630`：`LlmDiscoveredModel` 新增可选字段 `reasoning?: boolean`，并在 `LlmRuntime#discoverModels` 白名单拷贝中透传 `reasoning`。
+   - `packages/llm/llm-pi-ai/src/discovery.ts:181-230`：`readListing(body, onInvalidCapability?)` 在 `capacity(...)` 参数列表最前面补充 `entry?.contextLength`（忽略 `<= 0` 或非有限数并回调 `onInvalidCapability(id, 'contextLength')`），对显式提供但非法的 `maxOutputTokens` 同样回调 `onInvalidCapability(id, 'maxOutputTokens')`；识别 `entry?.capabilities` 对象：`capabilities.image === true` 时生成 `inputModalities: ['text', 'image']`，`capabilities.image === false` 时生成 `inputModalities: ['text']`；`capabilities.reasoning` 为布尔值时写入 `reasoning`。非法能力值忽略并记录 `intranet.capability.invalid` warn 日志，不阻断同批次其他模型（`intranet-gateway-T38`）。
+   - `packages/llm/dsh-llm-intranet-sync/src/index.ts:18-41`：`configuredModels(discovered, embeddedModels)` 去掉写死的 `"内网 "` 前缀（直接取网关 `displayName` → 内嵌 `displayName` → `id`），并反转覆盖方向——
      - 同名模型在 `discovered` 中重复出现时只保留首次出现的条目（`!models.has(model.id)`，与 `probeIntranetModels` 保持一致）。
      - 每个字段按 **网关返回 > 内嵌 `enterpriseConfig.models` 同 `id` 条目 > 默认值（`defaultContextWindow = 131072`、`defaultMaxTokens = 16384`、仅文本输入、非推理）** 取值；只有当网关和内嵌清单都未给出 `reasoning` 布尔值时，才回退正则 `/r1|reasoner/i`。
      - 内嵌清单中不在 `discovered` 里的模型不自动注册到目录（只用于补齐已发现模型的能力字段，不凭空捏造模型）。
@@ -133,7 +125,7 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
 ```
 触发入口（4 类）：
   1. 启动 / enterprise-identity/signed-in  packages/llm/dsh-llm-intranet-sync/src/index.ts:49-101  <- 这里改
-  2. 定时器 refreshTimer / backoffTimer    packages/llm/dsh-llm-intranet-sync/src/sync-controller.ts <- 新增
+  2. 定时器 syncTimer    packages/llm/dsh-llm-intranet-sync/src/sync-controller.ts <- 新增
   3. Remote intranetModels.refresh()       packages/llm/dsh-llm-intranet-sync/src/index.ts         <- 新增
   4. 推理 403/404 回调（见 D4）            packages/llm/dsh-llm-intranet-sync/src/index.ts         <- 新增
     -> IntranetSyncController#sync(reason) packages/llm/dsh-llm-intranet-sync/src/sync-controller.ts
@@ -157,30 +149,23 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
    - 订阅 `enterprise-identity/signed-in`（`shared-D5`）：若 `profile.userId` 变化或当前状态为 `signed-out`，递增 `generation`、清空上一用户内存列表、重置退避状态并立即触发 `sync('sign-in')`。
    - 订阅 `enterprise-identity/signed-out`（`shared-D5`）：递增 `generation`、取消在途请求与所有定时器、将 `currentModels` 置 `[]`、`currentProfiles` 置空 `Map`、`catalogStatus` 置为 `'signed-out'`、发出 `ctx.emit('llm/models-updated', config.providerId)`。
    - `ctx.effect` 卸载清理：取消 `AbortController`、清除定时与退避句柄、等待在途 Promise 结束，确保插件重载不残留重复定时器（`intranet-gateway-T4`）。
-3. **定时拉取与退避探测（R42、R44）**：
-   - 正常状态：`sync` 成功后调度单次 `setTimeout`（调用 `.unref()`），间隔 `config.refreshIntervalMs`（默认 `1_800_000` ms），到期执行 `sync('periodic')`。
-   - 退避状态：拉取因网络错误、超时或 5xx 失败时：
-     - 保持当前内存列表不动（若启动首次拉取失败，见下方缓存回退）。
-     - 取消现有定时计划，按指数退避调度单一 `backoffTimer`（`delay = min(probeInitialBackoffMs * 2^attempt, probeMaxBackoffMs, refreshIntervalMs)`，不并行多个探测计划，`intranet-gateway-T22`、`T24`）。
-     - 探测直接调用一次 `probeIntranetModels`；成功则清零退避计数、应用新列表并切回 `refreshIntervalMs` 正常定时（`intranet-gateway-T21`）。
-     - 探测或拉取抛出 `IntranetDiscoveryError` 且满足 `(status === 401 && serverCode !== 'client_key_invalid')`（即 `unauthorized` / `token_expired`）或 `(status === 403 && serverCode === 'account_disabled')`：停止退避、不清空上次成功列表，调用 `enterpriseIdentity.invalidateAccessToken(usedToken, serverCode)` 交由 `account` 续期或退回登录页（`intranet-gateway-T23`）。
-     - 探测抛出 `IntranetDiscoveryError` 且为 `status === 401 && serverCode === 'client_key_invalid'`：停止退避，记录脱敏配置错误日志，不重试。
+3. **统一调度（R42、R44）**：
+   - 只持有一个 `syncTimer` 和失败次数。成功后按 `refreshIntervalMs`（默认 30 分钟）调度；网络/5xx 失败时保留当前目录，按 `min(probeInitialBackoffMs * 2^attempt, probeMaxBackoffMs, refreshIntervalMs)` 调度重试。启动、手动刷新、定时触发均调用同一 `sync()`，共享在途 Promise；退出和卸载时取消请求并清除定时器。
+   - 401 `token_expired` / `unauthorized`：通过身份服务续期，在本次 `sync()` 内立即重试一次，然后按最终结果调度；不递归调用 `sync()`。403 `account_disabled`：交由身份服务退出。401 `client_key_invalid`：置 `catalogStatus = 'invalid-client-config'`、停止调度并提示联系管理员（`intranet-gateway-T21`–`T25`）。
 4. **按用户上次成功列表缓存（R48）**：
-   - 新增 `packages/llm/dsh-llm-intranet-sync/src/model-cache.ts`：文件路径为 `dshCachePath('intranet-models', `${userId}.json`)`（复用 `packages/util/home-paths/src/index.ts:170`）。
+   - 新增 `packages/llm/dsh-llm-intranet-sync/src/model-cache.ts`：先校验 `userId` 匹配 `/^[A-Za-z0-9_-]+$/` 防御路径穿越，文件路径为 `dshCachePath('intranet-models', `${userId}.json`)`（复用 `packages/util/home-paths/src/index.ts:170`）。
    - 格式：`{ "schema": 1, "models": LlmDiscoveredModel[] }`；不含任何令牌、内置 key、上游 key 或网关地址。
-   - 写入：序列化后与上次写入内容（或已加载内容）逐字节比对，相同则不写盘（`intranet-gateway-T34`）；不同时以 `0600` 权限写同目录临时文件后 `rename` 原子替换；每个 `userId` 独立文件互不覆盖（`intranet-gateway-T35`）。
+   - 写入：仅在模型列表发生实质变化时以 `0600` 权限写同目录临时文件后 `rename` 原子替换（无需维护额外内存原始字节快照）；每个 `userId` 独立文件互不覆盖（`intranet-gateway-T35`）。
    - 读取：仅当启动或登录后首次拉取失败时读取当前 `userId` 的缓存文件；若读取成功则注册缓存列表并将 `catalogStatus` 置为 `'cached'`（不带 `(离线兜底)` 后缀，无写死模型）；若文件不存在或 JSON 损坏，记录 warn 日志、保持目录为空并将 `catalogStatus` 置为 `'never-fetched'`（`intranet-gateway-T32`、`T33`）。
-5. **Host 手动刷新 Remote（R43）与状态服务**：
-   - 在 `dsh-llm-intranet-sync` 中注册 Cordis/Typert Remote 服务 `intranetModels`（`TypertRemoteService`）：
+5. **Host 手动刷新 Remote（R43）与客户端接线**：
+   - 在 `dsh-llm-intranet-sync` 中注册 Cordis/Typert Remote 服务 `intranetModels`（`TypertRemoteService`），并在 `package.json` 暴露 `./typert` 与 `./remote`、在 `@deepseek-ai/dsh-typert-protocol` 合并 `RemoteErrorDetailsMap`（`intranet/not-signed-in`、`intranet/refresh-failed`）、在 `packages/api/remotes/src/client/index.ts` 导入并 `$mount(intranetModelsRemote)`、在 `packages/experimental/liveshare/src/endpoint-classification.ts` 登记 `'intranetModels/refresh': 'owner-only'`（`shared-D5`）：
      - `@Remote async refresh(signal: AbortSignal): Promise<{ modelCount: number }>`：未登录时抛 `RemoteError('intranet/not-signed-in', ...)` 不发请求；已登录时调用 `controller.sync('manual', signal)`；失败抛 `RemoteError('intranet/refresh-failed', ...)`（消息为结构化分类说明，不含网关地址和 key），同时保留当前目录。
-     - 内部方法 `catalogStatus(): 'signed-out' | 'never-fetched' | 'ok' | 'cached'` 供 `session-controller` 的 `buildModelCatalog` 读取（见 `model-access-D2`）。
+     - 内部方法 `catalogStatus(): 'signed-out' | 'never-fetched' | 'invalid-client-config' | 'ok' | 'cached'` 供 `session-controller` 的 `buildModelCatalog` 读取（见 `model-access-D2`）。
 
 ### 契约
 
 - 接口：新增 Typert Remote `intranetModels.refresh(signal): Promise<{ modelCount: number }>`；错误码 `intranet/not-signed-in`、`intranet/refresh-failed`。
-- 任务：
-  - 定时拉取：单活 `setTimeout`（`.unref()`），间隔 `config.refreshIntervalMs`（默认 30 分钟）；在途不叠加；插件卸载或退出登录即取消。
-  - 退避探测：单活 `setTimeout`（`.unref()`），初始 `probeInitialBackoffMs`（5 秒），指数翻倍上限 `min(probeMaxBackoffMs, refreshIntervalMs)`；成功切回定时；401/停用/退出立即停止。
+- 任务：仅一个可取消的 `syncTimer`（`.unref()`），成功用正常间隔，失败用退避间隔；停止条件见上文，不另建探测循环。
 - 事件：
   - 订阅 `enterprise-identity/signed-in`、`enterprise-identity/signed-out`（`shared-D5`）。
   - 仅在模型列表实质变化或退出清空时发出 `llm/models-updated`（`packages/llm/llm/src/types.ts:30`），经 `packages/api/remotes/src/remote-events.ts:47` 转发客户端。
@@ -232,15 +217,15 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
 ```
 设置 → 内网诊断 点击收集/探测              packages/client/ui-settings-intranet/src/client/IntranetSection.tsx:38-56
   -> remote.intranetDiagnostics.report     packages/client/ui-settings-intranet/src/index.ts:80-116   <- 这里改
-    -> ctx.get('sandbox')?.activeBackend() packages/sandbox/sandbox/src/index.ts:174-193              <- 由 tool-execution-D3（S55）定义与实现，本模块只读调用
-      -> LocalSandboxProvider#activeBackend packages/sandbox/sandbox-local/src/index.ts:252-267       <- 由 tool-execution-D3（S55）实现
+    -> ctx.get('sandbox')?.activeBackend() packages/sandbox/sandbox/src/index.ts:174-193              <- 由 tool-execution-D3（S84）定义与实现，本模块只读调用
+      -> LocalSandboxProvider#activeBackend packages/sandbox/sandbox-local/src/index.ts:252-267       <- 由 tool-execution-D3（S84）实现
     -> ctx.llm.discoverModels(...)         packages/llm/dsh-llm-intranet-sync/src/index.ts:88-100     <- 已在 D2 改用双凭据
   -> IntranetSection 渲染沙箱卡片          packages/client/ui-settings-intranet/src/client/IntranetSection.tsx:70-89 <- 这里改
 ```
 
 ### 改什么
 
-1. 复用 `tool-execution-D3`（`S55`，唯一属主）在 `packages/sandbox/sandbox/src/index.ts:174-193` 导出的类型 `SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'` 与 `SandboxProvider` 基类具体方法 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`（基类默认返回 `'unavailable'`，`LocalSandboxProvider` 复用单次探测缓存返回已选后端）；本模块不重复修改 `packages/sandbox/*`。
+1. 复用 `tool-execution-D3`（`S84`，唯一属主）在 `packages/sandbox/sandbox/src/index.ts:174-193` 导出的类型 `SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'` 与 `SandboxProvider` 基类具体方法 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`（基类默认返回 `'unavailable'`，`LocalSandboxProvider` 复用单次探测缓存返回已选后端）；本模块不重复修改 `packages/sandbox/*`。
 2. `packages/client/ui-settings-intranet/src/types.ts:8-25`：从 `@deepseek-ai/dsh-sandbox` 导入 `type { SandboxBackendName }`，`IntranetReport` 新增字段 `sandbox: { backend: SandboxBackendName | 'not-configured' }`（不含任何路径、命令参数或环境变量值）。
 3. `packages/client/ui-settings-intranet/src/index.ts:80-116`：`IntranetDiagnostics#report` 读取 `ctx.get('sandbox')`，若存在则调用 `await sandbox.activeBackend(signal)` 填入 `result.sandbox.backend`，否则填 `'not-configured'`；`probe: true` 时仍经 `ctx.llm.discoverModels` 触发 `dsh-llm-intranet-sync` 的用户令牌 + 内置 key 探测，报告中绝不出现用户令牌、内置 key 和网关地址（`intranet-gateway-T51`–`T55`）。
 4. `packages/client/ui-settings-intranet/src/client/IntranetSection.tsx:70-89` 与同包多语言字典：在“环境/网络/网关”卡片旁新增“沙箱”卡片，按 `report.sandbox.backend` 展示本地化名称（`bwrap`、`Landlock`、`unavailable` 等）。

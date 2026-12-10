@@ -77,7 +77,7 @@
 
 ## 入口：设置页面显示只读与"由管理员配置"
 
-各设置页的表单读到锁定标记后把控件设为只读，并在旁边显示"由管理员配置"（文案经类型化 i18n 字典）。代码：new（`packages/client/ui-settings` 共用表单字段组件）
+各设置页的表单通过 `ctx.configForms` 读到锁定标记后，由平台白名单组件包 `@deepseek-ai/dsh-client-ui-primitives` 的 `SettingsForm` / `SettingsValueField` / `AdminLockedBadge` 把控件设为只读，并在旁边显示"由管理员配置"（文案经类型化 i18n 字典）。代码：`packages/client/ui-primitives/src/settings-form/*`、`packages/client/ui-primitives/src/AdminLockedBadge.tsx`、`packages/client/ui-settings/src/client/config-form.ts` 及各 `packages/client/ui-settings-*` 页面
 
 ### client-ui-T6 正常：锁定字段只读并显示标签
 

@@ -7,6 +7,7 @@
  */
 
 import { useState, type ReactNode } from 'react'
+import { AdminLockedBadge } from '../AdminLockedBadge.tsx'
 import { IconInfoOutlineRegular } from '../icons/index.tsx'
 import { Tag } from '../Tag.tsx'
 import css from './fields.module.css'
@@ -33,6 +34,10 @@ export interface SettingsFieldProps {
   invalidLabel: string
   /** Disables every control (read-only document, or an unavailable namespace). */
   disabled: boolean
+  /** True when system policy locks this field read-only. */
+  locked?: boolean | undefined
+  /** Localized copy rendered in the policy-locked badge while {@link locked} is true. */
+  lockedLabel?: string | undefined
   /** Stage draft text. */
   onEdit: (text: string) => void
   /** Stage a clear so the field re-inherits the composition layer. */
@@ -59,6 +64,10 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
   const [helpOpen, setHelpOpen] = useState(false)
   const helpId = `${props.id}-help`
   const messageId = `${props.id}-message`
+  const isLocked = props.locked === true
+  const isDisabled = props.disabled || isLocked
+  const showLockedBadge = isLocked && props.lockedLabel !== undefined && props.lockedLabel !== ''
+  const showOverrideControls = props.overridden && !isLocked
   const hasMessage = props.invalid || Boolean(props.hint)
   const description = [hasMessage ? messageId : '', helpOpen ? helpId : ''].filter(Boolean).join(' ')
   return (
@@ -76,18 +85,25 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
             )
             : null}
         </div>
-        {props.overridden
+        {showLockedBadge || showOverrideControls
           ? (
             <span className={css.badges}>
-              <Tag tone="neutral">{props.overriddenLabel}</Tag>
-              <button
-                type="button"
-                className={css.reset}
-                disabled={props.disabled}
-                onClick={props.onReset}
-              >
-                {props.resetLabel}
-              </button>
+              {showLockedBadge ? <AdminLockedBadge label={props.lockedLabel!} /> : null}
+              {showOverrideControls
+                ? (
+                  <>
+                    <Tag tone="neutral">{props.overriddenLabel}</Tag>
+                    <button
+                      type="button"
+                      className={css.reset}
+                      disabled={isDisabled}
+                      onClick={() => { if (!isDisabled) props.onReset() }}
+                    >
+                      {props.resetLabel}
+                    </button>
+                  </>
+                )
+                : null}
             </span>
           )
           : null}
@@ -101,8 +117,9 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
         aria-describedby={description || undefined}
         value={props.text}
         placeholder={props.placeholder ?? ''}
-        disabled={props.disabled}
-        onChange={(event) => { props.onEdit(event.target.value) }}
+        disabled={isDisabled}
+        readOnly={isLocked}
+        onChange={(event) => { if (!isDisabled) props.onEdit(event.target.value) }}
       />
       {hasMessage
         ? <p id={messageId} className={props.invalid ? css.invalid : css.hint}>{props.invalid ? props.invalidLabel : props.hint}</p>
@@ -122,17 +139,21 @@ export function SettingsValueField(props: Omit<SettingsFieldProps, 'hint'> & {
  * @param props - the field's copy, its staged text, and the configured state.
  * @returns the labelled control.
  */
-export function SettingsSecretField(props: Pick<SettingsFieldProps, 'id' | 'label' | 'hint' | 'text' | 'disabled' | 'onEdit'> & {
+export function SettingsSecretField(props: Pick<SettingsFieldProps, 'id' | 'label' | 'hint' | 'text' | 'disabled' | 'locked' | 'lockedLabel' | 'onEdit'> & {
   /** Whether the Host reports a configured credential for this reference. */
   configured: boolean
   /** Copy describing the configured state. */
   stateLabel: string
 }) {
+  const isLocked = props.locked === true
+  const isDisabled = props.disabled || isLocked
+  const showLockedBadge = isLocked && props.lockedLabel !== undefined && props.lockedLabel !== ''
   return (
     <div className={css.field}>
       <div className={css.head}>
         <label className={css.label} htmlFor={props.id}>{props.label}</label>
         <span className={css.badges}>
+          {showLockedBadge ? <AdminLockedBadge label={props.lockedLabel!} /> : null}
           <Tag tone={props.configured ? 'neutral' : 'quiet'}>{props.stateLabel}</Tag>
         </span>
       </div>
@@ -142,8 +163,9 @@ export function SettingsSecretField(props: Pick<SettingsFieldProps, 'id' | 'labe
         type="password"
         autoComplete="new-password"
         value={props.text}
-        disabled={props.disabled}
-        onChange={(event) => { props.onEdit(event.target.value) }}
+        disabled={isDisabled}
+        readOnly={isLocked}
+        onChange={(event) => { if (!isDisabled) props.onEdit(event.target.value) }}
       />
       <p className={css.hint}>{props.hint}</p>
     </div>

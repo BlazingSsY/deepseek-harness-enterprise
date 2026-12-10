@@ -530,9 +530,6 @@
   "packages/client/ui-permission-presets/tests/browser-plugin.client.spec.ts": {
     "dc36dd8f678695e3b84ce0573968470941c5b6fc5efe529cba17acb1f2799d1c": 1
   },
-  "packages/client/ui-permission-presets/tests/permission-select.client.spec.tsx": {
-    "887a58a946b46942299752b6d642ef74387bd976b0230b62cf825cd7b19b45a5": 1
-  },
   "packages/client/ui-plan/src/client/plan.ts": {
     "71ab276492b7149d26b62b8f1c6c5d522cf922cad9cb8dcda8037837ef370e60": 1
   },
@@ -1677,7 +1674,6 @@
   "packages/shell/tool-bash/tests/tools.spec.ts": {
     "41338a90589ac4c3f04beabf90e520ebf5ea48cd02afd96ccf8ad48dccce120f": 1,
     "48ae3a6867271a1591bfb51f2707502c2eb515e998a557be49030db67ba41cd4": 1,
-    "5c0beb58563a1b35284f952551e508b73d1644ce50c23e270e6a0bbec398cf07": 1,
     "ccb0925e3e1d693b0cf9be6216198f915310da30548609cb81aa7e4246c1246a": 1
   },
   "packages/shell/tool-pwsh-persistent/tests/loader-composition.spec.ts": {
@@ -1685,8 +1681,7 @@
   },
   "packages/shell/tool-pwsh/tests/tools.spec.ts": {
     "3923b6d0f0da525911b77d50d8cf81fc8d5ea805090cb6e46876f27216dd6a65": 1,
-    "5cedcf47f5df159bc794dc2adf05d8b8eeccc56b14993d2fb505b127627c5742": 1,
-    "73c54fafe9b5e31d842b420a12bc4188fae6e222bfb64d6e204172f324c34356": 1
+    "5cedcf47f5df159bc794dc2adf05d8b8eeccc56b14993d2fb505b127627c5742": 1
   },
   "packages/skill/skill/tests/skill.spec.ts": {
     "0166546b07456dbfb8e79af5fd97d72bf4ed2cbe6f6847c06f169967d53d7d9a": 2,

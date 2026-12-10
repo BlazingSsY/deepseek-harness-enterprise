@@ -1,5 +1,5 @@
 ---
-description: "从指定内网网关发现模型名称，并在无法发现模型时保留兜底名称。"
+description: "从内嵌配置指定的企业网关发现并刷新模型。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-在麒麟应用中使用内网网关的模型列表，无需访问公共模型目录。模型发现使用你配置的网关地址和密钥。网关不可达或未返回模型时，配置的兜底名称仍可选择；实际推理仍然需要网关。
+内网模型目录来自企业网关。Host 在启动时为已登录账号拉取模型，登录成功后也会拉取，随后默认每 30 分钟刷新目录。退出登录会立即清空目录并取消在途的模型发现请求。模型发现和推理均使用当前账号的访问令牌和内嵌的客户端接入 key。
 
 ## 目录
 
@@ -25,37 +25,34 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用此包
 
-在提供 `llm` 服务的 Cordis 组合中启用此可选插件。麒麟版包含此包，但不启用示例网关；此包是插件，不是可安装的配置组合包。
+在提供 `llm`、`enterpriseConfig` 和 `enterpriseIdentity` 的 Cordis 组合中启用此插件。企业版启动器通过 `enterpriseConfig` 提供网关地址和内嵌模型能力。
 
 ### 最小配置
 
-在配置目录的 `cordis.patch.yml` 中添加以下列表补丁，并将示例地址和密钥替换为实际部署值。它会将此插件插入已有组合。
+在配置目录的 `cordis.patch.yml` 中添加以下列表补丁来挂载插件。
 
 ```yaml
 - insert:
     - id: dsh-llm-intranet-sync
       name: '@deepseek-ai/dsh-llm-intranet-sync'
-      config:
-        baseUrl: 'http://192.168.1.100:8000/v1'
-        apiKey: 'example-key'
 ```
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `baseUrl` | 必填 | 网关基础地址；模型发现使用其 `/v1` 路径下的 `/models`。 |
-| `apiKey` | 必填 | 模型发现与推理使用的 Bearer 凭据；可用 `!!js` 表达式读取部署方环境变量。 |
-| `fallbackModels` | `['deepseek-r1', 'deepseek-v3']` | 模型发现失败或返回空列表时使用的模型名称。 |
 | `discoveryTimeoutMs` | `3000` | 完整模型列表请求的截止时间。 |
-| `providerId` / `displayName` | `intranet-gateway` / `企业内网大模型服务` | 唯一路由 id 与选择器标签。 |
-| `models` | `[]` | 显式模型能力，覆盖发现结果并添加未列出的模型；使用 pi-ai 模型字段。 |
-| `defaultContextWindow` / `defaultMaxTokens` | `131072` / `16384` | 仅在模型发现与显式模型字段均未提供时使用的容量。 |
+| `providerId` / `displayName` | `intranet` / `企业内网大模型服务` | 唯一路由 id 与选择器标签。 |
+| `refreshIntervalMs` | `1800000` | 从刷新成功到下一次定时拉取的间隔，单位为毫秒。 |
+| `probeInitialBackoffMs` / `probeMaxBackoffMs` | `5000` / `1800000` | 首次重试的等待时间和最大等待时间，单位为毫秒。每次连续失败后等待时间翻倍，同时受最大等待时间和正常刷新间隔限制。探测成功即更新目录并恢复正常调度。 |
+| `defaultContextWindow` / `defaultMaxTokens` | `131072` / `16384` | 仅在模型发现与内嵌模型能力均未提供时使用的容量。 |
 | `headers` | `{}` | 模型发现与推理使用的部署请求头。 |
 
-对于已有的配置项，使用按 id 定位的列表补丁，并提供完整的替换 `config`；[配置补丁规则](../../boot/app-boot/README.zh.md#use-this-package)说明替换和插入方式。顶层 `plugins:` 对象不是配置补丁列表。
+要更新已有配置项，按 id 定位该项并提供完整的替换 `config`。从已有插件设置中删除 `baseUrl`、`apiKey`、`fallbackModels` 和 `models`。见[配置补丁规则](../../boot/app-boot/README.zh.md#use-this-package)。
 
-共享的 [pi-ai 适配器](../llm-pi-ai/README.zh.md)保留工具定义、流式工具调用、工具结果历史与用量；当 `models[].input` 包含 `image` 且 Host 提供附件服务时，支持图片输入。网关披露的容量会保留，显式 `models` 字段优先。id 包含 `r1` 或 `reasoner` 的模型默认使用 DeepSeek 推理兼容设置，显式配置可覆盖。对于 `/models` 仅返回名称的网关，请按实际部署配置容量与能力。
+共享的 [pi-ai 适配器](../llm-pi-ai/README.zh.md)保留工具定义、流式工具调用、工具结果历史和用量。发现时每个模型 id 只保留首条记录。每项能力优先使用网关返回的值，包括图片输入和推理能力显式返回的 `false`。缺失或非法的字段先使用内嵌模型的值，再使用配置的默认值。图片输入需要 Host 提供附件服务。
 
-模型发现失败会记录带错误码的警告，并保留配置的兜底名称；无效端点或凭据配置会拒绝启用。现有 `llm.discoverModels` 操作返回网关元数据，不修改配置或当前路由，命名空间为 Loader 配置项 id，直接挂载时为 `dsh-llm-intranet-sync`；它不能把已配置凭据发送到其他端点。超时使用 `INTRANET_DISCOVERY_TIMEOUT`，空目录使用 `INTRANET_DISCOVERY_EMPTY`，调用方取消使用 `ABORTED`，其他列表失败使用 `DISCOVERY_FAILED`；HTTP 失败保留 `failure.status`。重新加载插件即可采用刷新后的目录。
+网关成功返回空列表时清空目录。刷新失败时保留当前账号上一次成功获取的列表。`llm.discoverModels` 探测内嵌配置指定的网关，命名空间为 Loader 配置项 id，直接挂载时为 `dsh-llm-intranet-sync`。探测不会改动当前目录，并拒绝指定其他端点或提供 API key 的请求。超时返回 `INTRANET_DISCOVERY_TIMEOUT`，调用方取消返回 `ABORTED`。HTTP 错误保留状态码和已识别的服务端错误码。
+
+网关拒绝用户令牌时，模型发现和推理可使用同一账号的新令牌重发一次。推理仅在尚未交付内容时重发。模型发现收到 HTTP 401 且错误码为 `client_key_invalid` 时，Host 将目录状态置为 `invalid-client-config`，停止本次登录期间的重试，并提示联系管理员。账号停用时通知身份服务。
 
 -----
 
@@ -65,7 +62,7 @@ kind: "package-reference"
 <details>
 <summary>模型发现与提供方注册</summary>
 
-Cordis 在此插件及 `llm` 就绪后启动模型发现。插件校验 pi-ai profile，并通过 [LLM（大语言模型）服务](../llm/README.zh.md)注册适配器；每个准备好的请求捕获适配器元数据与传输。卸载会取消并等待待处理的模型发现，并撤销路由与发现操作。端点规范化及能力合并见[实现代码](src/index.ts)。
+三个服务就绪后，Cordis 激活插件。插件通过 [LLM 服务](../llm/README.zh.md)注册 pi-ai 适配器。并发的目录刷新共享一次拉取。首次成功时发布目录，此后仅在模型列表、名称、上下文窗口、输出上限、输入模态或推理配置变化时发布更新。每个已准备的请求保留其模型配置。卸载会停止定时器，取消并等待待处理的发现请求，同时撤销路由和发现操作。见[实现代码](src/index.ts)。
 
 </details>
 
@@ -87,11 +84,11 @@ Cordis 在此插件及 `llm` 就绪后启动模型发现。插件校验 pi-ai pr
 
 #### 模型看到的内容
 
-模型发现响应改变 `intranet-gateway` 下可选择的模型 id；此插件不添加提示词、工具或会话消息。
+模型发现响应改变 `intranet` 下可选择的模型 id；此插件不添加提示词、工具或会话消息。
 
 #### Token 影响
 
-模型发现和兜底名称不增加输入 token；实际用量由所选模型的请求决定。
+模型发现不增加输入 token。实际用量来自向所选模型发出的请求。
 
 #### KV Cache 影响
 
@@ -101,9 +98,8 @@ Cordis 在此插件及 `llm` 就绪后启动模型发现。插件校验 pi-ai pr
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- 模型发现在插件激活时执行，不轮询后续目录变化；修改网关配置后应重新加载插件或重启 Host。
+- 模型目录保存在内存中，生命周期与插件实例一致。
 - 每个活跃插件都需要唯一的 `providerId` 和 Loader 配置项 id；其他注册会失败，不会替换已有提供方。
-- 兜底名称是目录元数据，不是已下载的模型权重。即使列表中显示模型名称，不可达的网关也无法执行推理。
 
 <a id="dev-note"></a>
 ### 开发备注

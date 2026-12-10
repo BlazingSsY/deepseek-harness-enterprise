@@ -5,9 +5,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import type { SandboxBackendName } from '@deepseek-ai/dsh-sandbox'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 
-import type { IntranetDiagnosis, IntranetReport } from './types.ts'
+import type { IntranetDiagnosis, IntranetReport, IntranetSandboxBackend } from './types.ts'
 
 /** Select the existing plugin discovery operation; no endpoint or credential is accepted from the Client. */
 export interface Config {
@@ -87,6 +88,21 @@ export default class IntranetDiagnostics extends TypertRemoteService {
     const header = 'header' in report && typeof report.header === 'object' && report.header !== null ? report.header : undefined
     const glibcVersion = header !== undefined && 'glibcVersionRuntime' in header && typeof header.glibcVersionRuntime === 'string'
       ? header.glibcVersionRuntime : null
+    const combinedSignal = AbortSignal.any([signal, this.lifetime.signal])
+    const sandbox = this.ctx.get('sandbox')
+    let sandboxBackend: IntranetSandboxBackend | 'not-configured' = 'not-configured'
+    if (sandbox !== undefined) {
+      const pendingBackend = sandbox.activeBackend(combinedSignal)
+      this.pending.add(pendingBackend)
+      try {
+        // Keep the portable client union aligned with Host SandboxBackendName in both directions.
+        const backend: IntranetSandboxBackend = await pendingBackend
+        const hostBackend: SandboxBackendName = backend
+        sandboxBackend = hostBackend
+      } finally {
+        this.pending.delete(pendingBackend)
+      }
+    }
     const result: IntranetReport = {
       version: 1,
       generatedAt: new Date().toISOString(),
@@ -96,14 +112,14 @@ export default class IntranetDiagnostics extends TypertRemoteService {
         allProxyConfigured: present('all_proxy', 'ALL_PROXY'), noProxyConfigured: present('no_proxy', 'NO_PROXY'),
         extraCaConfigured: Boolean(environment.getFrom('NODE_EXTRA_CA_CERTS', ['process'])?.value),
       },
+      sandbox: { backend: sandboxBackend },
       gateway: { diagnosis: 'not-tested', modelCount: null, httpStatus: null },
     }
     if (!probe) return result
     if (!this.ctx.llm.listProviders().some(provider => provider.id === this.config.providerId)) {
       return { ...result, gateway: { diagnosis: 'not-configured', modelCount: null, httpStatus: null } }
     }
-    const pending = this.ctx.llm.discoverModels(this.config.discoveryNamespace, { provider: this.config.providerId },
-      AbortSignal.any([signal, this.lifetime.signal]))
+    const pending = this.ctx.llm.discoverModels(this.config.discoveryNamespace, { provider: this.config.providerId }, combinedSignal)
     this.pending.add(pending)
     try {
       const models = await pending

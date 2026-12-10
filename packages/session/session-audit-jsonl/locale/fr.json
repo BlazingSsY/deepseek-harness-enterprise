@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Journal d'audit JSONL local",
+    "description": "Enregistre les événements d'identité, de modèle, de shell, d'écriture de fichiers, d'approbation, d'extension et de politique expurgés dans un fichier JSONL local."
+  }
+}

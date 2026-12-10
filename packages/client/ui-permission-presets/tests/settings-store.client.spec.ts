@@ -54,7 +54,73 @@ describe('permission settings store', () => {
       { id: 'read-only', label: 'Read Only' }, { id: 'workspace-write', label: 'Workspace' },
     ] })
     expect(resolveDefault({ ...view('read-only'), value: {} }).currentValue).toBe('read-only')
-    expect(() => resolveDefault(view('missing'))).toThrow('does not advertise')
+    // Legacy or disallowed stored defaults fall back to the catalog default rather than crashing Settings.
+    expect(resolveDefault(view('danger-full-access')).currentValue).toBe('read-only')
+    expect(resolveDefault(view('missing')).currentValue).toBe('read-only')
+    expect(permissionDefaultOf(view('danger-full-access'), {
+      ...catalog,
+      defaultPreset: 'workspace-write',
+    }).currentValue).toBe('workspace-write')
+    expect(() => permissionDefaultOf(view('danger-full-access'), {
+      ...catalog,
+      defaultPreset: 'missing',
+    })).toThrow('does not advertise')
+    expect(() => permissionDefaultOf({ ...view('read-only'), value: {} }, {
+      ...catalog,
+      defaultPreset: 'missing',
+    })).toThrow('does not advertise')
+  })
+
+  it('derives lockedByPolicy from lockedFields or catalog.lockedByPolicy and blocks select when locked', async () => {
+    const mutate = vi.fn()
+    const lockedByField = permissionController({
+      describe: () => Promise.resolve(ok({
+        writable: true,
+        hasDocument: true,
+        namespaces: [{
+          ...view('read-only', 3),
+          lockedFields: { defaultPreset: { value: 'read-only', source: 'override' } },
+        }],
+      })),
+      mutate,
+    }).controller
+    await lockedByField.load()
+    expect(lockedByField.store.getSnapshot()).toMatchObject({
+      status: 'ready',
+      writable: true,
+      lockedByPolicy: true,
+      currentValue: 'read-only',
+    })
+    await lockedByField.select('workspace-write')
+    expect(mutate).not.toHaveBeenCalled()
+
+    const ctx = {
+      remote: {
+        settings: {
+          describe: () => Promise.resolve(ok({
+            writable: true,
+            hasDocument: true,
+            namespaces: [view('workspace-write', 4)],
+          })),
+          mutate,
+        },
+      },
+    } as never
+    const mirror = new SettingsDescribeMirror(ctx)
+    const lockedCatalog = { ...catalog, lockedByPolicy: true }
+    const lockedByCatalog = new PermissionPresetSettingsController(mirror, ctx, {
+      store: createSnapshotStore({ value: lockedCatalog }),
+      load: () => Promise.resolve(lockedCatalog),
+    })
+    await lockedByCatalog.load()
+    expect(lockedByCatalog.store.getSnapshot()).toMatchObject({
+      status: 'ready',
+      writable: true,
+      lockedByPolicy: true,
+      currentValue: 'workspace-write',
+    })
+    await lockedByCatalog.select('read-only')
+    expect(mutate).not.toHaveBeenCalled()
   })
 
   it('loads and writes defaultPreset with optimistic concurrency', async () => {

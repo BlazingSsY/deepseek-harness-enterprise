@@ -7,7 +7,7 @@
  */
 
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { escalationHintMarker, sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
+import { WIDER_MODES, escalationHintMarker, sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
 import type { ShellProcess, ShellSandboxInfo } from '@deepseek-ai/dsh-shell'
 import type { JobChunk, JobHooks, JobOutcome, JobOutputSource } from '@deepseek-ai/dsh-jobs'
 
@@ -24,7 +24,8 @@ function sandboxNotes(sandbox: ShellSandboxInfo | undefined, escalationModes: re
   }
   if (sandbox?.denied) {
     const notes = [sandboxDenialMarker(sandbox.mode)]
-    if (escalationModes.length > 0) notes.push(escalationHintMarker('command'))
+    const wider = WIDER_MODES[sandbox.mode]?.filter(mode => escalationModes.includes(mode))
+    if (wider !== undefined && wider.length > 0) notes.push(escalationHintMarker('command', wider))
     return notes
   }
   return []

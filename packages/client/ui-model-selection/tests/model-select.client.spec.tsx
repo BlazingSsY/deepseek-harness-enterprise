@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
+import { Context } from '@deepseek-ai/cordis'
 import * as uiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { RemoteError, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
+import { RemoteError, SlotTestRuntime, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ComponentProps } from 'react'
-import type { ModelDirectoryState } from '../src/client/directory.ts'
+import { useSyncExternalStore, type ComponentProps } from 'react'
+import { ModelCatalogDirectory } from '../src/client/catalog.ts'
+import { ModelDirectory, type ModelDirectoryState } from '../src/client/directory.ts'
 import { ModelSelect } from '../src/client/ModelSelect.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -54,6 +56,7 @@ function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryStat
     status: 'ready',
     pending: null,
     error: null,
+    unavailableNotice: null,
     ...overrides,
   }
 }
@@ -1120,4 +1123,349 @@ it('restores the account model name after login without changing the saved route
   act(() => { directory.update((snapshot) => { snapshot.groups = groups; snapshot.routable = true }) })
   expect(screen.getByRole('button', { name: /选择模型，当前/ }).textContent).toBe('DeepSeek FlashHigh')
   expect(directory.getSnapshot().current).toEqual(selected)
+})
+
+function WiredModelSelect({ directory }: { directory: ModelDirectory }) {
+  useSyncExternalStore(
+    listener => directory.store.subscribe(listener),
+    () => directory.store.getSnapshot(),
+  )
+  return (
+    <ModelSelect
+      renderSlot={renderLabel}
+      locked={false}
+      available
+      directory={directory.store}
+      load={() => directory.load()}
+      resolveText={resolveText}
+      select={selection => directory.select(selection)}
+      t={t}
+    />
+  )
+}
+
+it('model-access-T14: clears the sole selected model when gateway returns empty catalogStatus ok and prompts reselection', async () => {
+  let currentCatalog: ModelCatalog = {
+    default: { provider: 'intranet', model: 'B' },
+    routableProviders: ['intranet'],
+    groups: [{
+      id: 'intranet',
+      name: 'Intranet',
+      models: [{ id: 'B', name: 'B' }],
+    }],
+    failures: [],
+    catalogStatus: 'ok',
+  }
+  const modelCatalog = vi.fn(async () => ({ ok: true as const, value: currentCatalog }))
+  const catalogDir = new ModelCatalogDirectory({ remote: { session: { modelCatalog } } } as never)
+  const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+    kind: 'ready',
+    next: { provider: 'intranet', model: 'B' },
+  })
+  const directory = new ModelDirectory(
+    { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+    SessionId('sess-t14'),
+    () => true,
+    catalogDir,
+    projected,
+    () => false,
+  )
+  await directory.load()
+
+  render(<WiredModelSelect directory={directory} />)
+  expect(screen.getByRole('button', { name: /选择模型，当前/ }).textContent).toBe('B')
+
+  currentCatalog = {
+    default: null,
+    routableProviders: [],
+    groups: [],
+    failures: [],
+    catalogStatus: 'ok',
+    clearedSelection: { provider: 'intranet', model: 'B', seq: 1 },
+  }
+  act(() => { catalogDir.refresh() })
+
+  await waitFor(() => {
+    expect(directory.store.getSnapshot().current).toBeNull()
+    expect(screen.getByRole('button', { name: '请选择模型' }).textContent).toBe('请选择模型')
+  })
+  expect(screen.getByText('B 已不可用，请重新选择模型')).toBeTruthy()
+  expect(screen.queryByText(/加载失败/)).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
+  await waitFor(() => {
+    expect(screen.getByRole('status').textContent).toBe('暂无可用模型')
+  })
+  expect(screen.getByText('B 已不可用，请重新选择模型')).toBeTruthy()
+  expect(screen.queryByText(/加载失败/)).toBeNull()
+})
+
+describe('ModelSelect enterprise refresh and empty states', () => {
+  it('model-access-T22: manual refresh calls Host refresh once and immediately reveals newly granted models', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let currentCatalog: ModelCatalog = {
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      failures: [],
+      catalogStatus: 'ok',
+    }
+    const refreshRemote = vi.fn(async () => {
+      currentCatalog = {
+        ...currentCatalog,
+        groups: [{
+          id: 'intranet',
+          name: 'Intranet',
+          models: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }],
+        }],
+      }
+      return { ok: true as const, value: { modelCount: 2 } }
+    })
+    new TestRemote(ctx, {
+      session: { modelCatalog: vi.fn(async () => ({ ok: true as const, value: currentCatalog })) },
+      intranetModels: { refresh: refreshRemote },
+    })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+      kind: 'ready',
+      next: { provider: 'intranet', model: 'A' },
+    })
+    const directory = new ModelDirectory(
+      { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+      SessionId('sess-t22'),
+      () => true,
+      catalogDir,
+      projected,
+      () => false,
+    )
+    await directory.load()
+
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory.store}
+        load={() => { void directory.load() }}
+        refresh={() => catalogDir.refreshIntranet()}
+        openDiagnostics={vi.fn()}
+        resolveText={resolveText}
+        select={selection => directory.select(selection)}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A'])
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    await waitFor(() => {
+      expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A', 'B'])
+    })
+    expect(refreshRemote).toHaveBeenCalledTimes(1)
+  })
+
+  it('model-access-T23: renders unreachable empty state, retry, and intranet diagnostics action without fallback models', () => {
+    const openDiagnostics = vi.fn()
+    const directory = createSnapshotStore(state({
+      current: null,
+      routable: false,
+      groups: [],
+      catalogStatus: 'never-fetched',
+    }))
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={vi.fn(async () => {})}
+        openDiagnostics={openDiagnostics}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
+    expect(screen.getByRole('status').textContent).toBe('无法连接模型服务')
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
+    const diagnostics = screen.getByRole('button', { name: '打开内网诊断' })
+    expect(diagnostics).toBeTruthy()
+    expect(screen.queryByText(/deepseek-r1|deepseek-v3/i)).toBeNull()
+    expect(screen.queryByRole('menuitemradio')).toBeNull()
+
+    fireEvent.click(diagnostics)
+    expect(openDiagnostics).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('group', { name: '模型与推理等级' })).toBeNull()
+  })
+
+  it('renders invalid-client-config empty state without retry button and tolerates omitted openDiagnostics', () => {
+    const directory = createSnapshotStore(state({
+      current: null,
+      routable: false,
+      groups: [],
+      catalogStatus: 'invalid-client-config',
+    }))
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
+    expect(screen.getByRole('status').textContent).toBe('客户端配置无效，请联系管理员')
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '刷新模型列表' })).toBeNull()
+    const diagnostics = screen.getByRole('button', { name: '打开内网诊断' })
+    fireEvent.click(diagnostics)
+    expect(screen.queryByRole('group', { name: '模型与推理等级' })).toBeNull()
+  })
+
+  it('model-access-T24: keeps unreachable notice and retry after failed retry without exposing gateway url or client key', async () => {
+    const directory = createSnapshotStore(state({
+      current: null,
+      routable: false,
+      groups: [],
+      catalogStatus: 'never-fetched',
+    }))
+    const refresh = vi.fn().mockRejectedValue(new Error('intranet/refresh-failed'))
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={refresh}
+        openDiagnostics={vi.fn()}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
+    const retry = screen.getByRole('button', { name: '重试' })
+    fireEvent.click(retry)
+
+    await waitFor(() => {
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: '重试' }).hasAttribute('disabled')).toBe(false)
+    })
+    expect(screen.getByRole('status').textContent).toBe('无法连接模型服务')
+    expect(screen.getByRole('button', { name: '打开内网诊断' })).toBeTruthy()
+    const menuHtml = screen.getByRole('group', { name: '模型与推理等级' }).outerHTML
+    expect(menuHtml).not.toMatch(/https?:\/\/|intra\.test|k-|clientKey/i)
+  })
+
+  it('model-access-T25: disables refresh and prevents duplicate calls while refresh is in flight', async () => {
+    const deferred = Promise.withResolvers<void>()
+    const refresh = vi.fn(() => deferred.promise)
+    const directory = createSnapshotStore(state({
+      current: null,
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      catalogStatus: 'ok',
+    }))
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={refresh}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
+    const refreshButton = screen.getByRole('button', { name: '刷新模型列表' })
+    // Rapid double-click within a single React tick hits the synchronous guard.
+    act(() => {
+      refreshButton.click()
+      refreshButton.click()
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refreshButton.hasAttribute('disabled')).toBe(true)
+    expect(refreshButton.getAttribute('aria-busy')).toBe('true')
+    expect(refreshButton.getAttribute('aria-label')).toBe('正在刷新…')
+    expect(refreshButton.querySelector('[data-state="ongoing"]')).not.toBeNull()
+
+    fireEvent.click(refreshButton)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      deferred.resolve()
+      await Promise.resolve()
+    })
+    expect(refreshButton.hasAttribute('disabled')).toBe(false)
+    expect(refreshButton.getAttribute('aria-busy')).toBe('false')
+  })
+
+  it('surfaces localized refresh errors for not-signed-in and generic failures and falls back to load when refresh prop is omitted', async () => {
+    const load = vi.fn()
+    const directoryWithModels = createSnapshotStore(state({
+      current: { provider: 'intranet', model: 'A' },
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      catalogStatus: 'ok',
+    }))
+    const refresh = vi.fn()
+      .mockRejectedValueOnce(new Error('intranet/not-signed-in'))
+      .mockRejectedValueOnce('unexpected')
+    const view = render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directoryWithModels}
+        load={load}
+        refresh={refresh}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(zh['refresh.notSignedIn'])
+
+    act(() => {
+      directoryWithModels.set(state({ current: null, routable: false, groups: [], catalogStatus: 'ok' }))
+    })
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(zh['refresh.failed'])
+
+    view.rerender(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directoryWithModels}
+        load={load}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+    const callsBefore = load.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    await waitFor(() => {
+      expect(load).toHaveBeenCalledTimes(callsBefore + 1)
+    })
+  })
 })

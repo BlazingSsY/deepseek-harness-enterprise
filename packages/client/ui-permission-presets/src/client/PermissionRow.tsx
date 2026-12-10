@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  IconChevronDownOutlineRegular, Menu, RiskConfirmation,
+  AdminLockedBadge, IconChevronDownOutlineRegular, Menu, RiskConfirmation,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PermissionSettingsState } from './settings-store.ts'
 import type { PermissionSettingsKey } from './locales.ts'
@@ -49,11 +49,11 @@ export function PermissionRow({ load, select, usePermission, t }: PermissionRowP
   }, [load])
 
   useEffect(() => {
-    if (state.writable && state.status !== 'unavailable') return
+    if (state.writable && !state.lockedByPolicy && state.status !== 'unavailable') return
     setOpen(false)
     setAcknowledged(false)
     setConfirmingFullAccess(false)
-  }, [state.status, state.writable])
+  }, [state.lockedByPolicy, state.status, state.writable])
 
   if (state.status === 'unavailable') return null
   const selected = state.options.find(option => option.id === state.currentValue)
@@ -67,11 +67,14 @@ export function PermissionRow({ load, select, usePermission, t }: PermissionRowP
     <>
       <div className={css.row}>
         <div className={css.rowText}>
-          <div className={css.title}>{t('title')}</div>
+          <div className={css.titleRow}>
+            <div className={css.title}>{t('title')}</div>
+            {state.lockedByPolicy ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+          </div>
           <div className={css.desc} role={state.error === null ? undefined : 'alert'}>{description}</div>
         </div>
         <Menu
-          open={open}
+          open={open && !state.lockedByPolicy}
           onClose={() => { setOpen(false) }}
           items={state.options.map(option => ({ id: option.id, label: optionLabel(option) }))}
           selectedId={state.currentValue}
@@ -92,8 +95,8 @@ export function PermissionRow({ load, select, usePermission, t }: PermissionRowP
               type="button"
               className={css.selector}
               aria-haspopup="menu"
-              aria-expanded={open}
-              disabled={busy || !state.writable || state.options.length === 0}
+              aria-expanded={open && !state.lockedByPolicy}
+              disabled={busy || !state.writable || state.lockedByPolicy || state.options.length === 0}
               onClick={() => { setOpen(value => !value) }}
             >
               {label}
@@ -111,7 +114,7 @@ export function PermissionRow({ load, select, usePermission, t }: PermissionRowP
         closeLabel={t('close')}
         confirmLabel={t('confirm.enable')}
         acknowledged={acknowledged}
-        disabled={!state.writable || state.status === 'saving'}
+        disabled={!state.writable || state.lockedByPolicy || state.status === 'saving'}
         onAcknowledgedChange={setAcknowledged}
         onCancel={() => {
           setAcknowledged(false)

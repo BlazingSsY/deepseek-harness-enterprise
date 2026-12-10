@@ -139,6 +139,15 @@ export const en = {
   onboardingSave: 'Save and continue',
   onboardingSaving: 'Saving…',
   keyRequired: 'Enter an API key to continue.',
+  enterpriseIntro: 'Available models are configured and managed by your enterprise deployment.',
+  enterpriseReadOnlyTag: 'Managed by enterprise',
+  enterpriseEmptyUnreachable: 'Unable to connect to the model service',
+  enterpriseEmptyInvalidConfig: 'Invalid client configuration. Please contact your administrator.',
+  enterpriseEmptySignedOut: 'Sign in to view available models.',
+  enterpriseEmptyModels: 'No models available.',
+  enterpriseOpenDiagnostics: 'Open intranet diagnostics',
+  enterpriseCapabilityReasoning: 'Reasoning',
+  enterpriseLoadFailed: 'Loading the model catalog failed',
 }
 
 /** The settings.models namespace key union. */
@@ -283,6 +292,15 @@ export const zh: { [Key in keyof typeof en]: string } = {
   onboardingSave: '保存并继续',
   onboardingSaving: '保存中…',
   keyRequired: '请输入 API 密钥后继续。',
+  enterpriseIntro: '可用模型由企业部署统一配置和管理。',
+  enterpriseReadOnlyTag: '企业只读',
+  enterpriseEmptyUnreachable: '无法连接模型服务',
+  enterpriseEmptyInvalidConfig: '客户端配置无效，请联系管理员',
+  enterpriseEmptySignedOut: '请先登录后查看可用模型',
+  enterpriseEmptyModels: '暂无可用模型',
+  enterpriseOpenDiagnostics: '打开内网诊断',
+  enterpriseCapabilityReasoning: '推理',
+  enterpriseLoadFailed: '加载模型目录失败',
 }
 
 /** Japanese copy, checked against the English keys. */
@@ -424,6 +442,15 @@ export const ja = {
   'onboardingSave': '保存して続ける',
   'onboardingSaving': '保存中…',
   'keyRequired': '続けるにはAPIキーを入力してください。',
+  'enterpriseIntro': '利用可能なモデルはエンタープライズ環境で一括設定・管理されています。',
+  'enterpriseReadOnlyTag': '企業管理（読み取り専用）',
+  'enterpriseEmptyUnreachable': 'モデルサービスに接続できません',
+  'enterpriseEmptyInvalidConfig': 'クライアント設定が無効です。管理者にお問い合わせください。',
+  'enterpriseEmptySignedOut': '利用可能なモデルを表示するにはログインしてください。',
+  'enterpriseEmptyModels': '利用可能なモデルがありません。',
+  'enterpriseOpenDiagnostics': 'イントラネット診断を開く',
+  'enterpriseCapabilityReasoning': '推論',
+  'enterpriseLoadFailed': 'モデルカタログの読み込みに失敗しました',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -565,6 +592,15 @@ export const es = {
   onboardingSave: 'Guardar y continuar',
   onboardingSaving: 'Guardando…',
   keyRequired: 'Ingrese una clave API para continuar.',
+  enterpriseIntro: 'Los modelos disponibles están configurados y administrados por la implementación empresarial.',
+  enterpriseReadOnlyTag: 'Solo lectura empresarial',
+  enterpriseEmptyUnreachable: 'No se puede conectar con el servicio de modelos',
+  enterpriseEmptyInvalidConfig: 'Configuración de cliente no válida. Póngase en contacto con el administrador.',
+  enterpriseEmptySignedOut: 'Inicia sesión para ver los modelos disponibles.',
+  enterpriseEmptyModels: 'No hay modelos disponibles.',
+  enterpriseOpenDiagnostics: 'Abrir diagnóstico de intranet',
+  enterpriseCapabilityReasoning: 'Razonamiento',
+  enterpriseLoadFailed: 'Error al cargar el catálogo de modelos',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -706,6 +742,15 @@ export const fr = {
   onboardingSave: 'Enregistrer et continuer',
   onboardingSaving: 'Sauvegarde…',
   keyRequired: 'Entrez une clé API pour continuer.',
+  enterpriseIntro: 'Les modèles disponibles sont configurés et gérés par votre déploiement d’entreprise.',
+  enterpriseReadOnlyTag: 'Géré par l’entreprise',
+  enterpriseEmptyUnreachable: 'Impossible de se connecter au service de modèles',
+  enterpriseEmptyInvalidConfig: 'Configuration client invalide. Veuillez contacter votre administrateur.',
+  enterpriseEmptySignedOut: 'Veuillez vous connecter pour afficher les modèles disponibles.',
+  enterpriseEmptyModels: 'Aucun modèle disponible.',
+  enterpriseOpenDiagnostics: 'Ouvrir le diagnostic intranet',
+  enterpriseCapabilityReasoning: 'Raisonnement',
+  enterpriseLoadFailed: 'Échec du chargement du catalogue de modèles',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -847,6 +892,15 @@ export const de = {
   onboardingSave: 'Speichern und fortfahren',
   onboardingSaving: 'Speichern…',
   keyRequired: 'Geben Sie einen API-Schlüssel ein, um fortzufahren.',
+  enterpriseIntro: 'Die verfügbaren Modelle werden von Ihrer Unternehmensbereitstellung konfiguriert und verwaltet.',
+  enterpriseReadOnlyTag: 'Vom Unternehmen verwaltet',
+  enterpriseEmptyUnreachable: 'Verbindung zum Modelldienst nicht möglich',
+  enterpriseEmptyInvalidConfig: 'Ungültige Client-Konfiguration. Bitte wenden Sie sich an Ihren Administrator.',
+  enterpriseEmptySignedOut: 'Melden Sie sich an, um verfügbare Modelle anzuzeigen.',
+  enterpriseEmptyModels: 'Keine Modelle verfügbar.',
+  enterpriseOpenDiagnostics: 'Intranet-Diagnose öffnen',
+  enterpriseCapabilityReasoning: 'Schlussfolgerung',
+  enterpriseLoadFailed: 'Das Laden des Modellkatalogs ist fehlgeschlagen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -988,6 +1042,15 @@ export const ru = {
   onboardingSave: 'Сохранить и продолжить',
   onboardingSaving: 'Сохранение…',
   keyRequired: 'Введите ключ API, чтобы продолжить.',
+  enterpriseIntro: 'Доступные модели настроены и управляются корпоративным развёртыванием.',
+  enterpriseReadOnlyTag: 'Корпоративный режим',
+  enterpriseEmptyUnreachable: 'Не удается подключиться к сервису моделей',
+  enterpriseEmptyInvalidConfig: 'Недопустимая конфигурация клиента. Обратитесь к администратору.',
+  enterpriseEmptySignedOut: 'Войдите в систему, чтобы просмотреть доступные модели.',
+  enterpriseEmptyModels: 'Нет доступных моделей.',
+  enterpriseOpenDiagnostics: 'Открыть диагностику интрасети',
+  enterpriseCapabilityReasoning: 'Рассуждения',
+  enterpriseLoadFailed: 'Не удалось загрузить каталог моделей',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -1129,4 +1192,13 @@ export const pt = {
   onboardingSave: 'Salvar e continuar',
   onboardingSaving: 'Salvando…',
   keyRequired: 'Insira uma chave de API para continuar.',
+  enterpriseIntro: 'Os modelos disponíveis são configurados e gerenciados pela implantação corporativa.',
+  enterpriseReadOnlyTag: 'Gerenciado pela empresa',
+  enterpriseEmptyUnreachable: 'Não foi possível conectar ao serviço de modelos',
+  enterpriseEmptyInvalidConfig: 'Configuração de cliente inválida. Entre em contato com o administrador.',
+  enterpriseEmptySignedOut: 'Faça login para ver os modelos disponíveis.',
+  enterpriseEmptyModels: 'Nenhum modelo disponível.',
+  enterpriseOpenDiagnostics: 'Abrir diagnóstico de intranet',
+  enterpriseCapabilityReasoning: 'Raciocínio',
+  enterpriseLoadFailed: 'Falha ao carregar o catálogo de modelos',
 } satisfies Record<keyof typeof en, string>

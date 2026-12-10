@@ -1,5 +1,6 @@
 /** Built Web-profile acceptance for concrete bind addresses, the advertised public root, and browser authentication. */
 
+import { enterpriseClientEnv } from '../../../fixtures/enterprise-client.ts'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -55,6 +56,7 @@ function spawnWeb(root: string, patch: string, interrupt: string, flags: string[
       ...process.env,
       DEEPSEEK_API_KEY: 'keyless-web-public-url-no-call',
       DSH_AGENTS_HOME: join(root, '.agents'),
+      ...enterpriseClientEnv,
       DSH_HOME: join(root, 'home'),
       DSH_TELEMETRY_DISABLED: '1',
       NODE_NO_WARNINGS: '1',

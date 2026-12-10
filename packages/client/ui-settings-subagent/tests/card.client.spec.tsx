@@ -289,4 +289,81 @@ describe('SubagentCard', () => {
     expect(screen.getByRole('switch')).toBeTruthy()
     expect(screen.queryByLabelText(en.subagentMaxDepth)).toBeNull()
   })
+
+  it('shows admin lock badges for locked limits and model selection fields and disables Save only when all available fields are locked', () => {
+    const partial = renderSubagent(
+      {
+        allLocked: false,
+        dirty: true,
+        maxDepth: field('3', { locked: true, overridden: true }),
+        maxActiveSubagents: field('8', { overridden: true }),
+      },
+      {
+        enabled: true,
+        enabledLocked: true,
+        allowedModelsLocked: false,
+        allLocked: false,
+        catalogStatus: 'ready',
+        candidates: [
+          {
+            key: 'alpha\0fast',
+            provider: 'alpha',
+            model: 'fast',
+            providerName: 'Alpha',
+            modelName: 'Fast',
+            available: true,
+            selected: true,
+          },
+        ],
+      },
+    )
+
+    expect(screen.getAllByText(en.configuredByAdmin)).toHaveLength(2)
+    expect(screen.getByLabelText(en.subagentMaxDepth)).toHaveProperty('disabled', true)
+    expect(screen.getByLabelText(en.subagentMaxActive)).toHaveProperty('disabled', false)
+    expect(screen.getAllByRole('button', { name: en.reset })).toHaveLength(1)
+    expect(screen.getByRole('switch', { name: en.subagentModelSelectionToggle })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('checkbox', { name: /Fast/ })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', false)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /Fast/ }))
+    expect(partial.actions.toggleModel).toHaveBeenCalledWith('alpha\0fast')
+    cleanup()
+
+    renderSubagent(
+      { available: false },
+      {
+        enabled: true,
+        enabledLocked: false,
+        allowedModelsLocked: true,
+        allLocked: false,
+        catalogStatus: 'ready',
+        candidates: [
+          {
+            key: 'alpha\0fast',
+            provider: 'alpha',
+            model: 'fast',
+            providerName: 'Alpha',
+            modelName: 'Fast',
+            available: true,
+            selected: false,
+          },
+        ],
+      },
+    )
+    expect(screen.getByText(en.configuredByAdmin)).toBeTruthy()
+    expect(screen.getByRole('switch', { name: en.subagentModelSelectionToggle })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('checkbox', { name: /Fast/ })).toHaveProperty('disabled', true)
+    cleanup()
+
+    renderSubagent(
+      { allLocked: true, dirty: true, maxDepth: field('3', { locked: true }), maxActiveSubagents: field('8', { locked: true }) },
+      { allLocked: true, enabledLocked: true, allowedModelsLocked: true, dirty: true },
+    )
+    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', true)
+    cleanup()
+
+    renderSubagent({ dirty: true, failed: true, policyLocked: true }, {})
+    expect(screen.getByText(en.policyLocked)).toBeTruthy()
+  })
 })

@@ -1,0 +1,9 @@
+version: 1
+scenario: enterprise-signout-notice
+profile: web
+composition: web-default
+recording: authored
+header:
+  class: web-default
+session:
+  source: ../../sdk/account-provider-signout/session.v4.jsonl

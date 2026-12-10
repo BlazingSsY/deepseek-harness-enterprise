@@ -1621,6 +1621,13 @@ label.registryOption {
   min-width: 0;
 }
 
+.rowTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .rowId {
   font-size: 13.5px;
   line-height: 20px;

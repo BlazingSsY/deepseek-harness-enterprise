@@ -55,6 +55,8 @@ AppImage 用户将可执行文件放到固定位置后，可选择 **应用 → 
 
 构建前固定源码修订、依赖锁文件、构建环境和目标架构。Bullseye 构建器使用 primary-runtime 锁文件中对应架构的校验和安装官方 Node 24.21.0 二进制，原生编译仍使用 glibc 2.31。[麒麟客户端打包器](../apps/desktop/scripts/package-kylin.ts)生成 DEB 与 AppImage 文件，CI 助手脚本再将每个 AppImage 封装为便携包。单独分发的 npm 包遵循[本地插件包准备指南](offline-plugins.zh.md)。
 
+每次构建 Linux 安装包时，通过私有文件 `apps/desktop/enterprise.local.json` 或环境变量 `DSH_ENTERPRISE_AUTH_BASE`、`DSH_ENTERPRISE_GATEWAY_BASE`、`DSH_ENTERPRISE_CLIENT_KEY` 提供企业客户端配置。每个非空白变量覆盖本地的对应字段。本地文件的 `schema` 为 `1`，HTTPS 地址不得带用户信息、查询参数或片段。可选模型能力清单优先读取 `DSH_ENTERPRISE_MODELS_JSON`，其次读取 `DSH_ENTERPRISE_MODELS_FILE` 指定的文件，最后读取本地 `models` 数组。打包器为 DEB 和 AppImage 写入并校验 `resources/runtime/enterprise/enterprise.json`，使用 `--skip-prepare` 复用运行时时也会重新注入。请将本地输入保存在版本控制之外。
+
 对四个桌面包验证启动与官方本地包安装，再验证插件运行以及重启后的配置保留。任何宣称支持断网使用的包都应在无网络时测试，包括依赖解析和获准执行的安装脚本。检查两种架构的归档权限和原生库兼容性。明确记录环境，以及未经测试的物理硬件、浏览器、沙盒或 AppImage 启动行为；在本地或源码仓库保存脱敏验证记录。
 
 先准备草稿 Release，在正文写入发布与兼容说明，附上四个已测试的桌面包，并按保留的校验和核验上传字节后再发布。产品修正生成新发行版与新校验和。本参考文档定义发布流程，不提供自动发布命令。

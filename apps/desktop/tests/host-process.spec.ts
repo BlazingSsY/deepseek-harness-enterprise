@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -333,10 +335,175 @@ ${HTTP_HOST}`)
     expect(await response.json()).toEqual({ runtime, profile, cwd: realpathSync(profile), nodePath: '/custom', registry: 'https://registry.example.test/', nodeOptions: '--no-warnings', runAsNode: '1', internals: true })
   })
 
+  it('account-T40 starts the Host child with the system CA option', async () => {
+    const host = hostProcess(projectWithHost(`
+process.send({ type: 'ready', url: 'http://127.0.0.1/', injections: process.execArgv })
+process.on('message', message => {
+  if (message.type === 'shutdown') process.send({ type: 'shutdown-complete' }, () => process.disconnect())
+})
+`))
+
+    expect((await host.start()).injections).toContain('--use-system-ca')
+  })
+
+  it.skipIf(process.platform !== 'linux')('account-T40–T42 verifies the chain and hostname in a Host child', async () => {
+    const runtime = projectWithHost(`
+const endpoint = process.env.DSH_TEST_TLS_ENDPOINT
+const result = await fetch(endpoint, { method: 'POST', body: 'S34 loopback probe', signal: AbortSignal.timeout(5_000) }).then(
+  async response => { await response.text(); return response.status },
+  error => error.cause?.code,
+)
+process.send({ type: 'ready', url: endpoint, injections: [result] })
+process.on('message', message => {
+  if (message.type === 'shutdown') process.send({ type: 'shutdown-complete' }, () => process.disconnect())
+})
+`)
+    const runOpenSSL = (args: string[]) => execFileSync('openssl', args, {
+      cwd: runtime, timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const newKey = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes']
+    // The image's default v3_ca section already supplies basicConstraints.
+    writeFileSync(join(runtime, 'root.cnf'), [
+      '[req]',
+      'distinguished_name = root_subject',
+      'x509_extensions = root_ca',
+      '[root_subject]',
+      '[root_ca]',
+      'basicConstraints = critical, CA:TRUE, pathlen:1',
+      'keyUsage = critical, keyCertSign, cRLSign',
+      'subjectKeyIdentifier = hash',
+      '',
+    ].join('\n'))
+    runOpenSSL(['req', '-config', 'root.cnf', '-x509', ...newKey, '-days', '2', '-subj', '/CN=S34 fixture root',
+      '-keyout', 'root.key', '-out', 'root.pem'])
+    runOpenSSL(['req', '-new', ...newKey, '-subj', '/CN=S34 fixture issuer', '-keyout', 'issuer.key', '-out', 'issuer.csr'])
+    writeFileSync(join(runtime, 'issuer.ext'), 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n')
+    runOpenSSL(['x509', '-req', '-in', 'issuer.csr', '-CA', 'root.pem', '-CAkey', 'root.key', '-set_serial', '2',
+      '-days', '2', '-extfile', 'issuer.ext', '-out', 'issuer.pem'])
+    runOpenSSL(['req', '-new', ...newKey, '-subj', '/CN=localhost', '-keyout', 'leaf.key', '-out', 'leaf.csr'])
+    writeFileSync(join(runtime, 'leaf.ext'), 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n')
+    runOpenSSL(['x509', '-req', '-in', 'leaf.csr', '-CA', 'issuer.pem', '-CAkey', 'issuer.key', '-set_serial', '3',
+      '-days', '2', '-extfile', 'leaf.ext', '-out', 'leaf.pem'])
+
+    const key = readFileSync(join(runtime, 'leaf.key'))
+    const leaf = readFileSync(join(runtime, 'leaf.pem'), 'utf8')
+    const chain = leaf + readFileSync(join(runtime, 'issuer.pem'), 'utf8')
+    let received = 0
+    const server = createServer({ key, cert: chain }, (request, response) => {
+      received += 1
+      request.resume()
+      response.writeHead(204).end()
+    })
+    onTestFinished(() => new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    }))
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Expected a bound TLS port')
+    const caFile = join(runtime, 'root.pem')
+    const emptyTrustDir = join(runtime, 'empty-trust')
+    mkdirSync(emptyTrustDir)
+    const missingCaFile = join(emptyTrustDir, 'empty.pem')
+    writeFileSync(missingCaFile, '')
+
+    const incompleteTrust = expect.stringMatching(/^UNABLE_TO_(?:GET_ISSUER_CERT(?:_LOCALLY)?|VERIFY_LEAF_SIGNATURE)$/u)
+    for (const [name, systemRoots, cert, hostname, expected] of [
+      ['trusted chain', caFile, chain, 'localhost', 204],
+      ['missing root', missingCaFile, chain, 'localhost', incompleteTrust],
+      ['missing intermediate', caFile, leaf, 'localhost', incompleteTrust],
+      ['hostname mismatch', caFile, chain, '127.0.0.1', 'ERR_TLS_CERT_ALTNAME_INVALID'],
+    ] as const) {
+      server.setSecureContext({ key, cert })
+      const launch = hostProcess(runtime, runtime, undefined, {
+        SSL_CERT_FILE: systemRoots,
+        SSL_CERT_DIR: emptyTrustDir,
+        DSH_TEST_TLS_ENDPOINT: `https://${hostname}:${address.port}/`,
+      })
+      expect((await launch.start()).injections, name).toEqual([expected])
+      await launch.stop()
+    }
+    expect(received).toBe(1)
+  }, 30_000)
+
+  it('T16 passes the selected enterprise configuration path to the child', async () => {
+    const runtime = projectWithHost(`
+process.send({ type: 'ready', url: process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? '(missing)' })
+process.on('message', message => {
+  if (message.type === 'shutdown') process.send({ type: 'shutdown-complete' }, () => process.disconnect())
+})
+`)
+    const directory = join(runtime, 'resources', 'runtime', 'enterprise')
+    mkdirSync(directory, { recursive: true })
+    const embeddedPath = join(directory, 'enterprise.json')
+    writeFileSync(embeddedPath, JSON.stringify({
+      schema: 1, authBase: 'https://auth.intra.test', gatewayBase: 'https://gw.intra.test/v1', clientKey: 'k-s63-host-fixture',
+    }))
+    const environment = { ...process.env, DSH_DESKTOP_ENTERPRISE_CONFIG: join(runtime, 'decoy.json') }
+    const host = new DesktopHostProcess(process.execPath, runtime, runtime, undefined, environment,
+      undefined, undefined, undefined, undefined, undefined, embeddedPath)
+    hosts.push(host)
+
+    expect(await host.start()).toMatchObject({ url: embeddedPath })
+  })
+
+  it('S78 passes the selected system policy path to the child', async () => {
+    const runtime = projectWithHost(`
+process.send({
+  type: 'ready',
+  url: JSON.stringify({
+    enterpriseConfig: process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? null,
+    systemPolicy: process.env.DSH_DESKTOP_SYSTEM_POLICY ?? null,
+  }),
+})
+process.on('message', message => {
+  if (message.type === 'shutdown') process.send({ type: 'shutdown-complete' }, () => process.disconnect())
+})
+`)
+    const directory = join(runtime, 'resources', 'runtime', 'enterprise')
+    mkdirSync(directory, { recursive: true })
+    const embeddedPath = join(directory, 'enterprise.json')
+    const policyPath = join(directory, 'policy.yml')
+    writeFileSync(embeddedPath, JSON.stringify({
+      schema: 1, authBase: 'https://auth.intra.test', gatewayBase: 'https://gw.intra.test/v1', clientKey: 'k-s78-host-fixture',
+    }))
+    writeFileSync(policyPath, '[]\n')
+    const environment = {
+      ...process.env,
+      DSH_DESKTOP_ENTERPRISE_CONFIG: join(runtime, 'decoy.json'),
+      DSH_DESKTOP_SYSTEM_POLICY: join(runtime, 'decoy-policy.yml'),
+    }
+    const host = new DesktopHostProcess(process.execPath, runtime, runtime, undefined, environment,
+      undefined, undefined, undefined, undefined, undefined, embeddedPath, policyPath)
+    hosts.push(host)
+
+    const ready = await host.start()
+    expect(JSON.parse(ready.url)).toEqual({
+      enterpriseConfig: embeddedPath,
+      systemPolicy: policyPath,
+    })
+  })
+
+  it('preserves enterprise configuration diagnostics from a Host that fails before readiness', async () => {
+    const event = { type: 'fatal', message: 'Enterprise configuration invalid', errorKind: 'enterprise-config',
+      code: 'invalid', path: 'enterprise.json', field: 'gatewayBase' }
+    const host = hostProcess(projectWithHost(
+      `process.send(${JSON.stringify(event)}, () => process.disconnect())`,
+    ))
+
+    await expect(host.start()).rejects.toMatchObject({
+      errorKind: 'enterprise-config', code: 'invalid', path: 'enterprise.json', field: 'gatewayBase',
+    })
+  })
+
   it.each([
     ["process.send({ type: 'fatal', message: 'startup failed' }); process.disconnect()", 'startup failed'],
     ["process.send({ type: 'ready', url: 4 })", 'invalid IPC event'],
     ["process.send({ type: 'fatal', message: 'startup failed', diagnostic: 42 })", 'invalid IPC event'],
+    ["process.send({ type: 'fatal', message: 'startup failed', errorKind: 'enterprise-config', field: 42 })", 'invalid IPC event'],
     ['process.exit(0)', 'host stopped'],
   ])('rejects startup when the child fails before readiness: %s', async (source, message) => {
     const host = hostProcess(projectWithHost(source))
@@ -354,6 +521,84 @@ ${HTTP_HOST}`)
     expect(failure).toBeInstanceOf(DesktopHostFatalError)
     expect((failure as DesktopHostFatalError).diagnostic).toBe(diagnostic)
     expect(Object.keys(failure!)).not.toContain('diagnostic')
+  })
+
+  it('strips user policy and deploy env overrides when stripEnterpriseEnvOverrides is enabled while keeping dev defaults intact', async () => {
+    const runtime = projectWithHost(`
+process.send({
+  type: 'ready',
+  url: JSON.stringify({
+    policyOverride: Object.hasOwn(process.env, 'DSH_SYSTEM_POLICY_OVERRIDE') ? process.env.DSH_SYSTEM_POLICY_OVERRIDE : null,
+    deployPath: Object.hasOwn(process.env, 'DSH_ENTERPRISE_DEPLOY_PATH') ? process.env.DSH_ENTERPRISE_DEPLOY_PATH : null,
+    enterpriseConfig: process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? null,
+    systemPolicy: process.env.DSH_DESKTOP_SYSTEM_POLICY ?? null,
+  }),
+})
+process.on('message', message => {
+  if (message.type === 'shutdown') process.send({ type: 'shutdown-complete' }, () => process.disconnect())
+})
+`)
+    const directory = join(runtime, 'resources', 'runtime', 'enterprise')
+    mkdirSync(directory, { recursive: true })
+    const embeddedPath = join(directory, 'enterprise.json')
+    const policyPath = join(directory, 'policy.yml')
+    writeFileSync(embeddedPath, JSON.stringify({
+      schema: 1, authBase: 'https://auth.intra.test', gatewayBase: 'https://gw.intra.test/v1', clientKey: 'k-env-strip-fixture',
+    }))
+    writeFileSync(policyPath, '[]\n')
+    const environment: NodeJS.ProcessEnv = {
+      ...process.env,
+      DSH_SYSTEM_POLICY_OVERRIDE: join(runtime, 'user-override-policy.yml'),
+      DSH_ENTERPRISE_DEPLOY_PATH: join(runtime, 'user-deploy.yml'),
+    }
+
+    const packagedHost = new DesktopHostProcess(
+      process.execPath,
+      runtime,
+      runtime,
+      undefined,
+      environment,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      embeddedPath,
+      policyPath,
+      true,
+    )
+    hosts.push(packagedHost)
+    const packagedReady = await packagedHost.start()
+    expect(JSON.parse(packagedReady.url)).toEqual({
+      policyOverride: null,
+      deployPath: null,
+      enterpriseConfig: embeddedPath,
+      systemPolicy: policyPath,
+    })
+
+    const devHost = new DesktopHostProcess(
+      process.execPath,
+      runtime,
+      runtime,
+      undefined,
+      environment,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      embeddedPath,
+      policyPath,
+      false,
+    )
+    hosts.push(devHost)
+    const devReady = await devHost.start()
+    expect(JSON.parse(devReady.url)).toEqual({
+      policyOverride: join(runtime, 'user-override-policy.yml'),
+      deployPath: join(runtime, 'user-deploy.yml'),
+      enterpriseConfig: embeddedPath,
+      systemPolicy: policyPath,
+    })
   })
 })
 

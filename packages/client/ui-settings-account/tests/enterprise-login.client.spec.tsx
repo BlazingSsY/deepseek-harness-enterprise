@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { EnterpriseAccountView } from '@deepseek-ai/dsh-identity-enterprise/types'
+import { EnterpriseLoginOverlay } from '../src/client/EnterpriseLoginOverlay.tsx'
+import { zh } from '../src/client/locales.ts'
+
+const signedOut: EnterpriseAccountView = { status: 'signed-out', profile: null, attempt: null }
+let root: HTMLDivElement
+beforeEach(() => {
+  root = document.createElement('div')
+  root.id = 'root'
+  root.inert = false
+  document.body.append(root)
+})
+afterEach(() => { cleanup(); root.remove() })
+
+const actions = () => ({
+  start: vi.fn().mockResolvedValue(signedOut),
+  changePassword: vi.fn().mockResolvedValue(signedOut),
+  retryStartupRefresh: vi.fn().mockResolvedValue(signedOut),
+  cancel: vi.fn().mockResolvedValue(signedOut),
+  t: (key: keyof typeof zh) => zh[key],
+})
+
+it('blocks workspace interaction before the first frame and restores it at sign-in', () => {
+  const props = actions()
+  const view = render(<EnterpriseLoginOverlay {...props} view={undefined} />, { container: root })
+  expect(root.inert).toBe(true)
+  expect(screen.getByRole('status').textContent).toBe('加载中…')
+  expect(screen.queryByRole('textbox')).toBeNull()
+  view.rerender(<EnterpriseLoginOverlay {...props} view={signedOut} />)
+  expect(screen.getByLabelText('用户名')).toBeDefined()
+  expect(root.inert).toBe(true)
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
+  expect(root.inert).toBe(false)
+  expect(screen.queryByLabelText('用户名')).toBeNull()
+})
+
+it('trims the username, sends the exact password and suppresses duplicate submission', async () => {
+  const pending = Promise.withResolvers<EnterpriseAccountView>()
+  const props = actions()
+  props.start.mockReturnValue(pending.promise)
+  const view = render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
+  const button = screen.getByRole('button', { name: '登录' })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: '   ' } })
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  fireEvent.click(button)
+  expect(props.start).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: '  fixture-user  ' } })
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: '' } })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: ' fixture-original ' } })
+  fireEvent.click(button)
+  expect(button.hasAttribute('disabled')).toBe(true)
+  expect(button.textContent).toBe('登录中…')
+  fireEvent.click(button)
+  expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'fixture-user', password: ' fixture-original ' })
+  await act(async () => { pending.resolve({ ...signedOut, status: 'signed-in' }) })
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
+  expect(root.inert).toBe(false)
+})
+
+it('requires matching replacement passwords and keeps the workspace blocked during the challenge', async () => {
+  const props = actions()
+  const pending = Promise.withResolvers<EnterpriseAccountView>()
+  props.changePassword.mockReturnValue(pending.promise)
+  const view = render(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'password-change-required' }} />, { container: root })
+  const button = screen.getByRole('button', { name: '修改密码' })
+  fireEvent.change(screen.getByLabelText('旧密码'), { target: { value: 'fixture-original' } })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  fireEvent.click(button)
+  expect(props.changePassword).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'fixture-new' } })
+  fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'wrong' } })
+  expect(screen.getByText('两次输入的新密码不一致')).toBeDefined()
+  expect(button.hasAttribute('disabled')).toBe(true)
+  fireEvent.click(button)
+  expect(props.changePassword).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'fixture-new' } })
+  fireEvent.click(button)
+  expect(button.hasAttribute('disabled')).toBe(true)
+  expect(button.textContent).toBe('正在修改密码…')
+  fireEvent.click(button)
+  expect(props.changePassword).toHaveBeenCalledExactlyOnceWith({ oldPassword: 'fixture-original', newPassword: 'fixture-new' })
+  expect(root.inert).toBe(true)
+  await act(async () => { pending.resolve({ ...signedOut, status: 'signed-in' }) })
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
+  expect(root.inert).toBe(false)
+})
+
+it('offers retained-grant retry and reports the sign-out reason on the overlay', () => {
+  const props = actions()
+  const view = render(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, canRetryStartupRefresh: true }} />, { container: root })
+  expect(screen.getByRole('alert').textContent).toBe('无法连接认证服务，请检查网络后重试')
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(props.retryStartupRefresh).toHaveBeenCalledExactlyOnceWith()
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, attempt: {
+    attemptId: '5' as NonNullable<EnterpriseAccountView['attempt']>['attemptId'],
+    phase: 'failed', errorCode: 'account-disabled',
+  } }} />)
+  expect(screen.getByRole('alert').textContent).toBe('账号已停用，请联系管理员')
+})
+
+it('keeps the login screen available after invalid credentials, lockouts or unreachable auth', () => {
+  const props = actions()
+  const attemptId = '7' as NonNullable<EnterpriseAccountView['attempt']>['attemptId']
+  const invalid: EnterpriseAccountView = {
+    ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'invalid-credentials' },
+  }
+  const view = render(<EnterpriseLoginOverlay {...props} view={invalid} />, { container: root })
+  expect(screen.getByRole('alert').textContent).toBe('用户名或密码错误')
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{
+    ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'account-locked' },
+  }} />)
+  expect(screen.getByRole('alert').textContent).toBe('账号已锁定，请 15 分钟后再试')
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{
+    ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'account-locked', retryAfterSeconds: 61 },
+  }} />)
+  expect(screen.getByRole('alert').textContent).toBe('账号已锁定，请 2 分钟后再试')
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{
+    ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'auth-unreachable' },
+  }} />)
+  expect(screen.getByRole('alert').textContent).toBe('无法连接认证服务，请检查网络后重试')
+  expect(screen.getByLabelText('用户名')).toBeDefined()
+  expect(root.inert).toBe(true)
+  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'fixture-user' } })
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
+  fireEvent.click(screen.getByRole('button', { name: '登录' }))
+  expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'fixture-user', password: 'fixture-original' })
+})
+
+it('keeps workspace inputs intact when identical signed-in frames repeat', () => {
+  const input = document.createElement('input')
+  input.value = 'unsaved prompt'
+  root.append(input)
+  const props = actions()
+  const signedInView: EnterpriseAccountView = { ...signedOut, status: 'signed-in' }
+  const view = render(<EnterpriseLoginOverlay {...props} view={signedInView} />)
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
+  expect(root.inert).toBe(false)
+  expect(root.contains(input)).toBe(true)
+  expect(input.value).toBe('unsaved prompt')
+})
+
+it('uses the current attempt when cancelling a change and ignores its late command result', async () => {
+  const props = actions()
+  const pending = Promise.withResolvers<EnterpriseAccountView>()
+  props.changePassword.mockReturnValue(pending.promise)
+  const attemptId = '11' as NonNullable<EnterpriseAccountView['attempt']>['attemptId']
+  const view = render(<EnterpriseLoginOverlay {...props} view={{
+    ...signedOut, status: 'password-change-required', attempt: { attemptId, phase: 'succeeded' },
+  }} />, { container: root })
+  fireEvent.change(screen.getByLabelText('旧密码'), { target: { value: 'fixture-current' } })
+  fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'fixture-replacement' } })
+  fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'fixture-replacement' } })
+  fireEvent.click(screen.getByRole('button', { name: '修改密码' }))
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{
+    ...signedOut, status: 'password-change-required', attempt: { attemptId, phase: 'exchanging' },
+  }} />)
+  fireEvent.click(screen.getByRole('button', { name: '取消' }))
+  expect(props.cancel).toHaveBeenCalledExactlyOnceWith(attemptId)
+  view.rerender(<EnterpriseLoginOverlay {...props} view={signedOut} />)
+  await act(async () => { pending.resolve({ ...signedOut, status: 'signed-in' }) })
+  expect(root.inert).toBe(true)
+  expect(screen.getByLabelText('用户名')).toBeDefined()
+})
+
+it('keeps the change screen blocked through policy failures and unlocks on the signed-in frame', () => {
+  const props = actions()
+  const challenge: EnterpriseAccountView = { ...signedOut, status: 'password-change-required' }
+  const attemptId = '18' as NonNullable<EnterpriseAccountView['attempt']>['attemptId']
+  const stage = render(<EnterpriseLoginOverlay {...props} view={challenge} />, { container: root })
+  const failures = [
+    ['password-unchanged', '新密码不能与旧密码相同，请重新输入'],
+    ['invalid-credentials', '用户名或密码错误'],
+    ['account-locked', '账号已锁定，请 2 分钟后再试'],
+  ] as const
+  for (const [errorCode, text] of failures) {
+    stage.rerender(<EnterpriseLoginOverlay {...props} view={{
+      ...challenge, attempt: { attemptId, phase: 'failed', errorCode, retryAfterSeconds: 61 },
+    }} />)
+    expect(screen.getByRole('alert').textContent).toBe(text)
+    expect(screen.getByLabelText('新密码')).toBeDefined()
+    expect(root.inert).toBe(true)
+  }
+  stage.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
+  expect(screen.queryByLabelText('新密码')).toBeNull()
+  expect(root.inert).toBe(false)
+})

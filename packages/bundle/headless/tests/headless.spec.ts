@@ -1,7 +1,8 @@
 /** Direct one-shot Agent driving, exact Session adoption, machine-readable projection, and exit mapping. */
 
+import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -54,6 +55,8 @@ interface BenchOptions {
   startupPermissionMode?: string
   approvalPolicy?: ApprovalPolicy
   startupApprovalPolicy?: ApprovalPolicy
+  /** Override default model configuration supplied to AgentDefaultModelConfig. */
+  defaultModel?: { provider?: string; model?: string }
   additionalWritableRoots?: string[]
   observe?: () => Promise<ObservationStub>
   /** Leave the query service unmounted to exercise the fail-loud path. */
@@ -200,7 +203,7 @@ async function bench(script: Script, options: BenchOptions = {}): Promise<{
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentDefaultModelConfig, { provider: 'test-provider', model: 'test-model' })
+  await ctx.plugin(AgentDefaultModelConfig, options.defaultModel ?? { provider: 'test-provider', model: 'test-model' })
   ctx.agents.setFactory({
     async createAgent(ownerCtx: Context, createOptions: CreateAgentOptions): Promise<AgentHandle> {
       const session = ctx.sessions.create(createOptions.sessionId, {
@@ -1333,9 +1336,73 @@ describe('headless runner', () => {
     expect(() => { apply(ctx, { task: 't' }) }).toThrow('must provide ctx.appExit')
   })
 
+  it('fails loud before creating a fresh Session when no default model is configured', async () => {
+    const test = await bench({ afterPrompt: () => {} }, { defaultModel: {} })
+    const result = await test.run()
+    expect(result.code).toBe(1)
+    expect(result.err).toContain('no model is selected')
+    expect(test.ctx.sessions.list()).toEqual([])
+    await test.ctx.fiber.dispose()
+  })
+
+  it('preserves logged session model on resume without a default model and rejects unconfigured history', async () => {
+    const recorded = await bench({
+      afterPrompt(session, message, agent) {
+        expect(agent.model.current()).toEqual({ provider: 'recorded-provider', model: 'recorded-model' })
+        appendTurn(session, 1, message, 'resumed with logged model', true)
+      },
+    }, {
+      defaultModel: {},
+      sessionId: 'session-recorded-model',
+      observe: () => Promise.resolve({
+        header: { cwd: process.cwd(), origin: 'user' },
+        events: [],
+        [Symbol.dispose]() {},
+      }),
+    })
+    try {
+      const session = recorded.ctx.sessions.create(brandString<SessionId>('session-recorded-model'), {
+        meta: { cwd: process.cwd() },
+      })
+      session.append('model/selection', { provider: 'recorded-provider', model: 'recorded-model' })
+      expect(await recorded.run()).toMatchObject({ code: 0, out: 'resumed with logged model\n', err: '' })
+    } finally {
+      await recorded.ctx.fiber.dispose()
+    }
+
+    const afterPrompt = vi.fn()
+    const unconfigured = await bench({ afterPrompt }, {
+      defaultModel: {},
+      sessionId: 'session-empty-model',
+      observe: () => Promise.resolve({
+        header: { cwd: process.cwd(), origin: 'user' },
+        events: [],
+        [Symbol.dispose]() {},
+      }),
+    })
+    try {
+      const session = unconfigured.ctx.sessions.create(brandString<SessionId>('session-empty-model'), {
+        meta: { cwd: process.cwd() },
+      })
+      const seqBefore = session.seq
+      const result = await unconfigured.run()
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('no model is selected for this session')
+      expect(afterPrompt).not.toHaveBeenCalled()
+      expect(session.seq).toBe(seqBefore)
+    } finally {
+      await unconfigured.ctx.fiber.dispose()
+    }
+  })
+
   it('validates config: the task and run options are optional', () => {
     expect(new Config({})).toEqual({})
     expect(new Config({ task: 'x', sessionId: 'session-x', json: true }))
       .toEqual({ task: 'x', sessionId: 'session-x', json: true })
+  })
+
+  it('omits dangling deepseek-account patches from the headless bundle patch', () => {
+    const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+    expect(patch).not.toMatch(/\bdeepseek-account\b/)
   })
 })

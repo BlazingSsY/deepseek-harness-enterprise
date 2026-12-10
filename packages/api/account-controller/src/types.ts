@@ -1,2 +1,13 @@
-/** Account Remote values contain no credential payloads. */
-export type { AccountBonusBatch, AccountBonusNotification, AccountBonusOrderId, AccountClientMetadata, AccountDetails, AccountProfile, AccountUserId, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+/** Account Remote values and authentication command inputs. */
+export type {
+  EnterpriseAccountStatus,
+  EnterpriseAccountView,
+  EnterpriseChangePasswordInput,
+  EnterpriseProfile,
+  EnterpriseSignInAttemptId,
+  EnterpriseSignInAttemptView,
+  EnterpriseSignInErrorCode,
+  EnterpriseSignInInput,
+  EnterpriseSignInPhase,
+  EnterpriseUserId,
+} from '@deepseek-ai/dsh-identity-enterprise/types'

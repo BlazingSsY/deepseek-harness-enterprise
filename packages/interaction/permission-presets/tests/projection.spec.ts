@@ -12,13 +12,11 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
-import { AUTO_PRESET } from '@deepseek-ai/dsh-permission-presets'
+import PermissionPresetService, { AUTO_PRESET, CUSTOM_PRESET } from '@deepseek-ai/dsh-permission-presets'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { omitsGeneratedPage } from '../../../settings/settings/tests/live-config.ts'
 
@@ -202,6 +200,69 @@ describe('/permission command', () => {
     })
     expect(session.snapshotEvents().filter(event =>
       event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)
+  })
+
+  it('keeps selecting the active default preset idempotent across repeated selections (T4)', async () => {
+    const { ctx, session } = await harness()
+    expect(ctx.permissionPresets.current(session)).toBe('workspace-write')
+    ctx.permissionPresets.set(session, 'workspace-write')
+    ctx.permissionPresets.set(session, 'workspace-write')
+    expect(session.snapshotEvents().filter(event => event.type === 'permission/preset')).toHaveLength(1)
+    expect(ctx.approval.overrideOf(session)).toBe('ask')
+  })
+
+  it('rejects /permission danger-full-access repeatedly without changing preset or appending events (T12, T14)', async () => {
+    const { ctx, session } = await harness({
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    })
+    const { agent } = await agentFor(ctx, session)
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      const before = session.snapshotEvents().filter(event =>
+        event.type !== 'command/run' && event.type !== 'command/done')
+      for (let i = 0; i < 2; i++) {
+        const execution = await ctx.commands.execute(agent, '/permission danger-full-access', [], new AbortController().signal)
+        expect(execution?.result).toEqual({
+          kind: 'error',
+          text: 'unknown preset "danger-full-access" (available: read-only, workspace-write)',
+        })
+      }
+      expect(ctx.permissionPresets.current(session)).toBe('workspace-write')
+      expect(session.snapshotEvents().filter(event =>
+        event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)
+      expect(warnings.filter(msg => msg.includes('permission.preset.rejected') && msg.includes('source=command'))).toHaveLength(2)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('maps legacy v4 danger-full-access session logs to custom without mutating history (R100)', async () => {
+    const { ctx } = await harness({
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    })
+    const legacySource = Session.create(SessionId('legacy-v4-source'))
+    legacySource.append('permission/preset', { preset: 'danger-full-access' })
+    legacySource.append('sandbox/mode', { mode: 'danger-full-access' })
+    legacySource.append('approval/policy', { policy: 'never' })
+    const { agent } = await ctx.agents.create({
+      sessionId: SessionId('legacy-v4-restored'),
+      seed: legacySource.snapshotEvents(),
+    })
+    expect(ctx.permissionPresets.current(agent.session)).toBe(CUSTOM_PRESET)
+    expect(agent.session.snapshotEvents().at(-1)?.type).toBe('session/end-seed')
   })
 })
 

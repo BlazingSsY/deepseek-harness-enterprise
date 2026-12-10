@@ -14,7 +14,7 @@ import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, ToolCallId, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { PtcBindingFunction, PtcRunResult, PtcRunSandbox, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { approveEscalation, ESCALATION_TARGETS, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
-import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
+import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -107,22 +107,39 @@ const RUN_CODE_CONTROLS = {
   justification: { type: 'string', description: 'Reason this complete program needs wider access, shown to the user for approval. Use the language of the user’s current request.' },
 } as const
 
-function controlParameters(runtime: PtcRuntime) {
+function allowedEscalationTargets(ctx: Context): SandboxMode[] {
+  const policy = ctx.get('sandboxPolicy')
+  if (policy === undefined) return [...ESCALATION_TARGETS]
+  const permitted = policy.allowedModes()
+  return ESCALATION_TARGETS.filter(mode => permitted.includes(mode))
+}
+
+function sandboxPermissionsControlDescription(targets: readonly SandboxMode[]): string {
+  if (targets.includes('danger-full-access')) return RUN_CODE_CONTROLS.sandbox_permissions.description
+  return `Wider permitted sandbox mode (${targets.join(', ')}) for this complete program execution; requires justification and approval.`
+}
+
+function controlParameters(ctx: Context, runtime: PtcRuntime) {
+  const targets = runtime.sandboxMode === undefined ? [] : allowedEscalationTargets(ctx)
   return {
     ...runtime.timeout === undefined ? {} : {
       timeoutMs: { ...RUN_CODE_CONTROLS.timeoutMs,
         description: `Positive elapsed-time budget in milliseconds, including nested tool and approval waits. Default ${runtime.timeout.defaultMs}; capped at ${runtime.timeout.maxMs}. Zero does not disable the deadline.` },
     },
-    ...runtime.sandboxMode === undefined ? {} : {
-      sandbox_permissions: RUN_CODE_CONTROLS.sandbox_permissions,
+    ...targets.length === 0 ? {} : {
+      sandbox_permissions: {
+        type: 'string' as const,
+        enum: targets,
+        description: sandboxPermissionsControlDescription(targets),
+      },
       justification: RUN_CODE_CONTROLS.justification,
     },
   }
 }
 
-function escalationGuidance(mode: PtcRuntime['sandboxMode']): string {
-  return mode === undefined ? ''
-    : ' A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying. Programs are never replayed automatically.'
+function escalationGuidance(ctx: Context, mode: PtcRuntime['sandboxMode']): string {
+  if (mode === undefined || allowedEscalationTargets(ctx).length === 0) return ''
+  return ' A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying. Programs are never replayed automatically.'
 }
 
 /** Match schema text to the runtime language and program syntax. */
@@ -334,7 +351,7 @@ export function createRunCodeTool(
         const rendered = value.result === undefined ? '' : renderValue(value.result)
         const parts = [value.logs.join('\n'), rendered].filter(part => part.length > 0)
         if (value.sandbox?.enforcement === 'partial') parts.push('File sandbox enforcement is partial on this host.')
-        if (value.sandbox?.denied) parts.push(`The ${value.sandbox.mode} file sandbox denied an operation.${escalationGuidance(ctx.get('ptcRuntime')?.sandboxMode)}`)
+        if (value.sandbox?.denied) parts.push(`The ${value.sandbox.mode} file sandbox denied an operation.${escalationGuidance(ctx, ctx.get('ptcRuntime')?.sandboxMode)}`)
         return [{ type: 'text', text: parts.length > 0 ? parts.join('\n') : '(run_code completed with no output)' }]
       },
     },
@@ -360,9 +377,10 @@ export function createRunCodeTool(
             justification: args.justification,
             effectiveMode: standingPolicy.mode,
             subject: 'program',
+            allowedTargets: allowedEscalationTargets(ctx),
           }, {
             approver: ctx.get('approval'), agent: exec.agent, callId: exec.callId,
-            toolName: RUN_CODE_NAME, signal: callSignal,
+            toolName: RUN_CODE_NAME, signal: callSignal, logger: ctx.logger,
           })
           policy = { ...standingPolicy, mode: approvedMode }
         }
@@ -702,7 +720,7 @@ export function createRunCodeTool(
             const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join('\n')}` : ''
             const sandboxText = result.sandbox === undefined ? ''
               : `\nFile sandbox: ${result.sandbox.mode}${result.sandbox.enforcement === undefined ? '' : `; enforcement: ${result.sandbox.enforcement}`}${result.sandbox.denied ? '; operation denied' : ''}.`
-            throw new CodeRunFailedError(`code run failed (${result.error.kind}): ${result.error.message}${logsText}${sandboxText}${result.sandbox?.denied ? escalationGuidance(runtime.sandboxMode) : ''}`)
+            throw new CodeRunFailedError(`code run failed (${result.error.kind}): ${result.error.message}${logsText}${sandboxText}${result.sandbox?.denied ? escalationGuidance(ctx, runtime.sandboxMode) : ''}`)
           }
           return {
             logs: result.logs,
@@ -737,7 +755,7 @@ export function createRunCodeTool(
       return resolveFlavor(runtime).description
         + (instructions ? ` ${instructions}` : '')
         + " Each program starts in the Session's current directory. Running programs keep their initial directory."
-        + escalationGuidance(runtime.sandboxMode)
+        + escalationGuidance(ctx, runtime.sandboxMode)
     },
   })
   Object.defineProperty(definition, 'parameters', {
@@ -749,7 +767,7 @@ export function createRunCodeTool(
       return parameterSchemaSpecToJsonSchema({
         code: { type: 'string', required: true, description: resolveFlavor(runtime).codeDescription },
         description: { type: 'string', required: true, description: RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
-        ...controlParameters(runtime),
+        ...controlParameters(ctx, runtime),
       })
     },
   })

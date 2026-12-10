@@ -1,11 +1,11 @@
 /** Launch the Desktop profile through the Web application and report its URL to Electron. */
 
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 import { formatFatalDiagnostic } from './fatal-diagnostic.ts'
-import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
-import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { EnterpriseConfigError, loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
+import { readClientEnterpriseConfig, readClientSystemPolicy, runProfile } from '@deepseek-ai/dsh/profile-boot'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
@@ -25,6 +25,13 @@ async function main(): Promise<void> {
   if (process.connected) process.send?.({ type: 'starting', runId }, (error) => { if (error !== null) console.error(error) })
   const runtimeDir = process.argv[2] as string
   const projectDir = process.argv[3] as string
+  const primaryRuntime = process.argv[4] ?? join(runtimeDir, '..', 'runtime', 'primary-runtime')
+  const systemPolicyPath = process.env.DSH_DESKTOP_SYSTEM_POLICY
+  if (systemPolicyPath === undefined || systemPolicyPath.trim() === '') {
+    throw new Error('Desktop Host requires DSH_DESKTOP_SYSTEM_POLICY to specify the embedded system policy path')
+  }
+  const enterprise = readClientEnterpriseConfig(join(dirname(primaryRuntime), 'enterprise', 'enterprise.json'))
+  const systemPolicy = readClientSystemPolicy(systemPolicyPath)
   installOfficeEngineResolution(runtimeDir)
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
@@ -32,6 +39,8 @@ async function main(): Promise<void> {
   const application = runProfile({
     environment: loadLayeredEnv('dsh'),
     profile: 'desktop',
+    enterprise,
+    systemPolicy,
     resolvedProfile: { profile, installAnchor },
     resourceStores: desktopVoiceResourceStores(process.env.DSH_DESKTOP_VOICE_EDITION, process.env.DSH_DESKTOP_VOICE_HOME),
     patchFiles: [],
@@ -135,7 +144,7 @@ async function main(): Promise<void> {
   control.quitInspection = installDesktopQuitInspection(ctx)
   await ctx.plugin(desktopOffice, {
     runtimeDir,
-    source: process.argv[4] ?? join(runtimeDir, '..', 'runtime', 'primary-runtime'),
+    source: primaryRuntime,
     root: join(resolveDshHome(), 'dsh-runtimes', 'dsh-primary-runtime'),
   })
   installPlatformSessionPublisher(ctx, (session) => {
@@ -152,7 +161,9 @@ if (import.meta.main) {
     // stderr bytes and this IPC message race, and the shell reports the first
     // failure it sees.
     const diagnostic = formatFatalDiagnostic(error)
-    if (process.connected) process.send?.({ type: 'fatal', message, diagnostic }, (error) => { if (error !== null) console.error(error) })
+    const details = error instanceof EnterpriseConfigError
+      ? { errorKind: 'enterprise-config', code: error.code, path: error.path, field: error.field } : {}
+    if (process.connected) process.send?.({ type: 'fatal', message, diagnostic, ...details }, (error) => { if (error !== null) console.error(error) })
     console.error(error)
     process.exitCode = 1
     if (process.connected) process.disconnect()

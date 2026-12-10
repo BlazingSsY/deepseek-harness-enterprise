@@ -27,7 +27,7 @@ import {
 } from '@deepseek-ai/dsh-app-boot'
 import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
 import type {} from '@deepseek-ai/dsh-hmr'
-import type { ProfileContext, ProfileManifest } from '@deepseek-ai/dsh-app-boot'
+import type { LockedPluginRule, ProfileContext, ProfileManifest, SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage } from './operations.ts'
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
@@ -42,7 +42,7 @@ import { newerVersions, VERSION_FIELDS, VERSION_LIST_FIELDS, versionFacts } from
 import type {
   BundleDetail, BundleInfo, BundleRowInfo, ChangeResult, InspectOptions, InstallBundleOptions, ListVersionsOptions, ManagementError,
   PackageResult, PluginChange, PluginEntryId, PluginInfo, PluginInstallCancellation, PluginInstallProgress, PluginInstallRequestId,
-  PluginRegistries, PluginSpecInspection, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, Registry,
+  PluginRegistries, PluginSpecInspection, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, ReadOnlyReason, Registry,
   RegistryAttempt, UpdateBundleOptions,
   PluginOperation, PluginOperationId,
 } from './types.ts'
@@ -465,12 +465,17 @@ export class PluginManager extends TypertRemoteService {
   async listPlugins(): Promise<PluginInfo[]> {
     const rows = flatten(composeEntries([readProfilePatches('dsh', this.profile)]))
     const snapshot = await readPluginInventory(this.ctx)
+    const systemPolicy = this.systemPolicy()
     return snapshot.entries.map((entry) => {
       const actual = [...this.ctx.loader.entries()].find(row => row.id === entry.entryId)
       const candidates = rows.filter(row => row.id === actual?.options.id)
       const candidate = candidates[0]
       if (PROTECTED_PLUGINS.has(entry.moduleName) || entry.entryId === this.ownerEntryId) {
         return { ...entry, readOnlyReason: 'management-required' as const }
+      }
+      const rawId = (candidate?.id ?? entry.entryId).replace(/^include:/u, '')
+      if (systemPolicy?.isPluginLocked(rawId, entry.moduleName) !== undefined) {
+        return { ...entry, readOnlyReason: 'policy-locked' as const }
       }
       if (candidate === undefined || candidates.length > 1 || candidate.name !== entry.moduleName
         || actual?.parent.tree.ctx.fiber.entry?.id !== 'include') {
@@ -533,7 +538,7 @@ export class PluginManager extends TypertRemoteService {
       const removable = owned || (enabled && !installed && !shipped)
       const sourceOf = (packageName?: string): { source?: string } =>
         owned ? { source: dependencySpec(name, recorded[name] as string, this.profile.dir, packageName) } : {}
-      const readOnlyReason = this.protectsManager(name) ? 'management-required' as const : undefined
+      const readOnlyReason = this.bundleReadOnlyReason(name)
       let availability: BundleInfo['availability'] = 'missing'
       let version: string | undefined
       let listing: Pick<BundleInfo, 'listedByDefault'> = {}
@@ -850,6 +855,7 @@ export class PluginManager extends TypertRemoteService {
   @Remote
   setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult> {
     return this.change(result => this.configure(async () => {
+      if (!this.protectsManager(name)) this.assertBundlePolicyUnlocked(name, enabled)
       await this.selectBundle(name, enabled)
       Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map(row => row.id)) : await this.reload())
     }), { stage: 'enable', target: name, enabled }, 'bundle')
@@ -1196,13 +1202,51 @@ export class PluginManager extends TypertRemoteService {
     return flatten(composeEntries([bundlePatchPaths(dir, info.dsh.bundle).flatMap(file => loadOverlayPatches('dsh', file))]))
   }
 
+  private systemPolicy(): SystemPolicy | undefined {
+    return this.ctx.get('systemPolicy') ?? this.profile.systemPolicy
+  }
+
+  private readableBundleRows(name: string): EntryOptions[] {
+    try { return this.bundleRows(name) } catch (_error) {
+      // Unreadable bundles contribute no new rows; listBundles and selectBundle report their diagnostics.
+      return []
+    }
+  }
+
+  private bundleRowLock(systemPolicy: SystemPolicy, row: EntryOptions): LockedPluginRule | undefined {
+    const id = typeof row.id === 'string' ? row.id : ''
+    return systemPolicy.isPluginLocked(id, row.group === true ? undefined : row.name)
+  }
+
+  private bundleReadOnlyReason(name: string): ReadOnlyReason | undefined {
+    if (this.protectsManager(name)) return 'management-required'
+    const systemPolicy = this.systemPolicy()
+    if (systemPolicy === undefined) return undefined
+    return this.readableBundleRows(name).some(row => this.bundleRowLock(systemPolicy, row) !== undefined)
+      ? 'policy-locked'
+      : undefined
+  }
+
+  private assertBundlePolicyUnlocked(name: string, enabled: boolean): void {
+    const systemPolicy = this.systemPolicy()
+    if (systemPolicy === undefined) return
+    const rows = this.readableBundleRows(name)
+    if (!enabled) {
+      if (rows.some(row => this.bundleRowLock(systemPolicy, row)?.disabled === false)) {
+        throw new ManagementFailure('policy-locked')
+      }
+      return
+    }
+    const leafRows = rows.filter(row => row.group !== true)
+    const targetRows = leafRows.length > 0 ? leafRows : rows
+    if (targetRows.length > 0 && targetRows.every(row => this.bundleRowLock(systemPolicy, row)?.disabled === true)) {
+      throw new ManagementFailure('policy-locked')
+    }
+  }
+
   private protectsManager(name: string): boolean {
     if (this.managementBundles.has(name)) return true
-    let rows: EntryOptions[]
-    try { rows = this.bundleRows(name) } catch (_error) {
-      // Unreadable bundles contribute no new rows; listBundles reports their diagnostics.
-      return false
-    }
+    const rows = this.readableBundleRows(name)
     const protectedBundle = rows.some(row => PROTECTED_PLUGINS.has(row.name) || `include:${row.id}` === this.ownerEntryId)
     if (protectedBundle) this.managementBundles.add(name)
     return protectedBundle

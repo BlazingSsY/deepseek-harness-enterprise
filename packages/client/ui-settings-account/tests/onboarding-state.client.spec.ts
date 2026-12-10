@@ -7,8 +7,14 @@ import { SettingsSchemaService } from '@deepseek-ai/dsh-client-ui-settings/src/c
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { ConfigFormController } from '@deepseek-ai/dsh-client-ui-settings/src/client/config-form.ts'
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+import type {
+  EnterpriseSignInAttemptId,
+  EnterpriseSignInAttemptView,
+  EnterpriseSignInErrorCode,
+} from '@deepseek-ai/dsh-identity-enterprise/types'
 import type { AccountSnapshot } from '../src/client/AccountSection.tsx'
-import { DesktopOnboardingController } from '../src/client/onboarding-state.ts'
+import { zh } from '../src/client/locales.ts'
+import { DesktopOnboardingController, enterpriseAttemptBusy, enterpriseAttemptMessage } from '../src/client/onboarding-state.ts'
 import { DESKTOP_ONBOARDING_NAMESPACE, OnboardingSettingsSchema, type OnboardingProgress, type OnboardingSettings } from '../src/onboarding-settings.ts'
 
 const cleanup: (() => void | Promise<void>)[] = []
@@ -549,4 +555,48 @@ it.each(['current', 'invalidated', 'disposed'] as const)('contains a rejected %s
   await Promise.resolve()
   expect(h.mutate).not.toHaveBeenCalled()
   expect(h.controller.state.getSnapshot().progress.step).toBe('welcome')
+})
+
+describe('enterprise attempt state', () => {
+  const attemptId = '1' as EnterpriseSignInAttemptId
+
+  it('treats active phases as busy and settled phases as idle', () => {
+    for (const phase of ['initializing', 'exchanging', 'committing'] as const) {
+      expect(enterpriseAttemptBusy({ attemptId, phase })).toBe(true)
+    }
+    for (const phase of ['succeeded', 'cancelled', 'failed'] as const) {
+      expect(enterpriseAttemptBusy({ attemptId, phase })).toBe(false)
+    }
+    expect(enterpriseAttemptBusy(null)).toBe(false)
+    expect(enterpriseAttemptBusy(undefined)).toBe(false)
+  })
+
+  it('localizes each enterprise failure code and rounds lock durations to whole minutes', () => {
+    const t = (key: keyof typeof zh) => zh[key]
+    const expected: Record<EnterpriseSignInErrorCode, string> = {
+      'invalid-credentials': '用户名或密码错误',
+      'account-locked': '账号已锁定，请 15 分钟后再试',
+      'account-disabled': '账号已停用，请联系管理员',
+      'password-unchanged': '新密码不能与旧密码相同，请重新输入',
+      'session-expired': '登录已过期，请重新登录',
+      'session-revoked': '登录已失效，请重新登录',
+      'insecure-auth-url': '连接不安全：认证地址不是 HTTPS，已拒绝提交密码',
+      'tls-cert-error': '无法连接认证服务：证书校验失败',
+      'auth-unreachable': '无法连接认证服务，请检查网络后重试',
+      protocol: '登录失败，请稍后重试',
+    }
+    for (const [errorCode, text] of Object.entries(expected) as [EnterpriseSignInErrorCode, string][]) {
+      expect(enterpriseAttemptMessage({ attemptId, phase: 'failed', errorCode }, t)).toBe(text)
+    }
+    const locked = (retryAfterSeconds?: number): EnterpriseSignInAttemptView => ({
+      attemptId,
+      phase: 'failed',
+      errorCode: 'account-locked',
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    })
+    expect(enterpriseAttemptMessage(locked(61), t)).toBe('账号已锁定，请 2 分钟后再试')
+    expect(enterpriseAttemptMessage(locked(0), t)).toBe('账号已锁定，请 0 分钟后再试')
+    expect(enterpriseAttemptMessage({ attemptId, phase: 'succeeded' }, t)).toBeUndefined()
+    expect(enterpriseAttemptMessage(null, t)).toBeUndefined()
+  })
 })

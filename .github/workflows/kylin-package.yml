@@ -79,11 +79,17 @@ jobs:
       - name: Test, package and verify native runtime
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+          DSH_ENTERPRISE_AUTH_BASE: ${{ secrets.DSH_ENTERPRISE_AUTH_BASE }}
+          DSH_ENTERPRISE_GATEWAY_BASE: ${{ secrets.DSH_ENTERPRISE_GATEWAY_BASE }}
+          DSH_ENTERPRISE_CLIENT_KEY: ${{ secrets.DSH_ENTERPRISE_CLIENT_KEY }}
+          DSH_ENTERPRISE_MODELS_JSON: ${{ secrets.DSH_ENTERPRISE_MODELS_JSON }}
         run: |
           docker run --rm --init \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
             --env KYLIN_SOURCE_COMMIT --env DSH_KYLIN_REVISION --env KYLIN_BUILD_ARCH \
             --env CI=true --env DSH_TELEMETRY_DISABLED=1 --env NODE_OPTIONS \
+            --env DSH_ENTERPRISE_AUTH_BASE --env DSH_ENTERPRISE_GATEWAY_BASE \
+            --env DSH_ENTERPRISE_CLIENT_KEY --env DSH_ENTERPRISE_MODELS_JSON \
             dsh-kylin-builder node scripts/kylin-ci.mjs build
       - name: Return build files to the runner user
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

@@ -31,6 +31,8 @@ export interface PermissionSettingsState {
   status: 'idle' | 'loading' | 'ready' | 'saving' | 'unavailable' | 'error'
   error: string | null
   writable: boolean
+  /** Whether system policy locks the new-session default preset. */
+  lockedByPolicy: boolean
   currentValue: string
   options: readonly PermissionDefaultOption[]
   revision: number
@@ -45,10 +47,13 @@ export function permissionDefaultOf(view: SettingsNamespaceView, catalog: Permis
   currentValue: string
   options: PermissionDefaultOption[]
 } {
-  const currentValue = (view.value as { defaultPreset?: string }).defaultPreset ?? catalog.defaultPreset
   const options = catalog.defaultOptions.map(option => ({
     id: option.value, label: displayPermissionPreset(option.value, option.name),
   }))
+  const configured = (view.value as { defaultPreset?: string }).defaultPreset
+  const currentValue = configured !== undefined && options.some(option => option.id === configured)
+    ? configured
+    : catalog.defaultPreset
   if (!options.some(option => option.id === currentValue)) throw new Error('permission catalog does not advertise its current default')
   return { currentValue, options }
 }
@@ -60,6 +65,7 @@ export class PermissionPresetSettingsController {
     status: 'idle',
     error: null,
     writable: false,
+    lockedByPolicy: false,
     currentValue: '',
     options: [],
     revision: 0,
@@ -111,7 +117,7 @@ export class PermissionPresetSettingsController {
     const state = this.store.getSnapshot()
     const view = this.describeFace.getSnapshot().view?.namespaces
       .find(entry => entry.ns === PERMISSION_SETTINGS_NS)
-    if (view === undefined || !state.writable || this.saving) return
+    if (view === undefined || !state.writable || state.lockedByPolicy || this.saving) return
     this.saving = true
     this.store.update((draft) => {
       draft.status = 'saving'
@@ -162,6 +168,7 @@ export class PermissionPresetSettingsController {
       this.store.update((state) => {
         state.status = 'unavailable'
         state.writable = false
+        state.lockedByPolicy = false
         state.currentValue = ''
         state.options = []
       })
@@ -172,10 +179,12 @@ export class PermissionPresetSettingsController {
       if (catalog === null) return
       const resolved = permissionDefaultOf(view, catalog)
       const { writable } = mirrored.view
+      const lockedByPolicy = view.lockedFields?.['defaultPreset'] !== undefined || catalog.lockedByPolicy === true
       this.store.update((state) => {
         state.status = 'ready'
         state.error = null
         state.writable = writable
+        state.lockedByPolicy = lockedByPolicy
         state.currentValue = resolved.currentValue
         state.options = resolved.options
         state.revision = view.revision

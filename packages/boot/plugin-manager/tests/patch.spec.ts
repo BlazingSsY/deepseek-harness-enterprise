@@ -1,10 +1,17 @@
 /** Profile patch edits preserve user-authored syntax and are idempotent. */
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import type { Context } from '@deepseek-ai/cordis'
 import { expect, it, onTestFinished } from 'vitest'
 import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
-import { initProfile, loadOptionalPatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import {
+  boot, initProfile, loadOptionalPatches, loadProfileDirectory, readProfileManifest,
+  readProfilePatches, readSystemPolicy, type ProfileContext,
+} from '@deepseek-ai/dsh-app-boot'
+import PluginManager from '../src/index.ts'
+import { pluginEntryId } from '@deepseek-ai/dsh-host-plugin-inventory'
 import { writePluginEnabled } from '../src/patch.ts'
 
 const TOOL = { id: 'tool', name: 'package' }
@@ -159,4 +166,107 @@ it('keeps a switch whose value is an alias', async () => {
   const profile = await fixture('- id: other\n  config: { flag: &flag true }\n- id: tool\n  disabled: *flag\n', [TOOL])
   expect(await writePluginEnabled(profile, 'tool', 'package', true)).toBe(true)
   expect(loadOptionalPatches('test', profile.patchPath)).toEqual([{ id: 'other', config: { flag: true } }, { id: 'tool', disabled: false }])
+})
+
+async function bootLockedPolicyManager(existingPatch?: string) {
+  const home = await mkdtemp(join(tmpdir(), 'plugin-manager-patch-policy-'))
+  let owner: Context | undefined
+  onTestFinished(async () => {
+    await owner?.fiber.dispose()
+    await rm(home, { recursive: true, force: true })
+  })
+  const installAnchor = join(home, 'package.json')
+  await writeFile(installAnchor, '{"name":"installation","dependencies":{}}\n')
+  const embeddedPath = join(home, 'default-policy.yml')
+  await writeFile(embeddedPath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const systemPolicy = readSystemPolicy({ embeddedPath, overridePath: join(home, 'missing-override.yml') })
+  const dir = join(home, 'profiles', 'test')
+  initProfile(dir, ['core', 'account-pack'])
+  const coreDir = join(dir, 'node_modules', 'core')
+  await mkdir(coreDir, { recursive: true })
+  await writeFile(join(coreDir, 'package.json'), JSON.stringify({
+    name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  await writeFile(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'manager', name: 'cordis:manager' }] }]))
+  const accountPackDir = join(dir, 'node_modules', 'account-pack')
+  await mkdir(accountPackDir, { recursive: true })
+  await writeFile(join(accountPackDir, 'package.json'), JSON.stringify({
+    name: 'account-pack', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  await writeFile(join(accountPackDir, 'cordis.patch.yml'), JSON.stringify([
+    { insert: [{ id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' }] },
+  ]))
+  const pluginDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-deepseek-account-platform')
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(join(pluginDir, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-deepseek-account-platform', version: '1.0.0', type: 'module', exports: './index.mjs',
+  }))
+  await writeFile(join(pluginDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("deepseekAccountProbe", true) }\n')
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, 'account-pack': '1.0.0' }
+  await writeFile(join(dir, 'package.json'), JSON.stringify(manifest))
+  await writeFile(join(dir, 'cordis.yml'), '[]\n')
+  const patchPath = join(dir, 'cordis.patch.yml')
+  if (existingPatch === undefined) {
+    await rm(patchPath, { force: true })
+  } else {
+    await writeFile(patchPath, existingPatch)
+  }
+  const profile: ProfileContext = {
+    name: 'test',
+    dir,
+    patchPath,
+    installAnchor,
+    cwd: home,
+    home,
+    startedBundles: loadProfileDirectory('test', dir, installAnchor).layers.map(layer => layer.packageName),
+    overlays: [],
+    telemetryDisabledEnv: undefined,
+    systemPolicy,
+  }
+  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (host) => {
+    owner = host
+    host.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
+    host.provide('profileContext', profile)
+    host.provide('systemPolicy', systemPolicy)
+    host.loader.builtins.manager = PluginManager
+  })
+  return { manager: ctx.pluginManager, profile }
+}
+
+it('app-boot-T49 refuses rewriting an existing cordis.patch.yml when enabling a policy-locked plugin', async () => {
+  const existingPatch = '# user comment preserved\n- id: keep-me\n  disabled: false\n'
+  const { manager, profile } = await bootLockedPolicyManager(existingPatch)
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+  expect(await readFile(profile.patchPath, 'utf8')).toBe(existingPatch)
+})
+
+it('app-boot-T49 leaves a missing cordis.patch.yml uncreated after repeated policy-locked refusals', async () => {
+  const { manager, profile } = await bootLockedPolicyManager(undefined)
+  expect(existsSync(profile.patchPath)).toBe(false)
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+  expect(existsSync(profile.patchPath)).toBe(false)
 })

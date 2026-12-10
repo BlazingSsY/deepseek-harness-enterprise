@@ -30,10 +30,10 @@
 - 类型：正常
 - 需求：R73
 - 优先级：P0
-- 怎么验：单测（`packages/interaction/permission-presets/tests/permission-presets.spec.ts`）
-- 给定 默认安装、未改任何权限设置
+- 怎么验：单测（`packages/shell/tool-bash/tests/tools.spec.ts` 与 `packages/interaction/permission-presets/tests/permission-presets.spec.ts`，挂载真实 `ToolBash` + `ApprovalService` + 沙箱执行器）
+- 给定 默认安装（`workspace-write` + `ask`，`requireApprovalPerCommand: true`）、未改任何权限设置
 - 当 模型第一次请求执行 `touch ~/x.txt`
-- 那么 弹出审批；批准后命令在沙箱中执行，写主目录失败，写工作区内 `a.txt` 成功
+- 那么 弹出审批；拒绝审批时命令不执行；批准后命令在 `workspace-write` 沙箱中执行，写主目录失败，写工作区内 `a.txt` 成功
 
 ### tool-execution-T2 边界：预设列表中没有 danger-full-access
 
@@ -209,15 +209,15 @@ bash、pwsh、PTC 工具的 `sandbox_permissions` 申请提权到 `danger-full-a
 - 当 bash 工具申请提权到 `ESCALATION_TARGETS` 中除 `danger-full-access` 外的模式
 - 那么 照旧弹出审批，批准后按该模式执行
 
-### tool-execution-T18 出错：pwsh 与 PTC 工具同样被拒绝
+### tool-execution-T18 出错：pwsh、fs 与 PTC 工具同样被拒绝
 
 - 类型：出错
 - 需求：R74
 - 优先级：P0
-- 怎么验：单测（`packages/shell/tool-pwsh/tests/tools.spec.ts`、`packages/core/tool-executor-ptc/tests/ptc.spec.ts`）
+- 怎么验：单测（`packages/shell/tool-pwsh/tests/tools.spec.ts`、`packages/fs/tool-fs/tests/sandbox.spec.ts`、`packages/core/tool-executor-ptc/tests/ptc.spec.ts`）
 - 给定 默认预设
-- 当 pwsh 工具与 PTC 分别申请 `danger-full-access`
-- 那么 两者都被拒绝，命令不执行
+- 当 pwsh 工具、fs 写文件工具（`write`/`edit`）与 PTC 分别申请 `danger-full-access`
+- 那么 三者都被拒绝（且参数枚举中不广告 `danger-full-access`），操作不执行
 
 ### tool-execution-T19 重复请求：同一回合重复申请提权
 
@@ -263,15 +263,15 @@ bash、pwsh、PTC 工具的 `sandbox_permissions` 申请提权到 `danger-full-a
 - 当 启动子 agent
 - 那么 子 agent 的沙箱模式与父 agent 相同
 
-### tool-execution-T23 出错：子 agent 请求覆盖为 danger-full-access
+### tool-execution-T23 出错：父会话历史日志含 danger-full-access 时子 agent 继承被钳制
 
 - 类型：出错
 - 需求：R74
 - 优先级：P0
 - 怎么验：单测（`packages/subagent/subagent/tests/child-agent.spec.ts`）
-- 给定 父 agent 为默认预设
-- 当 启动子 agent 并请求策略覆盖为 `danger-full-access`
-- 那么 覆盖被拒绝，子 agent 以父 agent 的模式运行
+- 给定 发布组合下父会话历史日志中带有遗留或注入的 `sandbox/mode: 'danger-full-access'` 与 `permission/preset: 'danger-full-access'`
+- 当 启动子 agent（触发 `captureDelegatedPolicyOverrides`）
+- 那么 `danger-full-access` 不会被继承写入子会话，子 agent 按钳制后的允许模式（`workspace-write`）运行
 
 ### tool-execution-T24 重复请求：插件管理工具连续两次安装
 
@@ -283,15 +283,15 @@ bash、pwsh、PTC 工具的 `sandbox_permissions` 申请提权到 `danger-full-a
 - 当 连续两次调用插件管理工具安装同一插件
 - 那么 两次都不申请 `danger-full-access`；第二次按改动前的“已安装”逻辑处理
 
-### tool-execution-T25 并发：两个子 agent 同时启动
+### tool-execution-T25 并发：两个子 agent 同时启动均不继承 danger-full-access
 
 - 类型：并发
 - 需求：R74
 - 优先级：P2
 - 怎么验：单测（`packages/subagent/subagent/tests/child-agent.spec.ts`）
-- 给定 父 agent 为默认预设
-- 当 同时启动两个子 agent，都请求覆盖为 `danger-full-access`
-- 那么 两个都被拒绝，以父 agent 的模式运行
+- 给定 发布组合下父会话历史日志中带有遗留或注入的 `sandbox/mode: 'danger-full-access'`
+- 当 同时启动两个子 agent
+- 那么 两个子会话均拒绝继承 `danger-full-access`，都以父 agent 生效的受限模式（`workspace-write`）运行
 
 ## 入口：本机沙箱探测
 

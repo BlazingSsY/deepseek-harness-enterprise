@@ -33,7 +33,7 @@ export const en = {
   'collapse': 'Collapse',
   'expand': 'Expand',
   'back': 'Back',
-  'brand.localBuild': 'DSH Local Build',
+  'brand.localBuild': 'JZ_Harness_Assistant',
   'workspace.defaultName': 'Default workspace',
   'unknown': 'Unknown',
   'none': 'None',
@@ -43,4 +43,6 @@ export const en = {
   'markdown.truncatedCharacters': '… truncated at {total} characters',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
+  'settings.configuredByAdmin': 'Configured by administrator',
+  'settings.policyLocked': 'Configured by administrator; this setting cannot be modified.',
 } satisfies Record<CommonKey, string>

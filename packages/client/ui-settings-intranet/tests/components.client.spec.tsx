@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Report collection is explicit, bounded by the mounted page and previewed before export. */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import type {} from '../src/client/index.ts'
@@ -18,6 +18,7 @@ const result: Result = { ok: true, value: {
     httpProxyConfigured: false, httpsProxyConfigured: true, allProxyConfigured: false,
     noProxyConfigured: true, extraCaConfigured: true,
   },
+  sandbox: { backend: 'bwrap' },
   gateway: { diagnosis: 'available', modelCount: 2, httpStatus: null },
 } }
 
@@ -52,8 +53,13 @@ it('collects only after a click and exposes the same report in preview and JSON 
   await waitFor(() => { expect(screen.getByRole('link', { name: en.export }).getAttribute('href')).toBe('blob:diagnostics-report') })
   expect(collect.mock.calls[0]?.[0]).toBe(false)
   expect(screen.getByText('arm64')).toBeTruthy()
+  expect(screen.getByText(en.sandbox)).toBeTruthy()
+  expect(screen.getByText(en.sandboxBackend)).toBeTruthy()
+  expect(screen.getByText(en['sandboxBackend.bwrap'])).toBeTruthy()
+  expect(screen.queryByText(en.sandboxUnavailableWarning)).toBeNull()
   expect(screen.getByText(en['diagnosis.available'])).toBeTruthy()
   expect(screen.getByText(/"modelCount": 2/)).toBeTruthy()
+  expect(screen.getByText(/"backend": "bwrap"/)).toBeTruthy()
   expect(screen.getByRole('link', { name: en.export }).getAttribute('download')).toBe('intranet-diagnostics.json')
   fireEvent.click(screen.getByRole('button', { name: en.probe }))
   await waitFor(() => { expect(collect).toHaveBeenCalledTimes(2) })
@@ -89,4 +95,37 @@ it('allows retry after cancellation and suppresses raw transport errors', async 
   expect(screen.queryByText('secret proxy URL')).toBeNull()
   await act(async () => { pending.resolve(result); await pending.promise })
   expect(screen.queryByRole('link', { name: en.export })).toBeNull()
+})
+
+it.each([
+  ['landlock', en['sandboxBackend.landlock'], false],
+  ['seatbelt', en['sandboxBackend.seatbelt'], false],
+  ['windows-acl', en['sandboxBackend.windows-acl'], false],
+  ['custom', en['sandboxBackend.custom'], false],
+  ['not-configured', en['sandboxBackend.not-configured'], false],
+  ['unavailable', en['sandboxBackend.unavailable'], true],
+] as const)('renders the sandbox card for %s backend (T52)', async (backend, expectedLabel, expectsWarning) => {
+  const reportResult: Result = {
+    ok: true,
+    value: {
+      ...result.value,
+      sandbox: { backend },
+      gateway: { diagnosis: 'connection', modelCount: null, httpStatus: null },
+    },
+  }
+  const collect = vi.fn<IntranetSectionProps['collect']>().mockResolvedValue(reportResult)
+  render(<IntranetSection {...props} collect={collect} />)
+  fireEvent.click(screen.getByRole('button', { name: en.probe }))
+  const sandboxHeading = await screen.findByRole('heading', { name: en.sandbox })
+  const sandboxCard = sandboxHeading.parentElement
+  if (sandboxCard === null) throw new Error('missing sandbox card')
+  const sandboxScope = within(sandboxCard)
+  expect(sandboxScope.getByText(en.sandboxBackend)).toBeTruthy()
+  expect(sandboxScope.getByText(expectedLabel)).toBeTruthy()
+  expect(screen.getByText(en['diagnosis.connection'])).toBeTruthy()
+  if (expectsWarning) {
+    expect(sandboxScope.getByText(en.sandboxUnavailableWarning)).toBeTruthy()
+  } else {
+    expect(sandboxScope.queryByText(en.sandboxUnavailableWarning)).toBeNull()
+  }
 })

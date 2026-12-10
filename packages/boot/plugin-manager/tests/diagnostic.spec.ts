@@ -32,3 +32,8 @@ it('retains platform refusals in settled operation records', () => {
   const record = { ...input, operation: { ...input.operation, application: 'failed', changed: false, errorCode: 'unsupported-platform' } }
   expect(parsePluginOperationRecord(record)).toEqual(record)
 })
+
+it('retains policy-locked refusals in settled operation records', () => {
+  const record = { ...input, operation: { ...input.operation, application: 'failed', changed: false, errorCode: 'policy-locked' } }
+  expect(parsePluginOperationRecord(record)).toEqual(record)
+})

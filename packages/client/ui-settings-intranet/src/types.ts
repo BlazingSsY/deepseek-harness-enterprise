@@ -4,6 +4,9 @@
 export type IntranetDiagnosis = 'not-tested' | 'available' | 'not-configured' | 'authentication' | 'timeout'
   | 'dns' | 'connection' | 'certificate' | 'empty-catalog' | 'cancelled' | 'unavailable'
 
+/** Active process-confinement backend identifier carried to the Client, or `'unavailable'` when none exists. */
+export type IntranetSandboxBackend = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'
+
 /** Redacted report suitable for explicit user preview and JSON export. */
 export interface IntranetReport {
   /** JSON report format revision. */
@@ -20,6 +23,8 @@ export interface IntranetReport {
     noProxyConfigured: boolean
     extraCaConfigured: boolean
   }
+  /** Active process-confinement backend without paths, runner arguments, or environment values. */
+  readonly sandbox: { readonly backend: IntranetSandboxBackend | 'not-configured' }
   /** Model-directory reachability; availability does not assert inference compatibility. */
   gateway: { diagnosis: IntranetDiagnosis; modelCount: number | null; httpStatus: number | null }
 }

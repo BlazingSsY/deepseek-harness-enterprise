@@ -192,6 +192,14 @@ Abstract process-sandbox service. confine must return enforcing argv or fail clo
  *   the selected backend achieves for it.
  */
 abstract confine(argv: readonly string[], policy: SandboxPolicy, signal?: AbortSignal): Promise<ConfinedArgv>
+
+/**
+ * Report the confinement backend currently active on this host, or
+ * `'unavailable'` when no usable backend exists.
+ * @param signal - cancellation while resolving or inspecting the active backend.
+ * @returns the active backend identifier, defaulting to `'unavailable'`.
+ */
+activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>
 ```
 
 Source: [`packages/sandbox/sandbox/src/index.ts`](../../packages/sandbox/sandbox/src/index.ts)
@@ -204,11 +212,20 @@ The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mo
 
 ```ts cordis-catalog
 /**
+ * Return a mutable list of the currently permitted {@link SandboxMode}s after
+ * intersecting configured `allowedModes` with any active `systemPolicy`
+ * allowed-preset constraints.
+ * @returns permitted sandbox modes in configured declaration order.
+ */
+allowedModes(): SandboxMode[]
+
+/**
  * Resolve the complete policy for one capability call. An approved explicit
  * mode outranks the session's last `sandbox/mode` event, which outranks the
- * deployment default. A session cwd is its workspace-write boundary; the
- * configured root is the fallback for agentless calls and sessions without a
- * cwd.
+ * deployment default. Disallowed modes under configured `allowedModes` or
+ * `systemPolicy` are clamped at runtime without mutating the session log.
+ * A session cwd is its workspace-write boundary; the configured root is the
+ * fallback for agentless calls and sessions without a cwd.
  * @param request - optional session and approved mode override.
  * @returns the fully resolved per-call mode and absolute workspace root.
  */

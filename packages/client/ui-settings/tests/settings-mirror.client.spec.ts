@@ -207,4 +207,24 @@ describe('SettingsDescribeMirror', () => {
     expect(describeCall).toHaveBeenCalledTimes(2)
     expect(mirror.namespace('theme')?.revision).toBe(2)
   })
+
+  it('retains and exposes lockedFields across load and acceptView', async () => {
+    const initial: SettingsNamespaceView = {
+      ...view('shell', 1),
+      lockedFields: { timeoutMs: { value: 30_000, source: 'embedded' } },
+    }
+    const updated: SettingsNamespaceView = {
+      ...view('shell', 2),
+      lockedFields: { timeoutMs: { value: 45_000, source: 'override' } },
+    }
+    const describeCall = vi.fn().mockResolvedValueOnce(described([initial]))
+    const mirror = new SettingsDescribeMirror(ctxWith(describeCall))
+
+    expect(mirror.lockedFields('shell')).toBeUndefined()
+    await mirror.load()
+    expect(mirror.lockedFields('shell')).toEqual({ timeoutMs: { value: 30_000, source: 'embedded' } })
+
+    mirror.acceptView(updated)
+    expect(mirror.lockedFields('shell')).toEqual({ timeoutMs: { value: 45_000, source: 'override' } })
+  })
 })

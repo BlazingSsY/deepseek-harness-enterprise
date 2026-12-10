@@ -523,4 +523,46 @@ describe('approval policy (the approval/policy fold)', () => {
     await fiber.dispose()
     expect(await contextFor()).toBeUndefined()
   })
+
+  it('clamps non-delegation never logs to ask when allowRuntimeNever is false while preserving delegation never', async () => {
+    const ctx = await context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: false })
+    const answerer = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+    ctx.on('approval/request', answerer)
+
+    const { agent: legacyAgent, session: legacySession } = sessionAgent(ctx, 'sess-legacy-never')
+    setApprovalPolicy(legacySession, 'never')
+    const snapshotBefore = legacySession.snapshotEvents()
+    await expect(ctx.approval.request({ agent: legacyAgent, toolName: 'bash' })).resolves.toBe('allowed-once')
+    expect(answerer).toHaveBeenCalledTimes(1)
+    expect(ctx.approval.overrideOf(legacySession)).toBe('never')
+    expect(legacySession.snapshotEvents().slice(0, snapshotBefore.length)).toEqual(snapshotBefore)
+    const legacyContext = (await ctx.systemPrompt.assemble({ agent: legacyAgent }))
+      .contexts.find(entry => entry.name === 'approval:policy')?.text
+    expect(legacyContext).toBe(ASK_SENTENCE)
+
+    const { agent: childAgent, session: childSession } = sessionAgent(ctx, 'sess-child-never')
+    childSession.append('approval/policy', { policy: 'never', source: 'delegation' })
+    await expect(ctx.approval.request({ agent: childAgent, toolName: 'bash' })).resolves.toBe('rejected')
+    expect(answerer).toHaveBeenCalledTimes(1)
+    const childContext = (await ctx.systemPrompt.assemble({ agent: childAgent }))
+      .contexts.find(entry => entry.name === 'approval:policy')?.text
+    expect(childContext).toBe(NEVER_SENTENCE)
+  })
+
+  it('clamps non-delegation never logs when systemPolicy locks approval policy to ask', async () => {
+    const ctx = await context()
+    ctx.provide('systemPolicy', { lockedApprovalPolicy: 'ask' })
+    await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: true })
+    ctx.on('approval/request', () => Promise.resolve<ApprovalOutcome>('allowed-once'))
+
+    const { agent: topAgent, session: topSession } = sessionAgent(ctx, 'sess-top-locked')
+    setApprovalPolicy(topSession, 'never')
+    await expect(ctx.approval.request({ agent: topAgent, toolName: 'bash' })).resolves.toBe('allowed-once')
+
+    const { agent: childAgent, session: childSession } = sessionAgent(ctx, 'sess-child-locked')
+    childSession.append('approval/policy', { policy: 'never', source: 'delegation' })
+    await expect(ctx.approval.request({ agent: childAgent, toolName: 'bash' })).resolves.toBe('rejected')
+  })
 })

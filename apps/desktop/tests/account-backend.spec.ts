@@ -3,35 +3,64 @@ import { WebSocketServer } from 'ws'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { accountView, desktopAccountBackend } from '../src/account-backend.ts'
 
-it('projects only safe account fields and refuses non-browser authorization schemes', () => {
-  const state = { links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', token: 'not-for-the-renderer',
-    attempt: { id: 'test', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize', codeVerifier: 'private' } }
-  expect(accountView(state)).toEqual({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: {
-    id: 'test', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize',
-  } })
-  for (const authorizeUrl of ['file:///tmp/example', 'javascript:alert(1)', 'http://example.com/login']) {
-    expect(() => accountView({ ...state, attempt: { ...state.attempt, authorizeUrl } })).toThrow()
+it('projects UI-safe account fields without DeepSeek platform links', () => {
+  const withAttempt = {
+    status: 'signed-out',
+    token: 'not-for-the-renderer',
+    links: { usageUrl: 'file:///ignored', topUpUrl: 'javascript:ignored' },
+    attempt: {
+      id: 'test',
+      phase: 'waiting-browser',
+      authorizeUrl: 'https://auth.intra.test/authorize',
+      codeVerifier: 'private',
+    },
   }
-  expect(() => accountView({ ...state, links: { usageUrl: 'file:///tmp/example', topUpUrl: 'https://example.com/top_up' } })).toThrow()
-  expect(() => accountView({ ...state, attempt: { ...state.attempt, expiresAt: 'tomorrow' } })).toThrow()
-  expect(() => accountView({ ...state, attempt: { ...state.attempt, errorCode: 'raw-server-message' } })).toThrow()
+  expect(accountView(withAttempt)).toEqual({
+    status: 'signed-out',
+    attempt: {
+      id: 'test',
+      phase: 'waiting-browser',
+      authorizeUrl: 'https://auth.intra.test/authorize',
+    },
+  })
+  expect(accountView({ status: 'signed-in', attempt: null })).toEqual({ status: 'signed-in', attempt: null })
+  expect(accountView({ status: 'password-change-required', attempt: null })).toEqual({
+    status: 'password-change-required',
+    attempt: null,
+  })
+  for (const authorizeUrl of ['file:///tmp/example', 'javascript:alert(1)', 'http://example.com/login']) {
+    expect(() => accountView({ status: 'signed-out', attempt: { id: 'test', phase: 'waiting-browser', authorizeUrl } })).toThrow()
+  }
+  expect(() => accountView({ status: 'unknown', attempt: null })).toThrow()
+  expect(() => accountView({ status: 'signed-out', attempt: { id: 'test', phase: 'failed', expiresAt: 'tomorrow' } })).toThrow()
+  expect(() => accountView({ status: 'signed-out', attempt: { id: 'test', phase: 'failed', errorCode: 'raw-server-message' } })).toThrow()
 })
 
-it('accepts a no-response login failure without discarding the account projection', () => {
-  const state = { status: 'signed-out', attempt: { id: 'test', phase: 'failed', errorCode: 'no-response' },
-    links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' } }
-  expect(accountView(state)).toEqual(state)
+it('accepts enterprise and legacy login error codes without links', () => {
+  for (const errorCode of [
+    'no-response', 'invalid-credentials', 'account-locked', 'account-disabled',
+    'password-unchanged', 'session-revoked', 'session-expired',
+    'insecure-auth-url', 'tls-cert-error', 'auth-unreachable',
+  ]) {
+    const state = { status: 'signed-out', attempt: { id: 'test', phase: 'failed', errorCode } }
+    expect(accountView(state)).toEqual(state)
+  }
 })
 
-it('uses account Remote commands without returning additional wire fields', async () => {
+it('uses account Remote commands without returning wire secrets or links', async () => {
   const requests: unknown[] = []
   const backend = desktopAccountBackend('http://127.0.0.1:1234', (request) => {
     requests.push(request)
-    return Promise.resolve({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null, token: 'private' })
+    return Promise.resolve({
+      links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' },
+      status: 'signed-out',
+      attempt: null,
+      token: 'private',
+    })
   }, () => Promise.resolve(''))
   const client = { version: '1.2.3', locale: 'en', timezoneOffsetSeconds: 28_800 }
-  expect(await backend.start(client)).toEqual({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null })
-  expect(await backend.signOut(client)).toMatchObject({ status: 'signed-out' })
+  expect(await backend.start(client)).toEqual({ status: 'signed-out', attempt: null })
+  expect(await backend.signOut(client)).toEqual({ status: 'signed-out', attempt: null })
   expect(requests).toEqual([
     { namespace: 'account', method: 'startSignIn', args: { client, callbackOrigin: 'http://127.0.0.1:1234', loginSource: 'desktop' } },
     { namespace: 'account', method: 'signOut', args: { client } },
@@ -39,8 +68,7 @@ it('uses account Remote commands without returning additional wire fields', asyn
 })
 
 it('does not replay an expiry reason from an account snapshot', () => {
-  const state = { status: 'signed-out', attempt: null,
-    links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' } }
+  const state = { status: 'signed-out', attempt: null }
   expect(accountView({ ...state, signOutReason: 'expired' })).toEqual(state)
 })
 
@@ -56,8 +84,7 @@ it('receives live expiry separately from account snapshots', async () => {
   const connected = once(server, 'connection')
   const expired = vi.fn()
   const onAnalyticsEnabledChanged = vi.fn()
-  const snapshot = { status: 'signed-out', attempt: null,
-    links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' } }
+  const snapshot = { status: 'signed-out', attempt: null }
   const received = Promise.withResolvers<undefined>()
   const backend = desktopAccountBackend(`http://127.0.0.1:${address.port}`, () => Promise.resolve(snapshot), () => Promise.resolve(''))
   const stop = backend.watch(

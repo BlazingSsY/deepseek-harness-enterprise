@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Unternehmensserver",
+    "description": "Stellt Unternehmensauthentifizierung, Modellerkennung, Zustandsprüfungen und SQLite-Persistenz bereit."
+  }
+}

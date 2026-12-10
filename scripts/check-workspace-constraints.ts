@@ -204,7 +204,7 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
     'lib/viewer-declarations-*.js',
   ],
   // Owned Worker bundles import this public bootstrap before their business entry.
-  '@deepseek-ai/dsh-app-boot': ['lib/worker/profile-resolution-bootstrap.js'],
+  '@deepseek-ai/dsh-app-boot': ['lib/worker/profile-resolution-bootstrap.js', 'resources/**'],
   // Statically linked client libraries keep their stylesheets next to the emitted
   // JavaScript, which imports them by relative path: the compile shell runs
   // them through its own CSS pipeline, so the sheets are published artifacts.
@@ -270,6 +270,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // The headless entry and its startup row share the JSON projection code
   // through a hashed tsdown chunk; both import it by relative path.
   '@deepseek-ai/dsh-headless': ['lib/json-stream-*.js'],
+  // The enterprise server serves its static management shell next to the built library.
+  '@deepseek-ai/dsh-enterprise-server': ['static/**'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {

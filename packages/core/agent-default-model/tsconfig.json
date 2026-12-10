@@ -24,7 +24,16 @@
       "path": "../../boot/config-editor"
     },
     {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
       "path": "../../settings/settings"
+    },
+    {
+      "path": "../../util/atomic-write"
+    },
+    {
+      "path": "../../util/home-paths"
     }
   ]
 }

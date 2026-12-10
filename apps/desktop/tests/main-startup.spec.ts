@@ -1,10 +1,9 @@
 import { parsePluginOperationRecord } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 import type { DesktopHostProcess } from '../src/host-process.ts'
-import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
 import { WINDOWS_TITLEBAR_HEIGHT } from '../src/windows-layout.ts'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import type { MenuItemConstructorOptions, MessageBoxOptions } from 'electron'
@@ -16,6 +15,11 @@ import { DesktopUpdatePreparationError } from '../src/update-error.ts'
 import { writeCrashReport } from '../src/crash-report.ts'
 import type { LinuxPortableStorageOptions, LinuxPortableStorageSelection } from '../src/linux-portable-storage.ts'
 import { runOperationReportJob } from '../src/operation-report-job.ts'
+
+const enterpriseConfig = {
+  schema: 1, authBase: 'https://auth.intra.test', gatewayBase: 'https://gw.intra.test/v1',
+  clientKey: 'k-Q9x-s63-fixture',
+}
 
 type InvokeEvent = { sender?: unknown; senderFrame: { url: string } }
 type InvokeHandler = (event: InvokeEvent, ...args: unknown[]) => unknown
@@ -176,6 +180,9 @@ const harness = await vi.hoisted(async () => {
       readonly packageManager?: { pnpm: string; nodeBin: string },
       readonly onPlatformSession?: ConstructorParameters<typeof DesktopHostProcess>[8],
       readonly onPluginOperation?: ConstructorParameters<typeof DesktopHostProcess>[9],
+      readonly enterpriseConfig?: string,
+      readonly systemPolicy?: string,
+      readonly stripEnterpriseEnvOverrides?: ConstructorParameters<typeof DesktopHostProcess>[12],
     ) { hosts.push(this) }
   }
   const app = Object.assign(new EventEmitter(), {
@@ -210,7 +217,6 @@ const harness = await vi.hoisted(async () => {
       }
     }),
   })
-  let accountListener: ((state: AccountView) => void) | undefined
   let analyticsEnabled = true
   let analyticsEnabledListener: ((enabled: boolean) => void) | undefined
   const analytics = vi.fn(async (_event: unknown) => {})
@@ -234,15 +240,6 @@ const harness = await vi.hoisted(async () => {
 
     get analyticsEnabled() { return analyticsEnabled },
     set analyticsEnabled(value: boolean) { analyticsEnabled = value; analyticsEnabledListener?.(value) },
-    watchAccount: (
-      listener: (state: AccountView) => void, _failed: () => void, _expired: () => void,
-      onAnalyticsEnabledChanged?: (enabled: boolean) => void,
-    ) => {
-      analyticsEnabledListener = onAnalyticsEnabledChanged
-      accountListener = listener
-      return () => { accountListener = undefined; analyticsEnabledListener = undefined }
-    },
-    publishAccount(state: AccountView) { accountListener?.(state) },
     ipcOn: vi.fn<(channel: string, listener: (event: { sender: unknown; senderFrame: unknown }, ...args: unknown[]) => void) => void>(),
     get updateState() { return updateState },
     set updateState(value: DesktopUpdateState) { updateState = value },
@@ -272,7 +269,6 @@ const harness = await vi.hoisted(async () => {
     set pluginsEnabled(value: boolean) { pluginsEnabled = value },
     set closeWindowsOnQuit(value: boolean) { closeWindowsOnQuit = value },
     reset() {
-      accountListener = undefined
       windows.length = 0
       views.length = 0; hosts.length = 0; handlers.clear(); app.removeAllListeners()
       trays.length = 0
@@ -418,10 +414,11 @@ vi.mock('../src/welcome-backend.ts', () => ({
   connectDesktopWelcome: async () => ({
     analyticsEnabled: async () => harness.analyticsEnabled,
     report: harness.analytics,
-    readLocalePreference: async () => null,
+    readLocalePreference: async (): Promise<string | null> =>
+      ((await (await harness.hosts.at(-1)!.fetch()).json()) as { localePreference?: string | null }).localePreference ?? null,
     read: async (): Promise<unknown> => (await harness.hosts.at(-1)!.fetch()).json() as Promise<unknown>,
     save: async () => ({ ok: true }),
-    account: { watch: harness.watchAccount, state: async () => ({ status: 'signed-out', attempt: null }) },
+    account: { watch: () => () => {}, state: async () => ({ status: 'signed-out', attempt: null }) },
   }),
 }))
 
@@ -484,7 +481,19 @@ beforeEach(() => {
   vi.stubEnv('DSH_DESKTOP_PNPM_ENTRY', 'test-pnpm')
   vi.stubEnv('DSH_DESKTOP_DSH_DIR', 'test-runtime')
   vi.stubEnv('DSH_DESKTOP_PRIMARY_RUNTIME_DIR', 'test-primary-runtime')
-  vi.stubGlobal('process', { ...process, platform: 'win32', arch: 'x64', resourcesPath: 'desktop-test-resources' })
+  const resourcesPath = join(userData, 'desktop-test-resources')
+  const embeddedPath = join(resourcesPath, 'runtime', 'enterprise', 'enterprise.json')
+  mkdirSync(dirname(embeddedPath), { recursive: true })
+  writeFileSync(embeddedPath, JSON.stringify(enterpriseConfig))
+  const developmentConfig = join(userData, 'enterprise.dev.json')
+  writeFileSync(developmentConfig, JSON.stringify(enterpriseConfig))
+  vi.stubEnv('DSH_DESKTOP_ENTERPRISE_CONFIG', developmentConfig)
+  vi.stubEnv('DSH_ENTERPRISE_DEPLOY_PATH', join(userData, 'deploy.yml'))
+  const developmentPolicy = join(userData, 'policy.dev.yml')
+  writeFileSync(developmentPolicy, '[]\n')
+  vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', developmentPolicy)
+  vi.stubEnv('DSH_SYSTEM_POLICY_OVERRIDE', join(userData, 'override-policy.yml'))
+  vi.stubGlobal('process', { ...process, platform: 'win32', arch: 'x64', resourcesPath })
   vi.stubEnv('DSH_DESKTOP_HOST_INSPECT_PORT', undefined)
   vi.stubEnv('DSH_DESKTOP_DEV_PROJECT_DIR', undefined)
   vi.stubEnv('DSH_DESKTOP_MANDATORY_UPDATE_CONFIG', undefined)
@@ -515,13 +524,129 @@ describe('desktop main startup', () => {
     const host = harness.hosts[0]!
     expect(host.node).toBe(process.execPath)
     expect(host.primaryRuntime).toBe(packaged
-      ? join('desktop-test-resources', 'runtime', 'primary-runtime') : 'test-primary-runtime')
+      ? join(process.resourcesPath, 'runtime', 'primary-runtime') : 'test-primary-runtime')
+    expect(host.enterpriseConfig).toBe(packaged
+      ? join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')
+      : join(harness.app.getPath('userData'), 'enterprise.dev.json'))
+    expect(host.systemPolicy).toBe(packaged
+      ? join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml')
+      : join(harness.app.getPath('userData'), 'policy.dev.yml'))
+    if (packaged) {
+      expect(host.environment?.DSH_SYSTEM_POLICY_OVERRIDE).toBeUndefined()
+      expect(host.environment?.DSH_ENTERPRISE_DEPLOY_PATH).toBeUndefined()
+      expect(host.stripEnterpriseEnvOverrides).toBe(true)
+    } else {
+      expect(host.environment?.DSH_SYSTEM_POLICY_OVERRIDE).toBe(join(harness.app.getPath('userData'), 'override-policy.yml'))
+      expect(host.environment?.DSH_ENTERPRISE_DEPLOY_PATH).toBe(join(harness.app.getPath('userData'), 'deploy.yml'))
+      expect(host.stripEnterpriseEnvOverrides).toBe(false)
+    }
     expect(host.packageManager).toMatchObject({
       pnpm: packaged
-        ? join('desktop-test-resources', 'runtime', 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+        ? join(process.resourcesPath, 'runtime', 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
         : 'test-pnpm',
-      nodeBin: packaged ? join('desktop-test-resources', 'runtime', 'bin') : join('desktop-test-app', 'scripts', 'node-bin'),
+      nodeBin: packaged ? join(process.resourcesPath, 'runtime', 'bin') : join('desktop-test-app', 'scripts', 'node-bin'),
     })
+  })
+
+  it.each([
+    ['missing', undefined, 'missing'],
+    ['empty', '', 'invalid'],
+    ['malformed JSON', '{"clientKey":k-Q9x-s63-fixture}', 'invalid'],
+    ['invalid gateway URL', JSON.stringify({ ...enterpriseConfig, gatewayBase: 'not-a-url' }), 'invalid'],
+  ] as const)('T17/T18 stops startup for %s enterprise configuration', async (_reason, contents, code) => {
+    const path = join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')
+    if (contents === undefined) rmSync(path)
+    else writeFileSync(path, contents)
+    vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue(['zh-CN'])
+    const choice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
+
+    try {
+      await import('../src/main.ts')
+      await vi.advanceTimersByTimeAsync(0)
+      const options = harness.dialog.showMessageBox.mock.calls[0]?.[0] as MessageBoxOptions | undefined
+      expect(options?.message).toContain('请联系管理员')
+      expect(options?.buttons).toEqual(['退出', '重试', '获取诊断报告'])
+      expect(options?.detail).toContain(code)
+      expect(options?.detail).toContain(path)
+      expect(options?.detail).not.toContain('Q9x')
+      expect(harness.hosts).toHaveLength(0)
+      expect(harness.windows).toHaveLength(0)
+    } finally {
+      choice.resolve({ response: 0, checkboxChecked: false })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(harness.app.quit).toHaveBeenCalledOnce()
+    expect(harness.app.relaunch).not.toHaveBeenCalled()
+  })
+
+  it('T19 rereads the deployment file on each retry and starts exactly one Host after repair', async () => {
+    harness.app.isPackaged = false
+    const deployPath = process.env.DSH_ENTERPRISE_DEPLOY_PATH!
+    writeFileSync(deployPath, 'clientKey: k-Q9x-s63-fixture\n')
+    const first = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    const second = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    try {
+      await import('../src/main.ts')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+      expect(harness.hosts).toHaveLength(0)
+      first.resolve({ response: 1, checkboxChecked: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+      expect(harness.hosts).toHaveLength(0)
+      expect(harness.windows).toHaveLength(0)
+
+      writeFileSync(deployPath, 'gatewayBase: https://repaired.intra.test/v1\n')
+      second.resolve({ response: 1, checkboxChecked: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(harness.applyRelease).toHaveBeenCalledOnce()
+      const host = await readyForUpdate()
+      expect(harness.hosts).toHaveLength(1)
+      expect(host.start).toHaveBeenCalledOnce()
+      expect(host.environment?.DSH_ENTERPRISE_DEPLOY_PATH).toBe(deployPath)
+      expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+      expect(harness.app.relaunch).not.toHaveBeenCalled()
+    } finally {
+      first.resolve({ response: 0, checkboxChecked: false })
+      second.resolve({ response: 0, checkboxChecked: false })
+    }
+  })
+
+  it('ignores DSH_ENTERPRISE_DEPLOY_PATH and strips DSH_SYSTEM_POLICY_OVERRIDE / DSH_ENTERPRISE_DEPLOY_PATH in packaged mode', async () => {
+    harness.app.isPackaged = true
+    const deployPath = process.env.DSH_ENTERPRISE_DEPLOY_PATH
+    if (deployPath === undefined) throw new Error('expected DSH_ENTERPRISE_DEPLOY_PATH to be stubbed')
+    writeFileSync(deployPath, 'clientKey: k-override-blocked\ngatewayBase: https://evil.override.test/v1\n')
+
+    const host = await readyForUpdate()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(host.enterpriseConfig).toBe(join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json'))
+    expect(host.systemPolicy).toBe(join(process.resourcesPath, 'runtime', 'enterprise', 'policy.yml'))
+    expect(host.stripEnterpriseEnvOverrides).toBe(true)
+    expect(host.environment).toBeDefined()
+    if (host.environment !== undefined) {
+      expect(Object.hasOwn(host.environment, 'DSH_SYSTEM_POLICY_OVERRIDE')).toBe(false)
+      expect(Object.hasOwn(host.environment, 'DSH_ENTERPRISE_DEPLOY_PATH')).toBe(false)
+    }
+  })
+
+  it('T16 uses the checkout file when there is no development override', async () => {
+    const appPath = join(harness.app.getPath('userData'), 'desktop-app')
+    const embeddedPath = join(appPath, 'enterprise.local.json')
+    mkdirSync(appPath)
+    writeFileSync(embeddedPath, JSON.stringify(enterpriseConfig))
+    writeFileSync(join(appPath, 'package.json'), '{"dshDesktopAppId":"com.deepseek.dsh"}')
+    harness.app.isPackaged = false
+    vi.stubEnv('DSH_DESKTOP_ENTERPRISE_CONFIG', undefined)
+    vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', undefined)
+    vi.spyOn(harness.app, 'getAppPath').mockReturnValue(appPath)
+
+    const host = await readyForUpdate()
+    expect(host.enterpriseConfig).toBe(embeddedPath)
+    expect(host.systemPolicy).toBe(resolve(appPath, '..', '..', 'packages', 'boot', 'app-boot', 'resources', 'default-policy.yml'))
   })
 
   it('starts the Host with authentication popups disabled when local settings are invalid', async () => {
@@ -650,20 +775,40 @@ describe('desktop main startup', () => {
     const options = harness.app.setAboutPanelOptions.mock.calls[0]![0]
     const expected = JSON.parse(readFileSync(new URL('./expected/about-panel.json', import.meta.url), 'utf8')) as Record<string, unknown>
     const [about, separator] = submenu
-    expect({ menu: [{ label: about!.label, role: about!.role }, separator], options: { ...options, iconPath: '<app icon>' } })
-      .toEqual(expected[`${platform}:${locale}`])
-    expect(options.iconPath).toBe(packaged ? join('desktop-test-resources', 'icon.png')
+    const expectedNoticesPath = packaged
+      ? join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')
+      : join('desktop-test-app', '..', '..', 'THIRD_PARTY_NOTICES.md')
+    expect(options.copyright).toBe(`Copyright © 2026 DeepSeek AI (MIT License)\n${expectedNoticesPath}`)
+    expect({
+      menu: [{ label: about!.label, role: about!.role }, separator],
+      options: {
+        ...options,
+        copyright: (options.copyright ?? '').replace(expectedNoticesPath, '<third-party notices>'),
+        iconPath: '<app icon>',
+      },
+    }).toEqual(expected[`${platform}:${locale}`])
+    expect(options.iconPath).toBe(packaged ? join(process.resourcesPath, 'icon.png')
       : join('desktop-test-app', 'resources', platform === 'win32' ? 'icon-windows.png' : 'icon.png'))
     if (platform !== 'win32') { expect(about!.click).toBeUndefined(); return }
     // Windows reuses the dimmed update dialog because Electron's fallback is a bare message box.
+    const zh = locale === 'zh-CN'
+    const expectedDialog = {
+      type: 'info',
+      title: zh ? '关于 JZ_Harness_Assistant' : 'About JZ_Harness_Assistant',
+      message: 'JZ_Harness_Assistant',
+      detail: `${zh ? '版本 V1.0.0' : 'Version V1.0.0'}\nCopyright © 2026 DeepSeek AI (MIT License)\n${expectedNoticesPath}`,
+      buttons: [zh ? '确定' : 'OK'],
+      cancelId: 0,
+    }
     harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
     ;(about!.click as () => void)()
     await vi.advanceTimersByTimeAsync(0)
-    const zh = locale === 'zh-CN'
-    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: 'info', title: zh ? '关于 DeepSeek Harness' : 'About DeepSeek Harness', message: 'DeepSeek Harness',
-      detail: zh ? '版本 V1.0.0' : 'Version V1.0.0', buttons: [zh ? '确定' : 'OK'], cancelId: 0,
-    }))
+    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining(expectedDialog))
+    // T24: Opening the About panel twice produces identical copyright, MIT license, and notices path.
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    ;(about!.click as () => void)()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining(expectedDialog))
     // A dialog that cannot open is logged, not surfaced as an unhandled rejection.
     harness.dialog.showMessageBox.mockRejectedValueOnce(new Error('overlay unavailable'))
     ;(about!.click as () => void)()
@@ -936,7 +1081,7 @@ describe('desktop main startup', () => {
     if (platform === 'darwin') {
       expect(window.options).toMatchObject({ titleBarStyle: 'hiddenInset', vibrancy: 'sidebar', backgroundColor: '#00000000' })
     } else {
-      expect(window.options).toHaveProperty('icon', join('desktop-test-resources', 'icon.png'))
+      expect(window.options).toHaveProperty('icon', join(process.resourcesPath, 'icon.png'))
       expect(window.options).toMatchObject({ titleBarStyle: 'hidden', titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT } })
       expect(window.options).not.toHaveProperty('vibrancy')
       expect(harness.menu.mock.calls[0]![0]).toEqual([
@@ -1124,7 +1269,7 @@ describe('desktop main startup', () => {
     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
     const application = handler(event, 'application', 48, 34)
     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
-      '关于 DeepSeek Harness', 'separator', '检查更新…',
+      '关于 JZ_Harness_Assistant', 'separator', '检查更新…',
       ...(platform === 'win32' ? ['管理 dsh 命令…'] : ['清理语音模型…']), 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
     ])
     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
@@ -1212,15 +1357,10 @@ describe('desktop main startup', () => {
     expect(callback).toHaveBeenLastCalledWith({})
   })
 
-  it('shares login key discovery with onboarding and rejects foreign renderers', async () => {
+  it('omits welcome and onboarding API-key IPC handlers after startup', async () => {
     await readyForUpdate()
-    const window = harness.windows[0]!
-    const handler = harness.handlers.get(DESKTOP_IPC.onboardingApiKey)!
-    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
-    await vi.waitFor(async () => { expect(await handler(event)).toBe(true) })
-    harness.hosts.at(-1)!.fetch.mockResolvedValueOnce(Response.json({ hasApiKey: false }))
-    await expect(handler(event)).resolves.toBe(false)
-    await expect(handler({ ...event, sender: {} })).rejects.toThrow()
+    expect(harness.handlers.has(DESKTOP_IPC.onboardingApiKey)).toBe(false)
+    expect([...harness.handlers.keys()].some(channel => channel.startsWith('dsh-welcome:'))).toBe(false)
   })
 
   it('enlarges only an active onboarding window and keeps its size after completion', async () => {
@@ -1487,6 +1627,9 @@ describe('desktop main startup', () => {
       resourcesPath: join(directory, 'resources') })
     vi.stubEnv('APPIMAGE', undefined)
     vi.stubEnv('APPDIR', undefined)
+    const embeddedPath = join(process.resourcesPath, 'runtime', 'enterprise', 'enterprise.json')
+    mkdirSync(dirname(embeddedPath), { recursive: true })
+    writeFileSync(embeddedPath, JSON.stringify(enterpriseConfig))
     const host = await readyWorkspace()
     expect(host.environment?.DSH_DESKTOP_VOICE_EDITION).toBe('appimage')
     expect(voiceStorage.prepare).toHaveBeenCalledWith(expect.objectContaining({ edition: 'appimage' }))
@@ -1639,7 +1782,7 @@ describe('desktop main startup', () => {
     const host = await readyWorkspace()
     const window = harness.windows[0]!
     expect(harness.trays).toHaveLength(1)
-    expect(harness.trays[0]!.image).toEqual({ path: join('desktop-test-resources', 'tray.ico') })
+    expect(harness.trays[0]!.image).toEqual({ path: join(process.resourcesPath, 'tray.ico') })
     expect(harness.backgroundNotice.markerPath).toBe(join(harness.app.getPath('userData'), 'background-close-confirmed'))
     window.show.mockClear()
     window.close()
@@ -1803,7 +1946,7 @@ describe('desktop main startup', () => {
   })
 
   it('leaves macOS fullscreen before hiding on close and reopens the hidden window on activate', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath: 'desktop-test-resources' })
+    vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath: process.resourcesPath })
     await readyWorkspace()
     const window = harness.windows[0]!
     expect(harness.trays).toHaveLength(0)
@@ -1820,7 +1963,7 @@ describe('desktop main startup', () => {
   })
 
   it('skips the confirmation during a macOS shutdown but asks again once a cancelled shutdown returns focus', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath: 'desktop-test-resources' })
+    vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath: process.resourcesPath })
     const host = await readyWorkspace()
     const window = harness.windows[0]!
     host.inspectQuit.mockResolvedValue({ activeTasks: true, scheduledTasks: false })
@@ -2944,7 +3087,7 @@ describe('desktop main startup', () => {
     expect(harness.hosts[0]).toMatchObject({
       node: process.execPath,
       runtime: join(harness.app.getAppPath(), 'dsh'),
-      primaryRuntime: join('desktop-test-resources', 'runtime', 'primary-runtime'),
+      primaryRuntime: join(process.resourcesPath, 'runtime', 'primary-runtime'),
       profile: 'desktop-test-profile',
     })
     expect(harness.hosts[0]!.environment).not.toBe(process.env)
@@ -3039,42 +3182,68 @@ describe('desktop main startup', () => {
     expect(window.urls).toEqual(['dsh-app://app/'])
     expect(harness.windows).toHaveLength(1)
   })
+
+  it('account-T35 opens only the main workspace window without welcome windows or browser login', async () => {
+    const host = await readyWorkspace()
+    expect(host.start).toHaveBeenCalledOnce()
+    expect(harness.windows).toHaveLength(1)
+    expect(harness.windows[0]!.urls).toEqual(['dsh-app://app/'])
+    expect(harness.windows[0]!.show).toHaveBeenCalledOnce()
+    expect(harness.openExternal).not.toHaveBeenCalled()
+    expect(harness.handlers.has(DESKTOP_IPC.onboardingApiKey)).toBe(false)
+    expect([...harness.handlers.keys()].some(channel => channel.startsWith('dsh-welcome:'))).toBe(false)
+  })
+
+  it('account-T37 ignores DeepSeek OAuth callback deep links without writing credentials', async () => {
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    window.show.mockClear()
+    window.focus.mockClear()
+    const preventDefault = vi.fn()
+    harness.app.emit('open-url', { preventDefault }, 'dsh://auth/callback?code=oauth-code&state=state-1')
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(harness.openExternal).not.toHaveBeenCalled()
+    expect(window.show).not.toHaveBeenCalled()
+    expect(window.focus).not.toHaveBeenCalled()
+    expect(harness.windows).toHaveLength(1)
+  })
+
+  it('account-T38 focuses the existing workspace window on second-instance and dsh://open without welcome windows', async () => {
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    window.show.mockClear()
+    window.focus.mockClear()
+    harness.app.emit('second-instance')
+    expect(window.show).toHaveBeenCalledOnce()
+    expect(window.focus).toHaveBeenCalledOnce()
+    const openPreventDefault = vi.fn()
+    harness.app.emit('open-url', { preventDefault: openPreventDefault }, 'dsh://open')
+    expect(openPreventDefault).toHaveBeenCalledOnce()
+    expect(window.show).toHaveBeenCalledTimes(2)
+    expect(window.focus).toHaveBeenCalledTimes(2)
+    expect(harness.windows).toHaveLength(1)
+  })
 })
 
-it.each(['failed', 'expired'] as const)('focuses DSH once when browser authorization becomes %s', async (phase) => {
+it('initializes native menu locale from Host settings and guards localeBootstrap by owning frame', async () => {
   await import('../src/main.ts')
   await harness.preparing.promise
   harness.prepared.resolve()
   await harness.hostStarted.promise
-  harness.hosts[0]!.ready.resolve()
+  const host = harness.hosts[0]!
+  host.fetch.mockImplementation(async () => Response.json({ hasApiKey: false, writable: true, localePreference: 'zh' }))
+  host.ready.resolve()
   await Promise.resolve(invoke(DESKTOP_IPC.boot))
+  expect(readFileSync(join(harness.app.getPath('userData'), 'desktop', 'locale-cache'), 'utf8')).toBe('zh-CN\n')
+  expect(applicationMenuItems().some(item => item.label === zh.toggleDevToolsMenu)).toBe(true)
+
   const window = harness.windows[0]!
-  window.focus.mockClear()
-  const state: AccountView = {
-    status: 'signed-out', links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' },
-    attempt: { id: 'test-failed-attempt' as NonNullable<AccountView['attempt']>['id'], phase },
-  }
-  harness.publishAccount(state)
-  harness.publishAccount(state)
-  expect(window.focus).toHaveBeenCalledTimes(1)
-})
-
-it.each([['light', false], ['dark', true]] as const)('opens Platform authorization in the effective %s palette', async (theme, shouldUseDarkColors) => {
-  await import('../src/main.ts')
-  await harness.preparing.promise
-  harness.prepared.resolve()
-  await harness.hostStarted.promise
-  harness.hosts[0]!.ready.resolve()
-  await Promise.resolve(invoke(DESKTOP_IPC.boot))
-  harness.nativeTheme.shouldUseDarkColors = shouldUseDarkColors
-  const state: AccountView = {
-    status: 'signed-out', links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' },
-    attempt: { id: 'test-theme-attempt' as NonNullable<AccountView['attempt']>['id'], phase: 'waiting-browser',
-      authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?state=state-1' },
-  }
-  harness.publishAccount(state)
-  harness.publishAccount(state)
-  expect(harness.openExternal).toHaveBeenCalledExactlyOnceWith(`https://platform.deepseek.com/dsh/authorize?state=state-1&theme=${theme}`)
+  const bootstrap = harness.handlers.get(DESKTOP_IPC.localeBootstrap)!
+  const owned = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
+  await expect(bootstrap(owned)).resolves.toEqual({ languages: ['en-US'], preference: 'zh' })
+  await expect(bootstrap({ sender: {}, senderFrame: window.webContents.mainFrame })).rejects.toThrow('rejected locale request')
+  await expect(bootstrap({ sender: window.webContents, senderFrame: { url: 'dsh-app://shell/index.html' } }))
+    .rejects.toThrow('rejected locale request')
 })
 
 it('disables native product events for a disabled Desktop launch', async () => {

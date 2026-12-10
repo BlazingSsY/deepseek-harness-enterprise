@@ -66,4 +66,24 @@ describe('AgentLoopCardController', () => {
 
     expect(controller.inject().hooks.agentLoopCard.getSnapshot().writable).toBe(false)
   })
+
+  it('marks the section allLocked when maxParallelToolCalls is locked and exposes policyLockedError', () => {
+    const host = stubConfigForm<AgentLoopSettings>()
+    const controller = new AgentLoopCardController(host.scope)
+
+    host.publish({
+      status: 'ready',
+      writable: true,
+      value: { maxParallelToolCalls: 6 },
+      lockedFields: { maxParallelToolCalls: { value: 6, source: 'embedded' } },
+      policyLockedError: 'Locked by administrator',
+    })
+
+    expect(controller.inject().hooks.agentLoopCard.getSnapshot()).toMatchObject({
+      allLocked: true,
+      policyLocked: true,
+      policyLockedMessage: 'Locked by administrator',
+      maxParallelToolCalls: { text: '6', locked: true },
+    })
+  })
 })

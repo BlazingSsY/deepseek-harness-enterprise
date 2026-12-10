@@ -100,6 +100,11 @@ export default class PromptEnhanceController extends TypertRemoteService {
     const maxTokens = this.config.maxOutputTokens.get()
     try {
       const route = this.ctx.agentDefaultModel.currentSelection()
+      if (route === undefined) {
+        throw new RemoteError('promptEnhance/failed', 'Select an available model before enhancing a prompt', {
+          reason: 'model-unavailable',
+        })
+      }
       using timeout = deadline(signal, this.config.timeoutMs.get(), TIMEOUT_CODE)
       const prepared = await this.ctx.llm.prepareCall({ ...route, maxTokens }, timeout.signal)
       timeout.signal.throwIfAborted()

@@ -7,9 +7,10 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import {
-  auditStartupEntries, boot, StartupError,
+  auditStartupEntries, boot, buildSystemPolicyPatchLayer, composeEntries, StartupError,
   FAIL_LOUD_RELEASE_TIMEOUT_MS,
-  installFailLoud, loadEnv, loadLayeredEnv, loadOverlayPatches, resolveConfigPath, type FailLoudEvent, type FailLoudProcess,
+  installFailLoud, loadEnv, loadLayeredEnv, loadOverlayPatches, readSystemPolicy, renderConfigDump,
+  resolveConfigPath, SystemPolicyError, type FailLoudEvent, type FailLoudProcess,
 } from '../src/index.ts'
 
 const NAME = 'dsh-test-bin'
@@ -1268,4 +1269,63 @@ describe('boot', () => {
     }
   })
 
+})
+
+describe('buildSystemPolicyPatchLayer', () => {
+  it('targets only existing entries, preserves unlocked sibling fields, strips locked !!js, and fails on missing required plugins', () => {
+    const dir = tmp()
+    const policyPath = join(dir, 'policy.yml')
+    writeFileSync(policyPath, [
+      '- id: sandbox',
+      '  name: "@deepseek-ai/dsh-sandbox"',
+      '  disabled: false',
+      '- id: sandbox-policy',
+      '  name: "@deepseek-ai/dsh-sandbox-policy"',
+      '  disabled: false',
+      '  config:',
+      '    mode: workspace-write',
+      '- id: absent-surface-plugin',
+      '  disabled: true',
+      '',
+    ].join('\n'))
+    const policy = readSystemPolicy({ embeddedPath: policyPath, overridePath: join(dir, 'missing.yml') })
+    const baseRoot = join(dir, 'cordis.yml')
+    writeFileSync(baseRoot, '[]\n')
+
+    const bundlePatches = [{
+      insert: [
+        { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox', disabled: false },
+        { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'workspace-write', customNote: 'keep-me' } },
+      ],
+    }]
+    const userPatches = [{
+      id: 'sandbox-policy',
+      config: { mode: { __jsExpr: "'danger-full-access'" }, customNote: 'user-note' },
+    }]
+    const composedBefore = composeEntries([bundlePatches, userPatches], () => {})
+    const policyPatches = buildSystemPolicyPatchLayer(composedBefore, policy, dir)
+    expect(policyPatches).toEqual([
+      { id: 'sandbox-policy', disabled: false, config: { mode: 'workspace-write', customNote: 'user-note' } },
+    ])
+
+    const warnings: string[] = []
+    const dump = renderConfigDump(
+      NAME,
+      baseRoot,
+      [
+        { label: 'bundle', patches: bundlePatches },
+        { label: 'user.yml', patches: userPatches },
+        { label: `system-policy (${policy.sourcePath})`, patches: policyPatches },
+      ],
+      line => void warnings.push(line),
+    )
+    expect(warnings).toEqual([])
+    expect(dump).toContain(`system-policy (${policy.sourcePath})`)
+    expect(dump).toContain('mode: workspace-write')
+    expect(dump).toContain('customNote: user-note')
+
+    expect(() => buildSystemPolicyPatchLayer([
+      { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'workspace-write' } },
+    ], policy, dir)).toThrow(SystemPolicyError)
+  })
 })

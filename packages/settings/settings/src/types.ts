@@ -42,6 +42,11 @@ export interface SettingsNamespaceView {
    * than silently overwriting a concurrent change.
    */
   revision: number
+  /**
+   * Effective policy-locked fields keyed by dotted path (e.g. `'defaultPreset'`);
+   * omitted when no field in this namespace is locked by system policy.
+   */
+  readonly lockedFields?: Readonly<Record<string, { readonly value: JsonValue; readonly source: 'embedded' | 'override' }>>
 }
 
 /**

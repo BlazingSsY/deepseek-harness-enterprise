@@ -9,7 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 // Type-only: make `ctx.get('sandboxPolicy')`, `ctx.get('approval')`, and
@@ -234,22 +234,75 @@ export interface DelegatedPolicyOverrides {
   readonly approvalPolicy: 'never' | undefined
 }
 
+interface SystemPolicySubagentView {
+  readonly allowedPermissionPresets?: readonly string[]
+}
+
 /**
  * Capture the permission state to seed into one delegation. Call synchronously before
  * the child start's first await: a later parent switch belongs to the
  * parent's future, not to this child. Auto and Full access identities are
- * inherited only through the in-process DSH path so either can replace a stale
- * same-bundle fork value. Only the parent session's explicit sandbox override
- * is captured — never deployment defaults or one-shot grants — and the approval
- * policy is pinned to `'never'` regardless of the parent's own policy.
+ * inherited only when permitted by active sandbox/system/preset policies so
+ * historical or injected disallowed modes/presets are rejected and clamped to
+ * the parent's resolved allowed mode. Only the parent session's explicit sandbox
+ * override is captured — never deployment defaults or one-shot grants — and the
+ * approval policy is pinned to `'never'` regardless of the parent's own policy.
  * @param parent - the delegating parent agent.
- * @returns the sandbox override (or `undefined` without one) and the approval pin.
+ * @returns the clamped sandbox override (or `undefined` without one) and the approval pin.
  */
 export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyOverrides {
-  const preset = parent.ctx.get('permissionPresets')?.current(parent.session)
+  const sandboxPolicy = parent.ctx.get('sandboxPolicy')
+  const permissionPresets = parent.ctx.get('permissionPresets')
+  const systemPolicy = parent.ctx.get('systemPolicy') as SystemPolicySubagentView | undefined
+  const allowedModes = sandboxPolicy?.allowedModes()
+  const allowedPresets = systemPolicy?.allowedPermissionPresets
+  const livePresetNames = permissionPresets?.names
+
+  const isPresetDisallowed = (candidate: 'auto' | 'danger-full-access'): boolean => {
+    if (allowedModes !== undefined && !allowedModes.includes('danger-full-access')) return true
+    if (allowedPresets !== undefined && !allowedPresets.includes(candidate)) return true
+    if (livePresetNames !== undefined && !livePresetNames.includes(candidate)) return true
+    return false
+  }
+
+  const currentPreset = permissionPresets?.current(parent.session)
+  const loggedPreset = parent.session
+    .snapshotEvents()
+    .findLast((event): event is SessionEvent<'permission/preset'> => event.type === 'permission/preset')
+    ?.data.preset
+  const candidatePreset = currentPreset === 'auto' || currentPreset === 'danger-full-access'
+    ? currentPreset
+    : loggedPreset === 'auto' || loggedPreset === 'danger-full-access'
+      ? loggedPreset
+      : undefined
+
+  let permissionPreset: 'auto' | 'danger-full-access' | undefined
+  if (candidatePreset !== undefined) {
+    if (isPresetDisallowed(candidatePreset)) {
+      parent.ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(candidatePreset)} source=subagent reason=${JSON.stringify(`inherited permission preset "${candidatePreset}" is disallowed in this composition`)}`,
+      )
+    } else if (currentPreset === candidatePreset) {
+      permissionPreset = candidatePreset
+    }
+  }
+
+  let sandboxMode: SandboxMode | undefined
+  if (sandboxPolicy !== undefined) {
+    sandboxMode = sandboxPolicy.overrideOf(parent.session)
+    const modes = sandboxPolicy.allowedModes()
+    if (sandboxMode !== undefined && !modes.includes(sandboxMode)) {
+      const clamped = sandboxPolicy.resolve({ session: parent.session }).mode
+      parent.ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(sandboxMode)} source=subagent reason=${JSON.stringify(`inherited sandbox mode "${sandboxMode}" is outside allowed modes [${modes.join(', ')}]; clamped to "${clamped}"`)}`,
+      )
+      sandboxMode = clamped
+    }
+  }
+
   return {
-    permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
-    sandboxMode: parent.ctx.get('sandboxPolicy')?.overrideOf(parent.session),
+    permissionPreset,
+    sandboxMode,
     approvalPolicy: parent.ctx.get('approval') === undefined ? undefined : 'never',
   }
 }

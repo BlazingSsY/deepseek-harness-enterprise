@@ -9,7 +9,7 @@ import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { ok, RemoteMock } from '@deepseek-ai/dsh-remote-mock'
+import { ok, openStream, RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { remoteDefaultResponses } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/remote-default-responses.ts'
 
 interface SessionSummary {
@@ -103,6 +103,8 @@ export interface AssembledRemoteOptions {
   readonly developerTools?: boolean
   /** Return the fixture's image-dimension admission error from Session prompt. */
   readonly rejectPrompt?: boolean
+  /** Use the signed-out fixture to exercise enterprise onboarding. */
+  readonly enterpriseAuth?: 'signed-in' | 'signed-out'
 }
 
 export interface AssembledRemote {
@@ -143,6 +145,16 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   let nextSession = 1
 
   const mock = RemoteMock.create().load(remoteDefaultResponses)
+  if (options.enterpriseAuth !== 'signed-out') {
+    const profile = {
+      userId: 'usr_0123456789abcdef0123456789abcdef', username: 'web-fixture',
+      displayName: 'Web fixture', company: 'Example Company', department: 'Testing',
+    }
+    mock.load({
+      unary: { 'account/getProfile': ok(profile) },
+      stream: { 'account/watch': openStream([{ status: 'signed-in', attempt: null, profile }]) },
+    })
+  }
   mock.load({
     unary: {
       'settings/describe': ok({

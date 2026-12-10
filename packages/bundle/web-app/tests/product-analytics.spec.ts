@@ -1,88 +1,58 @@
-import OTel from '@deepseek-ai/dsh-otel'
-/** Shipped-off product collection and bounded shutdown when a deployment re-enables it. */
-import { createServer } from 'node:http'
-import { once } from 'node:events'
+/** Verification that web-app removes telemetry/feedback/public-search rows, disables probe defaults, and turns off web_search in presets. */
+
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { Context } from '@deepseek-ai/cordis'
-import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
-import * as Telemetry from '@deepseek-ai/dsh-host-product-telemetry-otel'
-import Analytics from '@deepseek-ai/dsh-client-product-analytics'
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-afterEach(() => { vi.unstubAllEnvs() })
-
-it.each(['desktop', 'web'])('ships collection off and bounds its shutdown once re-enabled: %s', async (profile) => {
-  const received = Promise.withResolvers<undefined>()
-  const server = createServer((req) => { req.resume(); req.once('end', () => { received.resolve(undefined) }) })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  onTestFinished(async () => { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed })
-  const address = server.address()
-  if (address === null || typeof address === 'string') throw new Error('missing collector address')
-  vi.stubEnv('DSH_CLIENT_VERSION', 'test-version')
-  vi.stubEnv('DSH_PRODUCT_ANALYTICS_OTLP_URL', `http://127.0.0.1:${address.port}/logs`)
-  const ctx = new Context()
-  onTestFinished(() => ctx.fiber.dispose())
-  ctx.provide('profileContext', {
-    name: profile, dir: '/profile', patchPath: '/profile/cordis.patch.yml', installAnchor: '/profile/package.json',
-    cwd: '/workspace', home: '/home', startedBundles: [], overlays: [], telemetryDisabledEnv: undefined,
-  })
-  const identity = vi.fn().mockResolvedValue(undefined)
-  ctx.provide('deepseekAccount', { getDeviceIdentity: identity } as never)
-  await ctx.plugin(OTel)
-  ctx.baseUrl = 'file:///'
-  await ctx.plugin(Loader).await()
-  ctx.loader.builtins.telemetry = Telemetry
-  ctx.loader.builtins.analytics = Analytics
-  const rows = loadOverlayPatches('analytics', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
-    .flatMap(patch => patch.insert ?? []).filter(row => row.id === 'desktop-product-telemetry' || row.id === 'product-analytics')
-  const shipped = rows.map(row => ({ ...row, name: row.id === 'desktop-product-telemetry' ? 'cordis:telemetry' : 'cordis:analytics' }))
-  await ctx.loader.root.update(shipped)
-  await ctx.loader.await()
-  expect(ctx.loader.resolve('desktop-product-telemetry').disabled).toBe(true)
-  expect(ctx.get('productTelemetry')).toBeUndefined()
-  expect(ctx.get('productAnalytics')).toBeUndefined()
-  if (profile !== 'desktop') return
-  const entries = shipped.map(({ disabled: _disabled, ...row }) => row)
-  await ctx.loader.root.update(entries)
-  await ctx.loader.await()
-  const entry = ctx.loader.resolve('desktop-product-telemetry')
-  expect(entry.disabled).toBeFalsy()
-  expect(rows[0]!.config).toMatchObject({
-    scheduledDelayMillis: 30000, timeoutMillis: 15000, exportTimeoutMillis: 20000, shutdownTimeoutMillis: 2000,
-  })
-  const analytics = ctx.productAnalytics
-  const analyticsFiber = ctx.loader.resolve('product-analytics').fiber
-  const telemetryFiber = entry.fiber
-  const lifetime = new AbortController()
-  onTestFinished(() => { lifetime.abort() })
-  const policy = analytics.watchPolicy(lifetime.signal)[Symbol.asyncIterator]()
-  expect(await policy.next()).toEqual({ value: true, done: false })
-  for (const enabled of [false, true]) {
-    const changed = policy.next()
-    await ctx.loader.root.update(entries.map(row => row.id === 'product-analytics'
-      ? { ...row, config: { ...row.config as Record<string, unknown>, enabled } } : row))
-    await ctx.loader.await()
-    expect(await changed).toEqual({ value: enabled, done: false })
-    expect(ctx.loader.resolve('product-analytics').fiber === analyticsFiber).toBe(true)
-    expect(entry.fiber === telemetryFiber).toBe(true)
-    if (!enabled) {
-      await analytics.report({ eventName: 'desktop_app_launch', timestamp: 1, attributes: {} })
-      expect(identity).not.toHaveBeenCalled()
-    }
+interface AgentPresetRow {
+  id?: string
+  name?: string
+  config?: {
+    id?: string
+    plugins?: Array<{ id?: string; name?: string; config?: Record<string, unknown> }>
   }
-  const emit = vi.spyOn(ctx.productTelemetry, 'emit')
-  await analytics.report({ eventName: 'desktop_app_launch', timestamp: 1, attributes: {} })
-  expect(emit).toHaveBeenCalledOnce()
-  const attributes = emit.mock.calls[0]?.[0].attributes
-  expect(attributes?.app_version).toBe('test-version')
-  expect(typeof attributes?.os_name).toBe('string')
-  expect(typeof attributes?.memory_total_bytes).toBe('number')
-  lifetime.abort()
-  await policy.return?.()
-  ctx.productTelemetry.emit({ eventName: 'desktop_upgrade_install_restart_click', body: 'upgrade', timestamp: Date.now() })
-  const disposal = entry.fiber!.dispose()
-  await received.promise
-  await disposal
+}
+
+describe('dsh-web-app shipped isolation', () => {
+  it('removes telemetry, analytics, feedback, and public search rows and disables registry probing', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    for (const removedPackage of [
+      '@deepseek-ai/dsh-host-product-telemetry-otel',
+      '@deepseek-ai/dsh-client-product-analytics',
+      '@deepseek-ai/dsh-message-feedback',
+      '@deepseek-ai/dsh-client-ui-message-feedback',
+      '@deepseek-ai/dsh-client-ui-settings-session-log',
+      '@deepseek-ai/dsh-client-ui-settings-web-search',
+    ]) {
+      expect(manifest.dependencies).not.toHaveProperty(removedPackage)
+    }
+
+    const rows = loadOverlayPatches('web-app', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
+      .flatMap(patch => patch.insert ?? [])
+    for (const removedId of [
+      'desktop-product-telemetry',
+      'product-analytics',
+      'message-feedback',
+      'ui-message-feedback',
+      'ui-settings-session-log',
+      'ui-settings-web-search',
+    ]) {
+      expect(rows.filter(row => row.id === removedId), `${removedId} should be removed`).toHaveLength(0)
+    }
+    expect(rows.find(row => row.id === 'ui-plugin-manager')?.config).toMatchObject({
+      registryProbeEnabled: false,
+    })
+  })
+
+  it.each(['standard', 'ptc', 'cordis'] as const)('sets tool-web.search to false in the %s preset', (preset) => {
+    const rows = loadOverlayPatches(`web-preset-${preset}`, fileURLToPath(new URL(`../presets/${preset}.patch.yml`, import.meta.url)))
+      .flatMap(patch => patch.insert ?? []) as AgentPresetRow[]
+    const presetEntry = rows.find(row => row.config?.id === preset)
+    const toolWeb = presetEntry?.config?.plugins?.find(plugin => plugin.id === 'tool-web')
+    expect(toolWeb?.name).toBe('@deepseek-ai/dsh-tool-web')
+    expect(toolWeb?.config).toMatchObject({ fetch: true, search: false })
+  })
 })

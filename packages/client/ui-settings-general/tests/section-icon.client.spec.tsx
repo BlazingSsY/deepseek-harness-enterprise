@@ -4,7 +4,7 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { createClientTest, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { act, fireEvent, screen } from '@testing-library/react'
-import { expect, onTestFinished } from 'vitest'
+import { expect, onTestFinished, vi } from 'vitest'
 
 usePinnedBrowserLanguages('en-US')
 
@@ -45,10 +45,24 @@ it('renders a contributed section icon and restores the default after its plugin
     else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
   })
   const c = await start()
+  await c.mock.streams.opened('account/watch', 1)
+  c.mock.streams.push('account/watch', {
+    status: 'signed-in',
+    attempt: null,
+    profile: {
+      userId: 'usr_0123456789abcdef0123456789abcdef',
+      username: 'u1001',
+      displayName: 'Fixture User',
+      company: 'Example Company',
+      department: 'Engineering',
+    },
+  })
+  await vi.waitFor(() => {
+    expect(c.ctx.slots.entries('settings.section').some(entry => entry.options.id === 'account')).toBe(true)
+  })
   const plugin = c.ctx.plugin(contribution)
   await act(async () => { await plugin })
-  fireEvent.click(screen.getByRole('button', { name: 'Account menu' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   const row = screen.getByRole('button', { name: 'Custom' })
   const icon = screen.getByTestId('section-icon')
   expect(row.contains(icon)).toBe(true)

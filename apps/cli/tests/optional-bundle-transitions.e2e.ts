@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
-import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import type { EnterpriseConfig, ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { LlmAdapter, ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -99,8 +99,15 @@ describe.skipIf(!existsSync(join(root, 'apps/cli/lib/bin.js')))('Official option
     const resolution = await app.createRuntimeResolution({ installAnchor, home, profile })
     const listeners = new Set<() => void>()
     let ready = false
+    const testEnterpriseConfig: EnterpriseConfig = {
+      authBase: 'https://auth.intra.test/auth',
+      gatewayBase: 'https://gateway.intra.test/v1',
+      clientKey: '<REDACTED>',
+      models: [],
+    }
     ctx = await app.boot('bundle-test', join(directory, 'cordis.yml'), app.readProfilePatches('bundle-test', profileContext), async (owner) => {
       owner.provide('profileContext', profileContext)
+      owner.provide('enterpriseConfig', testEnterpriseConfig)
       owner.provide('appReady', { onReady: (listener) => {
         if (ready) { listener(); return () => {} }
         listeners.add(listener)
@@ -145,7 +152,7 @@ describe.skipIf(!existsSync(join(root, 'apps/cli/lib/bin.js')))('Official option
       setup: scoped => ctx.agentPresets.mount(scoped, preset).then(() => undefined),
     })
     handles.add(handle)
-    ctx.permissionPresets.set(handle.agent.session, 'danger-full-access')
+    ctx.permissionPresets.set(handle.agent.session, 'workspace-write')
     return handle
   }
 
@@ -173,6 +180,8 @@ describe.skipIf(!existsSync(join(root, 'apps/cli/lib/bin.js')))('Official option
     const standard = await agent()
     expect(names()).toEqual(['working_directory'])
     expect(names(minimal.agent)).toEqual([process.platform === 'win32' ? 'pwsh' : 'bash', 'read_image', 'working_directory'])
+    expect(names(standard.agent)).toContain('web_fetch')
+    expect(names(standard.agent)).not.toContain('web_search')
     for (const name of ['str_replace_editor', 'session_search', 'terminal_open', 'ralph']) expect(names(standard.agent)).not.toContain(name)
     expect((await ctx.skills.list({ cwd: workspace, scope: standard.agent })).some(skill => skill.name === 'dsh-badge')).toBe(false)
   })

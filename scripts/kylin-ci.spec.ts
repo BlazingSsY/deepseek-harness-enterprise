@@ -1,8 +1,9 @@
 /** Immutable-source validation and the no-publication policy of the Kylin build workflow. */
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { load } from 'js-yaml'
 import { expect, it, onTestFinished } from 'vitest'
 import { inspectKylinCiArtifacts, kylinCiArtifactNames, parseKylinCiInputs, verifyKylinGuiInputs } from './kylin-ci.mjs'
@@ -188,4 +189,227 @@ it('detects accidental automatic triggers, write permissions and shell interpola
   const interpolated = structuredClone(value)
   interpolated.jobs.source!.steps.push({ run: 'echo ${{ inputs.source_commit }}' })
   expect(() => { assertManualReadOnlyBuild(interpolated) }).toThrow()
+})
+
+async function isolatedKylinCiCheckout(): Promise<string> {
+  const root = await artifactDirectory()
+  const repo = resolve(import.meta.dirname, '..')
+  for (const file of [
+    'scripts/kylin-ci.mjs',
+    'scripts/kylin-distribution-version.mjs',
+    'apps/desktop/scripts/desktop-build-paths.mjs',
+  ]) {
+    await mkdir(join(root, file, '..'), { recursive: true })
+    await cp(join(repo, file), join(root, file))
+  }
+  await writeFile(join(root, 'package.json'), '{"type":"module"}\n')
+  return root
+}
+
+interface BuildProbeResult {
+  commands: Array<{ args: string[]; env: Record<string, string | undefined> }>
+  logs: string[]
+}
+
+function runBuildProbe(
+  entryUrl: string,
+  env: NodeJS.ProcessEnv,
+  localEnterprisePath: string,
+  directory: string,
+  rejectTarget = false,
+): { status: number | null; stdout: string; stderr: string } {
+  const probeScript = `
+    import { build, parseKylinCiInputs, kylinCiArtifactNames } from ${JSON.stringify(entryUrl)}
+    const commands = []
+    const logs = []
+    await build(parseKylinCiInputs(${JSON.stringify(sourceCommit)}, '2'), {
+      env: process.env,
+      localEnterprisePath: ${JSON.stringify(localEnterprisePath)},
+      resolveBuildTarget: () => {
+        if (${String(rejectTarget)}) throw new Error('target resolution must not run before preflight')
+        return {
+          arch: 'x64',
+          version: '0.2.2-rc.1',
+          names: kylinCiArtifactNames('0.2.2-rc.1', 'x64', '2'),
+          directory: ${JSON.stringify(directory)},
+        }
+      },
+      verifyBuildSource: () => undefined,
+      readLockfileDigest: () => ${JSON.stringify('c'.repeat(64))},
+      runCommand: (args, runEnv) => {
+        commands.push({
+          args,
+          env: {
+            DSH_ENTERPRISE_AUTH_BASE: runEnv.DSH_ENTERPRISE_AUTH_BASE,
+            DSH_ENTERPRISE_GATEWAY_BASE: runEnv.DSH_ENTERPRISE_GATEWAY_BASE,
+            DSH_ENTERPRISE_CLIENT_KEY: runEnv.DSH_ENTERPRISE_CLIENT_KEY,
+            DSH_ENTERPRISE_MODELS_JSON: runEnv.DSH_ENTERPRISE_MODELS_JSON,
+          },
+        })
+      },
+      finalizeBuild: async () => undefined,
+      writeLog: (text) => { logs.push(text) },
+    })
+    process.stdout.write(JSON.stringify({ commands, logs }))
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...env, PATH: process.env.PATH },
+  })
+  expect(result.error).toBeUndefined()
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
+
+function runPreflightProbe(entryUrl: string, env: NodeJS.ProcessEnv, localEnterprisePath: string) {
+  const script = `
+    import { preflightKylinEnterpriseEmbed } from ${JSON.stringify(entryUrl)}
+    preflightKylinEnterpriseEmbed(process.env, ${JSON.stringify(localEnterprisePath)})
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...env, PATH: process.env.PATH },
+  })
+  expect(result.error).toBeUndefined()
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
+
+it('desktop-app-T11 passes enterprise variables to packaging and masks the key in CI logs', async () => {
+  const directory = await artifactDirectory()
+  const entryUrl = new URL('./kylin-ci.mjs', import.meta.url).href
+  const missingLocalPath = join(directory, 'enterprise.local.json')
+  const fixtureKey = ['k', 's62', 'masked', 'fixture'].join('-')
+  const baseEnv: NodeJS.ProcessEnv = {
+    KYLIN_BUILD_ARCH: 'x64',
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    DSH_ENTERPRISE_CLIENT_KEY: fixtureKey,
+    DSH_ENTERPRISE_MODELS_JSON: '[]',
+  }
+
+  const ciRun = runBuildProbe(entryUrl, { ...baseEnv, CI: 'true' }, missingLocalPath, directory)
+  expect(ciRun.status, ciRun.stderr).toBe(0)
+  const ciResult = JSON.parse(ciRun.stdout) as BuildProbeResult
+  const packageCall = ciResult.commands.find(call => call.args[0] === 'run' && call.args[1] === 'package:kylin:x64')
+  expect(packageCall).toBeDefined()
+  expect(packageCall!.env.DSH_ENTERPRISE_AUTH_BASE).toBe('https://sso.intra.test/auth')
+  expect(packageCall!.env.DSH_ENTERPRISE_GATEWAY_BASE).toBe('https://gw.intra.test/v1')
+  expect(packageCall!.env.DSH_ENTERPRISE_CLIENT_KEY).toBe(fixtureKey)
+  expect(packageCall!.env.DSH_ENTERPRISE_MODELS_JSON).toBe('[]')
+  const vitestCall = ciResult.commands.find(call => call.args[0] === 'exec' && call.args[1] === 'vitest')
+  expect(vitestCall?.args).toContain('scripts/kylin-package-workflow.spec.ts')
+
+  expect(ciResult.logs).toContain(`::add-mask::${fixtureKey}\n`)
+  const visibleLogs = ciResult.logs.filter(line => !line.startsWith('::add-mask::')).join('')
+  expect(visibleLogs).toContain('<REDACTED>')
+  expect(visibleLogs).not.toContain(fixtureKey)
+
+  const localRun = runBuildProbe(entryUrl, baseEnv, missingLocalPath, directory)
+  expect(localRun.status, localRun.stderr).toBe(0)
+  const localResult = JSON.parse(localRun.stdout) as BuildProbeResult
+  expect(localResult.logs.join('')).toContain('<REDACTED>')
+  expect(localResult.logs.join('')).not.toContain(fixtureKey)
+})
+
+it('desktop-app-T12 treats an empty gateway variable as missing before starting packaging', async () => {
+  const checkout = await isolatedKylinCiCheckout()
+  const entryUrl = new URL('./kylin-ci.mjs', import.meta.url).href
+  const fixtureKey = ['k', 's62', 'empty', 'gw'].join('-')
+
+  const probe = runBuildProbe(entryUrl, {
+    CI: 'true',
+    KYLIN_BUILD_ARCH: 'x64',
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: '',
+    DSH_ENTERPRISE_CLIENT_KEY: fixtureKey,
+  }, join(checkout, 'apps/desktop/enterprise.local.json'), checkout, true)
+  expect(probe.status).not.toBe(0)
+  expect(probe.stderr).toMatch(/gatewayBase.*DSH_ENTERPRISE_GATEWAY_BASE/u)
+  expect(probe.stdout + probe.stderr).not.toContain(fixtureKey)
+  expect(probe.stderr).not.toContain('target resolution must not run')
+
+  const cli = spawnSync(process.execPath, [join(checkout, 'scripts/kylin-ci.mjs'), 'build'], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: {
+      PATH: '',
+      KYLIN_SOURCE_COMMIT: sourceCommit,
+      DSH_KYLIN_REVISION: '2',
+      KYLIN_BUILD_ARCH: 'x64',
+      DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+      DSH_ENTERPRISE_GATEWAY_BASE: '   ',
+      DSH_ENTERPRISE_CLIENT_KEY: fixtureKey,
+    },
+  })
+  expect(cli.error).toBeUndefined()
+  expect(cli.status).not.toBe(0)
+  expect(cli.stderr).toMatch(/gatewayBase.*DSH_ENTERPRISE_GATEWAY_BASE/u)
+  expect(cli.stdout + cli.stderr).not.toContain(fixtureKey)
+})
+
+it('desktop-app-T13 exits nonzero naming clientKey without invoking packaging commands when key is missing', async () => {
+  const checkout = await isolatedKylinCiCheckout()
+  const entryUrl = new URL('./kylin-ci.mjs', import.meta.url).href
+
+  const probe = runBuildProbe(entryUrl, {
+    CI: 'true',
+    KYLIN_BUILD_ARCH: 'x64',
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+  }, join(checkout, 'apps/desktop/enterprise.local.json'), checkout, true)
+  expect(probe.status).not.toBe(0)
+  expect(probe.stderr).toMatch(/clientKey.*DSH_ENTERPRISE_CLIENT_KEY/u)
+  expect(probe.stderr).not.toContain('target resolution must not run')
+
+  const cli = spawnSync(process.execPath, [join(checkout, 'scripts/kylin-ci.mjs'), 'build'], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: {
+      PATH: '',
+      KYLIN_SOURCE_COMMIT: sourceCommit,
+      DSH_KYLIN_REVISION: '2',
+      KYLIN_BUILD_ARCH: 'x64',
+      DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+      DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    },
+  })
+  expect(cli.error).toBeUndefined()
+  expect(cli.status).toBe(1)
+  expect(cli.stderr).toMatch(/clientKey.*DSH_ENTERPRISE_CLIENT_KEY/u)
+  expect(cli.stdout).toBe('')
+})
+
+it('rejects malformed enterprise JSON or multiline clientKey values without echoing secret text', async () => {
+  const directory = await artifactDirectory()
+  const entryUrl = new URL('./kylin-ci.mjs', import.meta.url).href
+  const missingLocalPath = join(directory, 'enterprise.local.json')
+  const leakedMarker = ['k', 's62', 'malformed', 'secret'].join('-')
+
+  const badModels = runPreflightProbe(entryUrl, {
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    DSH_ENTERPRISE_CLIENT_KEY: leakedMarker,
+    DSH_ENTERPRISE_MODELS_JSON: `[{"id":${JSON.stringify(leakedMarker)} broken}]`,
+  }, missingLocalPath)
+  expect(badModels.status).not.toBe(0)
+  expect(badModels.stderr).toMatch(/models JSON \(DSH_ENTERPRISE_MODELS_JSON\)/u)
+  expect(badModels.stdout + badModels.stderr).not.toContain(leakedMarker)
+
+  const multilineKey = runPreflightProbe(entryUrl, {
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    DSH_ENTERPRISE_CLIENT_KEY: `${leakedMarker}\n::error::injected`,
+  }, missingLocalPath)
+  expect(multilineKey.status).not.toBe(0)
+  expect(multilineKey.stderr).toMatch(/clientKey.*DSH_ENTERPRISE_CLIENT_KEY/u)
+  expect(multilineKey.stdout + multilineKey.stderr).not.toContain(leakedMarker)
+
+  const badAuth = runPreflightProbe(entryUrl, {
+    DSH_ENTERPRISE_AUTH_BASE: 'http://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    DSH_ENTERPRISE_CLIENT_KEY: leakedMarker,
+  }, missingLocalPath)
+  expect(badAuth.status).not.toBe(0)
+  expect(badAuth.stderr).toMatch(/authBase.*DSH_ENTERPRISE_AUTH_BASE/u)
 })

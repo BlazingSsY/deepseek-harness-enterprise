@@ -31,6 +31,12 @@
     },
     {
       "path": "../../typert/protocol"
+    },
+    {
+      "path": "../../boot/app-boot"
+    },
+    {
+      "path": "../../llm/llm"
     }
   ]
 }

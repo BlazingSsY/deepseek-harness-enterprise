@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import { mkdtemp, readFile, writeFile, mkdir, rm, stat, symlink } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, writeFile, mkdir, rm, stat, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { APPIMAGE_DESKTOP_ID, installAppImageShortcut } from '../src/appimage-shortcut.ts'
@@ -26,7 +26,7 @@ it('creates a durable separate menu entry and readable icon without changing the
   const result = await installAppImageShortcut(input)
   expect(result.desktopPath).toBe(join(applications, APPIMAGE_DESKTOP_ID))
   const entry = await readFile(result.desktopPath, 'utf8')
-  expect(entry).toContain('Name=DeepSeek Harness (AppImage)\n')
+  expect(entry).toContain('Name=JZ_Harness_Assistant\n')
   expect(entry).toContain('StartupWMClass=deepseek-harness-appimage\n')
   expect(entry).toContain('Exec=/usr/bin/env -- "')
   expect(entry).toContain('Icon=' + result.iconPath + '\n')
@@ -77,4 +77,48 @@ it('does not publish an entry when the icon cannot be read', async () => {
 it.each(['relative.AppImage', '/tmp/.mount_dsh/AppRun', '/tmp/test\nName=Other.AppImage'])('rejects a non-durable or invalid launcher path %j', async (appImagePath) => {
   const input = await fixture()
   await expect(installAppImageShortcut({ ...input, appImagePath })).rejects.toMatchObject({ code: 'invalid-path' })
+})
+
+it('T28 overwrites an owned legacy DeepSeek Harness AppImage shortcut in place without duplicates', async () => {
+  const input = await fixture()
+  const applications = join(input.dataHome, 'applications')
+  await mkdir(applications, { recursive: true })
+  const target = join(applications, APPIMAGE_DESKTOP_ID)
+  await writeFile(target, [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    'Name=DeepSeek Harness (AppImage)',
+    'Exec=/old/DeepSeek.AppImage %U',
+    'Icon=/old/icon.png',
+    'Terminal=false',
+    'Categories=Development;',
+    'StartupWMClass=deepseek-harness-appimage',
+    'MimeType=x-scheme-handler/dsh;',
+    'X-DeepSeek-Harness-AppImage=true',
+    '',
+  ].join('\n'))
+
+  const result = await installAppImageShortcut(input)
+  expect(result.desktopPath).toBe(target)
+  expect(await readdir(applications)).toEqual([APPIMAGE_DESKTOP_ID])
+  const entry = await readFile(target, 'utf8')
+  expect(entry).toContain('Name=JZ_Harness_Assistant\n')
+  expect(entry).not.toContain('Name=DeepSeek Harness')
+  expect(entry).toContain('StartupWMClass=deepseek-harness-appimage\n')
+  expect(entry).toContain('MimeType=x-scheme-handler/dsh;\n')
+})
+
+it('T29 keeps a single identical desktop shortcut file across repeated AppImage launches', async () => {
+  const input = await fixture()
+  const applications = join(input.dataHome, 'applications')
+  const first = await installAppImageShortcut(input)
+  const firstContents = await readFile(first.desktopPath, 'utf8')
+  const second = await installAppImageShortcut(input)
+  const secondContents = await readFile(second.desktopPath, 'utf8')
+
+  expect(second).toEqual(first)
+  expect(await readdir(applications)).toEqual([APPIMAGE_DESKTOP_ID])
+  expect(secondContents).toBe(firstContents)
+  expect(secondContents).toContain('Name=JZ_Harness_Assistant\n')
 })

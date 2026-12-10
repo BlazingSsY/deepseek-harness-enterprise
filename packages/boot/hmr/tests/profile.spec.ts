@@ -6,7 +6,9 @@ import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
-import { boot, initProfile, readProfileManifest, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import {
+  boot, composeEntries, initProfile, readProfileManifest, readProfilePatches, readSystemPolicy, type ProfileContext,
+} from '@deepseek-ai/dsh-app-boot'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { FSWatcher } from 'chokidar'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -236,4 +238,105 @@ it('applies a patch edited after boot parsing but before watcher registration', 
   f.emit(0, f.profile.patchPath)
   await f.drain()
   expect(f.ctx.get('profileProbe')).toBe('edited-during-boot')
+})
+
+it('T14 preserves systemPolicy locks without duplicate stacking across profile HMR reloads', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'hmr-profile-policy-')))
+  const dir = join(home, 'profiles', 'test')
+  initProfile(dir, [])
+  writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  const policyPath = join(home, 'policy.yml')
+  const policyText = [
+    '- id: probe',
+    '  config:',
+    '    value: policy-locked',
+    '- id: banned',
+    '  disabled: true',
+    '',
+  ].join('\n')
+  writeFileSync(policyPath, policyText)
+  const systemPolicy = readSystemPolicy({ overridePath: policyPath })
+  const profile: ProfileContext = {
+    name: 'test',
+    dir,
+    patchPath: join(dir, 'cordis.patch.yml'),
+    home,
+    cwd: home,
+    installAnchor: join(home, 'package.json'),
+    startedBundles: [],
+    overlays: [],
+    telemetryDisabledEnv: undefined,
+    systemPolicy,
+  }
+  writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
+    { id: 'timer', name: 'cordis:timer' },
+    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+    { id: 'probe', name: 'cordis:probe', config: { value: 'initial', label: 'boot' } },
+    { id: 'banned', name: 'cordis:banned' },
+  ] }]))
+  let commit: (() => void) | undefined
+  const start = watchers.length
+  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (host) => {
+    host.provide('profileContext', profile)
+    host.provide('appReady', { onReady(listener) { commit = listener; return () => { commit = undefined } } })
+    host.loader.builtins.timer = Timer
+    host.loader.builtins.hmr = Hmr
+    host.loader.builtins.probe = {
+      apply(inner: Context, config: { value: string; label?: string }) {
+        inner.provide('profileProbe', config.label === undefined ? config.value : `${config.value}|${config.label}`)
+      },
+    }
+    host.loader.builtins.banned = {
+      apply(inner: Context) {
+        inner.provide('bannedProbe', 'active')
+      },
+    }
+  })
+  onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+  expect(ctx.get('profileProbe')).toBe('policy-locked|boot')
+  expect(ctx.get('bannedProbe')).toBeUndefined()
+  const configWatches = watchers.slice(start, start + 3)
+  expect(configWatches).toHaveLength(3)
+  commit?.()
+  writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
+    { id: 'timer', name: 'cordis:timer' },
+    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+    { id: 'probe', name: 'cordis:probe', config: { value: 'profile-bypass', label: 'reloaded-profile' } },
+    { id: 'banned', name: 'cordis:banned', disabled: false },
+  ] }]))
+  configWatches[0]?.emit('change', profile.patchPath)
+  await ctx.hmr.runExclusive(async () => {})
+  expect(ctx.get('profileProbe')).toBe('policy-locked|reloaded-profile')
+  expect(ctx.get('bannedProbe')).toBeUndefined()
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, [
+    '- id: probe',
+    '  config:',
+    '    value: !!js "\'home-bypass\'"',
+    '    label: reloaded-home',
+    '- id: banned',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  configWatches[1]?.emit('change', homePatch)
+  await ctx.hmr.runExclusive(async () => {})
+  expect(ctx.get('profileProbe')).toBe('policy-locked|reloaded-home')
+  expect(ctx.get('bannedProbe')).toBeUndefined()
+  const liveEntries = [...ctx.loader.entries()].filter(entry => entry.options.id === 'probe' || entry.options.id === 'banned')
+  expect(liveEntries.map(entry => ({
+    id: entry.options.id,
+    disabled: entry.options.disabled,
+    config: entry.options.config,
+  }))).toEqual([
+    { id: 'probe', disabled: undefined, config: { value: 'policy-locked', label: 'reloaded-home' } },
+    { id: 'banned', disabled: true, config: undefined },
+  ])
+  const composed = composeEntries([readProfilePatches('test', profile)])
+  expect(composed.filter(entry => entry.id === 'probe')).toEqual([
+    { id: 'probe', name: 'cordis:probe', config: { value: 'policy-locked', label: 'reloaded-home' } },
+  ])
+  expect(composed.filter(entry => entry.id === 'banned')).toEqual([
+    { id: 'banned', name: 'cordis:banned', disabled: true },
+  ])
+  expect(readFileSync(policyPath, 'utf8')).toBe(policyText)
 })

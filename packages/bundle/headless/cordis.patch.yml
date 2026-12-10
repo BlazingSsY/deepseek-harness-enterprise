@@ -24,13 +24,25 @@
         sessionId: !!js ctx.headlessStartup.sessionId
         json: !!js ctx.headlessStartup.json
 
+    # Local JSONL security audit log for one-shot headless runs.
+    - id: session-audit-jsonl
+      name: '@deepseek-ai/dsh-session-audit-jsonl'
+
 # Replacing config retains the base mode/root defaults while adding the CLI grants.
 - id: sandbox-policy
   inject: [headlessStartup]
   config:
-    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    allowedModes:
+      - read-only
+      - workspace-write
+    mode: !!js "['read-only', 'workspace-write'].includes(process.env.DSH_PERMISSION_MODE ?? '') ? process.env.DSH_PERMISSION_MODE : 'workspace-write'"
     workspaceRoot: !!js process.cwd()
     additionalWritableRoots: !!js ctx.headlessStartup.additionalWritableRoots
+
+- id: approval
+  config:
+    policy: ask
+    allowRuntimeNever: true
 
 - id: hmr
   disabled: true
@@ -40,7 +52,4 @@
   disabled: true
 
 - id: authorization
-  disabled: true
-
-- id: deepseek-account
   disabled: true

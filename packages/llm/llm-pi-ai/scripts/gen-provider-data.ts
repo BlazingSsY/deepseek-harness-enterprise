@@ -138,12 +138,18 @@ export async function syncProviderData(check: boolean, cached = false): Promise<
       ]
       return `  ${quote(id)}: { ${fields.join(', ')} },\n`
     }).join('') + '}\n'
-  const path = new URL('../src/provider-data.generated.ts', import.meta.url)
+  const edition = new URL('../../../../', import.meta.url)
+  const relative = 'packages/llm/llm-pi-ai/src/provider-data.generated.ts'
+  const path = new URL(relative, edition)
   let current: string | undefined
   try {
-    current = cached ? execFileSync('git', ['show', ':./packages/llm/llm-pi-ai/src/provider-data.generated.ts'], {
-      cwd: fileURLToPath(new URL('../../../../', import.meta.url)), encoding: 'utf8', stdio: 'pipe',
-    }) : readFileSync(path, 'utf8')
+    if (cached) {
+      const options = { cwd: edition, encoding: 'utf8', stdio: 'pipe' } as const
+      const prefix = execFileSync('git', ['rev-parse', '--show-prefix'], options).replace(/\r?\n$/, '')
+      current = execFileSync('git', ['show', `:${prefix}${relative}`], options)
+    } else {
+      current = readFileSync(path, 'utf8')
+    }
   }
   catch (error) {
     if (cached) throw new Error('Cannot read staged provider metadata; run pnpm gen-provider-data and stage provider-data.generated.ts', { cause: error })

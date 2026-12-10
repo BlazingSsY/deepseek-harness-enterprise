@@ -2629,6 +2629,87 @@ describe('per-program execution controls', () => {
       expect(ctx.sandboxPolicy.resolve({ session: agent.session }).mode).toBe('read-only')
     } finally { answer.resolve('cancelled'); await result; await ctx.fiber.dispose() }
   })
+
+  it('omits danger-full-access from run_code schema and rejects forced escalation without prompting or launching runtime (T18)', async () => {
+    const { ctx, runtime, systemPrompt } = await setup()
+    try {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjections)
+      await ctx.plugin(SandboxPolicy, {
+        mode: 'workspace-write',
+        allowedModes: ['read-only', 'workspace-write'],
+        workspaceRoot: process.cwd(),
+      })
+      await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: false })
+      Object.defineProperties(runtime, {
+        sandboxMode: { get: () => 'workspace-write' },
+      })
+      const session = ctx.sessions.create(SessionId('ptc-restricted-escalation'))
+      session.append('turn/start', { turn: 1 })
+      const agent = { ctx, id: session.id, session } as Agent
+
+      const schema = (await systemPrompt.assemble()).tools.find(tool => tool.name === RUN_CODE_NAME)!
+      const props = schema.parameters.properties as Record<string, { enum?: string[]; description?: string }>
+      expect(props['sandbox_permissions']?.enum).toEqual(['workspace-write'])
+      expect(props['sandbox_permissions']?.description).toContain('workspace-write')
+      expect(props['sandbox_permissions']?.description).not.toContain('danger-full-access')
+
+      const asked = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', asked)
+      const warnings: string[] = []
+      const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '))
+      })
+      try {
+        const result = await executeCall(ctx, {
+          callId: ToolCallId('ptc-reject-dfa'),
+          name: RUN_CODE_NAME,
+          signal: testToolSignal,
+          agent,
+          arguments: {
+            code: 'return 1',
+            description: 'Attempt disallowed escalation',
+            sandbox_permissions: 'danger-full-access',
+            justification: 'Need unrestricted access',
+          },
+        })
+        expect(result.isError).toBe(true)
+        const errorText = result.content.map(block => ('text' in block ? block.text : '')).join('')
+        expect(errorText).toContain('disallowed in this composition')
+        expect(errorText).not.toMatch(/switch.*danger-full-access/i)
+        expect(asked).not.toHaveBeenCalled()
+        expect(runtime.lastRequest).toBeUndefined()
+        expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('source=escalation'))).toBe(true)
+      } finally {
+        warnSpy.mockRestore()
+      }
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('omits escalation fields and guidance when allowedModes permits only read-only', async () => {
+    const { ctx, runtime, systemPrompt } = await setup()
+    try {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjections)
+      await ctx.plugin(SandboxPolicy, {
+        mode: 'read-only',
+        allowedModes: ['read-only'],
+        workspaceRoot: process.cwd(),
+      })
+      Object.defineProperties(runtime, {
+        sandboxMode: { get: () => 'read-only' },
+      })
+      const schema = (await systemPrompt.assemble()).tools.find(tool => tool.name === RUN_CODE_NAME)!
+      const props = schema.parameters.properties as Record<string, unknown>
+      expect(props['sandbox_permissions']).toBeUndefined()
+      expect(props['justification']).toBeUndefined()
+      expect(schema.description).not.toContain('A sandbox escalation approves')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })
 
 describe('PTC state ownership', () => {

@@ -510,23 +510,29 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.agentDefaultModel` — `AgentDefaultModelConfig`
 
-Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references.
+Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references or per-user enterprise state.
 
 ```ts cordis-catalog
 /**
  * Read the current default model selection.
- * @returns a detached provider, model, and optional reasoning selection.
+ * @returns a detached provider, model, and optional reasoning selection, or undefined when none is selected.
  */
-currentSelection(): ModelSelection
+currentSelection(): ModelSelection | undefined
 
 /**
  * Save the complete default model selection. A deployment without a configuration
  * editor keeps its composition entry. Saves commit in submission order; a failed
  * save rejects its caller without blocking later saves.
  * @param next - resolved selection accepted by an entry point.
- * @returns fulfillment after the optional profile write settles.
+ * @returns fulfillment after the optional profile or per-user store write settles.
  */
 async saveSelection(next: ModelSelection): Promise<void>
+
+/**
+ * Clear the current default model selection for the active deployment or user.
+ * @returns fulfillment after the optional profile or per-user store clear settles.
+ */
+async clearSelection(): Promise<void>
 ```
 
 Source: [`packages/core/agent-default-model/src/index.ts`](../../packages/core/agent-default-model/src/index.ts)

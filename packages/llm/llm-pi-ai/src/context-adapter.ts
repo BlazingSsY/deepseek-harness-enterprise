@@ -8,7 +8,7 @@ import type { PiAiAdapterOptions, PiAiAuthInjection } from './adapter.ts'
 import { authContextFrom, credentialStoreFrom } from './auth.ts'
 
 /** Profile and credential owners supplied by a configured or discovered provider. */
-export type ContextAdapterOptions = Pick<PiAiAdapterOptions, 'profiles' | 'resolveApiKey'>
+export type ContextAdapterOptions = Pick<PiAiAdapterOptions, 'profiles' | 'resolveApiKey' | 'withStreamCredential'>
 
 /**
  * Create an adapter whose optional Host services are resolved at request time.

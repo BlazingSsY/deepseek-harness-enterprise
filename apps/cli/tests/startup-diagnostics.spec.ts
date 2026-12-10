@@ -2,8 +2,9 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspect } from 'node:util'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { StartupError } from '@deepseek-ai/dsh-app-boot'
+import { runCli } from '../src/bin.ts'
 import { reportStartupFailure } from '../src/startup-diagnostics.ts'
 
 async function home(): Promise<string> {
@@ -136,5 +137,45 @@ describe('startup diagnostic files', () => {
     expect(output).toContain('CUSTOM')
     expect(output).not.toContain('Full diagnostics: ')
     expect(await readFile(join(dir, 'logs'), 'utf8')).toBe('blocked')
+  })
+})
+
+describe('CLI invalid system policy startup failures (T18)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  it.each([
+    ['invalid YAML', 'invalid: [unclosed\n'],
+    ['!!js expression', '- id: sandbox\n  disabled: !!js "false"\n'],
+  ] as const)('exits non-zero and names the policy path on stderr for %s', async (_label, contents) => {
+    const dir = await home()
+    const invalidPolicyPath = join(dir, 'policy.yml')
+    await writeFile(invalidPolicyPath, contents)
+    vi.stubEnv('DSH_HOME', dir)
+    vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', invalidPolicyPath)
+    vi.stubEnv('DSH_SYSTEM_POLICY_OVERRIDE', join(dir, 'absent-override.yml'))
+
+    const savedArgv = process.argv
+    const savedExitCode = process.exitCode
+    let stderr = ''
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr += String(chunk)
+      return true
+    })
+    try {
+      for (const cliArgs of [['--profile', 'headless', 'hello'], ['--profile', 'headless', '--dump-config']]) {
+        stderr = ''
+        process.exitCode = undefined
+        process.argv = ['node', 'dsh', ...cliArgs]
+        await runCli()
+        expect(process.exitCode).toBe(1)
+        expect(stderr).toContain(invalidPolicyPath)
+      }
+    } finally {
+      process.argv = savedArgv
+      process.exitCode = savedExitCode
+    }
   })
 })

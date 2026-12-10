@@ -26,6 +26,39 @@ const EXTERNAL_KIT_PACKAGES = new Set(['@deepseek-ai/libreoffice-kit'])
 const PROFILE_SOURCE = 'packages/util/official-bundles/src/bundles.ts'
 const PRESET_PATTERN = 'packages/bundle/web-app/presets/*.patch.yml'
 const RUNTIME_SECTIONS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const
+const SHIPPED_ISOLATION_PROFILES = ['web', 'headless'] as const
+const TOOL_WEB_PACKAGE = '@deepseek-ai/dsh-tool-web'
+
+/**
+ * Plugin package names forbidden in active entries of shipped distributions (`web`, `headless`).
+ * Covers official account/model, telemetry/session-log/feedback, public web search, recommendations, and auto-review.
+ */
+export const FORBIDDEN_SHIPPED_PLUGINS: ReadonlySet<string> = new Set([
+  '@deepseek-ai/dsh-deepseek-account-platform',
+  '@deepseek-ai/dsh-llm-deepseek-api-key',
+  '@deepseek-ai/dsh-llm-deepseek-account',
+  '@deepseek-ai/dsh-session-log-deepseek',
+  '@deepseek-ai/dsh-client-ui-settings-session-log',
+  '@deepseek-ai/dsh-otel',
+  '@deepseek-ai/dsh-session-telemetry-otel',
+  '@deepseek-ai/dsh-host-product-telemetry-otel',
+  '@deepseek-ai/dsh-client-product-analytics',
+  '@deepseek-ai/dsh-message-feedback',
+  '@deepseek-ai/dsh-client-ui-message-feedback',
+  '@deepseek-ai/dsh-command-feedback',
+  '@deepseek-ai/dsh-web-search-deepseek',
+  '@deepseek-ai/dsh-web-deepseek-api',
+  '@deepseek-ai/dsh-web-search-exa',
+  '@deepseek-ai/dsh-web-search-perplexity',
+  '@deepseek-ai/dsh-client-ui-settings-web-search',
+  '@deepseek-ai/dsh-creation-recommendations',
+  '@deepseek-ai/dsh-client-ui-creation-recommendations',
+  '@deepseek-ai/dsh-plugin-recommendations',
+  '@deepseek-ai/dsh-client-ui-plugin-recommendations',
+  '@deepseek-ai/dsh-action-cards',
+  '@deepseek-ai/dsh-client-ui-action-cards',
+  '@deepseek-ai/dsh-experimental-auto-review',
+])
 
 interface Manifest {
   name: string
@@ -41,6 +74,21 @@ interface Manifest {
 interface Package {
   directory: string
   manifest: Manifest
+}
+
+interface BundlePatchSource {
+  bundleName: string
+  file: string
+  patches: PatchOptions[]
+}
+
+interface ShippedEntryFinding {
+  kind: 'forbidden-plugin' | 'tool-web-search'
+  key: string
+  pluginName: string
+  rowId: string
+  presetId?: string
+  signature: string
 }
 
 /** Counts and violations from the default product's source and configuration inputs. */
@@ -248,18 +296,23 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
       }
       if (optionalBundles.has(name)) failures.push(`${PROFILE_SOURCE}: optional bundle ${name} must not be a default bundle`)
     }
-    const webLayers = selection.webBundles.flatMap((name) => {
-      const pkg = packages.get(name)
-      const bundle = pkg?.manifest.dsh?.bundle
-      if (pkg === undefined || bundle === undefined) return []
-      return [bundlePatchPaths(pkg.directory, bundle).flatMap(file => loadOverlayPatches('verify-default-product-isolation', file))]
-    })
-    if (webLayers.length !== selection.webBundles.length) {
-      failures.push(`${PROFILE_SOURCE}: default Web bundle layers are incomplete`)
-    } else {
-      const entries = composeEntries(webLayers)
-      scanEntries(entries, profilePath, true)
-      if (webPluginCount === 0) failures.push(`${PROFILE_SOURCE}: composed Web profile contains no plugins`)
+    for (const profileName of SHIPPED_ISOLATION_PROFILES) {
+      const bundleNames = selection.profiles[profileName]
+      if (bundleNames === undefined || bundleNames.length === 0) {
+        failures.push(`${PROFILE_SOURCE}: default ${profileName} bundle list is missing or empty`)
+        continue
+      }
+      const sources = loadProfileSources(bundleNames, packages)
+      if (sources === undefined) {
+        failures.push(`${PROFILE_SOURCE}: default ${profileName} bundle layers are incomplete`)
+        continue
+      }
+      const entries = composeEntries(sources.map(source => source.patches))
+      if (profileName === 'web') {
+        scanEntries(entries, profilePath, true)
+        if (webPluginCount === 0) failures.push(`${PROFILE_SOURCE}: composed Web profile contains no plugins`)
+      }
+      failures.push(...checkShippedProfileIsolation(profileName, entries, sources, profilePath, display))
     }
   } else failures.push(`missing default profile source ${PROFILE_SOURCE}`)
   const presets = globSync(PRESET_PATTERN, { cwd: root }).sort()
@@ -355,19 +408,257 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value)
+}
+
+function groupEntries(entry: Record<string, unknown>): readonly unknown[] | undefined {
+  if (isCordisGroupEntry(entry)) return entry.config
+  if (entry.name === 'cordis:group' && isUnknownArray(entry.config)) return entry.config
+  return undefined
+}
+
+/**
+ * Load ordered bundle patch sources for one shipped profile template.
+ * @param bundleNames - ordered bundle package names from `PROFILE_TEMPLATES`.
+ * @param packages - inventoried workspace packages keyed by npm name.
+ * @returns loaded patch sources in application order, or `undefined` if any bundle is missing or malformed.
+ */
+function loadProfileSources(
+  bundleNames: readonly string[],
+  packages: ReadonlyMap<string, Package>,
+): BundlePatchSource[] | undefined {
+  const sources: BundlePatchSource[] = []
+  for (const bundleName of bundleNames) {
+    const pkg = packages.get(bundleName)
+    const bundle = pkg?.manifest.dsh?.bundle
+    if (pkg === undefined || bundle === undefined) return undefined
+    for (const file of bundlePatchPaths(pkg.directory, bundle)) {
+      sources.push({
+        bundleName,
+        file,
+        patches: loadOverlayPatches('verify-default-product-isolation', file),
+      })
+    }
+  }
+  return sources
+}
+
+/**
+ * Resolve an enabled `cordis:include` entry into its composed child entries.
+ * @param entry - parsed include entry record.
+ * @param basePath - file path used to resolve relative include targets.
+ * @param includeStack - visited include files for cycle protection.
+ * @returns resolved include filename and composed child entries, or `undefined` when skipped.
+ */
+function resolveShippedInclude(
+  entry: Record<string, unknown>,
+  basePath: string,
+  includeStack: ReadonlySet<string>,
+): { filename: string; entries: EntryOptions[] } | undefined {
+  if ((entry.name !== '@deepseek-ai/cordis-plugin-include' && entry.name !== 'cordis:include') || !isRecord(entry.config)) {
+    return undefined
+  }
+  const included = entry.config.path
+  if (typeof included !== 'string') return undefined
+  const filename = included.startsWith('file:') ? fileURLToPath(included) : resolve(dirname(basePath), included)
+  if (includeStack.has(filename)) return undefined
+  const initial = isUnknownArray(entry.config.initial) ? entry.config.initial : undefined
+  const content = existsSync(filename) ? loadCordisYaml(readFileSync(filename, 'utf8')) : initial
+  if (!isUnknownArray(content)) return undefined
+  const patches = isUnknownArray(entry.config.patches) ? entry.config.patches : undefined
+  return {
+    filename,
+    entries: applyEntryPatches(content as EntryOptions[], patches as PatchOptions[] | undefined, () => {}),
+  }
+}
+
+/**
+ * Walk a composed entry list (including groups, presets, inserts, and active includes) to find
+ * active forbidden plugins or `tool-web` rows that have not explicitly disabled public search.
+ * @param entries - composed or nested loader entries.
+ * @param basePath - path used as anchor for nested includes.
+ * @param presetId - enclosing agent preset identifier when walking preset plugins.
+ * @param trail - deterministic structural key prefix for attributing findings across layers.
+ * @param includeStack - visited include files for cycle protection.
+ * @returns findings discovered in active entries.
+ */
+function collectShippedEntryFindings(
+  entries: readonly unknown[],
+  basePath: string,
+  presetId?: string,
+  trail = '',
+  includeStack: ReadonlySet<string> = new Set(),
+): ShippedEntryFinding[] {
+  const findings: ShippedEntryFinding[] = []
+  const seenIds = new Map<string, number>()
+  for (const [index, entry] of entries.entries()) {
+    if (!isRecord(entry) || entry.disabled === true) continue
+    const rawId = typeof entry.id === 'string' && entry.id !== '' ? entry.id : undefined
+    const rowId = rawId ?? '<anonymous>'
+    let nodeMarker: string
+    if (rawId === undefined) {
+      nodeMarker = `#${String(index)}`
+    } else {
+      const count = (seenIds.get(rawId) ?? 0) + 1
+      seenIds.set(rawId, count)
+      nodeMarker = count === 1 ? `id:${rawId}` : `id:${rawId}#${String(count)}`
+    }
+    const nodePath = trail === '' ? nodeMarker : `${trail}/${nodeMarker}`
+
+    if (typeof entry.name === 'string') {
+      const pluginName = barePackageName(entry.name)
+      if (FORBIDDEN_SHIPPED_PLUGINS.has(pluginName)) {
+        findings.push({
+          kind: 'forbidden-plugin',
+          key: `forbidden|${presetId ?? ''}|${nodePath}|${pluginName}`,
+          pluginName,
+          rowId,
+          ...(presetId === undefined ? {} : { presetId }),
+          signature: JSON.stringify({ disabled: entry.disabled ?? null, name: entry.name }),
+        })
+      }
+      if (pluginName === TOOL_WEB_PACKAGE) {
+        const searchValue = isRecord(entry.config) ? entry.config.search : undefined
+        if (searchValue !== false) {
+          findings.push({
+            kind: 'tool-web-search',
+            key: `tool-web|${presetId ?? ''}|${nodePath}|${pluginName}`,
+            pluginName,
+            rowId,
+            ...(presetId === undefined ? {} : { presetId }),
+            signature: JSON.stringify({
+              disabled: entry.disabled ?? null,
+              search: searchValue ?? null,
+              config: entry.config ?? null,
+            }),
+          })
+        }
+      }
+    }
+
+    const grouped = groupEntries(entry)
+    if (grouped !== undefined) {
+      findings.push(...collectShippedEntryFindings(grouped, basePath, presetId, `${nodePath}/group`, includeStack))
+    }
+    if (isAgentPresetEntry(entry)) {
+      const activePresetId = presetId ?? entry.config.id
+      findings.push(
+        ...collectShippedEntryFindings(
+          entry.config.plugins,
+          basePath,
+          activePresetId,
+          `${nodePath}/preset:${activePresetId}`,
+          includeStack,
+        ),
+      )
+    }
+    if (isUnknownArray(entry.insert)) {
+      findings.push(...collectShippedEntryFindings(entry.insert, basePath, presetId, `${nodePath}/insert`, includeStack))
+    }
+    const included = resolveShippedInclude(entry, basePath, includeStack)
+    if (included !== undefined) {
+      findings.push(
+        ...collectShippedEntryFindings(
+          included.entries,
+          included.filename,
+          presetId,
+          `${nodePath}/include:${included.filename}`,
+          new Set([...includeStack, included.filename]),
+        ),
+      )
+    }
+  }
+  return findings
+}
+
+/**
+ * Replay patch sources one file at a time to identify the last source that introduced or modified each finding.
+ * @param sources - ordered bundle patch sources for one shipped profile.
+ * @param profilePath - profile anchor path passed to include resolution.
+ * @returns map from finding key to the attributing patch source.
+ */
+function attributeShippedFindings(
+  sources: readonly BundlePatchSource[],
+  profilePath: string,
+): Map<string, BundlePatchSource> {
+  const attribution = new Map<string, BundlePatchSource>()
+  const previousSignatures = new Map<string, string>()
+  let currentEntries: EntryOptions[] = []
+  for (const source of sources) {
+    currentEntries = applyEntryPatches(currentEntries, structuredClone(source.patches), () => {})
+    const currentFindings = collectShippedEntryFindings(currentEntries, profilePath)
+    const nextKeys = new Set<string>()
+    for (const finding of currentFindings) {
+      nextKeys.add(finding.key)
+      if (previousSignatures.get(finding.key) !== finding.signature) {
+        attribution.set(finding.key, source)
+        previousSignatures.set(finding.key, finding.signature)
+      }
+    }
+    for (const key of previousSignatures.keys()) {
+      if (!nextKeys.has(key)) {
+        previousSignatures.delete(key)
+        attribution.delete(key)
+      }
+    }
+  }
+  return attribution
+}
+
+/**
+ * Validate a composed shipped profile (`web` or `headless`) against {@link FORBIDDEN_SHIPPED_PLUGINS}
+ * and require `config.search === false` on every active `@deepseek-ai/dsh-tool-web` entry.
+ * @param profileName - shipped profile name (`web` or `headless`).
+ * @param finalEntries - composed entry list for the profile.
+ * @param sources - ordered bundle patch sources that produced `finalEntries`.
+ * @param profilePath - profile anchor path.
+ * @param display - formatter turning absolute paths into repository-relative display strings.
+ * @returns formatted violation messages naming the profile, bundle/preset, plugin package, and row id.
+ */
+function checkShippedProfileIsolation(
+  profileName: string,
+  finalEntries: readonly EntryOptions[],
+  sources: readonly BundlePatchSource[],
+  profilePath: string,
+  display: (path: string) => string,
+): string[] {
+  const finalFindings = collectShippedEntryFindings(finalEntries, profilePath)
+  if (finalFindings.length === 0) return []
+  const attribution = attributeShippedFindings(sources, profilePath)
+  return finalFindings.map((finding) => {
+    const source = attribution.get(finding.key)
+    const origin = source === undefined
+      ? display(profilePath)
+      : `${source.bundleName} (${display(source.file)})`
+    const presetTag = finding.presetId === undefined ? '' : `, preset "${finding.presetId}"`
+    const detail = finding.kind === 'forbidden-plugin'
+      ? `enables forbidden plugin ${finding.pluginName} (row id "${finding.rowId}")`
+      : `must set ${finding.pluginName} (row id "${finding.rowId}") config.search to false`
+    return `shipped profile "${profileName}" (${origin}${presetTag}) ${detail}`
+  })
+}
+
 /** Read the literal package lists that define installation-owned profile defaults and the optional bundles it ships. */
-function profilePackages(source: string): { packages: string[]; webBundles: string[]; optionalBundles: string[] } {
+function profilePackages(source: string): {
+  packages: string[]
+  profiles: Record<string, string[]>
+  optionalBundles: string[]
+} {
   const file = ts.createSourceFile(PROFILE_SOURCE, source, ts.ScriptTarget.Latest, true)
   const required = new Set(['PROFILE_TEMPLATES', 'DEFAULT_PROFILE_BUNDLES'])
   const found = new Set<string>()
   const packages: string[] = []
-  const webBundles: string[] = []
+  const profiles: Record<string, string[]> = {}
   const optionalBundles: string[] = []
   const literals = (node: ts.Node, path: string[]): void => {
     if (ts.isStringLiteralLike(node)) {
       if (path[0] === 'OPTIONAL_BUNDLES') optionalBundles.push(node.text)
       else if (node.text.startsWith('@')) packages.push(node.text)
-      if (path.join('.') === 'PROFILE_TEMPLATES.web.bundles') webBundles.push(node.text)
+      if (path.length === 3 && path[0] === 'PROFILE_TEMPLATES' && path[2] === 'bundles' && path[1] !== undefined) {
+        const list = profiles[path[1]] ??= []
+        list.push(node.text)
+      }
     } else if (ts.isArrayLiteralExpression(node)) node.elements.forEach((child) => { literals(child, path) })
     else if (ts.isObjectLiteralExpression(node)) node.properties.forEach((child) => { literals(child, path) })
     else if (ts.isPropertyAssignment(node)) {
@@ -396,8 +687,8 @@ function profilePackages(source: string): { packages: string[]; webBundles: stri
     }
   }
   if (found.size !== required.size) throw new Error(`${PROFILE_SOURCE}: missing default profile declarations`)
-  if (webBundles.length === 0) throw new Error(`${PROFILE_SOURCE}: missing default Web bundle list`)
-  return { packages, webBundles, optionalBundles }
+  if ((profiles.web?.length ?? 0) === 0) throw new Error(`${PROFILE_SOURCE}: missing default Web bundle list`)
+  return { packages, profiles, optionalBundles }
 }
 
 if (import.meta.main) {
@@ -411,3 +702,4 @@ if (import.meta.main) {
       + `${String(result.webPluginCount)} composed Web plugins exclude experimental packages.`)
   }
 }
+

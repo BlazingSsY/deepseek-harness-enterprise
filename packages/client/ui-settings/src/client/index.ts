@@ -13,11 +13,16 @@ import { ConfigForms } from './config-form.ts'
 import { SettingsDescribeMirror } from './settings-mirror.ts'
 
 export type {
-  SettingsLauncherOwnerProps, SettingsGeneralItemOwnerProps, SettingsHeaderOwnerProps, SettingsOnboardingOwnerProps,
-  SettingsPluginsTabOwnerProps, SettingsSectionIconOwnerProps, SettingsSectionOwnerProps, SettingsTriggerOwnerProps,
+  SettingsLauncherOwnerProps, SettingsGeneralItemOwnerProps, SettingsHeaderOwnerProps, SettingsNavigation,
+  SettingsOnboardingOwnerProps, SettingsPluginsTabOwnerProps, SettingsSectionIconOwnerProps,
+  SettingsSectionOwnerProps, SettingsTriggerOwnerProps,
 } from './contract/slots.ts'
 export type { ConfigForms } from './config-form.ts'
-export type { ConfigForm, ConfigFormSnapshot } from './config-form-types.ts'
+export type { ConfigForm, ConfigFormSnapshot, LockedFieldInfo, LockedFieldsMap } from './config-form-types.ts'
+export {
+  de, en, es, fr, ja, pt, resolveUiSettingsMessage, ru, zh,
+  type UiSettingsLocaleKey,
+} from './locales.ts'
 export type { SettingsSchemaService } from './schema.ts'
 export type { SchemaNode } from './schema.ts'
 export type {

@@ -19,8 +19,10 @@ import type { ModelSelection } from '@deepseek-ai/dsh-agent/types'
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { CommandContribution, PopupSelectSpec, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
+import type { ModelCatalog, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
 import { apply, inject } from '../src/client/index.ts'
+import { orderModelProviders } from '../src/client/provider-order.ts'
 import { zh } from '../src/client/locales.ts'
 
 const sid = (k: string): SessionId => k as SessionId
@@ -67,16 +69,24 @@ const GROUPS = [{
 }]
 
 /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
-async function bench(locale: 'zh' | 'en' = 'zh') {
+async function bench(locale: 'zh' | 'en' = 'zh', options: {
+  initialDefault?: ModelSelection | null
+  initialGroups?: ModelProviderGroup[]
+  catalogStatus?: ModelCatalog['catalogStatus']
+} = {}) {
   const ctx = new Context()
-  let defaultSelection: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
-  let selected = defaultSelection
+  let defaultSelection: ModelSelection | null = options.initialDefault === undefined
+    ? { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+    : options.initialDefault
+  let selected: ModelSelection | null = defaultSelection
   const calls = { models: 0, select: 0 }
+  let intranetRefreshCalls = 0
   const projections = new Map<SessionId, SnapshotStore<ModelSelectionProjection | undefined>>()
   // Whether the Host advertises available models for the current route.
   let routable = true
   let catalogFailure = false
-  let groups = GROUPS
+  let groups: ModelProviderGroup[] = options.initialGroups ?? GROUPS
+  let catalogStatus: ModelCatalog['catalogStatus'] = options.catalogStatus
   let selectionFailure: RemoteError<'session/writer-held'> | undefined
   const sessionRemote = {
     modelCatalog: () => {
@@ -86,9 +96,10 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
         ok: true as const,
         value: {
           default: defaultSelection,
-          routableProviders: routable ? ['deepseek-official'] : [],
+          routableProviders: routable ? groups.map(group => group.id) : [],
           groups: routable ? groups : [],
           failures: [],
+          ...catalogStatus === undefined ? {} : { catalogStatus },
         },
       })
     },
@@ -106,7 +117,13 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
       return Promise.resolve({ ok: true as const, value: { selected } })
     },
   }
-  const remote = Object.assign(new TestRemote(ctx), { session: sessionRemote })
+  const intranetRemote = {
+    refresh: () => {
+      intranetRefreshCalls += 1
+      return Promise.resolve({ ok: true as const, value: { modelCount: groups.flatMap(g => g.models).length } })
+    },
+  }
+  const remote = Object.assign(new TestRemote(ctx), { session: sessionRemote, intranetModels: intranetRemote })
   ctx.reflect.provide('remote.session', sessionRemote)
   const blocks = new Map<SessionId, { reason: string } | undefined>()
   ctx.provide('conversation', {
@@ -193,11 +210,13 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
     rejectSelection: () => {
       selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
     },
-    setHostCurrent: (selection: ModelSelection) => { defaultSelection = selection },
+    setHostCurrent: (selection: ModelSelection | null) => { defaultSelection = selection },
     setProjected: (id: SessionId, value: ModelSelectionProjection) => { projections.get(id)?.set(value) },
     address: (id: SessionId) => { addressed.add(id) },
-    setGroups: (next: typeof GROUPS) => { groups = next },
+    setGroups: (next: ModelProviderGroup[]) => { groups = next },
+    setCatalogStatus: (next: ModelCatalog['catalogStatus']) => { catalogStatus = next },
     setCatalogFailure: (next: boolean) => { catalogFailure = next },
+    intranetRefreshCalls: () => intranetRefreshCalls,
     setRoutable: (next: boolean) => { routable = next },
     blockOf: (key: string) => blocks.get(sid(key)),
   }
@@ -556,6 +575,7 @@ describe('ui-model-selection dual entry', () => {
     const face = b.seat().inject!(sid('child'))
     expect(face.available).toBe(false)
     face.load()
+    await expect(face.refresh?.()).resolves.toBeUndefined()
     await expect(face.select({ provider: 'deepseek', model: 'deepseek-v4-pro' })).resolves.toBeUndefined()
     await expect(b.ctx.modelDirectories.directoryFor(sid('child')).load())
       .rejects.toThrow(/unavailable for addressed subagent/)
@@ -566,6 +586,82 @@ describe('ui-model-selection dual entry', () => {
     b.ctx.emit('connection/reset')
     await Promise.resolve()
     expect(b.calls).toEqual({ models: 2, select: 0 })
+  })
+
+  it('becomes ready with null current and routable=false when catalog default and session selection are empty', async () => {
+    const b = await bench()
+    b.setHostCurrent(null)
+    b.remote.emit('llm/adapters-updated', [])
+    b.mint('empty')
+    const face = b.seat().inject!(sid('empty'))
+    await vi.waitFor(() => {
+      expect(face.directory.getSnapshot()).toMatchObject({
+        current: null,
+        routable: false,
+        status: 'ready',
+        error: null,
+      })
+    })
+  })
+
+  it('model-access-T27: prioritizes intranet provider first and hides DeepSeek account or key sign-in prompts in enterprise composition', async () => {
+    const intranetGroup: ModelProviderGroup = {
+      id: 'intranet',
+      name: '企业内网大模型服务',
+      models: [{ id: 'model-a', name: 'Model A' }],
+    }
+    expect(orderModelProviders([GROUPS[1]!, GROUPS[0]!, { ...GROUPS[0]!, id: 'deepseek-account', name: 'DeepSeek Account' }, intranetGroup])
+      .map(group => group.id)).toEqual(['intranet', 'deepseek-account', 'deepseek-official', 'external'])
+
+    const b = await bench('zh', {
+      initialDefault: null,
+      initialGroups: [intranetGroup],
+      catalogStatus: 'ok',
+    })
+    try {
+      const openSection = vi.fn()
+      b.ctx.provide('settingsNavigation', { openSection })
+      b.mint('ent')
+      const options = await b.popup().options(projection('ent'), new AbortController().signal)
+      expect(options).toEqual([{
+        id: 'intranet/model-a',
+        label: 'Model A',
+        group: { name: 'intranet', label: '企业内网大模型服务' },
+      }])
+      expect(options.some(option => option.group?.name === 'deepseek-account' || option.group?.name === 'deepseek-official')).toBe(false)
+      expect(JSON.stringify(options)).not.toMatch(/DeepSeek 账号|API key|登录/)
+
+      const face = b.seat().inject!(sid('ent'))
+      await face.refresh?.()
+      expect(b.intranetRefreshCalls()).toBe(1)
+      face.openDiagnostics?.()
+      expect(openSection).toHaveBeenCalledExactlyOnceWith('intranet')
+
+      b.setGroups([])
+      b.setCatalogStatus('never-fetched')
+      b.remote.emit('llm/models-updated', ['intranet'])
+      await vi.waitFor(() => {
+        expect(face.directory.getSnapshot().catalogStatus).toBe('never-fetched')
+      })
+      expect(b.popup().searchLabels?.()).toEqual({
+        placeholder: zh['search.placeholder'],
+        empty: zh['empty.unreachable'],
+        noResults: zh['search.empty'],
+      })
+
+      b.setCatalogStatus('invalid-client-config')
+      b.remote.emit('llm/models-updated', ['intranet'])
+      await vi.waitFor(() => {
+        expect(face.directory.getSnapshot().catalogStatus).toBe('invalid-client-config')
+      })
+      expect(b.popup().searchLabels?.()).toEqual({
+        placeholder: zh['search.placeholder'],
+        empty: zh['empty.invalidClientConfig'],
+        noResults: zh['search.empty'],
+      })
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
   })
 })
 

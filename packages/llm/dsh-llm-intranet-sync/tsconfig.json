@@ -9,6 +9,12 @@
   ],
   "references": [
     {
+      "path": "../../boot/app-boot"
+    },
+    {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
       "path": "../../../vendor/cordis"
     },
     {
@@ -22,6 +28,15 @@
     },
     {
       "path": "../../../vendor/loader"
+    },
+    {
+      "path": "../../util/atomic-write"
+    },
+    {
+      "path": "../../typert/protocol"
+    },
+    {
+      "path": "../../util/home-paths"
     }
   ]
 }

@@ -7,7 +7,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { Context } from '@deepseek-ai/cordis'
 import { bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  CredentialInfo, RemoteResult, SettingsNamespaceView,
+  CredentialInfo, ModelCatalog, RemoteResult, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import {
@@ -2436,4 +2436,406 @@ it.each([es, fr, de, ru, pt])('keeps capacity examples in translated validation 
       expect(parseCapacity(token!)).toBeGreaterThan(0)
     }
   }
+})
+
+describe('ModelsSection in enterprise mode', () => {
+  function mountEnterprise(options: {
+    modelCatalog?: () => Promise<RemoteResult<ModelCatalog>>
+    openDiagnostics?: () => void
+    resolveText?: ModelsSectionInjected['resolveText']
+  } = {}) {
+    const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
+    const modelCatalog = vi.fn(options.modelCatalog ?? (async () => remoteOk({
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [{
+        id: 'intranet',
+        name: 'Enterprise Intranet',
+        models: [
+          {
+            id: 'model-a',
+            name: 'Model A',
+            description: 'General enterprise model',
+            badge: { text: { en: 'Recommended', zh: '推荐' }, tone: 'info' as const },
+            reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+          },
+          {
+            id: 'Model B',
+            name: 'Model B',
+            description: '',
+            badge: { text: 'Legacy', tone: 'neutral' as const },
+            reasoning: { efforts: [] },
+          },
+        ],
+      }],
+      failures: [],
+      catalogStatus: 'ok' as const,
+    })))
+    const ctx = Object.assign(new Context(), {
+      remote: {
+        session: { modelCatalog },
+        llm: {
+          listProviders: vi.fn(() => Promise.resolve(remoteOk([]))),
+          listConfigurableProviders: vi.fn(() => Promise.resolve(remoteOk([]))),
+          discoverModels,
+        },
+        settings: {
+          describe: vi.fn(() => Promise.resolve(remoteOk({ writable: false, hasDocument: false, namespaces: [] }))),
+          mutate: vi.fn(() => Promise.resolve(remoteFail('read-only', 'settings/rejected'))),
+        },
+        credentials: {
+          describe: vi.fn(() => Promise.resolve(remoteOk({}))),
+          set: vi.fn(() => Promise.resolve(remoteFail('read-only'))),
+          unset: vi.fn(() => Promise.resolve(remoteFail('read-only'))),
+        },
+      },
+    })
+    const mirror = new SettingsDescribeMirror(ctx)
+    const controller = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    const renderView = () => render(<ModelsSection
+      controller={controller}
+      useSnapshot={bindSnapshotSelector(controller.store)}
+      operations={createModelsOperations(ctx)}
+      schema={settingsSchema}
+      t={t}
+      {...options.openDiagnostics === undefined ? {} : { openDiagnostics: options.openDiagnostics }}
+      {...options.resolveText === undefined ? {} : { resolveText: options.resolveText }}
+      renderSlot={() => null}
+    />)
+    return { ctx, controller, modelCatalog, discoverModels, renderView }
+  }
+
+  it('renders read-only models without add/edit/key/baseUrl/model-list controls or secrets (model-access-T28)', async () => {
+    const { controller, modelCatalog, discoverModels, renderView } = mountEnterprise({
+      resolveText: text => (typeof text === 'string' ? text : text.en),
+    })
+    const view = renderView()
+
+    // Initial idle render triggers load and stays read-only while loading.
+    expect(screen.getByText(en.enterpriseIntro)).toBeTruthy()
+    expect(screen.getByText(en.enterpriseReadOnlyTag)).toBeTruthy()
+
+    await waitFor(() => {
+      expect(screen.getByText('Model A')).toBeTruthy()
+    })
+    expect(screen.getByText('model-a')).toBeTruthy()
+    expect(screen.getByText('General enterprise model')).toBeTruthy()
+    expect(screen.getByText('Recommended')).toBeTruthy()
+    expect(screen.getByText(en.enterpriseCapabilityReasoning)).toBeTruthy()
+    expect(screen.getByText('Model B')).toBeTruthy()
+    expect(screen.getByText('Legacy')).toBeTruthy()
+    expect(screen.getAllByText(en.enterpriseCapabilityReasoning)).toHaveLength(1)
+    expect(screen.getByText('Enterprise Intranet')).toBeTruthy()
+
+    // Ensure no editable form controls or gateway secrets leak into text or attributes.
+    expect(view.container.querySelectorAll('input, select, textarea')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: en.add })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.addModel })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.edit })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.remove })).toBeNull()
+    expect(screen.queryByLabelText(en.keyInput)).toBeNull()
+    expect(screen.queryByLabelText(en.baseUrl)).toBeNull()
+    expect(view.container.innerHTML).not.toContain('gw.intra.test')
+    expect(view.container.innerHTML).not.toContain('k-test-client')
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(discoverModels).not.toHaveBeenCalled()
+
+    // Also cover fallback badge resolution when resolveText is omitted and model catalog updates (T32).
+    view.unmount()
+    const { renderView: renderFallback, controller: fallbackController } = mountEnterprise()
+    await fallbackController.load()
+    renderFallback()
+    expect(screen.getByText('Recommended')).toBeTruthy()
+    expect(screen.getByText('Legacy')).toBeTruthy()
+    expect(fallbackController.store.getSnapshot().status).toBe('ready')
+    expect(controller.store.getSnapshot().status).toBe('ready')
+  })
+
+  it('shows tiered empty states and opens intranet diagnostics without rendering provider forms (model-access-T29)', async () => {
+    const openDiagnostics = vi.fn()
+    let currentStatus: ModelCatalog['catalogStatus'] = 'never-fetched'
+    const { controller, discoverModels, renderView } = mountEnterprise({
+      openDiagnostics,
+      modelCatalog: async () => remoteOk({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        ...(currentStatus === undefined ? {} : { catalogStatus: currentStatus }),
+      }),
+    })
+
+    const view = renderView()
+    await waitFor(() => {
+      expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy()
+    })
+    expect(view.container.querySelectorAll('input, select, textarea')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+    expect(openDiagnostics).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+    await waitFor(() => {
+      expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy()
+    })
+
+    currentStatus = 'invalid-client-config'
+    await act(async () => { await controller.load() })
+    expect(screen.getByText(en.enterpriseEmptyInvalidConfig)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.retry })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+    expect(openDiagnostics).toHaveBeenCalledTimes(2)
+
+    currentStatus = 'signed-out'
+    await act(async () => { await controller.load() })
+    expect(screen.getByText(en.enterpriseEmptySignedOut)).toBeTruthy()
+
+    currentStatus = 'ok'
+    await act(async () => { await controller.load() })
+    expect(screen.getByText(en.enterpriseEmptyModels)).toBeTruthy()
+    expect(discoverModels).not.toHaveBeenCalled()
+
+    cleanup()
+    const withoutHandler = mountEnterprise({
+      modelCatalog: async () => remoteOk({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        catalogStatus: 'invalid-client-config',
+      }),
+    })
+    withoutHandler.renderView()
+    await waitFor(() => {
+      expect(screen.getByText(en.enterpriseEmptyInvalidConfig)).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+  })
+
+  it('renders error and partial-failure states with retry and diagnostics actions', async () => {
+    let fail = true
+    const { controller, discoverModels, renderView } = mountEnterprise({
+      modelCatalog: async () => fail
+        ? remoteFail('gateway offline', 'gateway/internal')
+        : remoteOk({
+          default: null,
+          routableProviders: [],
+          groups: [],
+          failures: [{ id: 'intranet', name: 'Enterprise Intranet', message: 'timeout' }],
+          catalogStatus: 'ok',
+        }),
+    })
+
+    renderView()
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe(`${en.enterpriseLoadFailed}: gateway offline`)
+    })
+    // Clicking diagnostics without an injected callback stays a safe no-op.
+    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe('Enterprise Intranet: timeout')
+    })
+    expect(controller.store.getSnapshot().status).toBe('ready')
+    expect(discoverModels).not.toHaveBeenCalled()
+
+    cleanup()
+    const openDiagnostics = vi.fn()
+    const withHandler = mountEnterprise({
+      openDiagnostics,
+      modelCatalog: async () => remoteFail('gateway offline', 'gateway/internal'),
+    })
+    withHandler.renderView()
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe(`${en.enterpriseLoadFailed}: gateway offline`)
+    })
+    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+    expect(openDiagnostics).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses the loaded catalog across three open/close cycles without calling discoverModels (model-access-T31)', async () => {
+    const { modelCatalog, discoverModels, renderView } = mountEnterprise()
+
+    const first = renderView()
+    await waitFor(() => { expect(screen.getByText('Model A')).toBeTruthy() })
+    first.unmount()
+
+    const second = renderView()
+    expect(screen.getByText('Model A')).toBeTruthy()
+    second.unmount()
+
+    const third = renderView()
+    expect(screen.getByText('Model A')).toBeTruthy()
+    third.unmount()
+
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(discoverModels).not.toHaveBeenCalled()
+  })
+
+  it('updates the open read-only view when new catalog snapshots arrive (model-access-T32)', async () => {
+    let models = [{ id: 'model-a', name: 'Model A' }]
+    const { controller, renderView } = mountEnterprise({
+      modelCatalog: async () => remoteOk({
+        default: null,
+        routableProviders: ['intranet'],
+        groups: [{ id: 'intranet', name: 'Enterprise Intranet', models }],
+        failures: [],
+        catalogStatus: 'ok',
+      }),
+    })
+
+    const view = renderView()
+    await waitFor(() => { expect(screen.getByText('Model A')).toBeTruthy() })
+    expect(screen.queryByText('Model B')).toBeNull()
+
+    models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }]
+    await act(async () => { await controller.load() })
+    expect(screen.getByText('Model A')).toBeTruthy()
+    expect(screen.getByText('Model B')).toBeTruthy()
+    expect(view.container.querySelectorAll('input, select, textarea')).toHaveLength(0)
+  })
+})
+
+describe('ModelsSection policy locking (non-enterprise)', () => {
+  async function mountWithLocks(options: {
+    namespaces: SettingsNamespaceView[]
+    configuredKeys?: readonly string[]
+    withCommonAdminLabel?: boolean
+  }) {
+    const scripted = scriptedFace()
+    scripted.face.settings.describe.mockResolvedValue(remoteOk({
+      writable: true,
+      hasDocument: true,
+      namespaces: options.namespaces,
+    }))
+    if (options.configuredKeys !== undefined) {
+      const configured = new Set(options.configuredKeys)
+      scripted.face.credentials.describe.mockImplementation((refs: string[]) =>
+        Promise.resolve(remoteOk(
+          Object.fromEntries(refs.map(ref => [ref, { configured: configured.has(ref), writable: true }])),
+        )))
+    }
+    const ctx = ctxWith(scripted.face)
+    const mirror = new SettingsDescribeMirror(ctx)
+    const controller = new ModelsSettingsStore(ctx, settingsSchema, mirror)
+    await controller.load()
+    const translate = ((key: string) => {
+      if (options.withCommonAdminLabel === true && key === 'settings.configuredByAdmin') {
+        return 'Configured by administrator'
+      }
+      return (en as Record<string, string>)[key] ?? key
+    }) as ModelsSectionInjected['t']
+    const view = render(<ModelsSection
+      controller={controller}
+      useSnapshot={bindSnapshotSelector(controller.store)}
+      operations={operationsWith(scripted.face)}
+      schema={settingsSchema}
+      t={translate}
+      renderSlot={() => null}
+    />)
+    return { view, scripted, controller, mirror }
+  }
+
+  it('shows AdminLockedBadge, disables Delete, and renders ProviderEditor readOnly for locked pi-ai paths while leaving siblings editable', async () => {
+    const exactLocked = wireNamespaces().map((ns): SettingsNamespaceView => {
+      if (ns.ns === 'llm-deepseek') return { ...ns, lockedFields: {} }
+      if (ns.ns === 'llm-pi-ai') {
+        return {
+          ...ns,
+          lockedFields: {
+            'providers.openai': { value: { baseURL: 'https://proxy' }, source: 'embedded' },
+            'providers.other': { value: {}, source: 'embedded' },
+            unrelated: { value: true, source: 'embedded' },
+          },
+        }
+      }
+      return ns
+    })
+
+    await mountWithLocks({ namespaces: exactLocked, withCommonAdminLabel: true })
+
+    // Only `openai` carries the common-dictionary administrator lock badge.
+    expect(screen.getAllByText('Configured by administrator')).toHaveLength(1)
+    const openaiEdit = screen.getByRole('button', { name: openaiCopy(en.editProvider) })
+    const openaiDelete = screen.getByRole<HTMLButtonElement>('button', { name: openaiCopy(en.removeProvider) })
+    const zombieDelete = screen.getByRole<HTMLButtonElement>('button', { name: providerCopy(en.removeProvider, { provider: 'zombie', displayName: 'zombie' }) })
+    expect(openaiDelete.disabled).toBe(true)
+    expect(zombieDelete.disabled).toBe(false)
+
+    // Opening the locked row mounts ProviderEditor in readOnly mode.
+    fireEvent.click(openaiEdit)
+    const openaiRow = within(openaiEdit.closest('li')!)
+    expect(openaiRow.getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(true)
+    cleanup()
+
+    // Sub-path locks (`providers.openai.baseURL`) also lock the provider row and fall back to `enterpriseReadOnlyTag` without common.
+    const nestedLocked = wireNamespaces().map((ns): SettingsNamespaceView =>
+      ns.ns === 'llm-pi-ai'
+        ? { ...ns, lockedFields: { 'providers.openai.baseURL': { value: 'https://proxy', source: 'override' } } }
+        : ns)
+    await mountWithLocks({ namespaces: nestedLocked, withCommonAdminLabel: false })
+    expect(screen.getAllByText(en.enterpriseReadOnlyTag)).toHaveLength(1)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: openaiCopy(en.removeProvider) }).disabled).toBe(true)
+  })
+
+  it('disables Add when pi-ai providers root is locked and switches open add editors to readOnly', async () => {
+    const { scripted, controller, mirror } = await mountWithLocks({
+      namespaces: wireNamespaces(),
+      withCommonAdminLabel: true,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.add }))
+    expect(within(screen.getByRole('tabpanel', { name: en.addCatalog })).getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(false)
+
+    // Lock `llm-pi-ai.providers` while the add drawer is open, then switch tabs to verify both forms become read-only.
+    scripted.face.settings.describe.mockResolvedValue(remoteOk({
+      writable: true,
+      hasDocument: true,
+      namespaces: wireNamespaces().map(ns =>
+        ns.ns === 'llm-pi-ai'
+          ? { ...ns, revision: 1, lockedFields: { providers: { value: {}, source: 'embedded' } } }
+          : ns),
+    }))
+    await act(async () => {
+      await mirror.load()
+      await controller.load()
+    })
+
+    expect(within(screen.getByRole('tabpanel', { name: en.addCatalog })).getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('tab', { name: en.addCustom }))
+    const customPanel = within(screen.getByRole('tabpanel', { name: en.addCustom }))
+    expect(customPanel.getByRole<HTMLInputElement>('textbox', { name: en.customRoute }).disabled).toBe(true)
+
+    fireEvent.click(customPanel.getByRole('button', { name: en.cancel }))
+    const addButton = screen.getByRole<HTMLButtonElement>('button', { name: en.add })
+    expect(addButton.disabled).toBe(true)
+    expect(within(addButton.parentElement!).getByText('Configured by administrator')).toBeTruthy()
+    expect(screen.getAllByText('Configured by administrator')).toHaveLength(3)
+  })
+
+  it('marks DeepSeek locked on both list rows and first-run setup cards when llm-deepseek has lockedFields', async () => {
+    const deepSeekLocked = wireNamespaces().map((ns): SettingsNamespaceView =>
+      ns.ns === 'llm-deepseek'
+        ? { ...ns, lockedFields: { apiKeyEnv: { value: 'DEEPSEEK_API_KEY', source: 'embedded' } } }
+        : ns)
+
+    await mountWithLocks({ namespaces: deepSeekLocked, withCommonAdminLabel: true })
+    expect(screen.getAllByText('Configured by administrator')).toHaveLength(1)
+    const edit = screen.getByRole('button', { name: deepSeekCopy(en.editProvider) })
+    fireEvent.click(edit)
+    expect(within(edit.closest('li')!).getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(true)
+    cleanup()
+
+    const firstRunLocked = wireNamespaces().map((ns): SettingsNamespaceView =>
+      ns.ns === 'llm-deepseek'
+        ? { ...ns, lockedFields: { '': { value: {}, source: 'embedded' } } }
+        : ns)
+    await mountWithLocks({
+      namespaces: firstRunLocked,
+      configuredKeys: [],
+      withCommonAdminLabel: true,
+    })
+    expect(screen.getByText('Configured by administrator')).toBeTruthy()
+    expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(true)
+  })
 })

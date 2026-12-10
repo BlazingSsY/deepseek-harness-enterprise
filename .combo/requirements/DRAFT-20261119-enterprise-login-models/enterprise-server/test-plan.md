@@ -425,7 +425,7 @@
 - 怎么验：单测（集成，`gateway-models.spec.ts`）
 - 给定 模型配置不变
 - 当 `u1001` 连续请求两次
-- 那么 两次响应体逐字节相同，服务端不因拉取写任何数据
+- 那么 解析后的模型 ID、能力和可见范围相同，模型与授权配置未改变；不约束 JSON 序列化或访问记录更新时间
 
 ### enterprise-server-T39 并发：拉取列表与管理员下线模型同时发生
 
@@ -481,15 +481,15 @@
 - 当 只带 K1 请求；只带用户令牌请求；管理员停用 `u1001` 后带令牌和 K1 请求
 - 那么 前两次 401（`unauthorized` / `client_key_invalid`），第三次 403（`account_disabled`），假上游一次请求都没收到
 
-### enterprise-server-T44 出错：上游失败
+### enterprise-server-T44 出错：上游失败及流内错误帧脱敏
 
 - 类型：出错
 - 需求：R103、R13
 - 优先级：P1
 - 怎么验：单测（集成，`gateway-chat.spec.ts`）
-- 给定 假上游对 A 返回 500，错误体中含 `sk-upstream-A-0001`；另一次让假上游拒绝连接
-- 当 `u1001` 请求 A
-- 那么 两次都返回 502，错误码 `upstream_error`；响应体不含上游 key 和上游地址
+- 给定 假上游第一次对 A 返回 500 且错误体含 `sk-upstream-A-0001`；第二次拒绝连接；第三次先返回 `200 text/event-stream` 吐出一帧正常内容后再写出 `data: {"error":{"message":"bad key sk-upstream-A-0001"}}`
+- 当 `u1001` 三次请求 A
+- 那么 前两次返回 502（`upstream_error`）；第三次流内拦截上游错误并替换为标准 `upstream_error` 帧后发 `data: [DONE]` 结束；三次响应体与 SSE 流中均不含 `sk-upstream-A-0001` 和上游地址
 
 ### enterprise-server-T45 边界：更换上游 key 后下一次请求用新 key
 
@@ -650,25 +650,25 @@
 - 当 管理员解锁 `u1001`，`u1001` 立即用正确密码登录
 - 那么 解锁 200；登录 200，失败计数为 0
 
-### enterprise-server-T60 边界：编辑用户部门后可见模型随之变化
+### enterprise-server-T60 边界：编辑用户资料与部门后可见模型随之变化
 
 - 类型：边界
-- 需求：R3、R15
+- 需求：R3、R4、R15
 - 优先级：P1
 - 怎么验：单测（集成，`admin-users.spec.ts`）
-- 给定 `u2001` 属于 D2，B 只对 D1 可见
-- 当 管理员把 `u2001` 部门改为 D1，`u2001` 用原访问令牌再拉列表
-- 那么 列表包含 B；登录资料中的 `department` 为 D1
+- 给定 `u2001` 属于公司 C2、部门 D2、账户名"李四"，B 只对 D1 可见
+- 当 管理员把 `u2001` 的公司改为 C1、部门改为 D1、账户名改为"李四（新）"，`u2001` 用原访问令牌再拉列表并刷新令牌
+- 那么 列表包含 B；刷新返回的资料中 `company` 为 C1、`department` 为 D1、`displayName` 为"李四（新）"
 
-### enterprise-server-T61 出错：管理员停用自己
+### enterprise-server-T61 出错：唯一活跃管理员停用或降级自己
 
 - 类型：出错
 - 需求：R2
 - 优先级：P2
 - 怎么验：单测（集成，`admin-users.spec.ts`）
-- 给定 只有一个管理员 `admin`
-- 当 `admin` 停用自己
-- 那么 409，错误码 `last_admin`；`admin` 仍是启用状态
+- 给定 只有一个活跃管理员 `admin`
+- 当 `admin` 请求停用自己；另一次请求 `PATCH /admin/api/users/:id` 把自己的 `role` 改为 `user`
+- 那么 两次都返回 409，错误码 `last_admin`；`admin` 仍是启用状态的管理员
 
 ### enterprise-server-T62 并发：两个管理员同时创建同名用户
 

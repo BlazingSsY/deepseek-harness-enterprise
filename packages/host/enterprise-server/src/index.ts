@@ -1,0 +1,148 @@
+/** SQLite-backed health, authentication, administrator shell, model discovery, and token maintenance for the enterprise server profile. */
+import { fileURLToPath } from 'node:url'
+import { Context, Service } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/cordis-plugin-timer'
+import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver'
+import z from '@deepseek-ai/schemastery'
+import { openEnterpriseDb } from './db/schema.ts'
+import { adminRoutes, clientKeysRoute, modelsRoute, settingsRoute, usersRoute } from './http/admin-routes.ts'
+import { createAdminStatic } from './http/admin-static.ts'
+import { createChangePasswordHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
+import { gatewayRoutes } from './http/gateway-routes.ts'
+import { AuthService } from './services/auth-service.ts'
+import { ClientKeyService } from './services/client-key-service.ts'
+import { ModelAdminService } from './services/model-admin-service.ts'
+import { ProxyService } from './services/proxy-service.ts'
+import { SettingsService } from './services/settings-service.ts'
+import { UserAdminService } from './services/user-admin-service.ts'
+import type { EnterpriseDbConfig } from './types.ts'
+
+export { ENTERPRISE_SERVER_SCHEMA_VERSION, EnterpriseDbError, openEnterpriseDb } from './db/schema.ts'
+export { serializeEnterpriseError } from './http/errors.ts'
+export type { EnterpriseErrorBody, EnterpriseErrorCode, EnterpriseErrorDetails } from './http/errors.ts'
+export type { ClientKeyId, EnterpriseDbConfig, EnterpriseUserId } from './types.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context { enterpriseServer: EnterpriseServer }
+}
+
+const DEFAULT_ADMIN_STATIC_DIR = fileURLToPath(new URL('../static/', import.meta.url))
+
+/** Enterprise listener resources and the limits used by its HTTP handlers. */
+export interface Config extends EnterpriseDbConfig {
+  /** Upstream request deadline in milliseconds. */
+  upstreamTimeoutMs: number
+  /** Maximum JSON request size in bytes. */
+  maxJsonBodyBytes: number
+  /** Maximum CSV upload size in bytes. */
+  maxCsvBodyBytes: number
+  /** Time between refresh-token cleanup runs in milliseconds. */
+  cleanupIntervalMs: number
+  /** Directory for the administrator's static files. */
+  adminStaticDir?: string
+  /** Clock returning Unix milliseconds. Defaults to the system clock. */
+  clock?: () => number
+}
+
+/** Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer. */
+export default class EnterpriseServer extends Service {
+  static inject = ['webServer', 'timer']
+  static Config: z<Config> = z.object({
+    dbPath: z.string().min(1).required(),
+    bootstrapAdminUsername: z.string().min(1).default('admin'),
+    bootstrapAdminPassword: z.string().role('secret'),
+    upstreamTimeoutMs: z.natural().min(1).max(2_147_483_647).default(30_000),
+    maxJsonBodyBytes: z.natural().min(1).default(2_097_152),
+    maxCsvBodyBytes: z.natural().min(1).default(10_485_760),
+    cleanupIntervalMs: z.natural().min(1).max(2_147_483_647).default(3_600_000),
+    adminStaticDir: z.string().default(DEFAULT_ADMIN_STATIC_DIR),
+    clock: z.function(),
+  })
+
+  constructor(ctx: Context, private readonly config: Config) {
+    super(ctx, 'enterpriseServer')
+  }
+
+  async [Service.init](): Promise<void> {
+    const { ctx, config } = this
+    if (ctx.webServer.protocol === 'http:' && !isLoopbackHost(ctx.webServer.host)) {
+      throw new Error('Enterprise HTTP requires a loopback bind behind the TLS reverse proxy. Configure native TLS for a network listener.')
+    }
+
+    await ctx.effect(async function* () {
+      const db = await openEnterpriseDb(config)
+      yield () => { db.close() }
+
+      const probe = db.prepare('SELECT 1')
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/healthz',
+        resource: () => {
+          try {
+            probe.get()
+            return Promise.resolve(Response.json({ ok: true }))
+          } catch {
+            return Promise.resolve(Response.json({ ok: false }, { status: 503 }))
+          }
+        },
+      })
+
+      const now = config.clock ?? Date.now
+      const auth = new AuthService(db, now)
+      yield () => auth.close()
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/login',
+        handler: createLoginHandler(auth, config.maxJsonBodyBytes),
+      })
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/refresh',
+        handler: createRefreshHandler(auth, config.maxJsonBodyBytes),
+      })
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/logout',
+        handler: createLogoutHandler(auth, config.maxJsonBodyBytes),
+      })
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/change-password',
+        handler: createChangePasswordHandler(auth, config.maxJsonBodyBytes),
+      })
+
+      const proxy = new ProxyService(db, config.upstreamTimeoutMs, ctx.logger)
+      yield () => proxy.close()
+      for (const route of gatewayRoutes(db, proxy, config.maxJsonBodyBytes, now, ctx.logger)) {
+        yield ctx.webServer.register(route)
+      }
+
+      const users = new UserAdminService(db, now)
+      yield () => users.close()
+      for (const route of adminRoutes(auth, config.maxJsonBodyBytes)) yield ctx.webServer.register(route)
+      yield ctx.webServer.register(usersRoute(auth, users, config.maxJsonBodyBytes, config.maxCsvBodyBytes, ctx.logger))
+      yield ctx.webServer.register(modelsRoute(auth, new ModelAdminService(db, now), config.maxJsonBodyBytes, ctx.logger))
+      yield ctx.webServer.register(clientKeysRoute(auth, new ClientKeyService(db, now), config.maxJsonBodyBytes, ctx.logger))
+      yield ctx.webServer.register(settingsRoute(auth, new SettingsService(db), config.maxJsonBodyBytes, ctx.logger))
+      const adminStatic = await createAdminStatic(config.adminStaticDir ?? DEFAULT_ADMIN_STATIC_DIR)
+      yield ctx.webServer.registerFallback(adminStatic)
+
+      const cleanup = (): void => {
+        try {
+          const cutoff = now() - 7 * 24 * 60 * 60 * 1000
+          db.prepare(`
+            DELETE FROM refresh_tokens
+            WHERE revoked_at < ?
+               OR last_used_at < ? - 1000 * (
+                 SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds'
+               )
+          `).run(cutoff, cutoff)
+        } catch (error) {
+          ctx.logger.warn('Enterprise refresh-token cleanup failed', error)
+        }
+      }
+      cleanup()
+      yield ctx.interval(cleanup, config.cleanupIntervalMs)
+    }, 'enterpriseServer.database')
+  }
+}

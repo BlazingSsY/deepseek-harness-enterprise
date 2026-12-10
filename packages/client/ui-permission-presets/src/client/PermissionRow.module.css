@@ -25,6 +25,13 @@
   }
 }
 
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .title {
   font-size: 14px;
   font-weight: 400;

@@ -97,4 +97,42 @@ describe('permission admission during activation', () => {
     }
     expect(published).toHaveBeenCalledTimes(1)
   })
+
+  it('falls back to workspace-write with a warning when configured defaultPreset is unavailable or disallowed (T3)', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(ApprovalService, { policy: 'ask' })
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('permission initialization test does not execute shell commands') },
+      run() { throw new Error('permission initialization test does not execute shell commands') },
+      start() { throw new Error('permission initialization test does not execute shell commands') },
+    })
+    ctx.provide('systemPolicy', {
+      allowedPermissionPresets: ['read-only', 'workspace-write'],
+    })
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      await ctx.plugin(PermissionPresetService, {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+        defaultPreset: 'danger-full-access',
+      })
+      expect(ctx.permissionPresets.defaultPreset).toBe('workspace-write')
+      expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('danger-full-access'))).toBe(true)
+
+      const { agent } = await ctx.agents.create({ sessionId: SessionId('fallback-default-agent') })
+      expect(ctx.permissionPresets.current(agent.session)).toBe('workspace-write')
+      expect(ctx.approval.overrideOf(agent.session)).toBe('ask')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

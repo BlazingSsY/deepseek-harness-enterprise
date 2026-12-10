@@ -4,14 +4,19 @@
  * catalog injection, unavailable-model refusals, and the prompt-assembly
  * boundary for a running selection change.
  */
-import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AgentModel, modelSelectionProjectionDefinition, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import { UserSelectionStore } from '@deepseek-ai/dsh-agent-default-model'
 import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as IntranetSync from '@deepseek-ai/dsh-llm-intranet-sync'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
-import { describe, expect, it, vi, onTestFinished } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import AttachmentStore from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, { LlmAdapter, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
@@ -32,6 +37,23 @@ function request<P>(payload: P): P {
 }
 
 let nextRequestId = 1
+
+const originalDshHome = process.env['DSH_HOME']
+let testDshHome = ''
+
+beforeEach(async () => {
+  testDshHome = await mkdtemp(join(tmpdir(), 'dsh-session-models-'))
+  process.env['DSH_HOME'] = testDshHome
+})
+
+afterEach(async () => {
+  if (originalDshHome === undefined) delete process.env['DSH_HOME']
+  else process.env['DSH_HOME'] = originalDshHome
+  if (testDshHome.length > 0) {
+    await rm(testDshHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
+    testDshHome = ''
+  }
+})
 function promptRequest(
   payload: Omit<SessionPromptRequest, 'requestId'>,
 ): SessionPromptRequest {
@@ -128,11 +150,12 @@ async function harness(logged?: {
     })
   }
   const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
-  const options = {
-    get provider() { return ctx.agentDefaultModel.currentSelection().provider },
-    get model() { return ctx.agentDefaultModel.currentSelection().model },
-    get reasoningEffort() { return ctx.agentDefaultModel.currentSelection().reasoningEffort },
-  }
+  const options: AgentOptions = {}
+  Object.defineProperties(options, {
+    provider: { enumerable: true, get: () => ctx.agentDefaultModel.currentSelection()?.provider },
+    model: { enumerable: true, get: () => ctx.agentDefaultModel.currentSelection()?.model },
+    reasoningEffort: { enumerable: true, get: () => ctx.agentDefaultModel.currentSelection()?.reasoningEffort },
+  })
   const agent = {
     id: session.id,
     options,
@@ -359,33 +382,20 @@ describe('Web session model selection', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each([false, true])('account login replaces a saved default only without another API key: %s', async (configuredKey) => {
+  it('leaves saved or empty defaults untouched when initializeDefaultModel runs', async () => {
     const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
     const configured = await configurationFixture({ hmr: false })
     const { ctx } = await harness(undefined, configured.ctx)
-    ctx.effect(() => ctx.llm.registerAdapter(['deepseek-account'], new CatalogAdapter('Account', [
-      { provider: 'deepseek-account', id: 'first-model', name: 'First' },
-      { provider: 'deepseek-account', id: 'second-model', name: 'Second' },
-    ], REASONING)))
-    const describe = vi.fn(async () => ({ configured: configuredKey, writable: true }))
-    ctx.provide('credentials', { describe } as never)
-    ctx.effect(() => ctx.llm.registerConfigurableProviders([
-      { provider: 'deepseek-account', displayName: 'Account', settingsNs: 'account', settingsPath: [] },
-      { provider: 'removed-model-provider', displayName: 'Custom', settingsNs: 'first', settingsPath: ['providers', 'custom'] },
-    ]))
-    vi.spyOn(ctx.settings, 'describe').mockReturnValue([{
-      ns: 'first' as never, autoGenerate: false, schema: {}, revision: 0, applies: 'live',
-      value: { providers: { custom: { apiKeyEnv: 'CUSTOM_API_KEY', models: [] } } },
-    }])
-    await ctx.agentDefaultModel.saveSelection({ provider: 'removed', model: 'saved' })
     const controller = await createSessionTestController(ctx, {
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(), cwd: '/tmp',
     })
+    await ctx.agentDefaultModel.clearSelection()
     await controller.initializeDefaultModel()
-    expect(describe).toHaveBeenCalledWith('CUSTOM_API_KEY')
-    expect(ctx.agentDefaultModel.currentSelection()).toEqual(configuredKey
-      ? { provider: 'removed', model: 'saved' }
-      : { provider: 'deepseek-account', model: 'first-model', reasoningEffort: 'high' })
+    expect(ctx.agentDefaultModel.currentSelection()).toBeUndefined()
+
+    await ctx.agentDefaultModel.saveSelection({ provider: 'origin-gateway', model: 'A' })
+    await controller.initializeDefaultModel()
+    expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'origin-gateway', model: 'A' })
     await ctx.fiber.dispose()
   })
 
@@ -686,7 +696,7 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
-  it('admits saved selections without querying the advisory model catalog', async () => {
+  it('checks model availability at prompt admission and blocks when catalog lookup fails', async () => {
     const { ctx, sessionId, agent } = await harness()
     const followup = vi.fn()
     Object.assign(agent, { followup })
@@ -698,8 +708,13 @@ describe('Web session model selection', () => {
     try {
       expect(await remote.prompt(promptRequest({
         sessionId, mode: 'queue', content: [{ type: 'text', text: 'hello' }],
+      }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+      expect(list).toHaveBeenCalledOnce()
+      expect(followup).not.toHaveBeenCalled()
+
+      expect(await remote.prompt(promptRequest({
+        sessionId, mode: 'queue', content: [{ type: 'text', text: 'hello again' }],
       }))).toMatchObject({ ok: true, value: { accepted: true } })
-      expect(list).not.toHaveBeenCalled()
       expect(followup).toHaveBeenCalledOnce()
     } finally {
       list.mockRestore()
@@ -724,7 +739,7 @@ describe('Web session model selection', () => {
     }
   })
 
-  it('admits an unavailable saved route for execution without rewriting the selection', async () => {
+  it('rejects an unavailable saved route at prompt admission without rewriting the selection', async () => {
     const { ctx, sessionId, agent } = await harness()
     const followup = vi.fn()
     Object.assign(agent, { followup })
@@ -733,13 +748,19 @@ describe('Web session model selection', () => {
       cwd: '/tmp',
     })
 
-    const admitted = await remote.prompt(promptRequest({
+    const refused = await remote.prompt(promptRequest({
       sessionId, mode: 'queue' as const, content: [{ type: 'text' as const, text: 'hi' }],
     }))
-    expect(admitted).toMatchObject({ ok: true, value: { accepted: true } })
-    expect(followup).toHaveBeenCalledOnce()
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: 'session/model-unavailable',
+        details: { provider: 'deleted-gateway', model: 'deleted-model' },
+      },
+    })
+    expect(followup).not.toHaveBeenCalled()
     const unavailableCatalog = await buildModelCatalog(ctx)
-    expect(unavailableCatalog.routableProviders.includes(currentSelection(ctx, sessionId).provider)).toBe(false)
+    expect(unavailableCatalog.routableProviders.includes(currentSelection(ctx, sessionId)?.provider ?? '')).toBe(false)
 
     expect(await remote.selectModel(request({
       sessionId, provider: 'deepseek-official', model: 'unlisted-but-served',
@@ -748,7 +769,7 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
-  it('admits a removed model without changing its saved selection', async () => {
+  it('rejects a removed model at prompt admission without changing its saved selection', async () => {
     const { ctx, sessionId, agent } = await harness({ provider: 'deepseek-official', model: 'removed-model' })
     const remote = await createSessionTestRemote(ctx, {
       defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }), cwd: '/tmp',
@@ -757,8 +778,14 @@ describe('Web session model selection', () => {
     const followup = vi.fn()
     Object.assign(agent, { followup })
     expect(await remote.prompt(promptRequest({ sessionId, mode: 'queue', content: [{ type: 'text', text: 'hi' }] })))
-      .toMatchObject({ ok: true, value: { accepted: true } })
-    expect(followup).toHaveBeenCalledOnce()
+      .toMatchObject({
+        ok: false,
+        error: {
+          code: 'session/model-unavailable',
+          details: { provider: 'deepseek-official', model: 'removed-model' },
+        },
+      })
+    expect(followup).not.toHaveBeenCalled()
     expect(agent.session.snapshotEvents()).toEqual(events)
     expect(currentSelection(ctx, sessionId)).toMatchObject({ provider: 'deepseek-official', model: 'removed-model' })
     await ctx.fiber.dispose()
@@ -904,23 +931,169 @@ describe('Web session model selection', () => {
   })
 })
 
-it('initializes the account model without reasoning metadata and rejects an empty account catalog', async () => {
+it('enforces empty enterprise defaults until selection, blocks unselected prompts, and supports T1-T5', async () => {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const configured = await configurationFixture({ hmr: false })
+  const profile = { userId: 'usr_u1' }
+  configured.ctx.provide('enterpriseIdentity', {
+    profile,
+  } as never)
+  configured.ctx.provide('intranetModels', {
+    catalogStatus: () => 'never-fetched' as const,
+  } as never)
+
+  const { ctx, agent, sessionId } = await harness(undefined, configured.ctx)
+  onTestFinished(() => ctx.fiber.dispose())
+  const saveImages = vi.fn(() => Promise.resolve([{
+    attachmentId: 'unused', mediaType: 'image/png' as const, bytes: 1, width: 1, height: 1,
+  }]))
+  ctx.provide('attachments', Object.setPrototypeOf({ saveImages }, AttachmentStore.prototype) as never)
+  const followup = vi.fn()
+  Object.assign(agent, { followup })
+
+  const windowA = await createSessionTestRemote(ctx, {
+    defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(), cwd: '/tmp',
+  })
+  const windowB = await createSessionTestRemote(ctx, {
+    defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(), cwd: '/tmp',
+  })
+
+  expect(await windowA.initializeDefaultModel()).toEqual({ ok: true, value: undefined })
+  expect(ctx.agentDefaultModel.currentSelection()).toBeUndefined()
+  expect(expectValue(await windowA.modelCatalog())).toMatchObject({
+    default: null,
+    catalogStatus: 'never-fetched',
+  })
+
+  const eventsBefore = agent.session.snapshotEvents().length
+  const image = { type: 'image' as const, mediaType: 'image/png' as const, data: 'AQ==' }
+  expect(await windowA.prompt(promptRequest({
+    sessionId, mode: 'queue', content: [{ type: 'text', text: 'no model yet' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable', details: {} } })
+  expect(await windowA.prompt(promptRequest({
+    sessionId, mode: 'queue', content: [image],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable', details: {} } })
+  expect(saveImages).not.toHaveBeenCalled()
+  expect(followup).not.toHaveBeenCalled()
+  expect(agent.session.snapshotEvents()).toHaveLength(eventsBefore)
+
+  expectValue(await windowA.selectModel(request({
+    sessionId, provider: 'deepseek-official', model: 'deepseek-chat',
+  })))
+  expect(await windowA.prompt(promptRequest({
+    sessionId, mode: 'queue', content: [{ type: 'text', text: 'now selected' }],
+  }))).toMatchObject({ ok: true, value: { accepted: true } })
+  expect(followup).toHaveBeenCalledOnce()
+
+  // T5: another window sharing the Host observes the updated default selection.
+  await expect.poll(async () => expectValue(await windowB.modelCatalog()).default)
+    .toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+
+  // T4: re-running initializeDefaultModel never overwrites the chosen selection.
+  expect(await windowB.initializeDefaultModel()).toEqual({ ok: true, value: undefined })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+})
+
+it('inherits source session model on fork, handles empty fork selection safely, and reads dynamic agentOptions', async () => {
   const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
   const configured = await configurationFixture({ hmr: false })
   const { ctx } = await harness(undefined, configured.ctx)
-  ctx.provide('credentials', { describe: vi.fn() } as never)
-  const dispose = ctx.llm.registerAdapter(['deepseek-account'], new CatalogAdapter('Account', [
-    { provider: 'deepseek-account', id: 'basic', name: 'Basic' },
-  ]))
-  const controller = await createSessionTestController(ctx, {
+  onTestFinished(() => ctx.fiber.dispose())
+
+  const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const createdAgentOptions: Record<string, unknown>[] = []
+  ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [] } as never)
+  ctx.agents.setFactory({
+    async createAgent(ownerCtx, createOptions) {
+      createdAgentOptions.push({ ...createOptions.agentOptions })
+      const session = ctx.sessions.create(createOptions.sessionId, {
+        ...createOptions.seed === undefined ? {} : { seed: createOptions.seed },
+        ...createOptions.inheritedEventCount === undefined ? {} : { inheritedEventCount: createOptions.inheritedEventCount },
+        ...createOptions.meta === undefined ? {} : { meta: createOptions.meta },
+      })
+      const agentOptions = createOptions.agentOptions ?? {}
+      const childAgent: Agent = {
+        id: session.id,
+        options: agentOptions,
+        model: new AgentModel(() => projection.stateOf(session), session, agentOptions),
+        session,
+        status: 'idle',
+        ctx: ownerCtx,
+        inbox: createInboxStub(),
+        whenIdle: vi.fn(() => Promise.resolve()),
+        runMaintenance: async () => { throw new Error('unexpected maintenance') },
+        send: vi.fn(),
+        inject: vi.fn(),
+        cancel: vi.fn(),
+        followup: vi.fn(),
+        steer: vi.fn(),
+      } satisfies Agent
+      await createOptions.setup?.(ownerCtx, childAgent)
+      await ctx.agents.register(childAgent)
+      return { agent: childAgent, dispose: () => Promise.resolve() }
+    },
+    async resume() { throw new Error('unexpected resume') },
+  })
+
+  const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(), cwd: '/tmp',
   })
-  await controller.initializeDefaultModel()
-  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'deepseek-account', model: 'basic' })
-  dispose()
-  await expect(controller.initializeDefaultModel()).rejects.toMatchObject({
-    code: 'session/provider-models-unavailable', details: { provider: 'deepseek-account' },
+
+  // Create session while default model is empty; agentOptions getter tracks dynamic changes safely.
+  await ctx.agentDefaultModel.clearSelection()
+  const emptyCreated = expectValue(await remote.create({ cwd: '/tmp' }))
+  const dynamicAgent = ctx.agents.get(emptyCreated.sessionId)!
+  expect(dynamicAgent.options.provider).toBeUndefined()
+  expect(dynamicAgent.options.model).toBeUndefined()
+  expect(dynamicAgent.options.reasoningEffort).toBeUndefined()
+  expect(Object.keys(dynamicAgent.options)).toEqual(expect.arrayContaining(['provider', 'model', 'reasoningEffort']))
+
+  // Fork an unselected completed session while default is also empty: agentOptions is {} and prompts fail until selected.
+  const emptySource = ctx.sessions.create()
+  emptySource.append('turn/start', { turn: 1 })
+  emptySource.append('user/message', { id: 'u1' as never, role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }, { surfaceOp: 'append' })
+  emptySource.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const emptyForked = expectValue(await remote.fork({ sessionId: emptySource.id }))
+  expect(createdAgentOptions.at(-1)).toEqual({})
+  expect(await remote.prompt(promptRequest({
+    sessionId: emptyForked.sessionId, mode: 'queue', content: [{ type: 'text', text: 'blocked' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable', details: {} } })
+  expectValue(await remote.selectModel({
+    sessionId: emptyForked.sessionId, provider: 'deepseek-official', model: 'deepseek-chat',
+  }))
+  expect(await remote.prompt(promptRequest({
+    sessionId: emptyForked.sessionId, mode: 'queue', content: [{ type: 'text', text: 'allowed' }],
+  }))).toMatchObject({ ok: true, value: { accepted: true } })
+
+  // Fork a session that used/selected models at different points, preserving boundary model despite empty/different default.
+  const modelSource = ctx.sessions.create()
+  modelSource.append('turn/start', { turn: 1 })
+  modelSource.append('user/message', { id: 'u2' as never, role: 'user', content: [{ type: 'text', text: 'turn 1' }], source: { kind: 'user' } }, { surfaceOp: 'append' })
+  modelSource.append('request/header', {
+    header: { config: { provider: 'deepseek-official', model: 'deepseek-reasoner' } },
+    reason: 'initial',
   })
+  modelSource.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const firstTurnBoundary = modelSource.snapshotEvents().at(-1)!.seq
+  modelSource.append('model/selection', { provider: 'deepseek-official', model: 'deepseek-chat' })
+  modelSource.append('turn/start', { turn: 2 })
+  modelSource.append('user/message', { id: 'u3' as never, role: 'user', content: [{ type: 'text', text: 'turn 2' }], source: { kind: 'user' } }, { surfaceOp: 'append' })
+  modelSource.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  await ctx.agentDefaultModel.clearSelection()
+  await remote.fork({ sessionId: modelSource.id, atSeq: firstTurnBoundary })
+  expect(createdAgentOptions.at(-1)).toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+
+  await remote.fork({ sessionId: modelSource.id })
+  expect(createdAgentOptions.at(-1)).toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+
+  // Dynamic agentOptions on an unselected session follows subsequent default selection changes.
+  await ctx.agentDefaultModel.saveSelection({
+    provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: ReasoningEffortId('high'),
+  })
+  expect(dynamicAgent.options.provider).toBe('deepseek-official')
+  expect(dynamicAgent.options.model).toBe('deepseek-chat')
+  expect(dynamicAgent.options.reasoningEffort).toBe('high')
 })
 
 it.each([new Error('catalog disconnected'), 'catalog disconnected'])('reports catalog rejection as an unavailable selection: %s', async (failure) => {
@@ -931,4 +1104,762 @@ it.each([new Error('catalog disconnected'), 'catalog disconnected'])('reports ca
     await expect(modelAvailable(ctx, { provider: 'deepseek-official', model: 'deepseek-chat' }))
       .rejects.toMatchObject({ code: 'session/model-unavailable', message: 'catalog disconnected' })
   } finally { read.mockRestore(); await ctx.fiber.dispose() }
+})
+
+async function createEnterpriseSessionHost(
+  getProfile: () => { userId: string } | undefined,
+  logged?: { provider: string; model: string; reasoningEffort?: ReasoningEffortId },
+) {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const configured = await configurationFixture({ hmr: false })
+  configured.ctx.provide('enterpriseIdentity', {
+    get profile() { return getProfile() },
+  } as never)
+  configured.ctx.provide('intranetModels', {
+    catalogStatus: () => 'ready' as const,
+  } as never)
+  const result = await harness(logged, configured.ctx)
+  onTestFinished(() => result.ctx.fiber.dispose())
+
+  result.ctx.llm.registerAdapter(['intranet-alt'], new CatalogAdapter('Intranet Alt', [
+    { provider: 'intranet-alt', id: 'alt-model', name: 'Alt Model' },
+    { provider: 'intranet-alt', id: 'deepseek-chat', name: 'DeepSeek Chat Alt' },
+  ], REASONING))
+  const projection = await result.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  result.ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [] } as never)
+  result.ctx.agents.setFactory({
+    async createAgent(ownerCtx, createOptions) {
+      const session = result.ctx.sessions.create(createOptions.sessionId, {
+        ...createOptions.seed === undefined ? {} : { seed: createOptions.seed },
+        ...createOptions.inheritedEventCount === undefined
+          ? {}
+          : { inheritedEventCount: createOptions.inheritedEventCount },
+        ...createOptions.meta === undefined ? {} : { meta: createOptions.meta },
+      })
+      const agentOptions = createOptions.agentOptions ?? {}
+      const createdAgent: Agent = {
+        id: session.id,
+        options: agentOptions,
+        model: new AgentModel(() => projection.stateOf(session), session, agentOptions),
+        session,
+        status: 'idle',
+        ctx: ownerCtx,
+        inbox: createInboxStub(),
+        whenIdle: vi.fn(() => Promise.resolve()),
+        runMaintenance: async () => { throw new Error('unexpected maintenance') },
+        send: vi.fn(),
+        inject: vi.fn(),
+        cancel: vi.fn(),
+        followup: vi.fn(),
+        steer: vi.fn(),
+      } satisfies Agent
+      await createOptions.setup?.(ownerCtx, createdAgent)
+      await result.ctx.agents.register(createdAgent)
+      return { agent: createdAgent, dispose: () => Promise.resolve() }
+    },
+    async resume() { throw new Error('unexpected resume') },
+  })
+  return result
+}
+
+interface UserSelectionFilePayload {
+  schema: number
+  byUser: Record<string, { provider: string; model: string; reasoningEffort?: string }>
+}
+
+async function readUserSelectionFile(): Promise<UserSelectionFilePayload> {
+  const file = join(testDshHome, 'user-state', 'model-selections.json')
+  return JSON.parse(await readFile(file, 'utf8')) as UserSelectionFilePayload
+}
+
+async function readPersistedUserSelection(userId: string): Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined> {
+  try {
+    return (await readUserSelectionFile()).byUser[userId]
+  } catch {
+    return undefined
+  }
+}
+
+it('model-access-T7: persists per-user selections across sign-out, account switch, and Host restart', async () => {
+  let profile: { userId: string } | undefined = { userId: 'usr_u1' }
+  const host1 = await createEnterpriseSessionHost(() => profile)
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t7-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(expectValue(await window1.modelCatalog()).default).toBeNull()
+
+  const sU1 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.selectModel(request({
+    sessionId: sU1,
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: ReasoningEffortId('high'),
+  })))
+  await expect.poll(() => readPersistedUserSelection('usr_u1'))
+    .toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' })
+
+  profile = undefined
+  host1.ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(host1.ctx.agentDefaultModel.currentSelection()).toBeUndefined()
+  expect(expectValue(await window1.modelCatalog()).default).toBeNull()
+  expect((await readUserSelectionFile()).byUser['usr_u1']).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+
+  profile = { userId: 'usr_u2' }
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(expectValue(await window1.modelCatalog()).default).toBeNull()
+  const sU2 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.selectModel(request({
+    sessionId: sU2,
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  })))
+  await expect.poll(() => readPersistedUserSelection('usr_u2'))
+    .toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+
+  profile = undefined
+  host1.ctx.emit('enterprise-identity/signed-out', 'user')
+  await host1.ctx.fiber.dispose()
+
+  const host2 = await createEnterpriseSessionHost(() => profile)
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+
+  profile = { userId: 'usr_u1' }
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(expectValue(await window2.modelCatalog()).default).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+  const restartedU1 = expectValue(await window2.create({ cwd }))
+  expect(host2.ctx.agents.get(restartedU1.sessionId)!.model.current()).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+
+  profile = undefined
+  host2.ctx.emit('enterprise-identity/signed-out', 'user')
+  profile = { userId: 'usr_u2' }
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(expectValue(await window2.modelCatalog()).default).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  })
+  const restartedU2 = expectValue(await window2.create({ cwd }))
+  expect(host2.ctx.agents.get(restartedU2.sessionId)!.model.current()).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  })
+})
+
+it('model-access-T9: keeps active session selection on save failure and logs redacted failure without blocking', async () => {
+  const secretUserId = 'usr_t9_secret_user'
+  const profile: { userId: string } = { userId: secretUserId }
+  const host1 = await createEnterpriseSessionHost(
+    () => profile,
+    { provider: 'deepseek-official', model: 'deepseek-chat' },
+  )
+  const warnings: string[] = []
+  const warnSpy = vi.spyOn(host1.ctx.logger, 'warn').mockImplementation((...args) => {
+    warnings.push(args.map(String).join(' '))
+  })
+  onTestFinished(() => { warnSpy.mockRestore() })
+
+  await writeFile(join(testDshHome, 'user-state'), 'blocker', 'utf8')
+
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd: testDshHome,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+
+  const selected = expectValue(await window1.selectModel(request({
+    sessionId: host1.sessionId,
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: ReasoningEffortId('high'),
+  })))
+  expect(selected).toEqual({
+    selected: {
+      provider: 'deepseek-official',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    },
+  })
+  expect(host1.agent.model.current()).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+
+  await expect.poll(() => warnings.some(line => line.includes('model.selection.save_failed'))).toBe(true)
+  const saveFailedLog = warnings.find(line => line.includes('model.selection.save_failed'))!
+  expect(saveFailedLog).toContain('provider=deepseek-official')
+  expect(saveFailedLog).toContain('model=deepseek-reasoner')
+  expect(saveFailedLog).toContain('code=')
+  expect(warnings.every(line => !line.includes(secretUserId) && !line.includes(testDshHome))).toBe(true)
+
+  await host1.ctx.fiber.dispose()
+
+  const host2 = await createEnterpriseSessionHost(() => profile)
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd: testDshHome,
+  })
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(host2.ctx.agentDefaultModel.currentSelection()).toBeUndefined()
+  expect(expectValue(await window2.modelCatalog()).default).toBeNull()
+})
+
+it('model-access-T10: deduplicates consecutive identical selectModel writes while preserving recovery', async () => {
+  const profile = { userId: 'usr_t10' }
+  const host1 = await createEnterpriseSessionHost(() => profile)
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd: testDshHome,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+
+  expectValue(await window1.selectModel(request({
+    sessionId: host1.sessionId,
+    provider: 'deepseek-official',
+    model: 'deepseek-chat',
+  })))
+  await expect.poll(() => readPersistedUserSelection('usr_t10'))
+    .toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+
+  const writeSpy = vi.spyOn(UserSelectionStore.prototype, 'write')
+  onTestFinished(() => { writeSpy.mockRestore() })
+
+  const duplicateResults = await Promise.all([
+    window1.selectModel(request({
+      sessionId: host1.sessionId,
+      provider: 'deepseek-official',
+      model: 'deepseek-reasoner',
+    })),
+    window1.selectModel(request({
+      sessionId: host1.sessionId,
+      provider: 'deepseek-official',
+      model: 'deepseek-reasoner',
+    })),
+  ])
+  expect(duplicateResults.every(result => result.ok)).toBe(true)
+  expectValue(await window1.selectModel(request({
+    sessionId: host1.sessionId,
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+  })))
+  await expect.poll(() => readPersistedUserSelection('usr_t10'))
+    .toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+  expect(writeSpy).toHaveBeenCalledTimes(1)
+
+  await host1.ctx.fiber.dispose()
+
+  const host2 = await createEnterpriseSessionHost(() => profile)
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd: testDshHome,
+  })
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(expectValue(await window2.modelCatalog()).default).toEqual({
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+  })
+})
+
+it('model-access-T11: serializes concurrent selectModel calls from multiple windows without mixing fields', async () => {
+  const profile = { userId: 'usr_t11' }
+  const host1 = await createEnterpriseSessionHost(() => profile)
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t11-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  const windowA = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  const windowB = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+
+  const sA = expectValue(await windowA.create({ cwd })).sessionId
+  const sB = expectValue(await windowB.create({ cwd })).sessionId
+
+  let pauseFirst = true
+  let interceptActive = true
+  const firstEntered = Promise.withResolvers<undefined>()
+  const releaseFirst = Promise.withResolvers<undefined>()
+  const recordedWrites: Array<{ provider: string; model: string; reasoningEffort?: string }> = []
+  let writeSpy = vi.spyOn(UserSelectionStore.prototype, 'write')
+  async function interceptWrite(
+    this: UserSelectionStore,
+    userId: string,
+    selection: ModelSelection,
+  ): Promise<void> {
+    recordedWrites.push({ ...selection })
+    if (pauseFirst) {
+      pauseFirst = false
+      firstEntered.resolve(undefined)
+      await releaseFirst.promise
+    }
+    writeSpy.mockRestore()
+    const pending = this.write(userId, selection)
+    if (interceptActive) {
+      writeSpy = vi.spyOn(UserSelectionStore.prototype, 'write').mockImplementation(interceptWrite)
+    }
+    return pending
+  }
+  writeSpy.mockImplementation(interceptWrite)
+  onTestFinished(() => {
+    interceptActive = false
+    releaseFirst.resolve(undefined)
+    writeSpy.mockRestore()
+  })
+
+  expectValue(await windowA.selectModel(request({
+    sessionId: sA,
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    reasoningEffort: ReasoningEffortId('high'),
+  })))
+  await firstEntered.promise
+
+  expectValue(await windowB.selectModel(request({
+    sessionId: sB,
+    provider: 'intranet-alt',
+    model: 'alt-model',
+  })))
+  releaseFirst.resolve(undefined)
+
+  await expect.poll(() => recordedWrites.length).toBe(2)
+  expect(recordedWrites).toEqual([
+    { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' },
+    { provider: 'intranet-alt', model: 'alt-model' },
+  ])
+  await expect.poll(() => readPersistedUserSelection('usr_t11'))
+    .toEqual({ provider: 'intranet-alt', model: 'alt-model' })
+
+  await host1.ctx.fiber.dispose()
+
+  const host2 = await createEnterpriseSessionHost(() => profile)
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  const recovered = expectValue(await window2.modelCatalog()).default
+  expect(recovered).toEqual({ provider: 'intranet-alt', model: 'alt-model' })
+  expect('reasoningEffort' in (recovered ?? {})).toBe(false)
+})
+
+class DynamicCatalogAdapter extends LlmAdapter {
+  constructor(
+    private readonly name: string,
+    private currentModels: readonly LlmModelInfo[],
+  ) {
+    super()
+  }
+
+  setModels(models: readonly LlmModelInfo[]): void {
+    this.currentModels = models
+  }
+
+  override providerInfo(provider: string): LlmProviderInfo {
+    return { id: provider, name: this.name }
+  }
+
+  override listModels(): Promise<readonly LlmModelInfo[]> {
+    return Promise.resolve(this.currentModels)
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model })
+  }
+
+  override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+    // Host model-catalog tests never stream model output.
+  }
+}
+
+async function createConfigurableEnterpriseHost(options: {
+  getProfile: () => { userId: string } | undefined
+  getCatalogStatus?: () => 'ok' | 'cached' | 'never-fetched' | 'invalid-client-config' | 'signed-out'
+  initialIntranetModels?: readonly LlmModelInfo[]
+  useRealIntranetSync?: boolean
+}) {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const configured = await configurationFixture({ hmr: false })
+  if (options.useRealIntranetSync) {
+    configured.ctx.provide('enterpriseConfig', {
+      authBase: 'https://auth.intra.test',
+      gatewayBase: 'https://gateway.intra.test',
+      clientKey: 'k-fixture',
+      models: [],
+    })
+    configured.ctx.provide('enterpriseIdentity', {
+      get profile() { return options.getProfile() },
+      accessToken: async () => 'fixture-access',
+      invalidateAccessToken: async () => undefined,
+    } as never)
+  } else {
+    configured.ctx.provide('enterpriseIdentity', {
+      get profile() { return options.getProfile() },
+    } as never)
+    configured.ctx.provide('intranetModels', {
+      catalogStatus: () => options.getCatalogStatus?.() ?? 'ok',
+    } as never)
+  }
+  const result = await harness(undefined, configured.ctx)
+  onTestFinished(() => result.ctx.fiber.dispose())
+
+  let dynamicAdapter: DynamicCatalogAdapter | undefined
+  if (options.useRealIntranetSync) {
+    await result.ctx.plugin(IntranetSync, {})
+  } else {
+    dynamicAdapter = new DynamicCatalogAdapter(
+      'Intranet',
+      options.initialIntranetModels ?? [
+        { provider: 'intranet', id: 'A', name: 'A' },
+        { provider: 'intranet', id: 'B', name: 'B' },
+      ],
+    )
+    result.ctx.llm.registerAdapter(['intranet'], dynamicAdapter)
+  }
+
+  const projection = await result.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const followups = new Map<SessionId, ReturnType<typeof vi.fn>>()
+  result.ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [] } as never)
+  result.ctx.agents.setFactory({
+    async createAgent(ownerCtx, createOptions) {
+      const session = result.ctx.sessions.create(createOptions.sessionId, {
+        ...createOptions.seed === undefined ? {} : { seed: createOptions.seed },
+        ...createOptions.inheritedEventCount === undefined
+          ? {}
+          : { inheritedEventCount: createOptions.inheritedEventCount },
+        ...createOptions.meta === undefined ? {} : { meta: createOptions.meta },
+      })
+      const agentOptions = createOptions.agentOptions ?? {}
+      const followup = vi.fn()
+      followups.set(session.id, followup)
+      const createdAgent: Agent = {
+        id: session.id,
+        options: agentOptions,
+        model: new AgentModel(() => projection.stateOf(session), session, agentOptions),
+        session,
+        status: 'idle',
+        ctx: ownerCtx,
+        inbox: createInboxStub(),
+        whenIdle: vi.fn(() => Promise.resolve()),
+        runMaintenance: async () => { throw new Error('unexpected maintenance') },
+        send: vi.fn(),
+        inject: vi.fn(),
+        cancel: vi.fn(),
+        followup,
+        steer: vi.fn(),
+      } satisfies Agent
+      await createOptions.setup?.(ownerCtx, createdAgent)
+      await result.ctx.agents.register(createdAgent)
+      return { agent: createdAgent, dispose: () => Promise.resolve() }
+    },
+    async resume() { throw new Error('unexpected resume') },
+  })
+  return { ...result, dynamicAdapter, followups }
+}
+
+it('model-access-T8: clears persisted selection on sign-in when previously selected model is missing from online catalog', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t8-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  let profile: { userId: string } | undefined = { userId: 'usr_t8' }
+
+  const host1 = await createConfigurableEnterpriseHost({ getProfile: () => profile })
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+  const s1 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.selectModel(request({
+    sessionId: s1,
+    provider: 'intranet',
+    model: 'B',
+  })))
+  await expect.poll(() => readPersistedUserSelection('usr_t8'))
+    .toEqual({ provider: 'intranet', model: 'B' })
+  await host1.ctx.fiber.dispose()
+
+  let host2Status: 'ok' | 'signed-out' = 'signed-out'
+  const host2 = await createConfigurableEnterpriseHost({
+    getProfile: () => profile,
+    getCatalogStatus: () => host2Status,
+    initialIntranetModels: [{ provider: 'intranet', id: 'A', name: 'A' }],
+  })
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  host2Status = 'ok'
+  host2.ctx.emit('llm/models-updated', 'intranet')
+
+  const catalog = expectValue(await window2.modelCatalog())
+  expect(catalog.default).toBeNull()
+  expect(catalog.clearedSelection).toEqual({ provider: 'intranet', model: 'B', seq: 1 })
+  expect(catalog.groups.find(group => group.id === 'intranet')?.models.map(model => model.id)).toEqual(['A'])
+
+  const reopened = expectValue(await window2.create({ cwd }))
+  expect(host2.ctx.agents.get(reopened.sessionId)?.model.current()).toBeUndefined()
+  expect(await window2.prompt(promptRequest({
+    sessionId: reopened.sessionId,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'hi' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+  await expect.poll(() => readPersistedUserSelection('usr_t8')).toBeUndefined()
+})
+
+it('model-access-T13: isolates offline-cleared active sessions across comeback and sibling sessions until reselected', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t13-host-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  const profile = { userId: 'usr_t13_host' }
+
+  const host1 = await createConfigurableEnterpriseHost({ getProfile: () => profile })
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+
+  const s1 = expectValue(await window1.create({ cwd })).sessionId
+  const s2 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.selectModel(request({ sessionId: s2, provider: 'intranet', model: 'A' })))
+  expectValue(await window1.selectModel(request({ sessionId: s1, provider: 'intranet', model: 'B' })))
+  const s1Session = host1.ctx.sessions.get(s1)!
+  s1Session.append('turn/start', { turn: 1 })
+  s1Session.append('user/message', { id: 'u-t13' as never, role: 'user', content: [{ type: 'text', text: 'turn 1' }], source: { kind: 'user' } }, { surfaceOp: 'append' })
+  s1Session.append('request/header', { header: { config: { provider: 'intranet', model: 'B' } }, reason: 'initial' })
+  s1Session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // Model B goes offline while s1 selected B and s2 selected A.
+  host1.dynamicAdapter!.setModels([{ provider: 'intranet', id: 'A', name: 'A' }])
+  host1.ctx.emit('llm/models-updated', 'intranet')
+
+  const afterOfflineCatalog = expectValue(await window1.modelCatalog())
+  expect(afterOfflineCatalog.default).toBeNull()
+  expect(afterOfflineCatalog.clearedSelection).toEqual({ provider: 'intranet', model: 'B', seq: 1 })
+
+  expect(await window1.prompt(promptRequest({
+    sessionId: s1,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'use offline B' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+  expect(host1.followups.get(s1)).not.toHaveBeenCalled()
+
+  // Unrelated session s2 still runs normally with A.
+  expectValue(await window1.prompt(promptRequest({
+    sessionId: s2,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'still uses A' }],
+  })))
+  expect(host1.followups.get(s2)).toHaveBeenCalledTimes(1)
+
+  // Model B comes back online; s1 must stay blocked and fork must not inherit stale B before reselection.
+  host1.dynamicAdapter!.setModels([
+    { provider: 'intranet', id: 'A', name: 'A' },
+    { provider: 'intranet', id: 'B', name: 'B' },
+  ])
+  host1.ctx.emit('llm/models-updated', 'intranet')
+
+  expect(await window1.prompt(promptRequest({
+    sessionId: s1,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'still unconfirmed' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+  expect(host1.followups.get(s1)).not.toHaveBeenCalled()
+
+  const forkedFromS1 = expectValue(await window1.fork({ sessionId: s1 }))
+  expect(await window1.prompt(promptRequest({
+    sessionId: forkedFromS1.sessionId,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'blocked forked prompt' }],
+  }))).toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+  expect(host1.followups.get(forkedFromS1.sessionId)).not.toHaveBeenCalled()
+
+  // Explicit selectModel unlocks s1 and clears clearedSelection.
+  expectValue(await window1.selectModel(request({ sessionId: s1, provider: 'intranet', model: 'B' })))
+  expectValue(await window1.prompt(promptRequest({
+    sessionId: s1,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'confirmed B' }],
+  })))
+  expect(host1.followups.get(s1)).toHaveBeenCalledTimes(1)
+  expect(expectValue(await window1.modelCatalog()).clearedSelection).toBeUndefined()
+})
+
+it('model-access-T16: clears persisted selection only once across concurrent offline updates in two windows', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t16-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  const profile = { userId: 'usr_t16' }
+
+  const host1 = await createConfigurableEnterpriseHost({ getProfile: () => profile })
+  const windowA = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  const windowB = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+
+  const sA = expectValue(await windowA.create({ cwd })).sessionId
+  const sB = expectValue(await windowB.create({ cwd })).sessionId
+  expectValue(await windowA.selectModel(request({ sessionId: sA, provider: 'intranet', model: 'B' })))
+  expectValue(await windowB.selectModel(request({ sessionId: sB, provider: 'intranet', model: 'B' })))
+  await expect.poll(() => readPersistedUserSelection('usr_t16'))
+    .toEqual({ provider: 'intranet', model: 'B' })
+
+  const clearSelectionSpy = vi.spyOn(host1.ctx.agentDefaultModel, 'clearSelection')
+  const clearStoreSpy = vi.spyOn(UserSelectionStore.prototype, 'clear')
+  const infoSpy = vi.spyOn(host1.ctx.logger, 'info')
+  onTestFinished(() => {
+    clearSelectionSpy.mockRestore()
+    clearStoreSpy.mockRestore()
+    infoSpy.mockRestore()
+  })
+
+  host1.dynamicAdapter!.setModels([{ provider: 'intranet', id: 'A', name: 'A' }])
+  host1.ctx.emit('llm/models-updated', 'intranet')
+  host1.ctx.emit('llm/models-updated', 'intranet')
+
+  const [catalogA, catalogB] = await Promise.all([windowA.modelCatalog(), windowB.modelCatalog()])
+  expect(expectValue(catalogA)).toMatchObject({
+    default: null,
+    clearedSelection: { provider: 'intranet', model: 'B', seq: 1 },
+  })
+  expect(expectValue(catalogB)).toMatchObject({
+    default: null,
+    clearedSelection: { provider: 'intranet', model: 'B', seq: 1 },
+  })
+
+  expect(clearSelectionSpy).toHaveBeenCalledTimes(1)
+  expect(clearStoreSpy).toHaveBeenCalledTimes(1)
+  const offlineLogs = infoSpy.mock.calls.map(args => String(args[0])).filter(line => line.includes('model.selection.cleared_offline'))
+  expect(offlineLogs).toHaveLength(1)
+})
+
+it('model-access-T20: isolates session.modelCatalog across account switch and restores per-user catalog and selection on re-login', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t20-host-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  let profile: { userId: string } | undefined
+
+  const listing = (...ids: string[]) => Response.json({ data: ids.map(id => ({ id })) })
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+  onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const host1 = await createConfigurableEnterpriseHost({
+    getProfile: () => profile,
+    useRealIntranetSync: true,
+  })
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  profile = { userId: 'usr_s47_u1' }
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  await host1.ctx.parallel('enterprise-identity/signed-in', profile as never)
+  await expect.poll(async () => expectValue(await window1.modelCatalog()).catalogStatus).toBe('ok')
+  const s1 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.selectModel(request({ sessionId: s1, provider: 'intranet', model: 'B' })))
+  await expect.poll(() => readPersistedUserSelection('usr_s47_u1'))
+    .toEqual({ provider: 'intranet', model: 'B' })
+
+  // U1 signs out: modelCatalog clears intranet models and default, while persisted U1 choice stays on disk.
+  profile = undefined
+  host1.ctx.emit('enterprise-identity/signed-out', 'user')
+  const signedOutCatalog = expectValue(await window1.modelCatalog())
+  expect(signedOutCatalog.catalogStatus).toBe('signed-out')
+  expect(signedOutCatalog.default).toBeNull()
+  expect(signedOutCatalog.clearedSelection).toBeUndefined()
+  expect(signedOutCatalog.groups.find(group => group.id === 'intranet')).toBeUndefined()
+  expect(await readPersistedUserSelection('usr_s47_u1')).toEqual({ provider: 'intranet', model: 'B' })
+
+  // U2 signs in: only U2's model C is visible and U1's default B is not leaked.
+  profile = { userId: 'usr_s47_u2' }
+  fetchSpy.mockResolvedValueOnce(listing('C'))
+  await host1.ctx.parallel('enterprise-identity/signed-in', profile as never)
+  await expect.poll(async () => expectValue(await window1.modelCatalog()).catalogStatus).toBe('ok')
+  const u2Catalog = expectValue(await window1.modelCatalog())
+  expect(u2Catalog.default).toBeNull()
+  expect(u2Catalog.clearedSelection).toBeUndefined()
+  expect(u2Catalog.groups.find(group => group.id === 'intranet')?.models.map(model => model.id)).toEqual(['C'])
+
+  // U2 signs out and U1 signs back in: U1 sees A, B once each and default B is restored automatically.
+  profile = undefined
+  host1.ctx.emit('enterprise-identity/signed-out', 'user')
+  profile = { userId: 'usr_s47_u1' }
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  await host1.ctx.parallel('enterprise-identity/signed-in', profile as never)
+  await expect.poll(async () => expectValue(await window1.modelCatalog()).catalogStatus).toBe('ok')
+
+  const restoredCatalog = expectValue(await window1.modelCatalog())
+  expect(restoredCatalog.groups.filter(group => group.id === 'intranet')).toHaveLength(1)
+  expect(restoredCatalog.groups.find(group => group.id === 'intranet')?.models.map(model => model.id)).toEqual(['A', 'B'])
+  expect(restoredCatalog.default).toEqual({ provider: 'intranet', model: 'B' })
+  const reopenedU1 = expectValue(await window1.create({ cwd })).sessionId
+  expectValue(await window1.prompt(promptRequest({
+    sessionId: reopenedU1,
+    mode: 'queue',
+    content: [{ type: 'text', text: 'resumed B' }],
+  })))
+  expect(host1.followups.get(reopenedU1)).toHaveBeenCalledTimes(1)
+})
+
+it('app-boot-T55: initializes defaults and creates sessions without deepseek-account', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-t55-cwd-'))
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }))
+  const profile = { userId: 'usr_t55' }
+
+  const host1 = await createConfigurableEnterpriseHost({
+    getProfile: () => profile,
+    initialIntranetModels: [{ provider: 'intranet', id: 'A', name: 'A' }],
+  })
+  expect(host1.ctx.get('deepseekAccount')).toBeUndefined()
+  const window1 = await createSessionTestRemote(host1.ctx, {
+    defaultModelSelection: () => host1.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host1.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(await window1.initializeDefaultModel()).toEqual({ ok: true, value: undefined })
+  const initialSession = expectValue(await window1.create({ cwd })).sessionId
+  expect(currentSelection(host1.ctx, initialSession)).toBeUndefined()
+  expect(expectValue(await window1.modelCatalog()).default).toBeNull()
+
+  expectValue(await window1.selectModel(request({ sessionId: initialSession, provider: 'intranet', model: 'A' })))
+  await expect.poll(() => readPersistedUserSelection('usr_t55')).toEqual({ provider: 'intranet', model: 'A' })
+  await host1.ctx.fiber.dispose()
+
+  const host2 = await createConfigurableEnterpriseHost({
+    getProfile: () => profile,
+    initialIntranetModels: [{ provider: 'intranet', id: 'A', name: 'A' }],
+  })
+  expect(host2.ctx.get('deepseekAccount')).toBeUndefined()
+  const window2 = await createSessionTestRemote(host2.ctx, {
+    defaultModelSelection: () => host2.ctx.agentDefaultModel.currentSelection(),
+    cwd,
+  })
+  host2.ctx.emit('enterprise-identity/signed-in', profile as never)
+  expect(await window2.initializeDefaultModel()).toEqual({ ok: true, value: undefined })
+  expect(expectValue(await window2.modelCatalog()).default).toEqual({ provider: 'intranet', model: 'A' })
+  const resumedSession = expectValue(await window2.create({ cwd })).sessionId
+  expect(currentSelection(host2.ctx, resumedSession)).toEqual({ provider: 'intranet', model: 'A' })
 })

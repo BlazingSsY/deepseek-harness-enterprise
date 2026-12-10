@@ -12,7 +12,10 @@
  * strings, and it models global+shadow named registries — this is a
  * per-session singleton with no global layer to merge.
  */
+import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -56,6 +59,34 @@ export class ModelDirectoryResolver extends Service {
     ctx.remote.$on('settings/document-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('credentials/record-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('credentials/reference-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('enterprise-identity/signed-out', () => {
+      for (const directory of this.live.directories.values) directory.resetEnterpriseState()
+      this.catalog.resetGeneration()
+    })
+    ctx.on('locale/change', () => {
+      for (const directory of this.live.directories.values) directory.refreshLocale()
+    })
+  }
+
+  /**
+   * Read the latest Host-reported intranet catalog status when loaded.
+   * @returns the intranet synchronization status, or undefined before load or outside enterprise mode.
+   */
+  catalogStatus(): ModelCatalog['catalogStatus'] | undefined {
+    return this.catalog.store.getSnapshot().value?.catalogStatus
+  }
+
+  /**
+   * Trigger a manual intranet model refresh (when mounted) and update the shared catalog.
+   * @returns settles after the shared catalog reflects the refresh outcome.
+   */
+  refresh(): Promise<void> {
+    return this.catalog.refreshIntranet()
+  }
+
+  /** Open the Settings → Intranet diagnostics page when the settings shell is active. */
+  openIntranetDiagnostics(): void {
+    this.ctx.get('settingsNavigation')?.openSection('intranet')
   }
 
   /**
@@ -73,6 +104,7 @@ export class ModelDirectoryResolver extends Service {
     if (binding === undefined) throw new Error(`ui-model-selection: session "${String(sessionId)}" resolved no binding`)
     const existing = live.directories.get(binding)
     if (existing !== undefined) return existing
+    const t = this.ctx.get('locale')?.bind('model')
     const directory = new ModelDirectory(
       this.ctx.remote.session,
       sessionId,
@@ -81,6 +113,7 @@ export class ModelDirectoryResolver extends Service {
       binding.session.projections.faceOf('modelSelection'),
       () => binding.session.getSnapshot().blank,
       (name, attributes) => this.ctx.get('productAnalytics')?.track(name, attributes),
+      t === undefined ? undefined : model => t('notice.modelUnavailable', { model }),
     )
     live.directories.set(binding, directory)
     actx.effect(() => () => {

@@ -1,7 +1,11 @@
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
-import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
-import { describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ModelCatalog, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ModelCatalogDirectory } from '../src/client/catalog.ts'
+import { ModelDirectory, type ModelDirectoryState } from '../src/client/directory.ts'
+import { ModelDirectoryResolver } from '../src/client/service.ts'
 
 const catalog = (model: string): ModelCatalog => ({
   default: { provider: 'fixture', model },
@@ -91,5 +95,352 @@ describe('ModelCatalogDirectory', () => {
         value: null, status: 'error', error: 'reset failed',
       })
     })
+  })
+})
+
+function enterpriseCatalog(
+  modelIds: readonly string[],
+  defaultModel: string | null,
+  clearedSelection?: ModelCatalog['clearedSelection'],
+  catalogStatus: ModelCatalog['catalogStatus'] = 'ok',
+): ModelCatalog {
+  return {
+    default: defaultModel === null ? null : { provider: 'intranet', model: defaultModel },
+    routableProviders: modelIds.length === 0 ? [] : ['intranet'],
+    groups: modelIds.length === 0
+      ? []
+      : [{
+          id: 'intranet',
+          name: 'Intranet',
+          models: modelIds.map(id => ({ id, name: id })),
+        }],
+    failures: [],
+    catalogStatus,
+    ...clearedSelection === undefined ? {} : { clearedSelection },
+  }
+}
+
+async function createEnterpriseSessionDirectory(options: {
+  initialCatalog: ModelCatalog
+  initialProjectedNext: ModelSelection | null
+}) {
+  let currentCatalog = options.initialCatalog
+  const catalogRpc = vi.fn(async () => ({ ok: true as const, value: currentCatalog }))
+  const catalogDir = new ModelCatalogDirectory({ remote: { session: { modelCatalog: catalogRpc } } } as never)
+  const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+    kind: 'ready',
+    next: options.initialProjectedNext,
+  })
+  const selectModel = vi.fn(async (req: { provider: string; model: string }) => {
+    projected.set({ kind: 'ready', next: { provider: req.provider, model: req.model } })
+    const { clearedSelection: _cleared, ...restCatalog } = currentCatalog
+    currentCatalog = {
+      ...restCatalog,
+      default: { provider: req.provider, model: req.model },
+    }
+    return { ok: true as const, value: { selected: { provider: req.provider, model: req.model } } }
+  })
+  const dir = new ModelDirectory(
+    { selectModel },
+    'sess-enterprise' as SessionId,
+    () => true,
+    catalogDir,
+    projected,
+    () => false,
+  )
+  await dir.load()
+  return {
+    catalogDir,
+    dir,
+    projected,
+    selectModel,
+    catalogRpc,
+    setCatalog(next: ModelCatalog) {
+      currentCatalog = next
+    },
+  }
+}
+
+describe('ModelDirectory enterprise offline model clearing', () => {
+  it('model-access-T12: clears offline selection, handles null projection safely, and prompts until reselected', async () => {
+    const first = await createEnterpriseSessionDirectory({
+      initialCatalog: enterpriseCatalog(['A', 'B'], 'B'),
+      initialProjectedNext: { provider: 'intranet', model: 'B' },
+    })
+    expect(first.dir.store.getSnapshot()).toMatchObject({
+      current: { provider: 'intranet', model: 'B' },
+      routable: true,
+      unavailableNotice: null,
+    })
+
+    first.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
+    first.catalogDir.refresh()
+
+    await vi.waitFor(() => {
+      expect(first.dir.store.getSnapshot()).toMatchObject({
+        current: null,
+        routable: false,
+        unavailableNotice: 'B 已不可用，请重新选择模型',
+      })
+    })
+    expect(first.dir.store.getSnapshot().current).toBeNull()
+
+    const reselected = await first.dir.select({ provider: 'intranet', model: 'A' })
+    expect(reselected).toEqual({ ok: true, value: undefined })
+    expect(first.dir.store.getSnapshot()).toMatchObject({
+      current: { provider: 'intranet', model: 'A' },
+      routable: true,
+      unavailableNotice: null,
+    })
+
+    const blankSession = await createEnterpriseSessionDirectory({
+      initialCatalog: enterpriseCatalog(['A', 'B'], 'B'),
+      initialProjectedNext: null,
+    })
+    expect(blankSession.dir.store.getSnapshot().current).toEqual({ provider: 'intranet', model: 'B' })
+    blankSession.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
+    blankSession.catalogDir.refresh()
+    await vi.waitFor(() => {
+      expect(blankSession.dir.store.getSnapshot()).toMatchObject({
+        current: null,
+        routable: false,
+        unavailableNotice: 'B 已不可用，请重新选择模型',
+      })
+    })
+  })
+
+  it('model-access-T13: keeps selection empty when the offline model comes back before explicit reselection', async () => {
+    const setup = await createEnterpriseSessionDirectory({
+      initialCatalog: enterpriseCatalog(['A', 'B'], 'B'),
+      initialProjectedNext: { provider: 'intranet', model: 'B' },
+    })
+
+    setup.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
+    setup.catalogDir.refresh()
+    await vi.waitFor(() => {
+      expect(setup.dir.store.getSnapshot()).toMatchObject({
+        current: null,
+        routable: false,
+        unavailableNotice: 'B 已不可用，请重新选择模型',
+      })
+    })
+
+    // Model B returns while the session's durable projection still holds B and the user has not reselected.
+    setup.setCatalog(enterpriseCatalog(['A', 'B'], null, { provider: 'intranet', model: 'B', seq: 1 }))
+    setup.catalogDir.refresh()
+    await vi.waitFor(() => {
+      expect(setup.catalogRpc).toHaveBeenCalledTimes(3)
+    })
+    expect(setup.dir.store.getSnapshot()).toMatchObject({
+      current: null,
+      routable: false,
+      unavailableNotice: 'B 已不可用，请重新选择模型',
+    })
+
+    await setup.dir.select({ provider: 'intranet', model: 'B' })
+    expect(setup.dir.store.getSnapshot()).toMatchObject({
+      current: { provider: 'intranet', model: 'B' },
+      routable: true,
+      unavailableNotice: null,
+    })
+  })
+
+  it('model-access-T15: prompts only once across repeated refreshes for the same outage', async () => {
+    const setup = await createEnterpriseSessionDirectory({
+      initialCatalog: enterpriseCatalog(['A', 'B'], 'B'),
+      initialProjectedNext: { provider: 'intranet', model: 'B' },
+    })
+
+    const noticeSequence: Array<string | null> = []
+    let previousNotice = setup.dir.store.getSnapshot().unavailableNotice
+    setup.dir.store.subscribe(() => {
+      const nextNotice = setup.dir.store.getSnapshot().unavailableNotice
+      if (nextNotice !== previousNotice) {
+        previousNotice = nextNotice
+        noticeSequence.push(nextNotice)
+      }
+    })
+
+    setup.setCatalog(enterpriseCatalog(['A'], null, { provider: 'intranet', model: 'B', seq: 1 }))
+    setup.catalogDir.refresh()
+    await vi.waitFor(() => {
+      expect(setup.dir.store.getSnapshot().unavailableNotice).toBe('B 已不可用，请重新选择模型')
+    })
+
+    // Manual and scheduled refreshes both observe the same cleared outage.
+    setup.catalogDir.refresh()
+    await vi.waitFor(() => {
+      expect(setup.catalogRpc).toHaveBeenCalledTimes(3)
+    })
+
+    expect(noticeSequence).toEqual(['B 已不可用，请重新选择模型'])
+    expect(setup.selectModel).not.toHaveBeenCalled()
+    expect(setup.dir.store.getSnapshot()).toMatchObject({
+      current: null,
+      routable: false,
+      unavailableNotice: 'B 已不可用，请重新选择模型',
+    })
+  })
+})
+
+describe('ModelCatalogDirectory coalesced refresh and status propagation', () => {
+  it('model-access-T26: coalesces manual refresh and concurrent llm/models-updated into one catalog reload without selection flicker', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let currentCatalog = enterpriseCatalog(['A'], 'A', undefined, 'ok')
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: currentCatalog }))
+    const refreshIntranetRemote = vi.fn(async () => {
+      currentCatalog = enterpriseCatalog(['A', 'B'], 'A', undefined, 'ok')
+      return { ok: true as const, value: { modelCount: 2 } }
+    })
+    const remote = new TestRemote(ctx, {
+      session: { modelCatalog },
+      intranetModels: { refresh: refreshIntranetRemote },
+    })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    ctx.remote.$on('llm/models-updated', () => { void catalogDir.refresh() })
+    const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+      kind: 'ready',
+      next: { provider: 'intranet', model: 'A' },
+    })
+    const dir = new ModelDirectory(
+      { selectModel: vi.fn(async (req: { provider: string; model: string }) => ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })) },
+      'sess-t26' as SessionId,
+      () => true,
+      catalogDir,
+      projected,
+      () => false,
+    )
+    await dir.load()
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+
+    const readyTransitions: Array<{
+      models: string[]
+      current: ModelSelection | null
+    }> = []
+    const observedCurrents: Array<ModelSelection | null> = []
+    dir.store.subscribe(() => {
+      const snap: ModelDirectoryState = dir.store.getSnapshot()
+      observedCurrents.push(snap.current)
+      if (snap.status === 'ready') {
+        readyTransitions.push({
+          models: snap.groups.flatMap(group => group.models.map(model => model.id)),
+          current: snap.current,
+        })
+      }
+    })
+
+    // Manual refresh result and llm/models-updated arrive in the same microtask turn.
+    const manualPromise = catalogDir.refreshIntranet()
+    // Calling refreshIntranet while in-flight shares the same Host RPC.
+    expect(catalogDir.refreshIntranet()).toBe(manualPromise)
+    queueMicrotask(() => {
+      remote.emit('llm/models-updated', ['intranet'])
+    })
+    await manualPromise
+    await vi.waitFor(() => {
+      expect(dir.store.getSnapshot().status).toBe('ready')
+    })
+
+    expect(refreshIntranetRemote).toHaveBeenCalledTimes(1)
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(readyTransitions).toEqual([
+      { models: ['A', 'B'], current: { provider: 'intranet', model: 'A' } },
+    ])
+    expect(observedCurrents.every(item => item?.provider === 'intranet' && item.model === 'A')).toBe(true)
+  })
+
+  it('skips a trailing catalog reload when llm/models-updated already triggered one during manual refresh', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let currentCatalog = enterpriseCatalog(['A'], 'A', undefined, 'ok')
+    let resolveCatalog!: (result: { ok: true; value: ModelCatalog }) => void
+    const modelCatalog = vi.fn<() => Promise<{ ok: true; value: ModelCatalog }>>()
+      .mockResolvedValueOnce({ ok: true as const, value: currentCatalog })
+      .mockImplementationOnce(() => new Promise<{ ok: true; value: ModelCatalog }>((resolve) => {
+        resolveCatalog = resolve
+      }))
+      .mockResolvedValueOnce({ ok: true as const, value: currentCatalog })
+    const refreshDeferred = Promise.withResolvers<{ ok: true; value: { modelCount: number } }>()
+    const remote = new TestRemote(ctx, {
+      session: { modelCatalog },
+      intranetModels: { refresh: vi.fn(() => refreshDeferred.promise) },
+    })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    ctx.remote.$on('llm/models-updated', () => { void catalogDir.refresh() })
+    await catalogDir.load()
+
+    // Case 1: llm/models-updated starts a reload that is still inflight when manual refresh settles.
+    const pending = catalogDir.refreshIntranet()
+    currentCatalog = enterpriseCatalog(['A', 'B'], 'A', undefined, 'ok')
+    remote.emit('llm/models-updated', ['intranet'])
+    // A same-microtask refresh call coalesces into the active load.
+    void catalogDir.refresh()
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    refreshDeferred.resolve({ ok: true, value: { modelCount: 2 } })
+    resolveCatalog({ ok: true, value: currentCatalog })
+    await pending
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(catalogDir.store.getSnapshot().value).toEqual(currentCatalog)
+
+    // Case 2: llm/models-updated starts and finishes before manual refresh settles.
+    const secondDeferred = Promise.withResolvers<{ ok: true; value: { modelCount: number } }>()
+    Object.assign(remote, {
+      intranetModels: { refresh: vi.fn(() => secondDeferred.promise) },
+    })
+    const secondPending = catalogDir.refreshIntranet()
+    remote.emit('llm/models-updated', ['intranet'])
+    await vi.waitFor(() => {
+      expect(catalogDir.store.getSnapshot().status).toBe('ready')
+    })
+    secondDeferred.resolve({ ok: true, value: { modelCount: 2 } })
+    await secondPending
+    expect(modelCatalog).toHaveBeenCalledTimes(3)
+  })
+
+  it('handles manual refresh without intranetModels and propagates refresh errors while syncing catalogStatus', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let currentCatalog = enterpriseCatalog([], null, undefined, 'never-fetched')
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: currentCatalog }))
+    new TestRemote(ctx, { session: { modelCatalog } })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    await catalogDir.load()
+
+    // Without intranetModels mounted, refreshIntranet still reloads the Host catalog.
+    currentCatalog = enterpriseCatalog(['A'], null, undefined, 'ok')
+    await catalogDir.refreshIntranet()
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(catalogDir.store.getSnapshot().value?.catalogStatus).toBe('ok')
+
+    // With intranetModels failing, refreshIntranet still syncs catalogStatus and throws error code.
+    const ctx2 = new Context()
+    onTestFinished(() => ctx2.fiber.dispose())
+    let catalog2 = enterpriseCatalog([], null, undefined, 'never-fetched')
+    const modelCatalog2 = vi.fn(async () => ({ ok: true as const, value: catalog2 }))
+    new TestRemote(ctx2, {
+      session: { modelCatalog: modelCatalog2 },
+      intranetModels: {
+        refresh: vi.fn(async () => {
+          catalog2 = enterpriseCatalog([], null, undefined, 'invalid-client-config')
+          return {
+            ok: false as const,
+            error: new RemoteError('intranet/refresh-failed', 'invalid client key', { reason: 'invalid-client-config' }),
+          }
+        }),
+      },
+    })
+    const catalogDir2 = new ModelCatalogDirectory(ctx2)
+    await catalogDir2.load()
+    await expect(catalogDir2.refreshIntranet()).rejects.toThrow('intranet/refresh-failed')
+    expect(catalogDir2.store.getSnapshot().value?.catalogStatus).toBe('invalid-client-config')
+
+    // Signed-out status is preserved through ModelDirectory.
+    const signedOutDir = await createEnterpriseSessionDirectory({
+      initialCatalog: enterpriseCatalog([], null, undefined, 'signed-out'),
+      initialProjectedNext: null,
+    })
+    expect(signedOutDir.dir.store.getSnapshot().catalogStatus).toBe('signed-out')
+    expect(ModelDirectoryResolver).toBeTypeOf('function')
   })
 })

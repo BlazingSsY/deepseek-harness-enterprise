@@ -1,11 +1,14 @@
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import SessionStore, {
   Session,
   SessionId,
 } from '@deepseek-ai/dsh-session'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
+import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import type { ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import PermissionPresetService, {
   AUTO_PRESET, CUSTOM_PRESET,
@@ -468,5 +471,151 @@ describe('new-session default', () => {
     expect(() => ctx.permissionPresets.defaultPreset).toThrow(/unknown default preset/)
     await configurations.get(ctx)!.update({ defaultPreset: 'workspace-write' })
     expect(ctx.permissionPresets.defaultPreset).toBe('workspace-write')
+  })
+})
+
+describe('systemPolicy and release preset restrictions', () => {
+  it('filters names, catalog, set, and Auto registration under systemPolicy and sandboxPolicy allowedModes', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    const systemPolicy = {
+      allowedPermissionPresets: ['read-only', 'workspace-write'],
+      isConfigPathLocked: (_id: string, path: readonly string[]) => path[0] === 'defaultPreset',
+    }
+    ctx.provide('systemPolicy', systemPolicy)
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('permission tests do not execute bash') },
+      run() { throw new Error('permission tests do not execute bash') },
+      start() { throw new Error('permission tests do not execute bash') },
+    })
+    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] })
+    ctx.provide('approval', { config: { policy: 'ask' } })
+    await ctx.plugin(PermissionPresetService, {
+      presets: {
+        'read-only': { sandbox: 'read-only', approval: 'ask' },
+        'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+      },
+    })
+
+    expect(ctx.permissionPresets.names).toEqual(['read-only', 'workspace-write'])
+    expect(ctx.permissionPresets.catalog()).toMatchObject({
+      options: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+      ],
+      defaultOptions: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+      ],
+      defaultPreset: 'workspace-write',
+      lockedByPolicy: true,
+    })
+    expect(() => ctx.permissionPresets.resolve('danger-full-access')).toThrow(/unknown preset "danger-full-access"/)
+    const session = freshSession('sess-policy-filter')
+    expect(() => ctx.permissionPresets.set(session, 'danger-full-access')).toThrow(/unknown preset/)
+    expect(session.snapshotEvents()).toEqual([])
+
+    const warnings: string[] = []
+    const spy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      expect(() => ctx.permissionPresets.registerAuto(() => {})).toThrow(/disallowed/)
+      expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('auto'))).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('sets lockedByPolicy only when single preset remains or defaultPreset is locked', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    ctx.provide('systemPolicy', {
+      allowedPermissionPresets: ['read-only'],
+      isConfigPathLocked: () => false,
+    })
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('permission tests do not execute bash') },
+      run() { throw new Error('permission tests do not execute bash') },
+      start() { throw new Error('permission tests do not execute bash') },
+    })
+    ctx.provide('approval', { config: { policy: 'ask' } })
+    await ctx.plugin(PermissionPresetService, {
+      presets: {
+        'read-only': { sandbox: 'read-only', approval: 'ask' },
+        'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+      },
+    })
+
+    expect(ctx.permissionPresets.catalog()).toMatchObject({
+      defaultPreset: 'read-only',
+      lockedByPolicy: true,
+    })
+  })
+
+  it('rejects /permission danger-full-access repeatedly when filtered by systemPolicy and sandboxPolicy (T12, T14)', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    await ctx.plugin(CommandRuntime)
+    ctx.provide('systemPolicy', {
+      allowedPermissionPresets: ['read-only', 'workspace-write'],
+    })
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('permission tests do not execute bash') },
+      run() { throw new Error('permission tests do not execute bash') },
+      start() { throw new Error('permission tests do not execute bash') },
+    })
+    await ctx.plugin(SandboxPolicyService, {
+      mode: 'workspace-write',
+      allowedModes: ['read-only', 'workspace-write'],
+    })
+    ctx.provide('approval', { config: { policy: 'ask' } })
+    await ctx.plugin(PermissionPresetService, {
+      presets: {
+        'read-only': { sandbox: 'read-only', approval: 'ask' },
+        'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+      },
+    })
+
+    const { agent } = await ctx.agents.create({ sessionId: SessionId('sess-policy-command-reject') })
+    const commandAgent: Agent = agent
+    const before = commandAgent.session.snapshotEvents().filter(event =>
+      event.type !== 'command/run' && event.type !== 'command/done')
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+
+    try {
+      for (let i = 0; i < 2; i++) {
+        const execution = await ctx.commands.execute(commandAgent, '/permission danger-full-access', [], new AbortController().signal)
+        expect(execution?.result).toEqual({
+          kind: 'error',
+          text: 'unknown preset "danger-full-access" (available: read-only, workspace-write)',
+        })
+      }
+      const listed = await ctx.commands.execute(commandAgent, '/permission', [], new AbortController().signal)
+      expect(listed?.result).toEqual({
+        kind: 'success',
+        text: 'current preset workspace-write (available: read-only, workspace-write)',
+      })
+      expect(ctx.permissionPresets.current(commandAgent.session)).toBe('workspace-write')
+      expect(commandAgent.session.snapshotEvents().filter(event =>
+        event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)
+      expect(warnings.filter(msg => msg.includes('permission.preset.rejected') && msg.includes('source=command'))).toHaveLength(2)
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

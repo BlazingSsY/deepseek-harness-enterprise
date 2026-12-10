@@ -1,5 +1,5 @@
-DeepSeek Harness
-DeepSeek Harness
+JZ_Harness_Assistant
+JZ_Harness_Assistant
 Browser didn’t open automatically?
 Copy sign-in link
 Completing sign in… [disabled]

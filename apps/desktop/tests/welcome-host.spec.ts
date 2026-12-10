@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { connectDesktopWelcome } from '../src/welcome-backend.ts'
 
-function transport(preference?: string) {
+function transport(preference?: string, accountStatus = 'signed-out') {
   const keys = new Map<string, string>()
   const namespaces = [
     { ns: 'llm-deepseek', value: { apiKeyEnv: 'CUSTOM_DEEPSEEK_KEY' } },
@@ -17,7 +17,7 @@ function transport(preference?: string) {
       payload: { args: { ref: string; value: string; refs: string[] } }
     }
     let value: unknown
-    if (method === 'account/getState') value = { links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null }
+    if (method === 'account/getState') value = { status: accountStatus, attempt: null }
     else if (method === 'settings/describe') value = { namespaces }
     else if (method === 'llm/listConfigurableProviders') value = [{ settingsNs: 'llm-pi-ai', settingsPath: ['profiles', 'example'] }]
     else if (method === 'productAnalytics/enabled') value = true
@@ -54,6 +54,14 @@ describe('desktop welcome Web operations', () => {
     host.keys.clear()
     expect(await backend.read()).toMatchObject({ hasApiKey: false })
     expect(host.send.mock.calls.every(([, init]) => !(init?.body as string | undefined)?.includes('credentials/set'))).toBe(true)
+  })
+
+  it('maps enterprise signed-in and password-change-required statuses without links', async () => {
+    const challengeBackend = await connectDesktopWelcome(url, transport('zh', 'password-change-required').send)
+    expect(await challengeBackend.read()).toMatchObject({ loggedIn: false, localePreference: 'zh' })
+
+    const signedInBackend = await connectDesktopWelcome(url, transport('zh', 'signed-in').send)
+    expect(await signedInBackend.read()).toMatchObject({ loggedIn: true, localePreference: 'zh' })
   })
 
   it('reads language without querying account or model providers', async () => {

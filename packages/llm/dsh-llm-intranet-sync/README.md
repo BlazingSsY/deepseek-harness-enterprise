@@ -1,5 +1,5 @@
 ---
-description: "Discover model names from a configured intranet gateway and retain fallback names when discovery is unavailable."
+description: "Discover and refresh models from the embedded enterprise gateway."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use an intranet gateway's model list in the Kylin application without contacting a public model directory. Discovery uses the gateway URL and key you configure. If the gateway is unavailable or returns no models, configured fallback names remain selectable; inference still requires the gateway.
+The intranet catalog comes from the enterprise gateway. The Host fetches the signed-in account’s models at startup and after sign-in, then refreshes the catalog every 30 minutes by default. Sign-out immediately clears the catalog and cancels pending discovery. Discovery and inference use the current account’s access token and the embedded client key.
 
 ## Table of Contents
 
@@ -25,37 +25,34 @@ Use an intranet gateway's model list in the Kylin application without contacting
 <a id="use-this-package"></a>
 ## Use this package
 
-Enable this optional plugin in a Cordis composition that provides the `llm` service. Kylin includes the package without enabling an example gateway; this package is a plugin, not an installable profile bundle.
+Enable this plugin in a Cordis composition that provides `llm`, `enterpriseConfig`, and `enterpriseIdentity`. The enterprise launcher supplies the gateway address and embedded model capabilities through `enterpriseConfig`.
 
 ### Minimal configuration
 
-Add the following list patch to the profile's `cordis.patch.yml`, replacing the example address and key with your deployment values. It inserts the plugin into the existing composition.
+Add this list patch to the profile's `cordis.patch.yml` to mount the plugin.
 
 ```yaml
 - insert:
     - id: dsh-llm-intranet-sync
       name: '@deepseek-ai/dsh-llm-intranet-sync'
-      config:
-        baseUrl: 'http://192.168.1.100:8000/v1'
-        apiKey: 'example-key'
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `baseUrl` | Required | Gateway base URL; discovery uses `/models` below its `/v1` path. |
-| `apiKey` | Required | Bearer credential for discovery and inference; an `!!js` expression can read a deployment-owned environment variable. |
-| `fallbackModels` | `['deepseek-r1', 'deepseek-v3']` | Model names used when discovery fails or returns an empty list. |
 | `discoveryTimeoutMs` | `3000` | Deadline for the complete model-list request. |
-| `providerId` / `displayName` | `intranet-gateway` / `企业内网大模型服务` | Unique route id and selector label. |
-| `models` | `[]` | Explicit per-model capabilities, overriding discovery and adding unlisted models; uses pi-ai model fields. |
-| `defaultContextWindow` / `defaultMaxTokens` | `131072` / `16384` | Capacities used only when discovery and explicit model fields omit them. |
+| `providerId` / `displayName` | `intranet` / `企业内网大模型服务` | Unique route id and selector label. |
+| `refreshIntervalMs` | `1800000` | Milliseconds from a successful refresh to the next scheduled fetch. |
+| `probeInitialBackoffMs` / `probeMaxBackoffMs` | `5000` / `1800000` | Initial and maximum retry delays in milliseconds. Each successive failure doubles the wait, capped by both the maximum and the normal refresh interval. A successful probe updates the catalog and restores normal scheduling. |
+| `defaultContextWindow` / `defaultMaxTokens` | `131072` / `16384` | Capacities used only when discovery and embedded model capabilities omit them. |
 | `headers` | `{}` | Deployment headers for discovery and inference. |
 
-For an existing profile entry, use an id-targeted list patch with the complete replacement `config`; [profile patch rules](../../boot/app-boot/README.md#use-this-package) describe replacement and insertion. A top-level `plugins:` object is not a profile patch list.
+To update an existing entry, target its id and supply the complete replacement `config`. Remove `baseUrl`, `apiKey`, `fallbackModels`, and `models` from existing plugin settings. See the [profile patch rules](../../boot/app-boot/README.md#use-this-package).
 
-The shared [pi-ai adapter](../llm-pi-ai/README.md) preserves tool declarations, streamed tool calls, tool-result history, usage, and image input when `models[].input` includes `image` and the Host supplies attachments. Disclosed gateway capacities are retained; explicit `models` values take precedence. Models whose ids contain `r1` or `reasoner` inherit DeepSeek reasoning compatibility unless explicitly overridden. Configure actual capacities and capabilities for gateways whose `/models` response contains names only.
+The shared [pi-ai adapter](../llm-pi-ai/README.md) preserves tool declarations, streamed tool calls, tool-result history, and usage. Discovery keeps the first entry for each model id. Gateway values take precedence for each capability, including explicit `false` for image input or reasoning. Missing or invalid fields use the embedded model’s values, then the configured defaults. Image input requires Host attachments.
 
-Discovery failures emit a coded warning and retain configured fallback names; invalid endpoint or credential configuration fails activation. The existing `llm.discoverModels` operation returns advertised metadata without changing configuration or active routes under the Loader entry id, or `dsh-llm-intranet-sync` for a direct mount. It cannot redirect stored credentials to another endpoint. Timeout is `INTRANET_DISCOVERY_TIMEOUT`, an empty catalog is `INTRANET_DISCOVERY_EMPTY`, caller cancellation is `ABORTED`, and other listing failures use `DISCOVERY_FAILED`; HTTP failures retain `failure.status`. Reload the plugin to adopt a refreshed catalog.
+A successful empty listing clears the catalog. A failed refresh retains the current account’s last successful listing. `llm.discoverModels` probes the embedded gateway under the Loader entry id, or `dsh-llm-intranet-sync` for a direct mount, without changing the active catalog. The probe rejects requests that supply a different endpoint or an API key. Timeouts report `INTRANET_DISCOVERY_TIMEOUT` and caller cancellation reports `ABORTED`. HTTP errors retain their status and recognized server code.
+
+When the gateway rejects the user token, discovery and inference can resend once with a replacement token for the same account. Inference can resend only before it delivers content. If discovery receives HTTP 401 with `client_key_invalid`, the Host reports `invalid-client-config`, stops retrying for the current sign-in and advises contacting an administrator. A disabled account is reported to the identity service.
 
 -----
 
@@ -65,7 +62,7 @@ Discovery failures emit a coded warning and retain configured fallback names; in
 <details>
 <summary>Discovery and provider registration</summary>
 
-Cordis starts discovery when this plugin and `llm` are ready. The plugin validates a pi-ai profile and registers its adapter through the [LLM service](../llm/README.md); each prepared request captures that adapter's metadata and transport. Unload cancels and awaits pending discovery, and withdraws both the route and its discovery operation. See [the implementation](src/index.ts) for endpoint normalization and capability merging.
+Cordis activates the plugin after its three services are available. The plugin registers a pi-ai adapter through the [LLM service](../llm/README.md). Concurrent catalog refreshes share one fetch. The first success publishes the catalog, and later successes publish changes to the model list, names, context windows, output limits, input modalities or reasoning settings. Each prepared request retains its model profiles. Unload stops the timer, cancels and awaits pending discovery, and withdraws the route and its discovery operation. See [the implementation](src/index.ts).
 
 </details>
 
@@ -87,11 +84,11 @@ Cordis starts discovery when this plugin and `llm` are ready. The plugin validat
 
 #### What the model sees
 
-The discovery response changes the selectable model ids under `intranet-gateway`; this plugin adds no prompt text, tools, or conversation messages.
+The discovery response changes the selectable model ids under `intranet`; this plugin adds no prompt text, tools, or conversation messages.
 
 #### Token effect
 
-Discovery and fallback names add no input tokens; the selected model's actual requests determine usage.
+Discovery adds no input tokens. Usage comes from requests to the selected model.
 
 #### KV Cache effect
 
@@ -101,9 +98,8 @@ Discovery does not modify an existing request prefix. Choosing another model or 
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- Discovery runs during plugin activation and does not poll for later catalog changes; reload the plugin or restart the Host after changing the gateway configuration.
+- The catalog is held in memory for the lifetime of the plugin instance.
 - Each active plugin needs a unique `providerId` and Loader entry id; another registration fails without replacing the existing provider.
-- Fallback names are catalog metadata, not downloaded model weights. An unreachable gateway cannot perform inference even when its model names are listed.
 
 <a id="dev-note"></a>
 ### Dev Note

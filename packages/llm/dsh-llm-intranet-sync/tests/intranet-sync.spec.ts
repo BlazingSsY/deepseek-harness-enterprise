@@ -1,34 +1,514 @@
 /** Gateway routing, discovery failures, and request metadata through the real adapter. */
 
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { expect, it, vi } from 'vitest'
-import LlmRuntime, { BlockAssembler, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
+import type { EnterpriseModelCapability, SystemPolicy } from '@deepseek-ai/dsh-app-boot'
+import { EnterpriseIdentityError, type EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise'
+import LlmRuntime, { BlockAssembler, createToolResultMessage, createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import * as IntranetSync from '../src/index.ts'
 import { probeIntranetModels } from '../src/discovery.ts'
-import { gateway, toolReply } from './gateway.ts'
+import { SAFE_USER_ID_RE, UserModelCache } from '../src/model-cache.ts'
+import { IntranetSyncController } from '../src/sync-controller.ts'
+import { gateway, signedIn, textReply, toolReply } from './gateway.ts'
+
+const realSetTimeout = globalThis.setTimeout
+const realClearTimeout = globalThis.clearTimeout
+
+let dshHome: string
+let previousDshHome: string | undefined
+let hadDshHome = false
+let testCleanups: Array<() => Promise<void>> = []
+
+beforeEach(async () => {
+  testCleanups = []
+  hadDshHome = Object.hasOwn(process.env, 'DSH_HOME')
+  previousDshHome = process.env.DSH_HOME
+  dshHome = await mkdtemp(join(tmpdir(), 'dsh-intranet-sync-'))
+  process.env.DSH_HOME = dshHome
+})
+
+afterEach(async () => {
+  const cleanups = testCleanups.splice(0).reverse()
+  for (const cleanup of cleanups) await cleanup()
+  if (hadDshHome) process.env.DSH_HOME = previousDshHome
+  else delete process.env.DSH_HOME
+  await rm(dshHome, { force: true, maxRetries: 10, recursive: true, retryDelay: 20 })
+})
+
+async function settleTimed(work: Promise<unknown>): Promise<void> {
+  if (!vi.isFakeTimers()) {
+    await work
+    return
+  }
+  let settled = false
+  void work.then(() => { settled = true }, () => { settled = true })
+  while (!settled) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        work.catch(() => undefined),
+        new Promise<void>(resolve => { timer = realSetTimeout(resolve, 1) }),
+      ])
+    } finally {
+      realClearTimeout(timer)
+    }
+    if (!settled) await vi.advanceTimersByTimeAsync(200)
+  }
+  await work
+}
+
+function registerTestCleanup(test: TestContext, cleanup: () => Promise<void>): void {
+  let done: Promise<void> | undefined
+  const runOnce = () => {
+    if (!done) done = cleanup()
+    return done
+  }
+  testCleanups.push(runOnce)
+  test.onTestFinished(runOnce)
+}
+
+async function host(
+  test: TestContext,
+  gatewayBase: string,
+  models: readonly EnterpriseModelCapability[] = [],
+  identity = signedIn(),
+  autoDispose = true,
+) {
+  const ctx = new Context()
+  if (autoDispose) registerTestCleanup(test, () => settleTimed(ctx.fiber.dispose()))
+  ctx.provide('enterpriseConfig', { authBase: 'https://auth.intra.test', gatewayBase, clientKey: 'k-fixture', models })
+  ctx.provide('enterpriseIdentity', identity)
+  await ctx.plugin(LlmRuntime)
+  return ctx
+}
+
+async function timedGateway(test: TestContext, identity = signedIn()) {
+  const endpoint = 'https://gateway.intra.test/v1/models'
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    Response.json({ data: [{ id: 'model' }] }),
+  )
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity, false)
+  registerTestCleanup(test, async () => {
+    await settleTimed(ctx.fiber.dispose())
+    fetchSpy.mockRestore()
+    vi.useRealTimers()
+  })
+  return { ctx, endpoint, fetchSpy }
+}
+
+const listing = (...ids: string[]) => Response.json({ data: ids.map(id => ({ id })) })
+const modelIds = async (ctx: Context) => (await ctx.llm.listModels('intranet')).map(model => model.id)
+
+/** Capture the mounted controller so an explicit refresh exercises the same owner as its timer. */
+async function mountedCatalog(test: TestContext, settings: IntranetSync.IntranetSyncConfig = {}, identity = signedIn()) {
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  const { controller, dispose } = await mountWithController(ctx, { refreshIntervalMs: 60_000, ...settings })
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  return { ctx, fetchSpy, controller, updated, identity, dispose }
+}
+
+it('T16 publishes a removed model at the configured refresh interval', async (test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  fetchSpy.mockResolvedValueOnce(listing('A'))
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await modelIds(ctx)).toEqual(['A'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+it('T17 keeps quiet when two listings describe the same effective capabilities', async (test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  fetchSpy.mockResolvedValueOnce(Response.json({ data: [
+    { id: 'A', displayName: 'A', contextLength: 131072, maxOutputTokens: 16384, capabilities: { reasoning: false, image: false } },
+    { id: 'B' },
+  ] }))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  expect(updated).not.toHaveBeenCalled()
+})
+
+it.for([
+  { field: 'display name', change: { displayName: 'New name' }, info: { name: 'New name' } },
+  { field: 'context', change: { contextLength: 65536 }, info: { context: { contextWindow: 65536 } } },
+  { field: 'output', change: { maxOutputTokens: 2048 }, info: { defaultMaxTokens: 2048 } },
+  { field: 'image input', change: { capabilities: { image: true } }, info: { inputModalities: ['text', 'image'] } },
+  { field: 'reasoning', change: { capabilities: { reasoning: true } }, info: { reasoning: { efforts: expect.any(Array) } } },
+])('T17 publishes a changed $field for an existing model', async ({ change, info }, test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  fetchSpy.mockResolvedValueOnce(Response.json({ data: [{ id: 'A', ...change }, { id: 'B' }] }))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await ctx.llm.resolveModelInfo('intranet', 'A')).toMatchObject(info)
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+it('T18 retains the last listing on timeout, logs safe facts and schedules the first probe', async (test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  test.onTestFinished(() => { warn.mockRestore(); timeout.mockRestore() })
+  fetchSpy.mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => { reject(new Error('private fixture response')) }, { once: true })
+  })).mockResolvedValueOnce(listing('recovered'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  deadline.abort()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  expect(updated).not.toHaveBeenCalled()
+  expect(warn).toHaveBeenCalledTimes(1)
+  expect(warn.mock.calls.flat().join(' ')).toContain('INTRANET_DISCOVERY_TIMEOUT')
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/fixture-access|k-fixture|gateway\.intra\.test|private fixture/)
+  await vi.advanceTimersByTimeAsync(4999)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await modelIds(ctx)).toEqual(['recovered'])
+})
+
+it('T19 waits a full interval after a slow fetch settles and never overlaps it', async (test) => {
+  const { fetchSpy } = await mountedCatalog(test)
+  const response = Promise.withResolvers<Response>()
+  fetchSpy.mockReturnValueOnce(response.promise)
+  await vi.advanceTimersByTimeAsync(121_000)
+  const whilePending = fetchSpy.mock.calls.length
+  response.resolve(listing('A', 'B'))
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(whilePending).toBe(2)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+})
+
+it('T20 shares the timer request with two explicit refreshes and publishes once', async (test) => {
+  const { ctx, fetchSpy, controller, updated } = await mountedCatalog(test)
+  const response = Promise.withResolvers<Response>()
+  fetchSpy.mockReturnValueOnce(response.promise)
+  await vi.advanceTimersByTimeAsync(60_000)
+  const first = controller.sync()
+  const second = controller.sync()
+  response.resolve(listing('A', 'C'))
+  expect(await first).toEqual({ status: 'ok', modelCount: 2 })
+  expect(second).toBe(first)
+  expect(await modelIds(ctx)).toEqual(['A', 'C'])
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+function gatewayFailure(status: number, code: string): Response {
+  return Response.json({ error: { code, message: 'private fixture response' } }, { status })
+}
+
+it('T21 adopts the successful recovery GET and returns to the normal interval', async test => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  fetchSpy.mockRejectedValueOnce(new TypeError('fixture network failure'))
+    .mockResolvedValueOnce(listing('A', 'B', 'C')).mockResolvedValueOnce(listing('C'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await modelIds(ctx)).toEqual(['C'])
+  expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(
+    Array(4).fill(['https://gateway.intra.test/v1/models', 'GET']),
+  )
+})
+
+it.for([
+  { cap: 'probe maximum', initial: 120_000, maximum: 300_000, delays: [120_000, 240_000, 300_000, 300_000] },
+  { cap: 'refresh interval', initial: 500_000, maximum: 3_600_000, delays: [500_000, 1_000_000, 1_800_000, 1_800_000] },
+])('T22 doubles successive waits up to the $cap and resets after recovery', async ({ initial, maximum, delays }, test) => {
+  const refreshIntervalMs = 1_800_000
+  const { fetchSpy } = await mountedCatalog(test, { refreshIntervalMs, probeInitialBackoffMs: initial, probeMaxBackoffMs: maximum })
+  fetchSpy.mockImplementation(async () => gatewayFailure(503, 'service_unavailable'))
+  await vi.advanceTimersByTimeAsync(refreshIntervalMs)
+  let count = 2
+  for (const delay of delays) {
+    await vi.advanceTimersByTimeAsync(delay - 1)
+    expect(fetchSpy).toHaveBeenCalledTimes(count)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchSpy).toHaveBeenCalledTimes(++count)
+  }
+  fetchSpy.mockResolvedValueOnce(listing('recovered'))
+  await vi.advanceTimersByTimeAsync(Math.min(maximum, refreshIntervalMs))
+  await vi.advanceTimersByTimeAsync(refreshIntervalMs + initial - 1)
+  expect(fetchSpy).toHaveBeenCalledTimes(count + 2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(count + 3)
+})
+
+it.for(['token_expired', 'unauthorized'] as const)('T23 renews %s once within the probe and resumes normal scheduling', async (code, test) => {
+  const { ctx, fetchSpy, identity, updated } = await mountedCatalog(test)
+  identity.invalidateAccessToken.mockImplementation(async () => { identity.accessToken.mockResolvedValue('fixture-renewed') })
+  fetchSpy.mockResolvedValueOnce(gatewayFailure(503, 'service_unavailable'))
+    .mockResolvedValueOnce(gatewayFailure(401, code)).mockResolvedValueOnce(listing('renewed'))
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', code]])
+  expect(fetchSpy.mock.calls.slice(2).map(([, init]) => new Headers(init?.headers).get('authorization')))
+    .toEqual(['Bearer fixture-access', 'Bearer fixture-renewed'])
+  expect(await modelIds(ctx)).toEqual(['renewed'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(fetchSpy).toHaveBeenCalledTimes(4)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(5)
+})
+
+it('T23 respects sign-out from the identity service when the refresh grant expires', async test => {
+  const { ctx, fetchSpy, identity, updated, controller } = await mountedCatalog(test)
+  identity.invalidateAccessToken.mockImplementation(async () => {
+    identity.profile = undefined
+    ctx.emit('enterprise-identity/signed-out', 'expired')
+  })
+  fetchSpy.mockResolvedValueOnce(gatewayFailure(503, 'service_unavailable')).mockResolvedValueOnce(gatewayFailure(401, 'token_expired'))
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', 'token_expired']])
+  expect(await controller.sync()).toEqual({ status: 'signed-out' })
+  expect(controller.catalogStatus()).toBe('signed-out')
+  expect(await modelIds(ctx)).toEqual([])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+})
+
+it('T23 stops after client_key_invalid and reports the configuration error to the Host once', async test => {
+  const { ctx, fetchSpy, controller, identity, updated } = await mountedCatalog(test)
+  expect(controller.catalogStatus()).toBe('ok')
+  updated.mockImplementation(() => controller.catalogStatus())
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  test.onTestFinished(() => { warn.mockRestore() })
+  const failure = Promise.withResolvers<Response>()
+  fetchSpy.mockResolvedValueOnce(gatewayFailure(503, 'service_unavailable')).mockReturnValueOnce(failure.promise)
+  await vi.advanceTimersByTimeAsync(65_000)
+  warn.mockClear()
+  const pending = controller.sync()
+  failure.resolve(gatewayFailure(401, 'client_key_invalid'))
+  expect(await pending).toEqual({ status: 'invalid-client-config' })
+  expect(identity.invalidateAccessToken).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(180_000)
+  expect(await controller.sync()).toEqual({ status: 'invalid-client-config' })
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(updated.mock.results[0]?.value).toBe('invalid-client-config')
+  expect(warn).toHaveBeenCalledTimes(1)
+  expect(warn.mock.calls.flat().join(' ')).toMatch(/contact.*administrator/i)
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/fixture-access|k-fixture|gateway\.intra\.test|private fixture/)
+})
+
+it('T24 successive failed timer and manual fetches leave a single probe scheduled from settlement', async test => {
+  const { ctx, fetchSpy, controller, updated } = await mountedCatalog(test, { probeMaxBackoffMs: 5000 })
+  fetchSpy.mockImplementation(async () => gatewayFailure(503, 'service_unavailable'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  for (let i = 0; i < 2; i++) {
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await controller.sync()).toEqual({ status: 'unavailable' })
+  }
+  expect(updated).not.toHaveBeenCalled()
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  fetchSpy.mockResolvedValueOnce(listing('after-manual'))
+  await vi.advanceTimersByTimeAsync(4999)
+  expect(fetchSpy).toHaveBeenCalledTimes(4)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(5)
+  expect(await modelIds(ctx)).toEqual(['after-manual'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+it('T25 drops a successful probe settling during sign-out and stops both schedules', async test => {
+  const { ctx, fetchSpy, controller, identity, updated } = await mountedCatalog(test)
+  const response = Promise.withResolvers<Response>()
+  fetchSpy.mockResolvedValueOnce(gatewayFailure(503, 'service_unavailable')).mockReturnValueOnce(response.promise)
+  await vi.advanceTimersByTimeAsync(65_000)
+  const pending = controller.sync()
+  const signal = fetchSpy.mock.calls.at(-1)?.[1]?.signal
+  response.resolve(listing('late'))
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(await pending).toEqual({ status: 'superseded' })
+  expect(signal?.aborted).toBe(true)
+  expect(await modelIds(ctx)).toEqual([])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await vi.advanceTimersByTimeAsync(180_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+})
+
+it.for([['A', 'B'], []] as string[][])('T6 publishes the first successful startup listing, including an empty grant (%j)', async (ids, test) => {
+  const { ctx, fetchSpy } = await timedGateway(test)
+  fetchSpy.mockResolvedValueOnce(listing(...ids))
+  const published: Promise<string[]>[] = []
+  ctx.on('llm/models-updated', provider => {
+    expect(provider).toBe('intranet')
+    published.push(modelIds(ctx))
+  })
+  await ctx.plugin(IntranetSync, {})
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  expect(await Promise.all(published)).toEqual([ids])
+  expect(await modelIds(ctx)).toEqual(ids)
+})
+
+it('T7 exposes an empty registered route while signed out without requesting a token', async test => {
+  const identity = signedIn()
+  identity.profile = undefined
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('intranet')
+  await expect(modelIds(ctx)).resolves.toEqual([])
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(fetchSpy).not.toHaveBeenCalled()
+  expect(identity.accessToken).not.toHaveBeenCalled()
+})
+
+it('T8 withdraws the catalog on sign-out and cancels its scheduled refresh', async test => {
+  const identity = signedIn()
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect(modelIds(ctx)).resolves.toEqual([])
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  expect(identity.accessToken).toHaveBeenCalledTimes(1)
+})
+
+it('T9 coalesces duplicate sign-in events during and after the first listing', async test => {
+  const identity = signedIn()
+  const profile = identity.profile!
+  identity.profile = undefined
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  await ctx.plugin(IntranetSync, {})
+  const response = Promise.withResolvers<Response>()
+  fetchSpy.mockReturnValueOnce(response.promise)
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  identity.profile = profile
+  const signIn = () => ctx.parallel('enterprise-identity/signed-in', profile)
+  const pending = Promise.all([signIn(), signIn()])
+  await vi.advanceTimersByTimeAsync(0)
+  const requests = fetchSpy.mock.calls.length
+  response.resolve(listing('B'))
+  await pending
+  await signIn()
+  expect(requests).toBe(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(await modelIds(ctx)).toEqual(['B'])
+})
+
+it.for([false, true])('T10 discards a late startup response across sign-out (same user signs in again: %s)', async (again, test) => {
+  const identity = signedIn()
+  const profile = identity.profile!
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  const stale = Promise.withResolvers<Response>()
+  fetchSpy.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(listing('new'))
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  const boot = ctx.plugin(IntranetSync, {})
+  await vi.advanceTimersByTimeAsync(0)
+  const initialSignal = fetchSpy.mock.calls[0]?.[1]?.signal
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  const abortedAtLogout = initialSignal?.aborted
+  if (again) identity.profile = profile
+  const next = again ? ctx.parallel('enterprise-identity/signed-in', profile) : undefined
+  stale.resolve(listing('stale'))
+  await Promise.all([boot, next])
+  expect(abortedAtLogout).toBe(true)
+  expect(await modelIds(ctx)).toEqual(again ? ['new'] : [])
+  expect(updated.mock.calls).toEqual(again ? [['intranet'], ['intranet']] : [['intranet']])
+  expect(fetchSpy).toHaveBeenCalledTimes(again ? 2 : 1)
+})
+
+it('discovers from embedded configuration on activation and defaults to a 30-minute refresh', async (test) => {
+  const { ctx, endpoint, fetchSpy } = await timedGateway(test)
+  await ctx.plugin(IntranetSync, {})
+  expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({ method: 'GET' }))
+  expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual(['model'])
+  await vi.advanceTimersByTimeAsync(1_799_999)
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+})
+
+it('refreshes at 60000 ms and adopts the new list', async (test) => {
+  const { ctx, fetchSpy } = await timedGateway(test)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  fetchSpy.mockResolvedValueOnce(Response.json({ data: [{ id: 'next-model' }] }))
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual(['next-model'])
+})
+
+for (const { field, config } of [
+  { field: 'fallbackModels', config: { fallbackModels: ['deepseek-r1', 'deepseek-v3'] } },
+  { field: 'baseUrl', config: { baseUrl: 'https://legacy.intra.test' } },
+  { field: 'apiKey', config: { apiKey: 'k-obsolete' } },
+  { field: 'models', config: { models: [] } },
+]) {
+  it(`rejects the removed field ${field} before discovery`, async (test) => {
+    const { ctx, fetchSpy } = await timedGateway(test)
+    const input = { refreshIntervalMs: 60_000, ...config }
+    expect(() => IntranetSync.Config(input)).toThrow(`unknown field "${field}"`)
+    expect(IntranetSync.Config['~standard'].validate(input)).toMatchObject({
+      issues: [{ message: expect.stringContaining(`unknown field "${field}"`), path: [field] }],
+    })
+    await expect(ctx.plugin(IntranetSync, input)).rejects.toThrow(`(at ${field})`)
+    expect(ctx.llm.listProviders()).toEqual([])
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+}
+
+it('keeps one refresh timer after two reloads and clears it on unload', async (test) => {
+  const { ctx, fetchSpy } = await timedGateway(test)
+  const config = { refreshIntervalMs: 60_000 }
+  let fiber = await ctx.plugin(IntranetSync, config)
+  for (let reload = 0; reload < 2; reload++) {
+    await fiber.dispose()
+    fiber = await ctx.plugin(IntranetSync, config)
+  }
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(4)
+  await fiber.dispose()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(4)
+})
 
 /** Consume the same durable block assembler the agent loop uses. */
-async function generate(ctx: Context, options: Omit<GenerateOptions, 'provider' | 'model'>): Promise<BlockAssembler> {
+async function generate(ctx: Context, options: Omit<GenerateOptions, 'provider' | 'model'> & { model?: string }): Promise<BlockAssembler> {
   const assembler = new BlockAssembler()
-  for await (const chunk of ctx.llm.stream({ provider: 'intranet-gateway', model: 'model', ...options })) assembler.push(chunk)
+  for await (const chunk of ctx.llm.stream({ provider: 'intranet', model: 'model', ...options })) assembler.push(chunk)
   return assembler
 }
 
 it('streams a tool call and preserves the tool/result relationship on the next request', async (test) => {
   const server = await gateway(test)
   server.replies.push(toolReply)
-  const ctx = new Context()
-  test.onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(IntranetSync, { baseUrl: server.baseUrl, apiKey: 'test-key' })
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, {})
   const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Read sample.txt' }] })
   const tools = [{ name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }]
   const first = await generate(ctx, { messages: [user], tools })
   expect(first.finish).toEqual({ kind: 'tool-calls' })
-  const assistant = first.message({ provider: 'intranet-gateway', model: 'model', ...first.replayState === undefined ? {} : { replayState: first.replayState } })
+  const assistant = first.message({ provider: 'intranet', model: 'model', ...first.replayState === undefined ? {} : { replayState: first.replayState } })
   const call = assistant.content.find(block => block.type === 'tool-call')
   expect(call).toMatchObject({ name: 'read_file', arguments: '{"path":"sample.txt"}' })
   if (call?.type !== 'tool-call') throw new Error('missing tool call')
@@ -42,28 +522,31 @@ it('streams a tool call and preserves the tool/result relationship on the next r
     expect.objectContaining({ role: 'tool', tool_call_id: call.id, content: 'file content' }),
   ])
   expect(server.requests[2]?.body).toMatchObject({ messages })
-  expect(server.requests.every(request => request.authorization === 'Bearer test-key')).toBe(true)
-  expect(await ctx.llm.resolveModelInfo('intranet-gateway', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
+  expect(server.requests.every(request => request.authorization === 'Bearer fixture-access')).toBe(true)
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
 })
 
-it('overrides capacities and image capabilities without changing the legacy endpoint configuration', async (test) => {
+it('uses embedded model capabilities when discovery supplies only the id', async (test) => {
   const server = await gateway(test)
-  const ctx = new Context()
-  test.onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(LlmRuntime)
-  const fiber = await ctx.plugin(IntranetSync, { baseUrl: `${server.baseUrl}/v1/`, apiKey: 'test-key', models: [{ id: 'model', contextWindow: 32768, maxTokens: 2048, input: ['text', 'image'] }] })
-  expect(await ctx.llm.resolveModelInfo('intranet-gateway', 'model')).toMatchObject({ context: { contextWindow: 32768 }, defaultMaxTokens: 2048, inputModalities: ['text', 'image'] })
+  server.listing = { data: [{ id: 'model' }] }
+  const ctx = await host(test, `${server.baseUrl}/v1/`, [{
+    id: 'model', contextLength: 32768, maxOutputTokens: 2048,
+    capabilities: { tools: true, image: true, reasoning: false },
+  }])
+  const fiber = await ctx.plugin(IntranetSync, {})
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 32768 }, defaultMaxTokens: 2048, inputModalities: ['text', 'image'] })
   await fiber.dispose()
   expect(ctx.llm.listProviders()).toEqual([])
-  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet-gateway' })).rejects.toMatchObject({ code: 'NO_DISCOVERY' })
+  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })).rejects.toMatchObject({ code: 'NO_DISCOVERY' })
 })
 
 it('sends a declared image through the Host attachment service and retains discovered capacity', async (test) => {
   const server = await gateway(test)
-  const ctx = new Context()
-  test.onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(IntranetSync, { baseUrl: server.baseUrl, apiKey: 'test-key', models: [{ id: 'model', input: ['text', 'image'] }] })
+  const ctx = await host(test, server.baseUrl, [{
+    id: 'model', contextLength: 32768,
+    capabilities: { tools: true, image: true, reasoning: false },
+  }])
+  await ctx.plugin(IntranetSync, {})
   const ref: ImageAttachmentRef = { attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`), mediaType: 'image/png', bytes: 1, width: 1, height: 1 }
   ctx.provide('attachments', {
     imageHostPath: () => undefined,
@@ -78,32 +561,29 @@ it('sends a declared image through the Host attachment service and retains disco
     { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
   ])
   expect(server.requests[1]?.body).toMatchObject({ messages: [expect.objectContaining({ content })] })
-  expect(await ctx.llm.resolveModelInfo('intranet-gateway', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
 })
 
-it('reports HTTP failure facts and retains configured names after initial discovery fails', async (test) => {
+it('reports HTTP failure facts and leaves the initial catalog empty after discovery fails', async (test) => {
   const server = await gateway(test)
   server.status = 401
-  const config = { baseUrl: server.baseUrl, apiKey: 'test-key', fallbackModels: ['private-model'] }
-  await expect(probeIntranetModels(config)).rejects.toMatchObject({ code: 'DISCOVERY_FAILED', failure: { status: 401 } })
-  const ctx = new Context()
-  test.onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(IntranetSync, config)
-  expect((await ctx.llm.listModels('intranet-gateway')).map(model => model.id)).toEqual(['private-model'])
+  const probe = { baseURL: server.baseUrl, accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 3000 }
+  await expect(probeIntranetModels(probe)).rejects.toMatchObject({ code: 'DISCOVERY_FAILED', failure: { status: 401 } })
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, {})
+  expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual([])
   server.status = 200
-  expect((await ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet-gateway' })).map(model => model.id)).toEqual(['model'])
-  expect((await ctx.llm.listModels('intranet-gateway')).map(model => model.id)).toEqual(['private-model'])
+  expect((await ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })).map(model => model.id)).toEqual(['model'])
+  expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual([])
   await expect(ctx.llm.discoverModels(IntranetSync.name, { baseURL: 'http://other.invalid' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
-  await expect(ctx.llm.discoverModels(IntranetSync.name, { api: 'anthropic-messages' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
+  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet', api: 'anthropic-messages' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
+  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet', apiKey: 'k-obsolete' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
 })
 
 it('awaits cancellation of an active discovery before plugin disposal finishes', async (test) => {
   const server = await gateway(test)
-  const ctx = new Context()
-  test.onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(LlmRuntime)
-  const fiber = await ctx.plugin(IntranetSync, { baseUrl: server.baseUrl, apiKey: 'test-key' })
+  const ctx = await host(test, server.baseUrl)
+  const fiber = await ctx.plugin(IntranetSync, {})
   const requested = Promise.withResolvers<undefined>()
   const aborted = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
@@ -116,7 +596,7 @@ it('awaits cancellation of an active discovery before plugin disposal finishes',
     return response.promise
   })
   test.onTestFinished(() => { fetchSpy.mockRestore() })
-  const pending = expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet-gateway' }))
+  const pending = expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' }))
     .rejects.toMatchObject({ code: 'ABORTED' })
   await requested.promise
   let disposed = false
@@ -131,9 +611,10 @@ it('awaits cancellation of an active discovery before plugin disposal finishes',
 it('distinguishes an empty listing and rejects invalid configuration before networking', async (test) => {
   const server = await gateway(test)
   server.listing = { data: [] }
-  await expect(probeIntranetModels({ baseUrl: server.baseUrl, apiKey: 'test-key' })).rejects.toMatchObject({ code: 'INTRANET_DISCOVERY_EMPTY' })
-  for (const baseUrl of ['ftp://host.invalid', 'https://user:secret@host.invalid', 'https://host.invalid?token=secret']) {
-    await expect(probeIntranetModels({ baseUrl, apiKey: 'test-key' })).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+  const probe = { accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 3000 }
+  await expect(probeIntranetModels({ ...probe, baseURL: server.baseUrl })).resolves.toEqual([])
+  for (const baseURL of ['ftp://host.invalid', 'https://user@host.invalid', 'https://host.invalid?query=fixture']) {
+    await expect(probeIntranetModels({ ...probe, baseURL })).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
   }
   expect(server.requests).toHaveLength(1)
 })
@@ -150,9 +631,1166 @@ it('classifies deadline and caller cancellation while the gateway request remain
     })
   })
   test.onTestFinished(() => { fetchSpy.mockRestore() })
-  await expect(probeIntranetModels({ baseUrl: 'http://gateway.invalid', apiKey: 'test-key', discoveryTimeoutMs: 10 })).rejects.toMatchObject({ code: 'INTRANET_DISCOVERY_TIMEOUT' })
+  const probe = { baseURL: 'http://gateway.invalid', accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 10 }
+  await expect(probeIntranetModels(probe)).rejects.toMatchObject({ code: 'INTRANET_DISCOVERY_TIMEOUT' })
   const controller = new AbortController()
-  const pending = probeIntranetModels({ baseUrl: 'http://gateway.invalid', apiKey: 'test-key' }, controller.signal)
+  const pending = probeIntranetModels(probe, controller.signal)
   controller.abort()
   await expect(pending).rejects.toMatchObject({ code: 'ABORTED' })
+})
+
+async function route(test: TestContext) {
+  const server = await gateway(test)
+  const identity = signedIn()
+  const ctx = await host(test, server.baseUrl, [], identity)
+  await ctx.plugin(IntranetSync, {})
+  const stream = (session = 'one') => generate(ctx, { messages: [], sessionId: session as NonNullable<GenerateOptions['sessionId']> })
+  const discover = () => ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })
+  const wire = () => server.requests.map(row => [row.path, row.authorization, row.clientKey])
+  return { server, identity, ctx, stream, discover, wire }
+}
+
+const dual = (path: 'models' | 'chat/completions', token: string) => ['/v1/' + path, 'Bearer ' + token, 'k-fixture']
+
+it('T11–12 sends both credentials on discovery and reads the current token for every inference', async test => {
+  const { identity, stream, discover, wire } = await route(test)
+  await stream()
+  identity.accessToken.mockResolvedValue('rotated')
+  await discover()
+  await stream()
+  expect(wire()).toEqual([dual('models', 'fixture-access'), dual('chat/completions', 'fixture-access'),
+    dual('models', 'rotated'), dual('chat/completions', 'rotated')])
+})
+
+it.for(['models', 'chat/completions'] as const)('T13 refreshes and resends %s exactly once for a rejected user token', async (path, test) => {
+  const { identity, server, stream, discover, wire } = await route(test)
+  const errors = path === 'models' ? server.listingErrors : server.chatErrors
+  errors.push({ status: 401, code: 'token_expired' }, { status: 401, code: 'unauthorized' })
+  identity.invalidateAccessToken.mockImplementation(async () => { identity.accessToken.mockResolvedValue('replacement') })
+  if (path === 'models') await expect(discover()).rejects.toMatchObject({ serverCode: 'unauthorized', failure: { status: 401 } })
+  else expect((await stream()).finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH', status: 401 } })
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', 'token_expired']])
+  expect(wire()).toEqual([dual('models', 'fixture-access'), dual(path, 'fixture-access'), dual(path, 'replacement')])
+})
+
+it.for(['unchanged', 'switch-user', 'signed-out', 'fresh'] as const)('T13 decides whether to resend after renewal (%s)', async (outcome, test) => {
+  const { identity, server, stream, wire } = await route(test)
+  server.chatErrors.push({ status: 401, code: 'unauthorized' })
+  identity.invalidateAccessToken.mockImplementation(async () => {
+    if (outcome !== 'unchanged') identity.accessToken.mockResolvedValue('replacement')
+    if (outcome === 'switch-user' && identity.profile) identity.profile = { ...identity.profile, userId: 'usr_other' as typeof identity.profile.userId }
+    if (outcome === 'signed-out') identity.profile = undefined
+  })
+  expect((await stream()).finish.kind).toBe(outcome === 'fresh' ? 'stop' : 'error')
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', 'unauthorized']])
+  expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access'), ...(outcome === 'fresh' ? [dual('chat/completions', 'replacement')] : [])])
+})
+
+it.for([{ status: 401, code: 'client_key_invalid' }, { status: 403, code: 'account_disabled' }])(
+  'T13 handles $code without replaying the request', async ({ status, code }, test) => {
+    const { server, identity, stream, wire } = await route(test)
+    server.chatErrors.push({ status, code })
+    expect((await stream()).finish.kind).toBe('error')
+    expect(identity.invalidateAccessToken.mock.calls).toEqual(code === 'account_disabled' ? [['fixture-access', code]] : [])
+    expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access')])
+  },
+)
+
+it('T14–15 resolves both headers for a later attempt and two concurrent sessions', async test => {
+  const { server, identity, stream, wire } = await route(test)
+  server.chatErrors.push({ status: 503, code: 'service_unavailable' })
+  expect((await stream()).finish.kind).toBe('error')
+  identity.accessToken.mockResolvedValue('next')
+  const calls = await Promise.all([stream('one'), stream('two')])
+  expect(calls.map(call => call.finish.kind)).toEqual(['stop', 'stop'])
+  expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access'), dual('chat/completions', 'next'), dual('chat/completions', 'next')])
+  expect(identity.invalidateAccessToken).not.toHaveBeenCalled()
+})
+
+it('T15 renews parallel rejections with the token from each failed request', async test => {
+  const { server, identity, stream, wire } = await route(test)
+  identity.accessToken.mockResolvedValueOnce('first').mockResolvedValueOnce('second').mockResolvedValue('new')
+  server.chatErrors.push({ status: 401, code: 'token_expired' }, { status: 401, code: 'token_expired' })
+  const bothRejected = Promise.withResolvers<void>()
+  identity.invalidateAccessToken.mockImplementation(async () => {
+    if (identity.invalidateAccessToken.mock.calls.length === 2) bothRejected.resolve()
+    await bothRejected.promise
+  })
+  const calls = await Promise.all([stream('one'), stream('two')])
+  expect(calls.map(call => call.finish.kind)).toEqual(['stop', 'stop'])
+  expect(identity.invalidateAccessToken.mock.calls.sort()).toEqual([['first', 'token_expired'], ['second', 'token_expired']])
+  const attempts = wire().slice(1)
+  expect(attempts.slice(0, 2).sort()).toEqual([dual('chat/completions', 'first'), dual('chat/completions', 'second')])
+  expect(attempts.slice(2)).toEqual([dual('chat/completions', 'new'), dual('chat/completions', 'new')])
+})
+
+it('T13 checks the initiating account again after awaiting its replacement token', async test => {
+  const { server, identity, stream, wire } = await route(test)
+  const waiting = Promise.withResolvers<void>()
+  const replacement = Promise.withResolvers<string>()
+  identity.accessToken.mockResolvedValueOnce('first').mockImplementationOnce(() => {
+    waiting.resolve()
+    return replacement.promise
+  })
+  server.chatErrors.push({ status: 401, code: 'token_expired' })
+  const pending = stream()
+  await waiting.promise
+  identity.profile = undefined
+  replacement.resolve('other-account')
+  const result = await pending
+  expect(result.finish.kind).toBe('error')
+  expect(wire().slice(1)).toEqual([dual('chat/completions', 'first')])
+})
+
+it.for(['models', 'chat/completions'] as const)('handles a new gateway 401 code on %s without exposing it', async (path, test) => {
+  const { identity, server, discover, stream, wire } = await route(test)
+  const errors = path === 'models' ? server.listingErrors : server.chatErrors
+  errors.push({ status: 401, code: 'future-fixture-code' }, { status: 401, code: 'future-fixture-code' })
+  identity.invalidateAccessToken.mockImplementation(async () => { identity.accessToken.mockResolvedValue('replacement') })
+  if (path === 'models') await expect(discover()).rejects.toMatchObject({ failure: { status: 401, serverCode: 'unauthorized' } })
+  else {
+    const { finish } = await stream()
+    expect(finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH', status: 401, serverCode: 'unauthorized' } })
+    expect(JSON.stringify(finish)).not.toContain('future-fixture-code')
+    expect(JSON.stringify(finish)).not.toContain('private fixture detail')
+  }
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', 'unauthorized']])
+  expect(wire().slice(1)).toEqual([dual(path, 'fixture-access'), dual(path, 'replacement')])
+})
+
+it.for(['early', 'after-text', 'after-tool'] as const)('handles a structured SSE auth error %s', async (when, test) => {
+  const { server, identity, stream, wire } = await route(test)
+  server.replies.push([...(when === 'early' ? [] : [when === 'after-tool' ? toolReply[0]! : textReply[0]!]),
+    JSON.stringify({ error: { code: 'token_expired', message: 'private fixture detail' } }), '[DONE]'])
+  identity.invalidateAccessToken.mockImplementation(async () => { identity.accessToken.mockResolvedValue('replacement') })
+  const result = await stream()
+  expect(result.finish.kind).toBe(when === 'early' ? 'stop' : 'error')
+  expect(identity.invalidateAccessToken.mock.calls).toEqual(when === 'early' ? [['fixture-access', 'token_expired']] : [])
+  expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access'), ...(when === 'early' ? [dual('chat/completions', 'replacement')] : [])])
+  expect(JSON.stringify(result.finish)).not.toContain('private fixture detail')
+})
+
+it('T36–39 merges capabilities field by field, keeps the first id and warns only about invalid fields', async test => {
+  const server = await gateway(test)
+  server.listing = { data: [
+    { id: 'A', displayName: 'Gateway A', contextLength: 32768, maxOutputTokens: 512, capabilities: { image: false, reasoning: false } },
+    { id: 'A', contextLength: 65536 }, { id: 'B' },
+    { id: 'C', contextLength: -1, maxOutputTokens: 'bad', capabilities: { image: 'bad', reasoning: null } },
+    { id: 'R1', capabilities: { reasoning: false } }, { id: 'think', capabilities: { reasoning: true, image: true } },
+  ] }
+  const identity = signedIn()
+  const embedded = { displayName: 'Embedded', contextLength: 65536, maxOutputTokens: 4096, capabilities: { tools: true, image: true, reasoning: true } }
+  const ctx = await host(test, server.baseUrl, ['A', 'C', 'hidden'].map(id => ({ ...embedded, id })), identity)
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  test.onTestFinished(() => { warn.mockRestore() })
+  await ctx.plugin(IntranetSync, {})
+  expect(identity.accessToken).toHaveBeenCalledTimes(1)
+  expect((await ctx.llm.listModels('intranet')).map(m => m.id)).toEqual(['A', 'B', 'C', 'R1', 'think'])
+  expect(identity.accessToken).toHaveBeenCalledTimes(1)
+  const model = (id: string) => ctx.llm.resolveModelInfo('intranet', id)
+  await expect(model('A')).resolves.toMatchObject({ name: 'Gateway A', context: { contextWindow: 32768 }, defaultMaxTokens: 512, inputModalities: ['text'] })
+  expect((await model('A')).reasoning).toBeUndefined()
+  expect((await model('R1')).reasoning).toBeUndefined()
+  await expect(model('B')).resolves.toMatchObject({ name: 'B', context: { contextWindow: 131072 }, defaultMaxTokens: 16384 })
+  await expect(model('C')).resolves.toMatchObject({ name: 'Embedded', context: { contextWindow: 65536 }, defaultMaxTokens: 4096, inputModalities: ['text', 'image'] })
+  expect((await model('C')).reasoning).toBeDefined()
+  for (const field of ['contextLength', 'maxOutputTokens', 'image', 'reasoning']) {
+    expect(warn.mock.calls.some(args => args.join(' ').includes('intranet.capability.invalid') && args.join(' ').includes(field))).toBe(true)
+  }
+  const found = await ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })
+  expect(found).toContainEqual(expect.objectContaining({ id: 'think', reasoning: true, inputModalities: ['text', 'image'] }))
+  identity.profile = undefined
+  await expect(ctx.llm.listModels('intranet')).resolves.toEqual([])
+})
+
+it.for(['signed-out', 'expired', 'disabled'] as const)('maps explicit discovery identity %s to an authentication failure', async (reason, test) => {
+  const { server, identity, discover } = await route(test)
+  identity.accessToken.mockRejectedValue(new EnterpriseIdentityError(reason))
+  await expect(discover()).rejects.toMatchObject({ code: reason === 'signed-out' ? 'MISSING_CREDENTIAL' : 'INVALID_CREDENTIAL' })
+  expect(server.requests).toHaveLength(1)
+})
+
+async function catalogWithModels(test: TestContext, ids: readonly string[], refreshIntervalMs = 60_000) {
+  const server = await gateway(test)
+  server.listing = { data: ids.map(id => ({ id })) }
+  const identity = signedIn()
+  const ctx = await host(test, server.baseUrl, [], identity)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs })
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  return { server, identity, ctx, updated }
+}
+
+function holdRefreshFetch(test: TestContext, baseUrl: string) {
+  const realFetch = globalThis.fetch
+  const started = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<Response>()
+  let calls = 0
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : input.toString()
+    if (url !== `${baseUrl}/v1/models`) return realFetch(input, init)
+    calls += 1
+    started.resolve()
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    signal?.addEventListener('abort', () => { response.reject(new Error('aborted')) }, { once: true })
+    return response.promise
+  })
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+  return { started: started.promise, response, get calls() { return calls } }
+}
+
+type TestGateway = Awaited<ReturnType<typeof gateway>>
+
+function nextModelUpdate(ctx: Context): Promise<void> {
+  const refreshed = Promise.withResolvers<void>()
+  ctx.on('llm/models-updated', () => { refreshed.resolve() })
+  return refreshed.promise
+}
+
+async function settleHeldRefresh(
+  ctx: Context,
+  held: ReturnType<typeof holdRefreshFetch>,
+  updated: ReturnType<typeof vi.fn>,
+) {
+  await held.started
+  expect(held.calls).toBe(1)
+  const refreshed = nextModelUpdate(ctx)
+  held.response.resolve(listing('B'))
+  await refreshed
+  expect(held.calls).toBe(1)
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect(modelIds(ctx)).resolves.toEqual(['B'])
+}
+
+it.for([
+  {
+    kind: 'http',
+    setup: (server: TestGateway) => { server.chatErrors.push({ status: 403, code: 'model_not_permitted' }) },
+  },
+  {
+    kind: 'sse',
+    setup: (server: TestGateway) => {
+      server.replies.push([
+        JSON.stringify({ error: { code: 'model_not_permitted', message: 'private detail' } }),
+        '[DONE]',
+      ])
+    },
+  },
+])('T26 immediately re-fetches and drops the rejected model on 403 model_not_permitted ($kind)', async ({ setup }, test) => {
+  const { server, ctx, updated } = await catalogWithModels(test, ['A', 'B'])
+  const refreshed = nextModelUpdate(ctx)
+  server.listing = { data: [{ id: 'B' }] }
+  setup(server)
+
+  const result = await generate(ctx, { model: 'A', messages: [] })
+  expect(result.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  await refreshed
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect(modelIds(ctx)).resolves.toEqual(['B'])
+  expect(server.requests.map(request => request.path)).toEqual([
+    '/v1/models',
+    '/v1/chat/completions',
+    '/v1/models',
+  ])
+})
+
+it('T27 immediately re-fetches on 404 model_not_found including through prepareCall', async (test) => {
+  const { server, ctx, updated } = await catalogWithModels(test, ['A', 'B'])
+  const refreshed = nextModelUpdate(ctx)
+  server.listing = { data: [{ id: 'B' }] }
+  server.chatErrors.push({ status: 404, code: 'model_not_found' })
+
+  const prepared = await ctx.llm.prepareCall({ provider: 'intranet', model: 'A' })
+  const assembler = new BlockAssembler()
+  for await (const chunk of prepared.stream({ ...prepared.config, messages: [] })) assembler.push(chunk)
+  expect(assembler.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 404, serverCode: 'model_not_found' },
+  })
+  await refreshed
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect(modelIds(ctx)).resolves.toEqual(['B'])
+})
+
+it('T28 does not re-fetch on 5xx, timeout or non-model 403 responses', async (test) => {
+  const { server, identity, ctx, updated } = await catalogWithModels(test, ['A', 'B'], 1_800_000)
+  server.chatErrors.push(
+    { status: 502, code: 'upstream_error' },
+    { status: 408, code: 'timeout' },
+    { status: 403, code: 'account_disabled' },
+  )
+
+  const badGateway = await generate(ctx, { model: 'A', messages: [] })
+  expect(badGateway.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'SERVER', status: 502, serverCode: 'upstream_error' },
+  })
+
+  const timedOutHttp = await generate(ctx, { model: 'A', messages: [] })
+  expect(timedOutHttp.finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT', status: 408 } })
+
+  const disabled = await generate(ctx, { model: 'A', messages: [] })
+  expect(disabled.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'AUTH', status: 403, serverCode: 'account_disabled' },
+  })
+  expect(identity.invalidateAccessToken.mock.calls).toEqual([['fixture-access', 'account_disabled']])
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const realFetch = globalThis.fetch
+  const requested = Promise.withResolvers<void>()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : input.toString()
+    if (url !== `${server.baseUrl}/v1/chat/completions`) return realFetch(input, init)
+    requested.resolve()
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => { reject(new Error('fixture idle timeout')) }, { once: true })
+    })
+  })
+  test.onTestFinished(() => {
+    fetchSpy.mockRestore()
+    vi.useRealTimers()
+  })
+  const pendingTimeout = generate(ctx, { model: 'A', messages: [] })
+  await requested.promise
+  await vi.advanceTimersByTimeAsync(300_000)
+  const idleTimedOut = await pendingTimeout
+  expect(idleTimedOut.finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
+  vi.useRealTimers()
+  fetchSpy.mockRestore()
+
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(updated).not.toHaveBeenCalled()
+  await expect(modelIds(ctx)).resolves.toEqual(['A', 'B'])
+  expect(server.requests.filter(request => request.path === '/v1/models')).toHaveLength(1)
+})
+
+it('T29 reuses the pending rejection re-fetch when the same model is rejected again mid-flight', async (test) => {
+  const { server, ctx, updated } = await catalogWithModels(test, ['A', 'B'])
+  const held = holdRefreshFetch(test, server.baseUrl)
+  server.chatErrors.push(
+    { status: 403, code: 'model_not_permitted' },
+    { status: 403, code: 'model_not_permitted' },
+  )
+
+  const first = await generate(ctx, { model: 'A', messages: [] })
+  expect(first.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  await held.started
+  expect(held.calls).toBe(1)
+
+  const second = await generate(ctx, { model: 'A', messages: [] })
+  expect(second.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  await settleHeldRefresh(ctx, held, updated)
+})
+
+it('T30 triggers a single GET /v1/models when two concurrent sessions are rejected with 403', async (test) => {
+  const { server, ctx, updated } = await catalogWithModels(test, ['A', 'B'])
+  const held = holdRefreshFetch(test, server.baseUrl)
+  server.chatErrors.push(
+    { status: 403, code: 'model_not_permitted' },
+    { status: 403, code: 'model_not_permitted' },
+  )
+
+  const [one, two] = await Promise.all([
+    generate(ctx, { model: 'A', messages: [], sessionId: 'one' as NonNullable<GenerateOptions['sessionId']> }),
+    generate(ctx, { model: 'A', messages: [], sessionId: 'two' as NonNullable<GenerateOptions['sessionId']> }),
+  ])
+  expect(one.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  expect(two.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  await settleHeldRefresh(ctx, held, updated)
+})
+
+async function mountWithController(
+  ctx: Context,
+  settings: IntranetSync.IntranetSyncConfig = {},
+): Promise<{ controller: IntranetSyncController; dispose: () => Promise<void> }> {
+  const start = vi.spyOn(IntranetSyncController.prototype, 'start')
+  let controller: unknown
+  try {
+    const fiber = await ctx.plugin(IntranetSync, settings)
+    controller = start.mock.contexts[0]
+    if (!(controller instanceof IntranetSyncController)) throw new Error('catalog controller did not start')
+    return { controller, dispose: () => fiber.dispose() }
+  } finally {
+    start.mockRestore()
+  }
+}
+
+it('T31 falls back to the user cache on offline startup with full capabilities and 0600 permissions', async (test) => {
+  const server = await gateway(test)
+  server.listing = {
+    data: [
+      {
+        id: 'A',
+        displayName: 'Model A',
+        contextLength: 32768,
+        maxOutputTokens: 2048,
+        capabilities: { image: true, reasoning: true },
+      },
+      { id: 'B' },
+    ],
+  }
+  const identity1 = signedIn()
+  const ctx1 = await host(test, server.baseUrl, [], identity1)
+  const mounted1 = await mountWithController(ctx1)
+  expect(mounted1.controller.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx1)).toEqual(['A', 'B'])
+  await mounted1.dispose()
+
+  const cacheDir = join(dshHome, 'cache', 'intranet-models')
+  const cacheFile = join(cacheDir, 'usr_fixture.json')
+  const rawCache = await readFile(cacheFile, 'utf8')
+  const parsedCache: unknown = JSON.parse(rawCache)
+  expect(parsedCache).toEqual({
+    schema: 1,
+    models: [
+      {
+        id: 'A',
+        name: 'Model A',
+        contextWindow: 32768,
+        maxTokens: 2048,
+        inputModalities: ['text', 'image'],
+        reasoning: true,
+      },
+      { id: 'B' },
+    ],
+  })
+  expect(rawCache).not.toContain('fixture-access')
+  expect(rawCache).not.toContain('k-fixture')
+  expect(rawCache).not.toContain(server.baseUrl)
+  if (process.platform !== 'win32') {
+    expect((await stat(cacheDir)).mode & 0o777).toBe(0o700)
+    expect((await stat(cacheFile)).mode & 0o777).toBe(0o600)
+  }
+
+  server.status = 503
+  const identity2 = signedIn()
+  const ctx2 = await host(test, server.baseUrl, [], identity2)
+  const mounted2 = await mountWithController(ctx2, { refreshIntervalMs: 60_000 })
+  expect(mounted2.controller.catalogStatus()).toBe('cached')
+  expect(identity2.accessToken).toHaveBeenCalledTimes(1)
+  const offlineModels = await ctx2.llm.listModels('intranet')
+  expect(offlineModels.map(model => model.id)).toEqual(['A', 'B'])
+  expect(offlineModels.map(model => model.name)).toEqual(['Model A', 'B'])
+  expect(offlineModels.every(model => !model.name.includes('离线兜底'))).toBe(true)
+  expect(offlineModels.map(model => model.id)).not.toContain('deepseek-r1')
+  expect(offlineModels.map(model => model.id)).not.toContain('deepseek-v3')
+  expect(await ctx2.llm.resolveModelInfo('intranet', 'A')).toMatchObject({
+    name: 'Model A',
+    context: { contextWindow: 32768 },
+    defaultMaxTokens: 2048,
+    inputModalities: ['text', 'image'],
+    reasoning: { efforts: expect.any(Array) },
+  })
+  expect(identity2.accessToken).toHaveBeenCalledTimes(1)
+
+  const updated = vi.fn()
+  ctx2.on('llm/models-updated', updated)
+  server.status = 200
+  server.listing = { data: [{ id: 'A' }, { id: 'B' }, { id: 'C' }] }
+  expect(await mounted2.controller.sync()).toEqual({ status: 'ok', modelCount: 3 })
+  expect(mounted2.controller.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx2)).toEqual(['A', 'B', 'C'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+it('T32 leaves the catalog empty and sets never-fetched when offline without prior cache', async (test) => {
+  const { ctx, fetchSpy } = await timedGateway(test)
+  fetchSpy.mockRejectedValue(new TypeError('offline fixture failure'))
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  test.onTestFinished(() => { warn.mockRestore() })
+
+  const { controller } = await mountWithController(ctx)
+  expect(await modelIds(ctx)).toEqual([])
+  expect(controller.catalogStatus()).toBe('never-fetched')
+  expect(warn.mock.calls.flat().join(' ')).not.toContain('intranet.cache.corrupted')
+})
+
+it.for([
+  { kind: 'invalid json', raw: '{"broken":"secret-sentinel-body"' },
+  { kind: 'unsupported schema', raw: JSON.stringify({ schema: 2, models: [{ id: 'secret-sentinel-body' }] }) },
+  { kind: 'invalid model entry', raw: JSON.stringify({ schema: 1, models: [{ id: 123, name: 'secret-sentinel-body' }] }) },
+])('T33 treats corrupted cache ($kind) as absent, logs corruption and overwrites on recovery', async ({ raw }, test) => {
+  const cacheDir = join(dshHome, 'cache', 'intranet-models')
+  const cacheFile = join(cacheDir, 'usr_fixture.json')
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+  await writeFile(cacheFile, raw, 'utf8')
+
+  const { ctx, fetchSpy } = await timedGateway(test)
+  fetchSpy.mockRejectedValueOnce(new TypeError('offline fixture failure')).mockResolvedValueOnce(listing('recovered'))
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  test.onTestFinished(() => { warn.mockRestore() })
+
+  const { controller, dispose } = await mountWithController(ctx)
+  expect(await modelIds(ctx)).toEqual([])
+  expect(controller.catalogStatus()).toBe('never-fetched')
+  const logs = warn.mock.calls.flat().join(' ')
+  expect(logs).toContain('intranet.cache.corrupted')
+  expect(logs).not.toContain('usr_fixture')
+  expect(logs).not.toContain('secret-sentinel-body')
+  expect(logs).not.toContain(dshHome)
+  expect(logs).not.toMatch(/fixture-access|k-fixture|gateway\.intra\.test/)
+
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(await modelIds(ctx)).toEqual(['recovered'])
+  expect(controller.catalogStatus()).toBe('ok')
+  await settleTimed(dispose())
+  const overwritten: unknown = JSON.parse(await readFile(cacheFile, 'utf8'))
+  expect(overwritten).toEqual({ schema: 1, models: [{ id: 'recovered' }] })
+})
+
+it('T34 keeps the cache consistent and avoids duplicate broadcasts or rewrites when unchanged', async (test) => {
+  const writeSpy = vi.spyOn(UserModelCache.prototype, 'write')
+  test.onTestFinished(() => { writeSpy.mockRestore() })
+
+  const { fetchSpy, controller, updated, dispose } = await mountedCatalog(test)
+  expect(writeSpy).toHaveBeenCalledTimes(1)
+  writeSpy.mockClear()
+  updated.mockClear()
+
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B')).mockResolvedValueOnce(listing('A', 'B'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 2 })
+
+  expect(updated).not.toHaveBeenCalled()
+  expect(writeSpy).not.toHaveBeenCalled()
+  await settleTimed(dispose())
+  const cached: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_fixture.json'), 'utf8'))
+  expect(cached).toEqual({ schema: 1, models: [{ id: 'A' }, { id: 'B' }] })
+})
+
+it('T35 isolates per-user caches when sign-out and another user sign-in overlap cache writes', async (test) => {
+  const u1 = 'usr_one' as EnterpriseUserId
+  const u2 = 'usr_two' as EnterpriseUserId
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: u1, username: 'u1' }
+  const profile2 = { ...identity.profile, userId: u2, username: 'u2' }
+  identity.profile = profile1
+
+  const realWrite = UserModelCache.prototype.write
+  const fallbackCache = new UserModelCache()
+  const u1WriteStarted = Promise.withResolvers<void>()
+  const releaseU1Write = Promise.withResolvers<void>()
+  const u1WriteFinished = Promise.withResolvers<void>()
+  const u2WriteFinished = Promise.withResolvers<void>()
+  const writeSpy = vi.spyOn(UserModelCache.prototype, 'write').mockImplementation(async (userId, models) => {
+    if (userId === u1) {
+      u1WriteStarted.resolve()
+      await releaseU1Write.promise
+      try {
+        await realWrite.call(fallbackCache, userId, models)
+      } finally {
+        u1WriteFinished.resolve()
+      }
+      return
+    }
+    await realWrite.call(fallbackCache, userId, models)
+    u2WriteFinished.resolve()
+  })
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(listing('A'))
+    .mockResolvedValueOnce(listing('B'))
+  test.onTestFinished(() => {
+    writeSpy.mockRestore()
+    fetchSpy.mockRestore()
+  })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  const boot = ctx.plugin(IntranetSync, {})
+  await u1WriteStarted.promise
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  identity.profile = profile2
+  await ctx.parallel('enterprise-identity/signed-in', profile2)
+  await u2WriteFinished.promise
+
+  releaseU1Write.resolve()
+  await Promise.all([boot, u1WriteFinished.promise])
+
+  const file1: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_one.json'), 'utf8'))
+  const file2: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_two.json'), 'utf8'))
+  expect(file1).toEqual({ schema: 1, models: [{ id: 'A' }] })
+  expect(file2).toEqual({ schema: 1, models: [{ id: 'B' }] })
+
+  const offlineIdentity = signedIn()
+  offlineIdentity.profile = profile2
+  const offlineCtx = await host(test, 'https://gateway.intra.test', [], offlineIdentity)
+  fetchSpy.mockRejectedValue(new TypeError('offline fixture failure'))
+  const { controller: offlineController } = await mountWithController(offlineCtx)
+  expect(offlineController.catalogStatus()).toBe('cached')
+  expect(await modelIds(offlineCtx)).toEqual(['B'])
+
+  offlineIdentity.profile = undefined
+  offlineCtx.emit('enterprise-identity/signed-out', 'user')
+  offlineIdentity.profile = profile1
+  await offlineCtx.parallel('enterprise-identity/signed-in', profile1)
+  expect(offlineController.catalogStatus()).toBe('cached')
+  expect(await modelIds(offlineCtx)).toEqual(['A'])
+})
+
+it('RL-37 rejects unsafe userId values in UserModelCache and serializes same-user writes', async () => {
+  expect(SAFE_USER_ID_RE.source).toBe('^[A-Za-z0-9._-]{1,64}$')
+  const cache = new UserModelCache()
+
+  for (const unsafe of ['', '.', '..', '../evil', '..\\evil', 'a/b', 'a\\b', 'usr\0x', 'usr x', 'a'.repeat(65)]) {
+    await expect(cache.read(unsafe)).rejects.toThrow(/invalid userId/i)
+    await expect(cache.write(unsafe, [{ id: 'A' }])).rejects.toThrow(/invalid userId/i)
+  }
+  expect(await readdir(dshHome)).toEqual([])
+
+  for (const valid of ['usr_01', 'user.name-1_2', 'a'.repeat(64)]) {
+    await cache.write(valid, [{ id: 'M' }])
+    expect(await cache.read(valid)).toEqual([{ id: 'M' }])
+  }
+
+  await Promise.all([
+    cache.write('usr_seq', [{ id: 'first' }]),
+    cache.write('usr_seq', [{ id: 'second' }]),
+  ])
+  expect(await cache.read('usr_seq')).toEqual([{ id: 'second' }])
+})
+
+async function captureRejection(work: Promise<unknown>): Promise<unknown> {
+  try {
+    await work
+  } catch (error) {
+    return error
+  }
+  throw new Error('expected promise to reject')
+}
+
+it('T41 refreshes via intranetModels.refresh, exposes newly added models, and emits llm/models-updated', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'A' }] }
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['A'])
+
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  server.listing = { data: [{ id: 'A' }, { id: 'B' }] }
+
+  const result = await ctx.intranetModels.refresh(new AbortController().signal)
+  expect(result).toEqual({ modelCount: 2 })
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(server.requests.filter(req => req.path === '/v1/models')).toHaveLength(2)
+})
+
+it('T42 rejects with intranet/not-signed-in and sends no gateway request when signed out', async (test) => {
+  const server = await gateway(test)
+  const identity = signedIn()
+  identity.profile = undefined
+  const ctx = await host(test, server.baseUrl, [], identity)
+  await ctx.plugin(IntranetSync, {})
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('signed-out')
+  const signedOutError = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+  expect(signedOutError?.code).toBe('intranet/not-signed-in')
+  expect(signedOutError?.details).toEqual({})
+  expect(server.requests).toEqual([])
+  expect(identity.accessToken).not.toHaveBeenCalled()
+
+  const activeIdentity = signedIn()
+  server.listing = { data: [{ id: 'A' }] }
+  const activeCtx = await host(test, server.baseUrl, [], activeIdentity)
+  await activeCtx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(await modelIds(activeCtx)).toEqual(['A'])
+  const requestsBeforeSignOut = server.requests.length
+
+  activeIdentity.profile = undefined
+  activeCtx.emit('enterprise-identity/signed-out', 'user')
+  expect(activeCtx.intranetModels.catalogStatus()).toBe('signed-out')
+  const afterSignOutError = remoteErrorOf(await captureRejection(activeCtx.intranetModels.refresh(new AbortController().signal)))
+  expect(afterSignOutError?.code).toBe('intranet/not-signed-in')
+  expect(server.requests).toHaveLength(requestsBeforeSignOut)
+})
+
+it('T43 rejects with redacted intranet/refresh-failed and retains current catalog when gateway fails', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'A' }] }
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(await modelIds(ctx)).toEqual(['A'])
+
+  server.status = 503
+  const unavailableErr = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+  expect(unavailableErr?.code).toBe('intranet/refresh-failed')
+  if (unavailableErr?.code !== 'intranet/refresh-failed') throw new Error('expected intranet/refresh-failed')
+  expect(unavailableErr.details).toEqual({ reason: 'unavailable' })
+  const serializedUnavailable = JSON.stringify({ message: unavailableErr.message, details: unavailableErr.details })
+  expect(serializedUnavailable).not.toContain(server.baseUrl)
+  expect(serializedUnavailable).not.toContain('127.0.0.1')
+  expect(serializedUnavailable).not.toContain('fixture-access')
+  expect(serializedUnavailable).not.toContain('k-fixture')
+  expect(serializedUnavailable).not.toContain('private fixture')
+  expect(await modelIds(ctx)).toEqual(['A'])
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+
+  server.status = 200
+  server.listingErrors.push({ status: 401, code: 'client_key_invalid' })
+  const configErr = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+  expect(configErr?.code).toBe('intranet/refresh-failed')
+  if (configErr?.code !== 'intranet/refresh-failed') throw new Error('expected intranet/refresh-failed')
+  expect(configErr.details).toEqual({ reason: 'invalid-client-config' })
+  const serializedConfig = JSON.stringify({ message: configErr.message, details: configErr.details })
+  expect(serializedConfig).not.toContain(server.baseUrl)
+  expect(serializedConfig).not.toContain('fixture-access')
+  expect(serializedConfig).not.toContain('k-fixture')
+  expect(serializedConfig).not.toContain('private fixture')
+  expect(await modelIds(ctx)).toEqual(['A'])
+  expect(ctx.intranetModels.catalogStatus()).toBe('invalid-client-config')
+
+  const requestsAtInvalidConfig = server.requests.length
+  const repeatedConfigErr = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+  expect(repeatedConfigErr?.code).toBe('intranet/refresh-failed')
+  expect(server.requests).toHaveLength(requestsAtInvalidConfig)
+})
+
+it('T44 deduplicates concurrent intranetModels.refresh calls onto a single GET /v1/models request', async (test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  const started = Promise.withResolvers<void>()
+  const deferred = Promise.withResolvers<Response>()
+  fetchSpy.mockImplementationOnce(() => {
+    started.resolve()
+    return deferred.promise
+  })
+
+  const first = ctx.intranetModels.refresh(new AbortController().signal)
+  await started.promise
+  const second = ctx.intranetModels.refresh(new AbortController().signal)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+  deferred.resolve(listing('A', 'B', 'C'))
+  expect(await Promise.all([first, second])).toEqual([{ modelCount: 3 }, { modelCount: 3 }])
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+
+  updated.mockClear()
+  const failureStarted = Promise.withResolvers<void>()
+  const failureDeferred = Promise.withResolvers<Response>()
+  fetchSpy.mockImplementationOnce(() => {
+    failureStarted.resolve()
+    return failureDeferred.promise
+  })
+
+  const failFirst = captureRejection(ctx.intranetModels.refresh(new AbortController().signal))
+  await failureStarted.promise
+  const failSecond = captureRejection(ctx.intranetModels.refresh(new AbortController().signal))
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+
+  failureDeferred.resolve(gatewayFailure(503, 'service_unavailable'))
+  const [err1, err2] = await Promise.all([failFirst, failSecond])
+  expect(remoteErrorOf(err1)?.code).toBe('intranet/refresh-failed')
+  expect(remoteErrorOf(err2)?.code).toBe('intranet/refresh-failed')
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C'])
+})
+
+it('T45 serves concurrent callers sharing one GET /v1/models and isolates caller cancellation', async (test) => {
+  const { ctx, fetchSpy, updated } = await mountedCatalog(test)
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  test.onTestFinished(() => { warn.mockRestore() })
+
+  const firstStarted = Promise.withResolvers<void>()
+  const firstBatch = Promise.withResolvers<Response>()
+  fetchSpy.mockImplementationOnce(() => {
+    firstStarted.resolve()
+    return firstBatch.promise
+  })
+
+  const windowOne = new AbortController()
+  const windowTwo = new AbortController()
+  const refreshOne = ctx.intranetModels.refresh(windowOne.signal)
+  const refreshTwo = ctx.intranetModels.refresh(windowTwo.signal)
+  await firstStarted.promise
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+  firstBatch.resolve(listing('A', 'B', 'C'))
+  expect(await Promise.all([refreshOne, refreshTwo])).toEqual([{ modelCount: 3 }, { modelCount: 3 }])
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+
+  updated.mockClear()
+  let sharedSignal: AbortSignal | undefined
+  const secondStarted = Promise.withResolvers<void>()
+  const secondBatch = Promise.withResolvers<Response>()
+  fetchSpy.mockImplementationOnce((_input, init) => {
+    sharedSignal = init?.signal ?? undefined
+    secondStarted.resolve()
+    return secondBatch.promise
+  })
+
+  const abortingWindow = new AbortController()
+  const stayingWindow = new AbortController()
+  const cancelledCall = captureRejection(ctx.intranetModels.refresh(abortingWindow.signal))
+  const completedCall = ctx.intranetModels.refresh(stayingWindow.signal)
+  await secondStarted.promise
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+
+  abortingWindow.abort()
+  const cancelledErr = remoteErrorOf(await cancelledCall)
+  expect(cancelledErr?.code).toBe('gateway/cancelled')
+  expect(sharedSignal?.aborted).toBe(false)
+
+  secondBatch.resolve(listing('A', 'B', 'C', 'D'))
+  expect(await completedCall).toEqual({ modelCount: 4 })
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C', 'D'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+
+  let lonelySignal: AbortSignal | undefined
+  const thirdStarted = Promise.withResolvers<void>()
+  const thirdSettled = Promise.withResolvers<void>()
+  fetchSpy.mockImplementationOnce((_input, init) => {
+    lonelySignal = init?.signal ?? undefined
+    thirdStarted.resolve()
+    return new Promise<Response>((_resolve, reject) => {
+      if (init?.signal?.aborted) {
+        thirdSettled.resolve()
+        reject(new DOMException('Aborted', 'AbortError'))
+        return
+      }
+      init?.signal?.addEventListener('abort', () => {
+        thirdSettled.resolve()
+        reject(new DOMException('Aborted', 'AbortError'))
+      }, { once: true })
+    })
+  })
+
+  warn.mockClear()
+  const soloWindow = new AbortController()
+  const soloCall = captureRejection(ctx.intranetModels.refresh(soloWindow.signal))
+  await thirdStarted.promise
+  soloWindow.abort()
+  expect(remoteErrorOf(await soloCall)?.code).toBe('gateway/cancelled')
+  expect(lonelySignal?.aborted).toBe(true)
+  await thirdSettled.promise
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['A', 'B', 'C', 'D'])
+  expect(warn).not.toHaveBeenCalled()
+})
+
+it('model-access-T17: isolates per-user catalogs on account switch without leaking the previous user cache', async (test) => {
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: 'usr_t17_u1' as EnterpriseUserId, username: 'u1' }
+  const profile2 = { ...identity.profile, userId: 'usr_t17_u2' as EnterpriseUserId, username: 'u2' }
+  identity.profile = profile1
+
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(listing('A'))
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  await ctx.plugin(IntranetSync, {})
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['A'])
+  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A' }])
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(ctx.intranetModels.catalogStatus()).toBe('signed-out')
+  expect(await modelIds(ctx)).toEqual([])
+
+  identity.profile = profile2
+  fetchSpy.mockResolvedValueOnce(listing('B', 'C'))
+  await ctx.parallel('enterprise-identity/signed-in', profile2)
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['B', 'C'])
+})
+
+it('model-access-T18: keeps the catalog empty when the newly signed-in user has zero visible models', async (test) => {
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: 'usr_t18_u1' as EnterpriseUserId, username: 'u1' }
+  const profile2 = { ...identity.profile, userId: 'usr_t18_u2' as EnterpriseUserId, username: 'u2' }
+  identity.profile = profile1
+
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(listing('A'))
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  await ctx.plugin(IntranetSync, {})
+  expect(await modelIds(ctx)).toEqual(['A'])
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+
+  identity.profile = profile2
+  fetchSpy.mockResolvedValueOnce(listing())
+  await ctx.parallel('enterprise-identity/signed-in', profile2)
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual([])
+})
+
+it('model-access-T19: stays never-fetched with empty models when new user initial fetch fails after logout', async (test) => {
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: 'usr_t19_u1' as EnterpriseUserId, username: 'u1' }
+  const profile2 = { ...identity.profile, userId: 'usr_t19_u2' as EnterpriseUserId, username: 'u2' }
+  identity.profile = profile1
+
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(listing('A'))
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  await ctx.plugin(IntranetSync, {})
+  expect(await modelIds(ctx)).toEqual(['A'])
+  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A' }])
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(ctx.intranetModels.catalogStatus()).toBe('signed-out')
+
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+
+  identity.profile = profile2
+  fetchSpy.mockRejectedValueOnce(new TypeError('gateway unreachable'))
+  await ctx.parallel('enterprise-identity/signed-in', profile2)
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('never-fetched')
+  expect(await modelIds(ctx)).toEqual([])
+  expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+it('model-access-T20: clears catalog on sign-out and restores non-duplicated models when same user re-signs in', async (test) => {
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: 'usr_t20_u1' as EnterpriseUserId, username: 'u1' }
+  identity.profile = profile1
+
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(listing('A', 'B'))
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  await ctx.plugin(IntranetSync, {})
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+  expect(ctx.intranetModels.catalogStatus()).toBe('signed-out')
+  expect(await modelIds(ctx)).toEqual([])
+
+  identity.profile = profile1
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  await ctx.parallel('enterprise-identity/signed-in', profile1)
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['A', 'B'])
+})
+
+it('model-access-T21: discards a late previous-user response even when fetch ignores AbortSignal across account switch', async (test) => {
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  const profile1 = { ...identity.profile, userId: 'usr_t21_u1' as EnterpriseUserId, username: 'u1' }
+  const profile2 = { ...identity.profile, userId: 'usr_t21_u2' as EnterpriseUserId, username: 'u2' }
+  identity.profile = profile1
+
+  const staleU1 = Promise.withResolvers<Response>()
+  const fetchStarted = Promise.withResolvers<void>()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => {
+    fetchStarted.resolve()
+    return staleU1.promise
+  })
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+  const boot = ctx.plugin(IntranetSync, {})
+  await fetchStarted.promise
+
+  identity.profile = undefined
+  ctx.emit('enterprise-identity/signed-out', 'user')
+
+  identity.profile = profile2
+  fetchSpy.mockResolvedValueOnce(listing('B'))
+  await ctx.parallel('enterprise-identity/signed-in', profile2)
+  expect(await modelIds(ctx)).toEqual(['B'])
+
+  staleU1.resolve(listing('A'))
+  await boot
+
+  expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  expect(await modelIds(ctx)).toEqual(['B'])
+  await expect.poll(() => new UserModelCache().read(profile2.userId)).toEqual([{ id: 'B' }])
+})
+
+function systemPolicyFixture(
+  overrides: Partial<Pick<SystemPolicy, 'lockedGatewayBase' | 'allowedModelIds'>>,
+): SystemPolicy {
+  return {
+    source: 'override',
+    sourcePath: '/etc/dsh-kylin/policy.yml',
+    patches: [],
+    lockedPlugins: [],
+    lockedConfigPaths: {},
+    allowedPermissionPresets: undefined,
+    lockedApprovalPolicy: undefined,
+    lockedGatewayBase: overrides.lockedGatewayBase,
+    allowedModelIds: overrides.allowedModelIds,
+    isPluginLocked: () => undefined,
+    isConfigPathLocked: () => false,
+  }
+}
+
+it('T56 routes discovery and inference through lockedGatewayBase and filters catalog by allowedModelIds', async (test) => {
+  const embeddedServer = await gateway(test)
+  const policyServer = await gateway(test)
+  policyServer.listing = { data: [{ id: 'model-a' }, { id: 'model-b' }] }
+  const identity = signedIn()
+  const ctx = await host(test, embeddedServer.baseUrl, [
+    { id: 'model-a', contextLength: 32768, capabilities: { tools: true, image: false, reasoning: false } },
+    { id: 'model-b', contextLength: 65536, capabilities: { tools: true, image: true, reasoning: true } },
+  ], identity)
+  ctx.provide('systemPolicy', systemPolicyFixture({
+    lockedGatewayBase: `${policyServer.baseUrl}/v1`,
+    allowedModelIds: ['model-a'],
+  }))
+
+  await ctx.plugin(IntranetSync, {})
+
+  expect(embeddedServer.requests).toEqual([])
+  expect(policyServer.requests.map(request => request.path)).toEqual(['/v1/models'])
+  expect(await modelIds(ctx)).toEqual(['model-a'])
+  await expect(ctx.llm.resolveModelInfo('intranet', 'model-b')).rejects.toMatchObject({ code: 'UNKNOWN_MODEL' })
+
+  const reply = await generate(ctx, { model: 'model-a', messages: [] })
+  expect(reply.finish).toEqual({ kind: 'stop' })
+  expect(embeddedServer.requests).toEqual([])
+  expect(policyServer.requests.map(request => request.path)).toEqual(['/v1/models', '/v1/chat/completions'])
+
+  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet', baseURL: embeddedServer.baseUrl }))
+    .rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
+  expect((await ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })).map(model => model.id))
+    .toEqual(['model-a', 'model-b'])
+  expect(embeddedServer.requests).toEqual([])
+  expect(policyServer.requests.map(request => request.path)).toEqual([
+    '/v1/models',
+    '/v1/chat/completions',
+    '/v1/models',
+  ])
+
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-a' }, { id: 'model-b' }])
+})
+
+it('T57 exposes an empty catalog without NO_ADAPTER when offline user cache has zero overlap with allowedModelIds', async (test) => {
+  await new UserModelCache().write('usr_fixture', [{ id: 'model-b' }])
+
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline fixture failure'))
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+
+  const ctx = await host(test, 'https://gateway.intra.test')
+  ctx.provide('systemPolicy', systemPolicyFixture({ allowedModelIds: ['model-a'] }))
+
+  const { controller, dispose } = await mountWithController(ctx)
+  expect(controller.catalogStatus()).toBe('cached')
+  expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('intranet')
+  await expect(ctx.llm.listModels('intranet')).resolves.toEqual([])
+  expect(await new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-b' }])
+  await dispose()
+
+  // Relaxing systemPolicy.allowedModelIds on a later restart immediately exposes the preserved cache entry.
+  const relaxedCtx = await host(test, 'https://gateway.intra.test')
+  relaxedCtx.provide('systemPolicy', systemPolicyFixture({ allowedModelIds: ['model-b'] }))
+  const relaxed = await mountWithController(relaxedCtx)
+  expect(relaxed.controller.catalogStatus()).toBe('cached')
+  await expect(modelIds(relaxedCtx)).resolves.toEqual(['model-b'])
+})
+
+it('T58 immediately rejects prepareCall and stream for models disallowed by systemPolicy without gateway HTTP requests', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'model-a' }, { id: 'model-b' }] }
+  const ctx = await host(test, server.baseUrl)
+  ctx.provide('systemPolicy', systemPolicyFixture({ allowedModelIds: ['model-a'] }))
+  const registerAdapterSpy = vi.spyOn(ctx.llm, 'registerAdapter')
+  test.onTestFinished(() => { registerAdapterSpy.mockRestore() })
+
+  await ctx.plugin(IntranetSync, {})
+  const registeredAdapter = registerAdapterSpy.mock.calls[0]?.[1]
+  if (registeredAdapter === undefined) throw new Error('missing registered intranet adapter')
+  const requestsAfterStartup = server.requests.length
+  expect(requestsAfterStartup).toBe(1)
+
+  const runtimePrepareError = await captureRejection(ctx.llm.prepareCall({ provider: 'intranet', model: 'model-b' }))
+  expect(runtimePrepareError).toBeInstanceOf(LlmError)
+  expect(runtimePrepareError).toMatchObject({ code: 'MODEL_NOT_FOUND' })
+
+  const runtimeStream = await generate(ctx, { model: 'model-b', messages: [] })
+  expect(runtimeStream.finish).toMatchObject({ kind: 'error', failure: { code: 'MODEL_NOT_FOUND' } })
+
+  const adapterPrepareError = await captureRejection(registeredAdapter.prepareCall('intranet', 'model-b'))
+  expect(adapterPrepareError).toBeInstanceOf(LlmError)
+  expect(adapterPrepareError).toMatchObject({ code: 'MODEL_NOT_FOUND' })
+
+  let adapterStreamError: unknown
+  try {
+    registeredAdapter.stream({ provider: 'intranet', model: 'model-b', messages: [] })
+  } catch (error) {
+    adapterStreamError = error
+  }
+  expect(adapterStreamError).toBeInstanceOf(LlmError)
+  expect(adapterStreamError).toMatchObject({ code: 'MODEL_NOT_FOUND' })
+
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(server.requests).toHaveLength(requestsAfterStartup)
+
+  // An explicit empty allowedModelIds list denies all models locally without contacting the gateway.
+  const emptyPolicyServer = await gateway(test)
+  emptyPolicyServer.listing = { data: [{ id: 'model-a' }] }
+  const emptyCtx = await host(test, emptyPolicyServer.baseUrl)
+  emptyCtx.provide('systemPolicy', systemPolicyFixture({ allowedModelIds: [] }))
+  await emptyCtx.plugin(IntranetSync, {})
+  expect(await modelIds(emptyCtx)).toEqual([])
+  const emptyPrepareError = await captureRejection(emptyCtx.llm.prepareCall({ provider: 'intranet', model: 'model-a' }))
+  expect(emptyPrepareError).toBeInstanceOf(LlmError)
+  expect(emptyPrepareError).toMatchObject({ code: 'MODEL_NOT_FOUND' })
+  const emptyStream = await generate(emptyCtx, { model: 'model-a', messages: [] })
+  expect(emptyStream.finish).toMatchObject({ kind: 'error', failure: { code: 'MODEL_NOT_FOUND' } })
+  expect(emptyPolicyServer.requests).toHaveLength(1)
+})
+
+it('T59 keeps the filtered catalog consistent across consecutive refreshes without duplicate llm/models-updated events', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'model-b' }] }
+  const ctx = await host(test, server.baseUrl)
+  ctx.provide('systemPolicy', systemPolicyFixture({ allowedModelIds: ['model-a'] }))
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(await modelIds(ctx)).toEqual([])
+
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+  server.listing = { data: [{ id: 'model-a' }, { id: 'model-b' }] }
+
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(await modelIds(ctx)).toEqual(['model-a'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(await modelIds(ctx)).toEqual(['model-a'])
+  expect(updated.mock.calls).toEqual([['intranet']])
 })

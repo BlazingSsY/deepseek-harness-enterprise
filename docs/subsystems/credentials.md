@@ -62,6 +62,13 @@ AccountDetails.balance projects recharge wallets in value and promotional wallet
 
 Bonus notification queries return an AccountBonusBatch with the current Platform account id and eligible orders in server order. AccountBonusNotification retains the server message and expiry without projecting credentials. Acknowledgment carries the expected account id and order id; the Host refuses it after an account change. Both notification operations use the initiating UI language through x-client-locale, without a language query parameter.
 
+<a id="enterprise-identity"></a>
+## Enterprise identity
+
+The abstract `ctx.enterpriseIdentity` service defines how Host consumers read the current enterprise profile and obtain or invalidate an access token. Account views and event types are available from [dsh-identity-enterprise](../../packages/credentials/identity-enterprise/README.md).
+
+The Remote allowlist carries enterprise sign-out and session-expired notifications through the existing access checks. Sign-out carries its reason and, when available, the previous username. Session expiry carries no arguments. Neither notification includes a password, access token, or refresh token.
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -367,6 +374,80 @@ abstract getDeviceIdentity(): Promise<{ deviceId?: string; userId?: AccountUserI
 
 Source: [`packages/credentials/deepseek-account/src/index.ts`](../../packages/credentials/deepseek-account/src/index.ts)
 
+<a id="ctxenterpriseidentity--enterpriseidentity-abstract-seam"></a>
+
+### `ctx.enterpriseIdentity` — `EnterpriseIdentity` (abstract seam)
+
+Enterprise identity and access credentials for Host consumers.
+
+```ts cordis-catalog
+/**
+ * Read the identity service's current account projection.
+ * @returns current status, public profile and latest attempt.
+ */
+abstract getState(): EnterpriseAccountView
+
+/**
+ * Submit a username and password to the configured authentication server.
+ * @param input - username and password for this request.
+ * @returns account state after the attempt settles or is superseded.
+ */
+abstract startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView>
+
+/**
+ * Change the password using the current account's access token.
+ * @param input - current and replacement passwords.
+ * @returns current account state, including any pending password change.
+ */
+abstract changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView>
+
+/**
+ * Cancel the named attempt before its credential commit. Cancelling a first-login password change clears the challenge.
+ * @param attemptId - attempt to cancel.
+ * @returns current account state.
+ */
+abstract cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>
+
+/**
+ * Remove the local enterprise grant and revoke its refresh token in the background.
+ * @returns account state after local sign-out.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract signOut(): Promise<EnterpriseAccountView>
+
+/**
+ * Stream credential-free account snapshots.
+ * @param signal - subscription lifetime.
+ * @returns the initial snapshot and subsequent changes.
+ */
+abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>
+
+/**
+ * Retry startup authentication after a network or TLS failure.
+ * @returns current account state after any startup refresh settles.
+ */
+abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
+
+/**
+ * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
+ * @param signal - optional cancellation signal for the caller's wait.
+ * @returns an access token for the Host request.
+ * @throws EnterpriseIdentityError when the current session is absent or cannot refresh.
+ */
+abstract accessToken(signal?: AbortSignal): Promise<string>
+
+/**
+ * Handle a gateway refusal of the current full-scope token. A disabled account
+ * expires immediately. Other refusals allow one shared refresh before expiry.
+ * @param token - access token rejected by the gateway.
+ * @param serverCode - rejection code from the gateway, when available.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract invalidateAccessToken( token: string, serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled', ): Promise<void>
+```
+
+Source: [`packages/credentials/identity-enterprise/src/index.ts`](../../packages/credentials/identity-enterprise/src/index.ts)
+
 <a id="authorization-events"></a>
 
 ### `authorization/*` events
@@ -486,6 +567,61 @@ Local grant removal has completed.
 ```
 
 Source: [`packages/credentials/deepseek-account/src/index.ts`](../../packages/credentials/deepseek-account/src/index.ts)
+
+<a id="enterprise-identity-events"></a>
+
+### `enterprise-identity/*` events
+
+<a id="enterprise-identitysession-expired--emit"></a>
+
+#### `enterprise-identity/session-expired` — emit
+
+A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+
+```ts cordis-catalog
+/**
+ * A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+ * @mode emit
+ */
+'enterprise-identity/session-expired'(): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-in--emit"></a>
+
+#### `enterprise-identity/signed-in` — emit
+
+Enterprise sign-in or startup refresh has established an account session.
+
+```ts cordis-catalog
+/**
+ * Enterprise sign-in or startup refresh has established an account session.
+ * @mode emit
+ * @param profile - current enterprise account profile.
+ */
+'enterprise-identity/signed-in'(profile: EnterpriseProfile): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-out--emit"></a>
+
+#### `enterprise-identity/signed-out` — emit
+
+Local enterprise credentials have been removed.
+
+```ts cordis-catalog
+/**
+ * Local enterprise credentials have been removed.
+ * @mode emit
+ * @param reason - why the local account session ended.
+ * @param previousUsername - username before sign-out, when available.
+ */
+'enterprise-identity/signed-out'(reason: EnterpriseSignOutReason, previousUsername?: string): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
 <!-- END GENERATED cordis-surface -->
 
 The account Service Definition exposes getState, getProfile, getBalance, getUnnotifiedBonuses, ackBonusNotified, startSignIn, cancelSignIn, signOut, watch, and Host-only resolveToken and getPlatformSession. The platform provider implements it with an AuthorizationFlow and a private GrantRecord. AccountView distinguishes stored presence from server validation; attempt IDs bind cancellation to one local flow. See [the account package](../../packages/credentials/deepseek-account/README.md).

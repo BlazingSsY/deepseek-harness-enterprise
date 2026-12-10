@@ -3,9 +3,10 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { findPackageJSON } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopHostProcess } from '../src/host-process.ts'
 import { DesktopProjectManager } from '../src/project-manager.ts'
@@ -15,7 +16,9 @@ import { connectDesktopWelcome, type DesktopWelcomeBackend } from '../src/welcom
 import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
 import { prepareDevelopmentProject } from '../scripts/development-project.ts'
 
-const repository = fileURLToPath(new URL('../../../', import.meta.url))
+const desktopManifest = findPackageJSON('.', import.meta.url)
+if (desktopManifest === undefined) throw new Error('Desktop welcome-flow tests require the workspace Desktop package')
+const repository = fileURLToPath(new URL('../../', pathToFileURL(desktopManifest)))
 const builtHost = join(repository, 'apps/desktop-host/lib/index.js')
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -95,6 +98,8 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       const home = join(root, 'home')
       mkdirSync(home)
       vi.stubEnv('DSH_HOME', home)
+      vi.stubEnv('DSH_DESKTOP_ENTERPRISE_CONFIG', join(repository, 'packages/test-support/loader-smoke/tests/fixtures/enterprise-client.json'))
+      vi.stubEnv('DSH_ENTERPRISE_DEPLOY_PATH', join(home, 'deploy.yml'))
       vi.stubEnv('DSH_TELEMETRY_MODE', 'DISABLED')
       const project = prepareDevelopmentProject({
         projectDir: join(root, 'project'),

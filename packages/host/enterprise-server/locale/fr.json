@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Serveur d’entreprise",
+    "description": "Fournit l’authentification d’entreprise, la découverte de modèles, les contrôles de santé et la persistance SQLite."
+  }
+}

@@ -58,7 +58,8 @@ import {
   writesCurrentSessionFixtures,
   type NormalizeContext,
 } from '@deepseek-ai/dsh-session-snapshot'
-import type { Profile, ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import type { EnterpriseConfig, Profile, ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import type { EnterpriseAccountView, EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise/types'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -306,6 +307,10 @@ export interface WebScaffold {
 
 /** Options for {@link launchWebScaffold}. */
 export interface LaunchOptions {
+  /** Use the real signed-out identity provider instead of the signed-in test service. */
+  enterpriseAuth?: 'signed-in' | 'signed-out'
+  /** Synthetic enterprise issuer configuration for authentication scenarios. */
+  enterpriseConfig?: EnterpriseConfig
   /** Override the developer-tools preference; omitted uses the shipped default. */
   developerTools?: boolean
   /** Enable the real Open In rows with deterministic launch-environment facts. */
@@ -461,6 +466,56 @@ async function cleanupScaffoldWorld(ctx: Context, workspaceCwd: string, persiste
   await rm(workspaceCwd, { recursive: true, force: true }).catch((error: unknown) => failures.push(error))
   await rm(persistenceRoot, { recursive: true, force: true }).catch((error: unknown) => failures.push(error))
   return failures
+}
+
+const scaffoldEnterpriseConfig = {
+  authBase: 'https://auth.intra.test/auth',
+  gatewayBase: 'https://gateway.intra.test/v1',
+  clientKey: '<REDACTED>',
+  models: [],
+} satisfies EnterpriseConfig
+
+function provideEnterpriseAccountFixture(ctx: Context): void {
+  let view: EnterpriseAccountView = {
+    status: 'signed-in',
+    attempt: null,
+    profile: {
+      userId: 'usr_0123456789abcdef0123456789abcdef' as EnterpriseUserId,
+      username: 'web-fixture',
+      displayName: 'Web fixture',
+      company: 'Example Company',
+      department: 'Testing',
+    },
+  }
+  const listeners = new Set<() => void>()
+  const provider = {
+    get profile() { return view.profile ?? undefined },
+    getState: () => view,
+    async *watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView> {
+      let dirty = true
+      let wake: (() => void) | undefined
+      const changed = (): void => { dirty = true; wake?.() }
+      listeners.add(changed)
+      signal.addEventListener('abort', changed, { once: true })
+      try {
+        while (!signal.aborted) {
+          if (dirty) { dirty = false; yield view; continue }
+          await new Promise<void>((resolve) => { wake = resolve })
+        }
+      } finally {
+        listeners.delete(changed)
+        signal.removeEventListener('abort', changed)
+      }
+    },
+    signOut: () => {
+      const username = view.profile?.username
+      view = { status: 'signed-out', attempt: null, profile: null }
+      for (const listener of listeners) listener()
+      ctx.emit('enterprise-identity/signed-out', 'user', username)
+      return Promise.resolve(view)
+    },
+  }
+  ctx.provide('enterpriseIdentity', provider as Context['enterpriseIdentity'])
 }
 
 /**
@@ -671,6 +726,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
         },
       }],
     { id: 'credentials', config: { dshHome: harnessHome } },
+    { id: 'identity-enterprise', disabled: options.enterpriseAuth !== 'signed-out' },
     // The shipped directory-picker row is the -auto chooser, which resolves
     // the interaction from the RUNNING host (display, SSH launch, bind). The
     // lane's goldens are interaction-specific (workspace-management drives
@@ -746,6 +802,8 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   // the temp workspace so tool cwd, session cwd, and fixtures agree.
   const originalCwd = process.cwd()
   const ctx = new Context()
+  ctx.provide('enterpriseConfig', options.enterpriseConfig ?? scaffoldEnterpriseConfig)
+  if (options.enterpriseAuth !== 'signed-out') provideEnterpriseAccountFixture(ctx)
   if (options.openInAppEnvironment !== undefined) ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.openInAppEnvironment)
   const observedSessions = new Map<SessionId, Session>()
   const stopObservingSessions = ctx.on('session/created', (session) => {

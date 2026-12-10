@@ -62,6 +62,13 @@ AccountDetails.balance 将充值钱包投影为 value、赠送钱包投影为 bo
 
 赠金通知查询返回 AccountBonusBatch，包含当前 Platform 账号 id 和按服务端顺序排列的可通知订单。AccountBonusNotification 保留服务端消息与到期时间，不投影凭证。确认请求携带预期账号 id 和订单 id；账号变化后 Host 拒绝该请求。两项通知操作都通过 x-client-locale 传递发起界面的语言，不使用语言查询参数。
 
+<a id="enterprise-identity"></a>
+## 企业身份
+
+抽象服务 `ctx.enterpriseIdentity` 定义 Host 使用方如何读取当前企业账号资料，以及如何取得访问令牌或使其失效。账号视图和事件类型由 [dsh-identity-enterprise](../../packages/credentials/identity-enterprise/README.zh.md) 提供。
+
+Remote 允许列表通过现有访问检查转发企业账号退出和会话过期通知。退出通知携带原因，以及可用时的原用户名。会话过期通知不携带参数。两种通知均不包含密码、访问令牌或刷新令牌。
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -367,6 +374,80 @@ abstract getDeviceIdentity(): Promise<{ deviceId?: string; userId?: AccountUserI
 
 Source: [`packages/credentials/deepseek-account/src/index.ts`](../../packages/credentials/deepseek-account/src/index.ts)
 
+<a id="ctxenterpriseidentity--enterpriseidentity-abstract-seam"></a>
+
+### `ctx.enterpriseIdentity` — `EnterpriseIdentity` (abstract seam)
+
+Enterprise identity and access credentials for Host consumers.
+
+```ts cordis-catalog
+/**
+ * Read the identity service's current account projection.
+ * @returns current status, public profile and latest attempt.
+ */
+abstract getState(): EnterpriseAccountView
+
+/**
+ * Submit a username and password to the configured authentication server.
+ * @param input - username and password for this request.
+ * @returns account state after the attempt settles or is superseded.
+ */
+abstract startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView>
+
+/**
+ * Change the password using the current account's access token.
+ * @param input - current and replacement passwords.
+ * @returns current account state, including any pending password change.
+ */
+abstract changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView>
+
+/**
+ * Cancel the named attempt before its credential commit. Cancelling a first-login password change clears the challenge.
+ * @param attemptId - attempt to cancel.
+ * @returns current account state.
+ */
+abstract cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>
+
+/**
+ * Remove the local enterprise grant and revoke its refresh token in the background.
+ * @returns account state after local sign-out.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract signOut(): Promise<EnterpriseAccountView>
+
+/**
+ * Stream credential-free account snapshots.
+ * @param signal - subscription lifetime.
+ * @returns the initial snapshot and subsequent changes.
+ */
+abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>
+
+/**
+ * Retry startup authentication after a network or TLS failure.
+ * @returns current account state after any startup refresh settles.
+ */
+abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
+
+/**
+ * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
+ * @param signal - optional cancellation signal for the caller's wait.
+ * @returns an access token for the Host request.
+ * @throws EnterpriseIdentityError when the current session is absent or cannot refresh.
+ */
+abstract accessToken(signal?: AbortSignal): Promise<string>
+
+/**
+ * Handle a gateway refusal of the current full-scope token. A disabled account
+ * expires immediately. Other refusals allow one shared refresh before expiry.
+ * @param token - access token rejected by the gateway.
+ * @param serverCode - rejection code from the gateway, when available.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract invalidateAccessToken( token: string, serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled', ): Promise<void>
+```
+
+Source: [`packages/credentials/identity-enterprise/src/index.ts`](../../packages/credentials/identity-enterprise/src/index.ts)
+
 <a id="authorization-events"></a>
 
 ### `authorization/*` events
@@ -486,6 +567,61 @@ Local grant removal has completed.
 ```
 
 Source: [`packages/credentials/deepseek-account/src/index.ts`](../../packages/credentials/deepseek-account/src/index.ts)
+
+<a id="enterprise-identity-events"></a>
+
+### `enterprise-identity/*` events
+
+<a id="enterprise-identitysession-expired--emit"></a>
+
+#### `enterprise-identity/session-expired` — emit
+
+A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+
+```ts cordis-catalog
+/**
+ * A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+ * @mode emit
+ */
+'enterprise-identity/session-expired'(): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-in--emit"></a>
+
+#### `enterprise-identity/signed-in` — emit
+
+Enterprise sign-in or startup refresh has established an account session.
+
+```ts cordis-catalog
+/**
+ * Enterprise sign-in or startup refresh has established an account session.
+ * @mode emit
+ * @param profile - current enterprise account profile.
+ */
+'enterprise-identity/signed-in'(profile: EnterpriseProfile): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-out--emit"></a>
+
+#### `enterprise-identity/signed-out` — emit
+
+Local enterprise credentials have been removed.
+
+```ts cordis-catalog
+/**
+ * Local enterprise credentials have been removed.
+ * @mode emit
+ * @param reason - why the local account session ended.
+ * @param previousUsername - username before sign-out, when available.
+ */
+'enterprise-identity/signed-out'(reason: EnterpriseSignOutReason, previousUsername?: string): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
 <!-- END GENERATED cordis-surface -->
 
 账号服务定义提供 getState、getProfile、getBalance、getUnnotifiedBonuses、ackBonusNotified、startSignIn、cancelSignIn、signOut、watch 及仅限 Host 的 resolveToken 和 getPlatformSession。平台提供者使用 AuthorizationFlow 和私有 GrantRecord 实现这些操作。AccountView 区分本地存在与服务器验证；尝试 ID 将取消绑定到单次本地流程。参见[账号包](../../packages/credentials/deepseek-account/README.zh.md)。

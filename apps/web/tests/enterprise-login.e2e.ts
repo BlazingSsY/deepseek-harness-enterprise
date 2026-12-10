@@ -1,0 +1,819 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium, type Browser, type BrowserContext, type ConsoleMessage, type Page } from 'playwright'
+import { describe, expect, test } from 'vitest'
+import { materializeTlsFixture } from '../../../packages/host/webserver/tests/tls-fixture.ts'
+import {
+  REPO_ROOT,
+  ZH_BROWSER_LOCALE,
+  connectFreshWorkspaceZh,
+  probeFreePort,
+  requireDist,
+  saveFailureShot,
+  writeComposerDraft,
+} from './support.ts'
+
+const CLIENT_KEY_FIXTURE = 'k-enterprise-login-fixture'
+const DEMO_USERNAME = 'alice.dev'
+const DEMO_USER_ID = 'usr_e2e_alice'
+const DEMO_DISPLAY_NAME = '张敏'
+const DEMO_COMPANY = '测试企业'
+const DEMO_DEPARTMENT = '研发部'
+const DEMO_INITIAL_PASS = 'InitDemoPass#2026a'
+const DEMO_NEW_PASS = 'NewDemoPass#2026b'
+
+const PIN_BROWSE_PATCH_PATH = fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url))
+
+type StubPhase = 'must-change' | 'active-1' | 'restarted' | 'disabled'
+
+interface GatewayModelFixture {
+  id: string
+  displayName: string
+  contextLength: number
+  maxOutputTokens: number
+  capabilities: {
+    tools: boolean
+    image: boolean
+    reasoning: boolean
+  }
+}
+
+interface CapturedRequest {
+  path: string
+  authorization: string | undefined
+  clientKey: string | undefined
+  body: Record<string, unknown> | undefined
+}
+
+interface EnterpriseStubHandle {
+  origin: string
+  setPhase: (phase: StubPhase) => void
+  getLatestAccessToken: () => string
+  getLoginRequests: () => readonly CapturedRequest[]
+  getChangePasswordRequests: () => readonly CapturedRequest[]
+  getRefreshRequests: () => readonly CapturedRequest[]
+  getModelRequests: () => readonly CapturedRequest[]
+  getChatRequests: () => readonly CapturedRequest[]
+  close: () => Promise<void>
+}
+
+interface WebServerHandle {
+  url: string
+  logs: () => string
+  stop: () => Promise<void>
+}
+
+const AUTHORIZED_MODELS: readonly GatewayModelFixture[] = [
+  {
+    id: 'intranet-alpha',
+    displayName: 'Intranet Alpha',
+    contextLength: 131072,
+    maxOutputTokens: 8192,
+    capabilities: { tools: true, image: false, reasoning: false },
+  },
+  {
+    id: 'intranet-beta',
+    displayName: 'Intranet Beta',
+    contextLength: 131072,
+    maxOutputTokens: 8192,
+    capabilities: { tools: true, image: false, reasoning: true },
+  },
+]
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) return {}
+  const parsed: unknown = JSON.parse(raw)
+  return isRecord(parsed) ? parsed : {}
+}
+
+function sendJson(res: ServerResponse, status: number, payload: Record<string, unknown>): void {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(Buffer.byteLength(body)),
+  })
+  res.end(body)
+}
+
+function sendSseCompletion(res: ServerResponse, model: string, content: string): void {
+  const chunk1 = JSON.stringify({
+    id: 'chatcmpl-e2e-1',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model,
+    choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
+  })
+  const chunk2 = JSON.stringify({
+    id: 'chatcmpl-e2e-1',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+  })
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'close',
+  })
+  res.end(`data: ${chunk1}\n\ndata: ${chunk2}\n\ndata: [DONE]\n\n`)
+}
+
+function expiresAtMsAfterSeconds(seconds: number): number {
+  return Date.now() + seconds * 1000
+}
+
+function headerString(value: string | string[] | undefined): string | undefined {
+  return typeof value === 'string' ? value : Array.isArray(value) ? value[0] : undefined
+}
+
+async function startEnterpriseAuthAndGatewayStub(
+  certFile: string,
+  keyFile: string,
+): Promise<EnterpriseStubHandle> {
+  const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)])
+  let phase: StubPhase = 'must-change'
+  let activeAccessToken = ''
+  let activeRefreshToken = ''
+  let refreshSequence = 1
+
+  const loginRequests: CapturedRequest[] = []
+  const changePasswordRequests: CapturedRequest[] = []
+  const refreshRequests: CapturedRequest[] = []
+  const modelRequests: CapturedRequest[] = []
+  const chatRequests: CapturedRequest[] = []
+
+  const server = createHttpsServer({ cert, key }, (req, res) => {
+    void (async () => {
+      const path = (req.url ?? '/').split('?')[0] ?? '/'
+      const authorization = headerString(req.headers.authorization)
+      const clientKey = headerString(req.headers['x-dsh-client-key'])
+
+      if (req.method === 'POST' && path === '/auth/login') {
+        const body = await readJsonBody(req)
+        loginRequests.push({ path, authorization, clientKey, body })
+        if (phase === 'disabled') {
+          sendJson(res, 403, { error: { code: 'account_disabled' } })
+          return
+        }
+        if (body.username !== DEMO_USERNAME || body.password !== DEMO_INITIAL_PASS) {
+          sendJson(res, 401, { error: { code: 'invalid_credentials' } })
+          return
+        }
+        activeAccessToken = 'at-limited-1'
+        sendJson(res, 200, {
+          userId: DEMO_USER_ID,
+          username: DEMO_USERNAME,
+          displayName: DEMO_DISPLAY_NAME,
+          company: DEMO_COMPANY,
+          department: DEMO_DEPARTMENT,
+          accessToken: activeAccessToken,
+          accessExpiresAt: expiresAtMsAfterSeconds(1800),
+          mustChangePassword: true,
+        })
+        return
+      }
+
+      if (req.method === 'POST' && path === '/auth/change-password') {
+        const body = await readJsonBody(req)
+        changePasswordRequests.push({ path, authorization, clientKey, body })
+        if (authorization !== 'Bearer at-limited-1' || body.oldPassword !== DEMO_INITIAL_PASS) {
+          sendJson(res, 401, { error: { code: 'invalid_credentials' } })
+          return
+        }
+        if (body.newPassword !== DEMO_NEW_PASS) {
+          sendJson(res, 400, { error: { code: 'weak_password' } })
+          return
+        }
+        phase = 'active-1'
+        activeAccessToken = 'at-1'
+        activeRefreshToken = 'rt-1'
+        sendJson(res, 200, {
+          userId: DEMO_USER_ID,
+          username: DEMO_USERNAME,
+          displayName: DEMO_DISPLAY_NAME,
+          company: DEMO_COMPANY,
+          department: DEMO_DEPARTMENT,
+          accessToken: activeAccessToken,
+          accessExpiresAt: expiresAtMsAfterSeconds(3600),
+          refreshToken: activeRefreshToken,
+          refreshExpiresAt: expiresAtMsAfterSeconds(7 * 24 * 3600),
+          mustChangePassword: false,
+        })
+        return
+      }
+
+      if (req.method === 'POST' && path === '/auth/refresh') {
+        const body = await readJsonBody(req)
+        refreshRequests.push({ path, authorization, clientKey, body })
+        if (phase === 'disabled') {
+          sendJson(res, 403, { error: { code: 'account_disabled' } })
+          return
+        }
+        if (!activeRefreshToken || body.refreshToken !== activeRefreshToken) {
+          sendJson(res, 401, { error: { code: 'refresh_token_invalid' } })
+          return
+        }
+        refreshSequence += 1
+        activeAccessToken = `at-${String(refreshSequence)}`
+        activeRefreshToken = `rt-${String(refreshSequence)}`
+        sendJson(res, 200, {
+          userId: DEMO_USER_ID,
+          username: DEMO_USERNAME,
+          displayName: DEMO_DISPLAY_NAME,
+          company: DEMO_COMPANY,
+          department: DEMO_DEPARTMENT,
+          accessToken: activeAccessToken,
+          accessExpiresAt: expiresAtMsAfterSeconds(3600),
+          refreshToken: activeRefreshToken,
+          refreshExpiresAt: expiresAtMsAfterSeconds(7 * 24 * 3600),
+          mustChangePassword: false,
+        })
+        return
+      }
+
+      if (req.method === 'POST' && path === '/auth/logout') {
+        await readJsonBody(req)
+        res.writeHead(204)
+        res.end()
+        return
+      }
+
+      if (req.method === 'GET' && path === '/v1/models') {
+        modelRequests.push({ path, authorization, clientKey, body: undefined })
+        if (phase === 'disabled') {
+          sendJson(res, 403, { error: { code: 'account_disabled' } })
+          return
+        }
+        if (
+          phase === 'must-change'
+          || !activeAccessToken
+          || authorization !== `Bearer ${activeAccessToken}`
+          || clientKey !== CLIENT_KEY_FIXTURE
+        ) {
+          sendJson(res, 401, { error: { code: 'unauthorized' } })
+          return
+        }
+        sendJson(res, 200, {
+          object: 'list',
+          data: [...AUTHORIZED_MODELS],
+        })
+        return
+      }
+
+      if (req.method === 'POST' && path === '/v1/chat/completions') {
+        const body = await readJsonBody(req)
+        chatRequests.push({ path, authorization, clientKey, body })
+        if (phase === 'disabled') {
+          sendJson(res, 403, { error: { code: 'account_disabled', message: 'Account disabled' } })
+          return
+        }
+        if (
+          !activeAccessToken
+          || authorization !== `Bearer ${activeAccessToken}`
+          || clientKey !== CLIENT_KEY_FIXTURE
+        ) {
+          sendJson(res, 401, { error: { code: 'token_expired', message: 'Token expired' } })
+          return
+        }
+        const model = typeof body.model === 'string' && body.model ? body.model : 'intranet-alpha'
+        const replyText = phase === 'restarted' ? 'E2E_GATEWAY_REPLY_TWO' : 'E2E_GATEWAY_REPLY_ONE'
+        sendSseCompletion(res, model, replyText)
+        return
+      }
+
+      sendJson(res, 404, { error: { code: 'not_found' } })
+    })()
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+
+  const address = server.address()
+  if (!address || typeof address === 'string') {
+    server.close()
+    throw new Error('enterprise stub did not bind an IPv4 port')
+  }
+  const origin = ['https://127.0.0.1', String(address.port)].join(':')
+
+  return {
+    origin,
+    setPhase: (nextPhase) => {
+      phase = nextPhase
+      if (nextPhase === 'restarted') {
+        // 新重启的 Web Host 内存中不应保留 at-1，同时令网关不再接受 at-1，
+        // 迫使通过 /auth/refresh 使用持久化 refreshToken 换取新访问令牌。
+        activeAccessToken = ''
+      }
+    },
+    getLatestAccessToken: () => activeAccessToken,
+    getLoginRequests: () => [...loginRequests],
+    getChangePasswordRequests: () => [...changePasswordRequests],
+    getRefreshRequests: () => [...refreshRequests],
+    getModelRequests: () => [...modelRequests],
+    getChatRequests: () => [...chatRequests],
+    close: async () => {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      })
+    },
+  }
+}
+
+function buildIsolatedChildEnv(options: {
+  homeDir: string
+  agentsDir: string
+  skillsDir: string
+  enterpriseConfigPath: string
+  absentDeployPath: string
+  caFile: string
+}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of [
+    'DEEPSEEK_API_KEY',
+    'DEEPSEEK_BASE_URL',
+    'DEEPSEEK_SEARCH_BASE_URL',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'DSH_API_KEY',
+    'DSH_MODEL',
+  ]) {
+    delete env[key]
+  }
+  return {
+    ...env,
+    NODE_OPTIONS: '',
+    NODE_PATH: '',
+    DSH_HOME: options.homeDir,
+    DSH_AGENTS_HOME: options.agentsDir,
+    DSH_BUNDLED_SKILL_DIR: options.skillsDir,
+    DSH_TELEMETRY_DISABLED: '1',
+    DSH_DESKTOP_ENTERPRISE_CONFIG: options.enterpriseConfigPath,
+    DSH_ENTERPRISE_DEPLOY_PATH: options.absentDeployPath,
+    NODE_EXTRA_CA_CERTS: options.caFile,
+    SSL_CERT_FILE: options.caFile,
+  }
+}
+
+async function startEnterpriseWebServer(options: {
+  port: number
+  env: NodeJS.ProcessEnv
+}): Promise<WebServerHandle> {
+  const cliEntry = join(REPO_ROOT, 'apps/cli/lib/bin.js')
+  const logs: string[] = []
+  let child: ChildProcess | undefined
+  let exited = false
+  let settled = false
+
+  const url = await new Promise<string>((resolve, reject) => {
+    const started = spawn(
+      process.execPath,
+      [
+        cliEntry,
+        '--profile',
+        'web',
+        '--patch',
+        PIN_BROWSE_PATCH_PATH,
+        '--no-open',
+        '--port',
+        String(options.port),
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: options.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    child = started
+
+    const timeout = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(`enterprise dsh web did not become ready within 45s:\n${logs.join('')}`))
+    }, 45_000)
+
+    const handleChunk = (chunk: Buffer): void => {
+      const text = chunk.toString('utf8')
+      logs.push(text)
+      if (settled) return
+      const match = /dsh web: (http:\/\/[^\s]+)/u.exec(logs.join(''))
+      if (match?.[1]) {
+        settled = true
+        clearTimeout(timeout)
+        resolve(match[1])
+      }
+    }
+
+    started.stdout?.on('data', handleChunk)
+    started.stderr?.on('data', handleChunk)
+    started.once('error', (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      reject(error)
+    })
+    started.once('exit', (code, signal) => {
+      exited = true
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      reject(new Error(`enterprise dsh web exited before ready (code=${String(code)}, signal=${String(signal)}):\n${logs.join('')}`))
+    })
+  })
+
+  return {
+    url,
+    logs: () => logs.join(''),
+    stop: async () => {
+      if (!child || exited) return
+      await new Promise<void>((resolve) => {
+        const running = child
+        if (!running) {
+          resolve()
+          return
+        }
+        const forceTimer = setTimeout(() => {
+          if (!exited) running.kill('SIGKILL')
+        }, 5_000)
+        running.once('exit', () => {
+          exited = true
+          clearTimeout(forceTimer)
+          resolve()
+        })
+        running.kill('SIGTERM')
+      })
+    },
+  }
+}
+
+async function attachPageObservers(
+  page: Page,
+  stubOrigin: string,
+  consoleErrors: string[],
+  pageErrors: string[],
+  externalRequests: string[],
+): Promise<void> {
+  const onConsole = (message: ConsoleMessage): void => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text())
+    }
+  }
+  page.on('console', onConsole)
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message)
+  })
+  await page.route('**/*', async (route) => {
+    const reqUrl = route.request().url()
+    if (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:') || reqUrl.startsWith(stubOrigin)) {
+      await route.continue()
+      return
+    }
+    const parsedUrl = new URL(reqUrl)
+    if (parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost') {
+      await route.continue()
+      return
+    }
+    externalRequests.push(`${route.request().method()} ${reqUrl}`)
+    await route.abort()
+  })
+}
+
+async function readCredentialsFileIfPresent(credentialsPath: string): Promise<string | undefined> {
+  try {
+    return await readFile(credentialsPath, 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+describe('enterprise web login, force password change, model discovery & session lifecycle', () => {
+  test('S71 closed loop: T18 -> T47 -> T1/model-access-T1/T6 -> T8 -> T13', async () => {
+    requireDist()
+
+    const world = await mkdtemp(join(tmpdir(), 'dsh-enterprise-login-e2e-'))
+    const homeDir = join(world, 'dsh-home')
+    const agentsDir = join(world, 'agents')
+    const skillsDir = join(world, 'skills')
+    const workspaceDir = join(world, 'workspace')
+    const tlsDir = join(world, 'tls')
+    const enterpriseConfigPath = join(world, 'enterprise.json')
+    const absentDeployPath = join(world, 'absent-deploy.yml')
+    const credentialsPath = join(homeDir, '.credentials.yaml')
+    const selectionsPath = join(homeDir, 'user-state', 'model-selections.json')
+
+    await Promise.all([
+      mkdir(homeDir, { recursive: true }),
+      mkdir(agentsDir, { recursive: true }),
+      mkdir(skillsDir, { recursive: true }),
+      mkdir(workspaceDir, { recursive: true }),
+    ])
+
+    const tls = await materializeTlsFixture(tlsDir)
+    const stub = await startEnterpriseAuthAndGatewayStub(tls.certFile, tls.keyFile)
+    await writeFile(
+      enterpriseConfigPath,
+      JSON.stringify({
+        schema: 1,
+        authBase: `${stub.origin}/auth`,
+        gatewayBase: `${stub.origin}/v1`,
+        clientKey: CLIENT_KEY_FIXTURE,
+      }),
+      'utf8',
+    )
+
+    const childEnv = buildIsolatedChildEnv({
+      homeDir,
+      agentsDir,
+      skillsDir,
+      enterpriseConfigPath,
+      absentDeployPath,
+      caFile: tls.caFile,
+    })
+
+    const consoleErrors: string[] = []
+    const pageErrors: string[] = []
+    const externalRequests: string[] = []
+
+    let webServer: WebServerHandle | undefined
+    let browser: Browser | undefined
+    let context: BrowserContext | undefined
+    let activePage: Page | undefined
+
+    try {
+      const webPort = await probeFreePort()
+      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv })
+      browser = await chromium.launch({ headless: true })
+      context = await browser.newContext({ locale: ZH_BROWSER_LOCALE })
+
+      const page = await context.newPage()
+      activePage = page
+      await attachPageObservers(page, stub.origin, consoleErrors, pageErrors, externalRequests)
+
+      // 1. account-T18: 未登录前拦截所有业务操作，#root 为 inert，无 DeepSeek / API Key 向导
+      await page.goto(webServer.url, { waitUntil: 'domcontentloaded' })
+      const loginDialog = page.getByRole('dialog', { name: '企业登录' })
+      await loginDialog.waitFor({ state: 'visible', timeout: 20_000 })
+      await expect
+        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .toBe(true)
+
+      expect(await page.getByRole('button', { name: /DeepSeek|API Key|API 密钥/i }).count()).toBe(0)
+      expect(stub.getChatRequests()).toHaveLength(0)
+
+      // 2. account-T47: mustChangePassword=true 强制改密，改密完成前不写入 refreshToken 且日志/磁盘无明文密码
+      await loginDialog.getByLabel('用户名').fill(DEMO_USERNAME)
+      await loginDialog.getByLabel('密码', { exact: true }).fill(DEMO_INITIAL_PASS)
+      await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
+
+      const changePasswordDialog = page.getByRole('dialog', { name: '修改密码' })
+      await changePasswordDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await expect
+        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .toBe(true)
+      expect(stub.getLoginRequests()).toHaveLength(1)
+      const preChangeCreds = await readCredentialsFileIfPresent(credentialsPath)
+      expect(preChangeCreds ?? '').not.toContain('identity-enterprise/default')
+
+      await changePasswordDialog.getByLabel('旧密码').fill(DEMO_INITIAL_PASS)
+      await changePasswordDialog.getByLabel('新密码', { exact: true }).fill(DEMO_NEW_PASS)
+      await changePasswordDialog.getByLabel('确认新密码').fill(DEMO_NEW_PASS)
+      await changePasswordDialog.getByRole('button', { name: '修改密码', exact: true }).click()
+
+      await changePasswordDialog.waitFor({ state: 'hidden', timeout: 15_000 })
+      await expect
+        .poll(() => page.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .toBe(false)
+
+      expect(stub.getChangePasswordRequests()).toHaveLength(1)
+      expect(stub.getChangePasswordRequests()[0]?.authorization).toBe('Bearer at-limited-1')
+
+      await expect
+        .poll(async () => (await readCredentialsFileIfPresent(credentialsPath)) ?? '')
+        .toContain('rt-1')
+      const credsAfterLogin = await readFile(credentialsPath, 'utf8')
+      expect(credsAfterLogin).not.toContain(DEMO_INITIAL_PASS)
+      expect(credsAfterLogin).not.toContain(DEMO_NEW_PASS)
+      expect(credsAfterLogin).not.toContain('at-limited-1')
+      expect(credsAfterLogin).not.toContain('at-1')
+      if (process.platform !== 'win32') {
+        const credsStat = await stat(credentialsPath)
+        expect(credsStat.mode & 0o777).toBe(0o600)
+      }
+
+      // 3. account-T1 + model-access-T1 + model-access-T6:
+      // 首次登录模型留空 -> 未选模型拦截发送 -> 仅显示网关授权模型 -> 选模型后对话成功
+      await connectFreshWorkspaceZh(page, world, 'workspace')
+
+      const unselectedTrigger = page.getByRole('button', { name: '请选择模型', exact: true })
+      await unselectedTrigger.waitFor({ state: 'visible', timeout: 15_000 })
+      const initialSelectionRaw = await readCredentialsFileIfPresent(selectionsPath)
+      if (initialSelectionRaw !== undefined) {
+        const parsedInitial: unknown = JSON.parse(initialSelectionRaw)
+        const initialByUser = isRecord(parsedInitial) && isRecord(parsedInitial.byUser)
+          ? parsedInitial.byUser
+          : undefined
+        expect(initialByUser?.[DEMO_USER_ID]).toBeUndefined()
+      }
+
+      await expect.poll(() => stub.getModelRequests().length).toBeGreaterThanOrEqual(1)
+      const firstModelReq = stub.getModelRequests().find((item) => item.authorization === 'Bearer at-1')
+      expect(firstModelReq?.clientKey).toBe(CLIENT_KEY_FIXTURE)
+
+      expect(consoleErrors).toEqual([])
+      const composer = page.locator('[data-composer-input]')
+      await writeComposerDraft(page, composer, '未选模型不应发送请求')
+      await page.locator('[data-composer-input][contenteditable="true"]').press('Enter')
+      await page.getByText(/session\/model-unavailable/).waitFor({ state: 'visible', timeout: 10_000 })
+      expect(stub.getChatRequests()).toHaveLength(0)
+      consoleErrors.length = 0
+
+      await unselectedTrigger.click()
+      const alphaOption = page.getByRole('menuitemradio', { name: /Intranet Alpha/i })
+      const betaOption = page.getByRole('menuitemradio', { name: /Intranet Beta/i })
+      await alphaOption.waitFor({ state: 'visible', timeout: 10_000 })
+      await betaOption.waitFor({ state: 'visible', timeout: 10_000 })
+
+      const modelMenuItems = await page.getByRole('menuitemradio').allInnerTexts()
+      expect(modelMenuItems).toHaveLength(2)
+      expect(modelMenuItems.join(' | ')).not.toMatch(/deepseek-r1|deepseek-v3|deepseek-v4|deepseek-official/i)
+      expect(await page.getByRole('menuitem', { name: /添加模型提供商|API 密钥|Gateway/i }).count()).toBe(0)
+
+      await alphaOption.click()
+      const selectedTrigger = page.getByRole('button', { name: /^选择模型/ })
+      await expect
+        .poll(async () => (await selectedTrigger.textContent()) ?? '', { timeout: 10_000 })
+        .toContain('Intranet Alpha')
+
+      await expect
+        .poll(async () => (await readCredentialsFileIfPresent(selectionsPath)) ?? '')
+        .toContain('intranet-alpha')
+      const persistedSelectionRaw = await readFile(selectionsPath, 'utf8')
+      const persistedSelection: unknown = JSON.parse(persistedSelectionRaw)
+      expect(isRecord(persistedSelection)).toBe(true)
+      const byUser = isRecord(persistedSelection) ? persistedSelection.byUser : undefined
+      const aliceSelection = isRecord(byUser) ? byUser[DEMO_USER_ID] : undefined
+      expect(isRecord(aliceSelection) ? aliceSelection.model : undefined).toBe('intranet-alpha')
+
+      await writeComposerDraft(page, composer, '第一次通过企业网关对话')
+      await page.locator('[data-composer-input][contenteditable="true"]').press('Enter')
+      await page
+        .getByRole('paragraph')
+        .filter({ hasText: 'E2E_GATEWAY_REPLY_ONE' })
+        .first()
+        .waitFor({ state: 'visible', timeout: 20_000 })
+
+      const firstTurnRequests = stub.getChatRequests()
+      expect(firstTurnRequests.length).toBeGreaterThanOrEqual(1)
+      for (const req of firstTurnRequests) {
+        expect(req.authorization).toBe('Bearer at-1')
+        expect(req.clientKey).toBe(CLIENT_KEY_FIXTURE)
+        expect(req.body?.model).toBe('intranet-alpha')
+      }
+
+      // 验证页面全文及宿主日志均未泄露客户端凭据或明文密码
+      const bodyText = await page.locator('body').innerText()
+      expect(bodyText).not.toContain(CLIENT_KEY_FIXTURE)
+      expect(bodyText).not.toContain(stub.origin)
+      expect(webServer.logs()).not.toContain(DEMO_INITIAL_PASS)
+      expect(webServer.logs()).not.toContain(DEMO_NEW_PASS)
+
+      // 4. account-T8: 保留同一 DSH_HOME 重启 Web Host -> 自动续期、不弹登录挡板且恢复上次所选模型
+      const workspaceUrl = page.url()
+      await page.close()
+      activePage = undefined
+      await webServer.stop()
+      const chatCountBeforeRestart = stub.getChatRequests().length
+
+      stub.setPhase('restarted')
+      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv })
+
+      const pageAfterRestart = await context.newPage()
+      activePage = pageAfterRestart
+      await attachPageObservers(pageAfterRestart, stub.origin, consoleErrors, pageErrors, externalRequests)
+      const nextEntry = new URL(webServer.url)
+      const targetUrl = new URL(workspaceUrl)
+      if (nextEntry.searchParams.has('token')) {
+        targetUrl.searchParams.set('token', nextEntry.searchParams.get('token') ?? '')
+      }
+      if (nextEntry.hash) {
+        targetUrl.hash = nextEntry.hash
+      }
+      await pageAfterRestart.goto(targetUrl.toString(), { waitUntil: 'domcontentloaded' })
+
+      await pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').waitFor({
+        state: 'visible',
+        timeout: 20_000,
+      })
+      await expect
+        .poll(() => pageAfterRestart.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .toBe(false)
+      expect(await pageAfterRestart.getByRole('dialog', { name: '企业登录' }).count()).toBe(0)
+
+      await expect
+        .poll(() => stub.getRefreshRequests().some((item) => item.body?.refreshToken === 'rt-1'))
+        .toBe(true)
+      await expect
+        .poll(async () => {
+          const text = await readCredentialsFileIfPresent(credentialsPath)
+          return Boolean(
+            text
+            && text.includes('identity-enterprise/default')
+            && !text.includes('rt-1')
+            && /rt-[2-9]\d*/u.test(text),
+          )
+        })
+        .toBe(true)
+      if (process.platform !== 'win32') {
+        const rotatedStat = await stat(credentialsPath)
+        expect(rotatedStat.mode & 0o777).toBe(0o600)
+      }
+
+      const restoredTrigger = pageAfterRestart.getByRole('button', { name: /^选择模型/ })
+      await expect
+        .poll(async () => (await restoredTrigger.textContent()) ?? '', { timeout: 15_000 })
+        .toContain('Intranet Alpha')
+
+      const composerAfterRestart = pageAfterRestart.locator('[data-composer-input]')
+      await writeComposerDraft(pageAfterRestart, composerAfterRestart, '重启自动续期后继续对话')
+      await pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').press('Enter')
+      await pageAfterRestart
+        .getByRole('paragraph')
+        .filter({ hasText: 'E2E_GATEWAY_REPLY_TWO' })
+        .first()
+        .waitFor({ state: 'visible', timeout: 20_000 })
+
+      const restartedTurnRequests = stub.getChatRequests().slice(chatCountBeforeRestart)
+      expect(restartedTurnRequests.length).toBeGreaterThanOrEqual(1)
+      const expectedRestartAuth = `Bearer ${stub.getLatestAccessToken()}`
+      for (const req of restartedTurnRequests) {
+        expect(req.authorization).toBe(expectedRestartAuth)
+        expect(req.authorization).not.toBe('Bearer at-1')
+        expect(req.clientKey).toBe(CLIENT_KEY_FIXTURE)
+        expect(req.body?.model).toBe('intranet-alpha')
+      }
+      expect(consoleErrors).toEqual([])
+
+      // 5. account-T13: 网关返回账号停用 -> 自动清理本机刷新令牌并退回企业登录挡板显示停用提示
+      const chatCountBeforeDisable = stub.getChatRequests().length
+      stub.setPhase('disabled')
+      await writeComposerDraft(pageAfterRestart, composerAfterRestart, '触发账号停用退回登录页')
+      await pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').press('Enter')
+
+      const reAuthDialog = pageAfterRestart.getByRole('dialog', { name: '企业登录' })
+      await reAuthDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      expect(stub.getChatRequests().slice(chatCountBeforeDisable).length).toBeGreaterThanOrEqual(1)
+      await expect
+        .poll(() => pageAfterRestart.locator('#root').evaluate((el) => (el as HTMLElement).inert))
+        .toBe(true)
+      await expect
+        .poll(async () => (await reAuthDialog.getByRole('alert').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('账号已停用，请联系管理员')
+
+      await expect
+        .poll(async () => {
+          const text = (await readCredentialsFileIfPresent(credentialsPath)) ?? ''
+          return !text.includes('identity-enterprise/default') && !/rt-\d+/u.test(text)
+        })
+        .toBe(true)
+
+      expect(webServer.logs()).not.toContain(DEMO_INITIAL_PASS)
+      expect(webServer.logs()).not.toContain(DEMO_NEW_PASS)
+      expect(externalRequests).toEqual([])
+      expect(pageErrors).toEqual([])
+    } catch (error) {
+      if (activePage) {
+        await saveFailureShot(activePage, 'enterprise-login-e2e').catch(() => {})
+      }
+      if (webServer) {
+        console.error(`[enterprise-login.e2e] server logs:\n${webServer.logs()}`)
+      }
+      throw error
+    } finally {
+      await context?.close().catch(() => {})
+      await browser?.close().catch(() => {})
+      await webServer?.stop().catch(() => {})
+      await stub.close().catch(() => {})
+      await rm(world, { recursive: true, force: true }).catch(() => {})
+    }
+  }, 150_000)
+})
+

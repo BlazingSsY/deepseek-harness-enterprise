@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  IconChevronDownOutlineRegular, Menu, PermissionIconAutoReviewRegular, PermissionIconFullAccessRegular,
+  AdminLockedBadge, IconChevronDownOutlineRegular, Menu, PermissionIconAutoReviewRegular, PermissionIconFullAccessRegular,
   PermissionIconReadOnlyRegular, PermissionIconWorkspaceWriteRegular, RiskConfirmation,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -66,6 +66,8 @@ export interface PermissionSelectInjected {
   }
   /** Submit one current-session preset through the existing command writer. */
   select: (preset: string) => Promise<boolean>
+  /** Re-fetch the process catalog after a rejected switch so policy locks surface immediately. */
+  refreshCatalog?: (() => Promise<void>) | undefined
 }
 
 /** Complete props derived from the conversation slot, injected hooks, and locale. */
@@ -75,7 +77,7 @@ export type PermissionSelectProps =
   & PropsLocale<typeof PERMISSION_ACCESS_NS>
 
 export function PermissionSelect({
-  locked, select, usePermissionCatalog, useProjection, t,
+  locked, select, refreshCatalog, usePermissionCatalog, useProjection, t,
 }: PermissionSelectProps) {
   const selection = useProjection('permissions')
   const catalog = usePermissionCatalog(state => state.value)
@@ -83,14 +85,16 @@ export function PermissionSelect({
   const [open, setOpen] = useState(false)
   const [confirmation, setConfirmation] = useState<string | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
+  const policyLocked = catalog?.lockedByPolicy === true
+  const disabled = locked || policyLocked
 
   useEffect(() => {
-    if (!locked && selection !== undefined && catalog !== null
+    if (!disabled && selection !== undefined && catalog !== null
       && (confirmation === null || catalog.options.some(option => option.value === confirmation))) return
     setOpen(false)
     setAcknowledged(false)
     setConfirmation(null)
-  }, [catalog, confirmation, locked, selection])
+  }, [catalog, confirmation, disabled, selection])
 
   if (selection === undefined || catalog === null) return null
 
@@ -122,8 +126,10 @@ export function PermissionSelect({
 
   const submit = (id: string): void => {
     setPick(id)
+    const refreshOnFailure = (): Promise<void> | undefined => refreshCatalog?.()
     void select(id)
-      .catch(() => false)
+      .then(accepted => (accepted ? undefined : refreshOnFailure()), refreshOnFailure)
+      .catch(() => undefined)
       .then(() => { setPick(null) })
   }
 
@@ -163,33 +169,36 @@ export function PermissionSelect({
 
   return (
     <>
-      <Menu
-        open={open}
-        items={items}
-        selectedId={currentValue}
-        onSelect={choose}
-        onClose={() => { setOpen(false) }}
-        side="top"
-        portal
-        anchor={
-          <button
-            type="button"
-            className={css.trigger}
-            aria-label={t('mode', { name: currentLabel })}
-            title={current === undefined ? undefined : optionDescription(current, t)}
-            disabled={locked || busy}
-            onClick={() => { setOpen(!open) }}
-          >
-            {permissionGlyph(currentValue) !== undefined && (
-              <span className={css.triggerIcon} aria-hidden>{permissionGlyph(currentValue)}</span>
-            )}
-            <span className={css.triggerLabel}>{currentLabel}</span>
-            <span className={clsx(css.chevron, open && css.chevronOpen)} aria-hidden>
-              <IconChevronDownOutlineRegular />
-            </span>
-          </button>
-        }
-      />
+      <span className={css.control}>
+        <Menu
+          open={open && !disabled}
+          items={items}
+          selectedId={currentValue}
+          onSelect={choose}
+          onClose={() => { setOpen(false) }}
+          side="top"
+          portal
+          anchor={
+            <button
+              type="button"
+              className={css.trigger}
+              aria-label={t('mode', { name: currentLabel })}
+              title={current === undefined ? undefined : optionDescription(current, t)}
+              disabled={disabled || busy}
+              onClick={() => { setOpen(!open) }}
+            >
+              {permissionGlyph(currentValue) !== undefined && (
+                <span className={css.triggerIcon} aria-hidden>{permissionGlyph(currentValue)}</span>
+              )}
+              <span className={css.triggerLabel}>{currentLabel}</span>
+              <span className={clsx(css.chevron, open && !disabled && css.chevronOpen)} aria-hidden>
+                <IconChevronDownOutlineRegular />
+              </span>
+            </button>
+          }
+        />
+        {policyLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+      </span>
       {confirmation !== null && (
         <RiskConfirmation
           open
@@ -200,7 +209,7 @@ export function PermissionSelect({
           closeLabel={t('close')}
           confirmLabel={confirmationEnable}
           acknowledged={acknowledged}
-          disabled={locked}
+          disabled={disabled}
           onAcknowledgedChange={setAcknowledged}
           onCancel={closeConfirmation}
           onConfirm={() => { confirmSelection(confirmation) }}

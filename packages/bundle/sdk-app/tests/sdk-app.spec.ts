@@ -16,6 +16,7 @@ describe('dsh-sdk-app bundle', () => {
     }
     expect(manifest.dsh?.bundle?.patch).toBe('./cordis.patch.yml')
     expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-sdk-jsonrpc-server')
+    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-llm-deepseek-api-key')
     const patches = yaml.load(
       readFileSync(resolve(root, manifest.dsh!.bundle!.patch!), 'utf8'),
       { schema: entryListSchema },
@@ -29,5 +30,6 @@ describe('dsh-sdk-app bundle', () => {
     const rows = patches.flatMap(patch => patch.insert ?? [])
     expect(rows.find(row => row.id === 'sdk-app-startup')?.name).toBe('@deepseek-ai/dsh-sdk-app')
     expect(rows.find(row => row.id === 'sdk-jsonrpc-server')?.inject).toEqual(['sdkAppStartup', 'loader'])
+    expect(rows.find(row => row.id === 'llm-deepseek')?.name).toBe('@deepseek-ai/dsh-llm-deepseek-api-key')
   })
 })

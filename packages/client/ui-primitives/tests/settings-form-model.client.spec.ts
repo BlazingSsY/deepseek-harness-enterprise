@@ -316,4 +316,82 @@ describe('SettingsFormModel', () => {
 
     expect(subject.shell()).toMatchObject({ available: false, writable: false })
   })
+
+  it('supports locked secret fields, nested lock prefixes, stage guards, and policy refusal draft rollback', async () => {
+    const host = stubScope<Record<string, unknown>>()
+    const secretWrite = vi.fn(() => Promise.resolve(true))
+    const subject = new SettingsFormModel(
+      host.scope,
+      [settingsTextField('nested.endpoint'), settingsNumberField('timeoutMs')],
+      [{ field: 'secretKey', write: secretWrite }],
+    )
+    host.publish({
+      status: 'ready',
+      writable: true,
+      value: { timeoutMs: 1000 },
+      base: { timeoutMs: 1000 },
+      user: {},
+      lockedFields: {
+        nested: { value: { endpoint: 'https://locked' }, source: 'embedded' },
+        secretKey: { value: '***', source: 'override' },
+      },
+    })
+
+    expect(subject.field('nested.endpoint')).toEqual({ text: '', overridden: false, invalid: false, locked: true })
+    expect(subject.field('secretKey')).toEqual({ text: '', overridden: false, invalid: false, locked: true })
+
+    subject.actions().edit('nested.endpoint', 'https://changed')
+    subject.actions().edit('secretKey', 'abc')
+    expect(subject.shell().dirty).toBe(false)
+
+    // Stage an edit on an unlocked field, then simulate a policy lock occurring only on the Host
+    // without lockedFields in the follow-up snapshot: drafts in the refused plan are rolled back.
+    subject.actions().edit('timeoutMs', '5000')
+    host.mutate.mockImplementationOnce(async () => {
+      host.publish({ policyLockedError: 'Configured by administrator; this setting cannot be modified.' })
+      return false
+    })
+    await subject.save()
+    expect(subject.shell()).toMatchObject({
+      failed: true,
+      policyLocked: true,
+      policyLockedMessage: 'Configured by administrator; this setting cannot be modified.',
+      dirty: false,
+    })
+    expect(subject.field('timeoutMs').text).toBe('1000')
+
+    subject.actions().discard()
+    expect(subject.shell().policyLocked).toBeUndefined()
+
+    // Direct scope policyLockedError updates and clears sync cleanly to shell().
+    host.publish({ policyLockedError: undefined })
+    host.publish({ policyLockedError: 'Modified by admin policy' })
+    expect(subject.shell()).toMatchObject({
+      allLocked: false,
+      policyLocked: true,
+      policyLockedMessage: 'Modified by admin policy',
+    })
+    host.publish({ policyLockedError: undefined })
+    expect(subject.shell().policyLocked).toBeUndefined()
+  })
+
+  it('drops newly locked drafts from plan when lock arrives without clearing unlocked drafts', () => {
+    const host = stubScope<Record<string, unknown>>()
+    const subject = new SettingsFormModel(host.scope, [settingsNumberField('timeoutMs'), settingsTextField('baseURL')])
+    host.publish({
+      status: 'ready',
+      writable: true,
+      value: { timeoutMs: 60_000, baseURL: 'https://a.test' },
+      base: { timeoutMs: 60_000, baseURL: 'https://a.test' },
+      user: {},
+    })
+    subject.actions().edit('timeoutMs', '9000')
+    subject.actions().edit('baseURL', 'https://b.test')
+    host.publish({
+      lockedFields: { timeoutMs: { value: 60_000, source: 'override' } },
+    })
+
+    expect(subject.field('timeoutMs')).toEqual({ text: '60000', overridden: false, invalid: false, locked: true })
+    expect(subject.field('baseURL')).toEqual({ text: 'https://b.test', overridden: true, invalid: false })
+  })
 })

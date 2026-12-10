@@ -1,4 +1,5 @@
 /** Keyless SIGTERM regression for Agent cancellation during Web teardown. */
+import { enterpriseClientEnv } from './fixtures/enterprise-client.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,6 +35,7 @@ it.each([
       tsconfigPath: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)),
       configArgs: ['--profile', 'web', '--patch', patch, '--no-open', '--port', '0'],
       env: {
+        ...enterpriseClientEnv,
         DSH_HOME: join(root, '.dsh'),
         DSH_AGENTS_HOME: join(root, '.agents'),
         DSH_TELEMETRY_DISABLED: '1',

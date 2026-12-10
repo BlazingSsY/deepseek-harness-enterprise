@@ -75,6 +75,8 @@ interface ListingEntry {
   name?: unknown
   display_name?: unknown
   displayName?: unknown
+  contextLength?: unknown
+  capabilities?: { image?: unknown; reasoning?: unknown; tools?: unknown } | null
   contextWindow?: unknown
   context_window?: unknown
   context_length?: unknown
@@ -126,12 +128,16 @@ function listingUrl(baseURL: string, api: string): string {
  * is checked first so an honest server is turned away without transferring
  * anything; the accumulated total is what actually enforces the bound, because
  * a server that under-declares (or streams) tells us nothing up front.
+ * @param response - response whose body is consumed or cancelled.
+ * @param url - diagnostic label safe to disclose to the caller.
+ * @param limit - maximum response bytes, defaulting to the model-list limit.
+ * @returns the decoded UTF-8 body.
  */
-async function readBounded(response: Response, url: string): Promise<string> {
+export async function readBounded(response: Response, url: string, limit = MAX_RESPONSE_BYTES): Promise<string> {
   const oversized = (): LlmError =>
-    new LlmError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes`, 'DISCOVERY_FAILED')
+    new LlmError(`${url} answered with more than ${limit} bytes`, 'DISCOVERY_FAILED')
   const declared = Number(response.headers.get('content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+  if (Number.isFinite(declared) && declared > limit) {
     await response.body?.cancel()
     throw oversized()
   }
@@ -145,7 +151,7 @@ async function readBounded(response: Response, url: string): Promise<string> {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > MAX_RESPONSE_BYTES) throw oversized()
+      if (total > limit) throw oversized()
       chunks.push(value)
     }
   } finally {
@@ -175,10 +181,12 @@ async function readBounded(response: Response, url: string): Promise<string> {
  *
  * Entries without a usable id are skipped rather than failing the whole
  * interrogation: a single malformed row should not deny the user the rest of
- * a working endpoint's catalog. Missing names fall back to the adopted id so
- * the Web form receives a complete human-readable row.
+ * a working endpoint's catalog.
+ * @param body - parsed listing supplied by the endpoint.
+ * @param onInvalidCapability - observes unusable fields independently of other models.
+ * @returns disclosed fields only; the caller supplies any display or capacity defaults.
  */
-function readListing(body: unknown): LlmDiscoveredModel[] {
+export function readListing(body: unknown, onInvalidCapability?: (id: string, field: string) => void): LlmDiscoveredModel[] {
   const listing = body as { data?: unknown; models?: unknown } | null
   const data = listing?.data
   let listed: { readonly key?: string; readonly raw: unknown }[]
@@ -203,8 +211,15 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
     const entry = raw as ListingEntry | null
     const id = label(key, entry?.id)
     if (id === undefined) continue
-    const name = label(entry?.name, entry?.display_name, entry?.displayName) ?? id
+    const name = label(entry?.name, entry?.display_name, entry?.displayName)
+    if (entry?.contextLength !== undefined && capacity(entry.contextLength) === undefined) onInvalidCapability?.(id, 'contextLength')
+    if (entry?.maxOutputTokens !== undefined && capacity(entry.maxOutputTokens) === undefined) onInvalidCapability?.(id, 'maxOutputTokens')
+    const caps = entry?.capabilities
+    for (const field of ['image', 'reasoning', 'tools'] as const) {
+      if (caps?.[field] !== undefined && typeof caps[field] !== 'boolean') onInvalidCapability?.(id, field)
+    }
     const contextWindow = capacity(
+      entry?.contextLength,
       entry?.contextWindow,
       entry?.context_window,
       entry?.context_length,
@@ -221,7 +236,9 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
     )
     models.push({
       id,
-      name,
+      ...name === undefined ? {} : { name },
+      ...typeof caps?.image === 'boolean' ? { inputModalities: caps.image ? ['text', 'image'] : ['text'] } : {},
+      ...typeof caps?.reasoning === 'boolean' ? { reasoning: caps.reasoning } : {},
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
     })
@@ -360,5 +377,5 @@ export async function discoverModels(
   } catch (error: unknown) {
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
-  return readListing(body)
+  return readListing(body).map(model => ({ ...model, name: model.name ?? model.id }))
 }

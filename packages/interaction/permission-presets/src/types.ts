@@ -30,6 +30,8 @@ export interface PermissionCatalog {
   defaultOptions: PresetOption[]
   /** Effective default when the Config field is omitted. */
   defaultPreset: string
+  /** Whether system policy restricts preset choices or locks the default preset. */
+  readonly lockedByPolicy?: boolean
 }
 
 /** Whole `permissions` Session projection: current durable selection only. */

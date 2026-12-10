@@ -7,7 +7,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { IntranetSection } from './IntranetSection.tsx'
 import type { IntranetSectionInjected } from './IntranetSection.tsx'
-import { en, zh } from './locales.ts'
+import { de, en, es, fr, ja, pt, ru, zh } from './locales.ts'
 import type { IntranetSettingsKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -26,7 +26,7 @@ export const inject = ['slots', 'locale', 'remote', 'remote.intranetDiagnostics'
  */
 export function apply(ctx: Context): void {
   const ns = 'settings.intranet'
-  ctx.effect(() => ctx.locale.register(ns, { en, zh }))
+  ctx.effect(() => ctx.locale.register(ns, { en, zh, ja, es, fr, de, ru, pt }))
   const t = ctx.locale.bind(ns)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section', id: 'intranet', order: 80, locale: ns, label: () => t('title'),

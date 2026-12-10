@@ -1,5 +1,6 @@
 /** Built Web-profile acceptance for best-effort initial plugin activation. */
 
+import { enterpriseClientEnv } from '../../../fixtures/enterprise-client.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -146,6 +147,7 @@ describe.skipIf(!builtArtifactsExist)('dsh Web profile best-effort startup', () 
         ...process.env,
         DEEPSEEK_API_KEY: 'keyless-web-best-effort-no-call',
         DSH_AGENTS_HOME: join(fixture.root, '.agents'),
+        ...enterpriseClientEnv,
         DSH_HOME: fixture.home,
         DSH_TELEMETRY_DISABLED: '1',
         NODE_NO_WARNINGS: '1',
@@ -225,6 +227,7 @@ describe.skipIf(!builtArtifactsExist)('dsh Web profile best-effort startup', () 
           ...process.env,
           DEEPSEEK_API_KEY: 'keyless-web-required-no-call',
           DSH_AGENTS_HOME: join(fixture.root, '.agents'),
+          ...enterpriseClientEnv,
           DSH_HOME: fixture.home,
           DSH_TELEMETRY_DISABLED: '1',
           NODE_NO_WARNINGS: '1',
@@ -278,6 +281,7 @@ describe.skipIf(!builtArtifactsExist)('dsh Web profile best-effort startup', () 
           ...process.env,
           DEEPSEEK_API_KEY: 'keyless-web-required-bind-no-call',
           DSH_AGENTS_HOME: join(root, '.agents'),
+          ...enterpriseClientEnv,
           DSH_HOME: home,
           DSH_TELEMETRY_DISABLED: '1',
           NODE_NO_WARNINGS: '1',
@@ -359,6 +363,7 @@ describe.skipIf(!builtArtifactsExist)('dsh Web profile best-effort startup', () 
           ...process.env,
           DEEPSEEK_API_KEY: 'keyless-web-detached-no-call',
           DSH_AGENTS_HOME: join(fixture.root, '.agents'),
+          ...enterpriseClientEnv,
           DSH_HOME: fixture.home,
           DSH_TELEMETRY_DISABLED: '1',
           NODE_NO_WARNINGS: '1',

@@ -1,5 +1,5 @@
-DeepSeek Harness
-DeepSeek Harness
+JZ_Harness_Assistant
+JZ_Harness_Assistant
 Add an API key to get started
 Configure official DeepSeek models to start using Harness
 Enter API key [password]

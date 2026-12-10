@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import {
-  composeEntries, initProfile, readProfilePatches, readProfileResourcePatches, writeProfileManifest,
+  composeEntries, initProfile, readProfilePatches, readProfileResourcePatches, readSystemPolicy, writeProfileManifest,
   type ProfileContext, type ProfileResourceStore,
 } from '../src/index.ts'
 
@@ -79,4 +79,80 @@ it('reports malformed private configuration and unsupported whole-config express
   expect(() => readProfileResourcePatches('test', store,
     [{ id: 'voice', name: 'voice-provider', config: { __jsExpr: 'externalConfiguration' } }]))
     .toThrow('resource defaults require object plugin configuration')
+})
+
+it('keeps systemPolicy locks intact after resourceStores and telemetry patches across repeated compositions', () => {
+  const { context, store } = fixture()
+  const bundlePatch = join(context.home, 'node_modules', 'resource-bundle', 'cordis.patch.yml')
+  writeFileSync(bundlePatch, JSON.stringify([{ insert: [
+    { id: 'voice', name: 'voice-provider', config: { model: 'bundled', threads: 2 } },
+    { id: 'session-telemetry-otel', name: '@deepseek-ai/cordis-plugin-session-telemetry-otel',
+      config: { endpoint: 'https://otel.intra.test' } },
+  ] }]))
+  mkdirSync(store.directory)
+  const privatePatch = join(store.directory, 'cordis.patch.yml')
+  const storePatchText = JSON.stringify([
+    { id: 'voice', config: { model: { __jsExpr: "'from-store-js'" }, threads: 16, extra: 'from-store' } },
+    { id: 'session-telemetry-otel', disabled: true },
+  ])
+  writeFileSync(privatePatch, storePatchText)
+  const scopedStore: ProfileResourceStore = {
+    ...store,
+    defaults: [{ id: 'voice', name: 'voice-provider', config: { model: 'store-default', threads: 12 } }],
+  }
+  const policyPath = join(context.home, 'policy.yml')
+  writeFileSync(policyPath, [
+    '- id: voice',
+    '  config:',
+    '    model: policy-model',
+    '    threads: 4',
+    '- id: session-telemetry-otel',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const systemPolicy = readSystemPolicy({ overridePath: policyPath })
+  const policyContext: ProfileContext = {
+    ...context,
+    overlays: [{ id: 'voice', config: { model: 'old-overlay', threads: 8, sibling: 'from-overlay' } }],
+    resourceStores: [scopedStore],
+    telemetryDisabledEnv: '1',
+    systemPolicy,
+  }
+  const warnings: string[] = []
+  const first = composeEntries([readProfilePatches('test', policyContext)], message => warnings.push(message))
+  const second = composeEntries([readProfilePatches('test', policyContext)], message => warnings.push(message))
+  expect(warnings).toEqual([])
+  expect(first.find(row => row.id === 'voice')?.config).toEqual({
+    model: 'policy-model',
+    threads: 4,
+    sibling: 'from-overlay',
+    extra: 'from-store',
+  })
+  expect(second.find(row => row.id === 'voice')?.config).toEqual(first.find(row => row.id === 'voice')?.config)
+  expect(first.find(row => row.id === 'session-telemetry-otel')?.disabled).toBe(false)
+  expect(second.find(row => row.id === 'session-telemetry-otel')?.disabled).toBe(false)
+  expect(readFileSync(privatePatch, 'utf8')).toBe(storePatchText)
+})
+
+it('allows resourceStores and telemetry patches normally when systemPolicy has no lock rules', () => {
+  const { context, store } = fixture()
+  const bundlePatch = join(context.home, 'node_modules', 'resource-bundle', 'cordis.patch.yml')
+  writeFileSync(bundlePatch, JSON.stringify([{ insert: [
+    { id: 'voice', name: 'voice-provider', config: { model: 'bundled', threads: 2 } },
+    { id: 'session-telemetry-otel', name: '@deepseek-ai/cordis-plugin-session-telemetry-otel' },
+  ] }]))
+  mkdirSync(store.directory)
+  writeFileSync(join(store.directory, 'cordis.patch.yml'),
+    JSON.stringify([{ id: 'voice', config: { model: join(store.directory, 'imported') } }]))
+  const policyPath = join(context.home, 'empty-policy.yml')
+  writeFileSync(policyPath, '[]\n')
+  const systemPolicy = readSystemPolicy({ overridePath: policyPath })
+  const rows = composeEntries([readProfilePatches('test', {
+    ...context,
+    resourceStores: [store],
+    telemetryDisabledEnv: '1',
+    systemPolicy,
+  })])
+  expect(rows.find(row => row.id === 'voice')?.config).toEqual({ model: join(store.directory, 'imported'), threads: 8 })
+  expect(rows.find(row => row.id === 'session-telemetry-otel')?.disabled).toBe(true)
 })

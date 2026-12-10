@@ -2,7 +2,13 @@
  * Client configuration values and atomic write operations.
  */
 
-import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+
+/** Policy lock metadata attached to one settings field path. */
+export type LockedFieldInfo = NonNullable<SettingsNamespaceView['lockedFields']>[string]
+
+/** Read-only map of policy-locked field paths to their effective value and source. */
+export type LockedFieldsMap = Readonly<Record<string, LockedFieldInfo>>
 
 /** Client-side sync state of one settings namespace. */
 export interface ConfigFormSnapshot<T> {
@@ -24,10 +30,23 @@ export interface ConfigFormSnapshot<T> {
    * default is still an override, and comparing values could not see it.
    */
   user: unknown
-  /** Namespace revision fencing the next write; undefined before the first Host view. */
+  /** Revision the next write fences against; undefined before the first Host view. */
   revision: number | undefined
   /** Whether the Host document accepts writes. */
   writable: boolean
+  /** Policy-locked field metadata keyed by dotted path within this namespace. */
+  lockedFields?: LockedFieldsMap
+  /**
+   * Check whether a dotted field path (or any ancestor path) is locked by system policy.
+   * @param field - dotted field path inside the namespace.
+   * @returns true when the field is policy-locked.
+   */
+  isFieldLocked?: (field: string) => boolean
+  /**
+   * Localized refusal text when the latest write failed with `settings/policy-locked`;
+   * null or undefined otherwise.
+   */
+  policyLockedError?: string | null
 }
 
 /**
@@ -71,4 +90,10 @@ export interface ConfigForm<T> {
    * Transport failures reject.
    */
   unset(field: string): Promise<boolean>
+  /**
+   * Check whether a dotted field path in the current snapshot is locked by system policy.
+   * @param field - dotted field path inside the namespace.
+   * @returns true when the field is policy-locked.
+   */
+  isFieldLocked?(field: string): boolean
 }

@@ -5,7 +5,7 @@ import { SHIPPED_LOCALE_IDS } from '../../../../scripts/shipped-locales.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { apply as settingsApply, inject as settingsInject } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { apply as settingsApply, inject as settingsInject, type LockedFieldsMap } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   apply, inject, SETTINGS_NS,
@@ -22,13 +22,14 @@ async function bench(preference?: string) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry).await()
   let revision = 0
-  const namespace = () => ({
+  const namespace = (lockedFields?: LockedFieldsMap) => ({
     ns: LOCALE_SETTINGS_NAMESPACE,
     schema: LocaleSettingsSchema.toJSON(),
     value: preference === undefined ? {} : { preference },
     autoGenerate: true, applies: 'live' as const,
     secrets: [],
     revision,
+    ...(lockedFields === undefined ? {} : { lockedFields }),
   })
   const describe = vi.fn(async () => ({
     ok: true as const,
@@ -284,5 +285,51 @@ describe('locale apply', () => {
     await f2.await()
     await f2.dispose()
     expect(quiet.slots.entries(SLOT)).toHaveLength(0)
+  })
+
+  it('tracks locale.preference locks on the LanguageRow face and blocks writes while locked', async () => {
+    const b = await bench('en')
+    declareItems(b.slots)
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    onTestFinished(() => fiber.dispose())
+
+    const { face } = faceOf(b.slots)
+    const listener = vi.fn()
+    onTestFinished(face.locked!.subscribe(listener))
+    expect(face.locked?.getSnapshot()).toBe(false)
+
+    // Unlocked value refresh triggers no duplicate lock notifications.
+    b.setHostPreference('zh')
+    b.events.emit('settings/document-updated', [LOCALE_SETTINGS_NAMESPACE, 1])
+    const locale = b.ctx.get('locale') as LocaleRuntime
+    await vi.waitFor(() => { expect(locale.getLocale().active).toBe('zh') })
+    expect(listener).not.toHaveBeenCalled()
+
+    // Locking `preference` notifies the reactive snapshot and stops `face.setLocale`.
+    b.describe.mockResolvedValueOnce({
+      ok: true as const,
+      value: {
+        writable: true,
+        hasDocument: true,
+        namespaces: [{
+          ns: LOCALE_SETTINGS_NAMESPACE,
+          schema: LocaleSettingsSchema.toJSON(),
+          value: { preference: 'zh' },
+          autoGenerate: true,
+          applies: 'live' as const,
+          secrets: [],
+          revision: 2,
+          lockedFields: { preference: { value: 'zh', source: 'embedded' } },
+        }],
+      },
+    })
+    b.events.emit('settings/document-updated', [LOCALE_SETTINGS_NAMESPACE, 2])
+    await vi.waitFor(() => { expect(face.locked?.getSnapshot()).toBe(true) })
+    expect(listener).toHaveBeenCalledOnce()
+
+    face.setLocale('en')
+    expect(b.mutate).not.toHaveBeenCalled()
+    expect(locale.getLocale().active).toBe('zh')
   })
 })

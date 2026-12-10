@@ -26,8 +26,20 @@ import type {} from '@deepseek-ai/dsh-api-remotes/types'
 // cordis `Events` entry (and with it the branded `SettingsNamespace`).
 import type {} from '@deepseek-ai/dsh-settings/types'
 import type { SettingsSchemaService } from './schema.ts'
-import type { ConfigForm, ConfigFormSnapshot } from './config-form-types.ts'
+import type { ConfigForm, ConfigFormSnapshot, LockedFieldsMap } from './config-form-types.ts'
+import { resolveUiSettingsMessage } from './locales.ts'
 import { SettingsDescribeMirror, type SettingsDescribeFace } from './settings-mirror.ts'
+
+const EMPTY_LOCKED_FIELDS: LockedFieldsMap = Object.freeze({})
+
+function isLockedFieldPath(lockedFields: LockedFieldsMap, field: string): boolean {
+  if (Object.hasOwn(lockedFields, field)) return true
+  const parts = field.split('.')
+  for (let i = 1; i < parts.length; i += 1) {
+    if (Object.hasOwn(lockedFields, parts.slice(0, i).join('.'))) return true
+  }
+  return false
+}
 
 /** Domain-owned description of one settings namespace consumed by a browser plugin. */
 interface ConfigFormSpec<T> {
@@ -80,6 +92,9 @@ export class ConfigFormController<T> implements ConfigForm<T> {
       user: undefined,
       revision: undefined,
       writable: false,
+      lockedFields: EMPTY_LOCKED_FIELDS,
+      isFieldLocked: () => false,
+      policyLockedError: null,
     })
     this.unsubscribe = mirror.subscribe(() => { this.derive() })
     this.derive()
@@ -88,6 +103,15 @@ export class ConfigFormController<T> implements ConfigForm<T> {
   /** @returns the current sync snapshot (stable reference until the next change). */
   getSnapshot(): ConfigFormSnapshot<T> {
     return this.store.getSnapshot()
+  }
+
+  /**
+   * Check whether a dotted field path is locked by system policy in the current snapshot.
+   * @param field - dotted field path inside the namespace.
+   * @returns true when the field is policy-locked.
+   */
+  isFieldLocked(field: string): boolean {
+    return this.getSnapshot().isFieldLocked?.(field) === true
   }
 
   /**
@@ -130,15 +154,22 @@ export class ConfigFormController<T> implements ConfigForm<T> {
     const ownedOps = structuredClone(ops) as SettingsPathOpView[]
     const generation = ++this.writeGeneration
     return this.enqueue(async () => {
+      if (generation === this.writeGeneration) {
+        this.store.update((draft) => { draft.policyLockedError = null })
+      }
       const revision = expectedRevision ?? this.pendingRevision ?? this.getSnapshot().revision
       const response = await this.ctx.remote.settings.mutate(this.spec.namespace, ownedOps, revision)
       if (!response.ok) {
-        await this.recover(generation)
+        const policyLockedError = response.error.code === 'settings/policy-locked'
+          ? resolveUiSettingsMessage('policyLocked')
+          : null
+        await this.recover(generation, policyLockedError)
         return false
       }
       if (this.disposed) return true
       if (generation === this.writeGeneration) {
         this.pendingRevision = undefined
+        this.store.update((draft) => { draft.policyLockedError = null })
         this.mirror.acceptView(response.value)
       } else {
         this.pendingRevision = response.value.revision
@@ -148,10 +179,14 @@ export class ConfigFormController<T> implements ConfigForm<T> {
   }
 
   /** Reload Host state for the latest failed write; superseded failures leave recovery to it. */
-  private async recover(generation: number): Promise<void> {
+  private async recover(generation: number, policyLockedError: string | null): Promise<void> {
     if (this.disposed || generation !== this.writeGeneration) return
     this.pendingRevision = undefined
     await this.mirror.load()
+    if (this.disposed || generation !== this.writeGeneration) return
+    this.store.update((draft) => {
+      draft.policyLockedError = policyLockedError
+    })
   }
 
   /**
@@ -188,15 +223,20 @@ export class ConfigFormController<T> implements ConfigForm<T> {
       this.store.update((draft) => {
         draft.status = 'unavailable'
         draft.writable = writable
+        draft.lockedFields = EMPTY_LOCKED_FIELDS
+        draft.isFieldLocked = () => false
       })
       return
     }
+    const lockedFields = view.lockedFields ?? EMPTY_LOCKED_FIELDS
     const decoded = this.decode(view)
     this.store.update((draft) => {
       draft.revision = view.revision
       draft.base = view.base
       draft.user = view.user
       draft.writable = writable
+      draft.lockedFields = lockedFields
+      draft.isFieldLocked = field => isLockedFieldPath(lockedFields, field)
       if (decoded === undefined) return
       draft.status = 'ready'
       draft.value = decoded

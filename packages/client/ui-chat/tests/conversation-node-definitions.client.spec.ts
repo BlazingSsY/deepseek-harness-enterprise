@@ -28,6 +28,7 @@ import { requestPromptDefinition, systemMessageDefinition } from '../src/client/
 import { retryDefinition } from '../src/client/conversation-nodes/retry.ts'
 import { toolDefinition } from '../src/client/conversation-nodes/tool.ts'
 import { turnErrorDefinition } from '../src/client/conversation-nodes/turn-error.ts'
+import { de, en, es, fr, ja, pt, ru, zh } from '../src/client/locale.ts'
 import { turnMaxTokensDefinition } from '../src/client/conversation-nodes/turn-max-tokens.ts'
 import { turnTailDefinition } from '../src/client/conversation-nodes/turn-tail.ts'
 import { processEvidenceDefinition, turnProcessDefinition } from '../src/client/conversation-nodes/turn-process.ts'
@@ -3086,13 +3087,26 @@ describe('built-in conversation node Definitions', () => {
 })
 
 
-it('retains a sign-out cancellation notice when reopening a partial turn', () => {
-  const value = assembler([
-    at(7, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'deepseek-account/signed-out' } } }),
-  ], true)
-  expect(node(snapshot(value), 'turn-error')?.data).toMatchObject({
-    code: 'ACCOUNT_SIGNED_OUT', message: 'Stopped because you signed out of DeepSeek.',
-  })
+it.each(['enterprise-identity/signed-out', 'deepseek-account/signed-out'])(
+  'account-T24 replays the sign-out notice when reopening a partial turn (%s)',
+  (reason) => {
+    const value = assembler([
+      at(7, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason } } }),
+    ], true)
+    expect(node(snapshot(value), 'turn-error')?.data).toMatchObject({
+      seq: 7, turn: 1, code: 'ACCOUNT_SIGNED_OUT', message: 'Stopped because you signed out.',
+    })
+  },
+)
+
+it('account-T24 shows a neutral sign-out notice in all eight chat locales', () => {
+  const key = 'message.failure.accountSignedOut'
+  expect(zh[key]).toBe('已退出登录')
+  expect(en[key]).toBe('Signed out')
+  for (const dictionary of [zh, en, ja, es, fr, de, ru, pt]) {
+    expect(dictionary[key].trim()).not.toBe('')
+    expect(dictionary[key]).not.toMatch(/DeepSeek/i)
+  }
 })
 
 it('reports a turn closed after its process exited as a stopped turn', () => {

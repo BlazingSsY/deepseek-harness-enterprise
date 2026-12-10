@@ -4,16 +4,7 @@
 
 ## 不变约束
 
-1. R13：上游模型 key 只保存在内网服务器上，任何返回给客户端的响应、安装包和客户端本地文件里都不出现（PRD §5.3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3`/`shared-D6` 落实，本模块不接触上游 key）
-2. R11：网关只受理同时带有合法用户令牌和内置 key 的请求，只带内置 key 的请求一律拒绝（PRD §5.3、§11）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3` 落实，本模块不发网关请求）
-3. R23：客户端不把密码写入磁盘或日志，本机只保存刷新令牌（PRD §5.2、§11）（由 `account` 与 `shared-D5` 落实，本模块不接触密码与令牌）
-4. R15：用户只能看到和使用可见范围内的模型，越权请求被后台拒绝（PRD §5.2、§5.5；Q3）（由 `enterprise-server`、`intranet-gateway` 与 `shared-D3` 落实，本模块不管理模型目录）
-5. R33：仓库中提交的文件不含真实的认证地址、网关地址和内置 key（PRD §5.3）（由 `desktop-app`、`app-boot` 与 `shared-D4` 落实，本模块不保存部署凭据）
-6. R34：用户界面不显示、不要求填写网关地址和 key（PRD §5.3）（由 `model-access`、`app-boot` 与 `shared-D4` 落实，本模块不渲染网关配置）
-7. R61：全新安装后使用登录、对话、工具调用的全过程不访问任何公网地址（PRD §5.1）（由 `app-boot` 与 `shared-D4`/`shared-D7` 落实；本模块沙箱探测与命令执行仅访问本机资源，验证：`tool-execution-T26`、`tool-execution-T27`）
-8. R74：发布的桌面、Web、headless 组合中没有 `danger-full-access` 权限预设，任何途径都选不到它（PRD §6.1；Q36）（落实：`tool-execution-D1`、`tool-execution-D2`、`tool-execution-D3`；验证：`tool-execution-T2`、`tool-execution-T3`、`tool-execution-T6`、`tool-execution-T8`、`tool-execution-T12`、`tool-execution-T16`、`tool-execution-T18`、`tool-execution-T21`、`tool-execution-T23`）
-9. R83：被系统策略锁定的字段，用户的 profile、home 补丁和 `--patch` 都改不了（PRD §6.2）（策略合并与强制锁定由 `app-boot` 落实；本模块通过只读 `systemPolicy` 服务协同执行允许的权限预设与默认审批策略，落实：`tool-execution-D1`、`tool-execution-D2`；验证：`tool-execution-T3`、`tool-execution-T6`、`tool-execution-T12`）
-10. R100：一期改动不改变 agent 循环与会话事件格式，升级前保存的会话在新版本中照常打开（PRD §1.3）（落实：`shared-D8`；本模块不新增或修改 `SessionEventMap` 成员，仍写现有 `permission/preset`、`sandbox/mode`、`approval/policy` 事件，验证：`tool-execution-T4`、`sessions-T1`、`sessions-T16`）
+遵守 [需求中的不变约束](../requirements.md#不变约束)。跨模块契约以 [共用方案](../shared/design.md) 为准；本模块只描述自身改动。
 
 ## 边界
 
@@ -29,27 +20,34 @@
 ### 调用链
 
 ```
-启动 / 环境变量 / CLI 参数 / 用户补丁
-  -> base 组合配置                      packages/bundle/base/cordis.patch.yml:243-277         <- 这里改（删 danger-full-access 预设、拦截 DSH_PERMISSION_MODE、删 never 分支）
-  -> headless 组合配置                  packages/bundle/headless/cordis.patch.yml:28-34      <- 这里改（拦截 DSH_PERMISSION_MODE）
+启动 / 环境变量 / CLI 参数 / 用户补丁 / 历史会话恢复
+  -> base 组合配置                      packages/bundle/base/cordis.patch.yml:247-281         <- 这里改（删 danger-full-access 预设、限制 allowedModes、拦截 DSH_PERMISSION_MODE；保持顶层 tool-bash/pwsh 默认 requireApprovalPerCommand: false 以兼容 headless/acp/sdk）
+  -> Web/Desktop Agent Presets          packages/bundle/web-app/presets/*.patch.yml           <- 这里改（3 个交互式 preset 内 tool-bash/pwsh 设 requireApprovalPerCommand: true，并在 default-policy.yml 锁定 preset-* 子树该字段）
+  -> headless 组合配置                  packages/bundle/headless/cordis.patch.yml:28-34       <- 这里改（限制 allowedModes、拦截 DSH_PERMISSION_MODE、显式 allowRuntimeNever: true）
   -> headless CLI 解析与校验            packages/bundle/headless/src/startup.ts:60
-    -> headless runner 校验             packages/bundle/headless/src/index.ts:339-346,403    <- 这里改（经 permissionPresets.resolve 校验并拒绝不可用预设）
+    -> headless runner 校验             packages/bundle/headless/src/index.ts:339-346,403     <- 这里改（经 permissionPresets.resolve 校验并拒绝不可用预设）
+  -> SandboxPolicyService#resolve       packages/sandbox/sandbox-policy/src/index.ts:197-214  <- 这里改（按 allowedModes + systemPolicy 运行时钳制会话 JSONL 中的 sandbox/mode）
+  -> ApprovalService#effectivePolicy    packages/interaction/user-approval/src/index.ts:270-281 <- 这里改（对非 delegation 会话钳制历史 JSONL 中的 approval/policy: 'never' -> 'ask'）
   -> PermissionPresetService 构造与查询 packages/interaction/permission-presets/src/index.ts:176-229,255-298,369-400 <- 这里改（过滤预设表、读 systemPolicy、无效默认回退并告警）
-    -> session.append('permission/preset' / 'sandbox/mode' / 'approval/policy')
+  -> tool-bash / tool-pwsh 逐次询问     packages/shell/tool-bash/src/index.ts:478-497 & tool-pwsh/src/index.ts:502-520 <- 这里改（R73/Q51：requireApprovalPerCommand 为 true、非 subagent 且未走提权审批时调用 ctx.approval.request 逐次询问）
 ```
 
 ### 改什么
 
-1. **发布组合配置（`packages/bundle/base/cordis.patch.yml:243-277` 与 `packages/bundle/headless/cordis.patch.yml:28-34`）**：
-   - 从 `permission` 条目的 `presets` 表中删除 `danger-full-access`（原 `packages/bundle/base/cordis.patch.yml:274-276`），只保留 `read-only`（`read-only` + `ask`）和 `workspace-write`（`workspace-write` + `ask`），默认预设保持 `workspace-write`（可执行 Shell、只能写工作区与 `/tmp`、逐次询问，满足 R73）。
-   - `sandbox-policy` 的 `mode` 表达式（`packages/bundle/base/cordis.patch.yml:246`、`packages/bundle/headless/cordis.patch.yml:31`）改为仅接受发布组合允许的模式（`read-only`、`workspace-write`）；当 `process.env.DSH_PERMISSION_MODE` 为 `danger-full-access` 或其他非允许值时，忽略该环境变量并回退为 `workspace-write`（不静默进入无隔离模式）。
-   - `approval` 的 `policy` 表达式（`packages/bundle/base/cordis.patch.yml:262`）删除 `DSH_PERMISSION_MODE === 'danger-full-access' ? 'never' : 'ask'` 分支，固定默认 `'ask'`。
-2. **`PermissionPresetService`（`packages/interaction/permission-presets/src/index.ts:176-229,255-298,369-400`）**：
-   - 新增可选只读依赖 `ctx.get('systemPolicy')`（由 `app-boot` 在企业组合中提供）。当 `systemPolicy` 指定 `allowedPermissionPresets` 时，`names`（`:283-285`）、`catalog()`（`:291-298`）、`resolve()`（`:369-375`）和 `set()`（`:398-400`）仅允许交集内的预设；`AUTO_PRESET`（`:83-86` 使用 `danger-full-access`）在 `danger-full-access` 不被允许时也不可注册或选用。同时在 `PermissionCatalog` 返回值中增加可选布尔字段 `lockedByPolicy?: boolean`（当 `systemPolicy.allowedPermissionPresets` 生效且仅剩单一预设或锁定了默认预设时为 `true`，供 `client-ui-D3` 的 `PermissionSelect` 渲染锁定态）。
+1. **发布组合配置（`packages/bundle/base/cordis.patch.yml:247-281`、`packages/bundle/web-app/presets/{standard,ptc,cordis}.patch.yml` 与 `packages/bundle/headless/cordis.patch.yml:28-34`）**：
+   - 从 `permission` 条目的 `presets` 表中删除 `danger-full-access`（原 `packages/bundle/base/cordis.patch.yml:278-280`），只保留 `read-only`（`read-only` + `ask`）和 `workspace-write`（`workspace-write` + `ask`），默认预设保持 `workspace-write`（可执行 Shell、只能写工作区与 `/tmp`、逐次询问，满足 R73）。（注：`OPTIONAL_BUNDLES` 中硬编码注册 `danger-full-access` 的 `@deepseek-ai/dsh-experimental-auto-review` 已由 `app-boot-D5` / `S73` 移出企业安装并由默认策略锁定禁用。）
+   - `sandbox-policy`（`packages/bundle/base/cordis.patch.yml:247-252`、`packages/bundle/headless/cordis.patch.yml:28-34`）：配置 `allowedModes: ['read-only', 'workspace-write']`，并将 `mode` 表达式（`base:250`、`headless:31`）改为仅接受允许集合（当 `process.env.DSH_PERMISSION_MODE` 为 `danger-full-access` 或其他非允许值时忽略并回退为 `workspace-write`）。
+   - `approval`（`packages/bundle/base/cordis.patch.yml:263-266`）：删除 `(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'` 分支，固定 `policy: 'ask'` 且设置 `allowRuntimeNever: false`（`headless` 非交互组合显式覆写 `allowRuntimeNever: true` 以保留 CI `--approval-policy never` 确定性拒单能力）。
+   - **R73 普通 Shell 命令逐次询问（Q51 用户决议，精准作用于交互式桌面与 Web 组合）**：在 `packages/shell/tool-bash/src/index.ts` 与 `packages/shell/tool-pwsh/src/index.ts` 的插件 `Config` 新增布尔配置项 `requireApprovalPerCommand: z.boolean().default(false)`。**保持顶层 `packages/bundle/base/cordis.patch.yml:285-292` 默认 `false` 不变**（使继承 `base` 但无交互审批器的 `headless`、`acp`、`sdk` 及单测夹具天然保持免交互兼容），**仅在桌面与 Web 实际挂载的 3 个交互式 Agent Preset（`packages/bundle/web-app/presets/{standard,ptc,cordis}.patch.yml:21-29`）中显式配置 `requireApprovalPerCommand: true`，并在同一步（`S82`）同步写入 `packages/boot/app-boot/resources/default-policy.yml` 仅锁定 `preset-standard` / `preset-ptc` / `preset-cordis` 子树内 `tool-bash` 与 `tool-pwsh` 的 `requireApprovalPerCommand: true`**（`headless` 不含 `preset-*` 行，按 `S76` 缺失目标零告警规则自动跳过而不会被误锁为 `true`，同时不存在 `S75`/`S77` 提前引用未定义 Schema 字段的时序冲突）。当 `requireApprovalPerCommand === true`、本次调用未通过 `sandbox_permissions` 走过 `approveEscalation`（避免重复弹窗）、且当前会话不是子 agent 会话（通过 `exec.agent?.session.header.origin !== 'subagent'` 判定，`packages/core/session/src/types.ts:122`）时，`execute()` 在启动进程前调用 `ctx.get('approval')?.request({ agent: exec.agent, toolName: 'bash' | 'pwsh', callId: exec.callId, reason: args.command, signal: exec.signal })`：仅当返回 `'allowed-once'` 时在 `workspace-write`（或 `read-only`）沙箱中执行命令；返回 `'rejected'` / `'cancelled'` / `'unavailable'` 时直接拒绝并不启动子进程（严格落实 `R73` 与 `tool-execution-T1`）。
+2. **执行源头运行时钳制——封堵历史 v4 会话恢复（R100）与本地会话 JSONL 直通绕过（`packages/sandbox/sandbox-policy/src/index.ts:197-214`、`packages/interaction/user-approval/src/index.ts:83-95,270-281`）**：
+   - `SandboxPolicyService`：`Config` 新增可选 `allowedModes?: readonly SandboxMode[]`（`sdk-minimal` 不配则不限制，Q36），并在 `resolve(request)` 中求取 `allowedModes` 与 `ctx.get('systemPolicy')` 允许预设对应沙箱模式的交集；若 `request.mode`、会话持久投影 `this.overrideOf(session)`（如升级前旧会话 JSONL 中遗留或本地手工篡改的 `sandbox/mode: { mode: 'danger-full-access' }`）或 `this.defaultMode` 不在允许集合内，**不改写原会话 JSONL 文件（遵守 R100），但在运行时强制钳制回退为 `'workspace-write'`** 并记录一条 `permission.preset.rejected`（`source: 'session-log'`）警告。
+   - `ApprovalService`：在 `ApprovalState` 投影（`:83-95`）中同时记录最后一条 `approval/policy` 事件的 `source`（区分顶层会话切换与子 agent 的 `source: 'delegation'`）。当 `config.allowRuntimeNever === false` 或 `ctx.get('systemPolicy')?.lockedApprovalPolicy === 'ask'` 时，对 `source !== 'delegation'` 的顶层会话若历史日志投影为 `'never'`（旧版 `danger-full-access` 预设一并写入的 `approval/policy: { policy: 'never' }`），`effectivePolicy(session)` 在运行时强制钳制为 `'ask'`，保证旧会话打开后正常弹审批继续工作（而子 agent 的 `source: 'delegation'` 仍保持 `'never'` 确定性静默拒单语义）。
+3. **`PermissionPresetService`（`packages/interaction/permission-presets/src/index.ts:176-229,255-298,369-400`）**：
+   - 新增可选只读依赖 `ctx.get('systemPolicy')`（由 `app-boot` 在企业组合中提供）。当 `systemPolicy` 指定 `allowedPermissionPresets` 时，`names`（`:283-285`）、`catalog()`（`:291-298`）、`resolve()`（`:369-375`）和 `set()`（`:398-400`）仅允许交集内的预设；`AUTO_PRESET`（`:83-86` 使用 `danger-full-access`）在 `danger-full-access` 不被允许时也拒绝 `registerAuto` 或选用。同时在 `PermissionCatalog` 返回值中增加可选布尔字段 `lockedByPolicy?: boolean`（当 `systemPolicy.allowedPermissionPresets` 生效且仅剩单一预设或锁定了默认预设时为 `true`，供 `client-ui-D3` 的 `PermissionSelect` 渲染锁定态）。
    - 启动时若用户补丁把 `defaultPreset` 设为已移除或被策略禁止的预设（如 `danger-full-access`），不直接放行也不崩溃：记录一条明确警告日志（写明该预设在发布组合或系统策略下不可用），并回退到组合默认预设 `workspace-write`（验证 `tool-execution-T3`）。
    - `/permission` 命令（`packages/interaction/permission-presets/src/index.ts:255-275`）与 `catalog()` 自动反映过滤后的 `names`，执行 `/permission danger-full-access` 时直接返回错误提示且不追加 `permission/preset` 事件（验证 `tool-execution-T12`、`tool-execution-T14`）。
    - 重复选择当前已是默认的预设保持幂等，不重复写入 `permission/preset` 事件（验证 `tool-execution-T4`）。
-3. **headless 启动路径（`packages/bundle/headless/src/index.ts:339-346,403`）**：
+4. **headless 启动路径（`packages/bundle/headless/src/index.ts:339-346,403`）**：
    - `--permission-mode` 经 `permissions.resolve(permissionMode)` 校验；当传入 `danger-full-access`（无论来自 CLI 参数还是同时设置了 `DSH_PERMISSION_MODE`），统一拒绝并输出单条错误提示，绝不在无沙箱状态下运行命令（验证 `tool-execution-T8`、`tool-execution-T9`）。
 4. **没动的相关模块和原因**：
    - `packages/bundle/sdk-minimal/cordis.patch.yml` 与 `packages/sandbox/sandbox-policy/src/index.ts:137` 的静态联合类型 `SANDBOX_MODES`：SDK 与 `sdk-minimal` 不对外发布（Q36），保留词表避免破坏非发布 SDK 契约，但发布组合通过配置与服务校验确保 `danger-full-access` 不可达。
@@ -71,35 +69,36 @@
 ### 调用链
 
 ```
-模型调用 bash / pwsh / PTC run_code（带 sandbox_permissions）
-  -> tool-bash / tool-pwsh / tool-executor-ptc
+模型调用 bash / pwsh / fs (write/edit/apply_patch) / PTC run_code（带 sandbox_permissions）
+  -> tool-bash / tool-pwsh / tool-fs / tool-executor-ptc
        packages/shell/tool-bash/src/index.ts:208
        packages/shell/tool-pwsh/src/index.ts:218
+       packages/fs/tool-fs/src/sandbox.ts:43-50,59-72,102-112
        packages/core/tool-executor-ptc/src/ptc.ts:106                     <- 这里改（按允许模式过滤广告与校验）
     -> approveEscalation   packages/sandbox/sandbox/src/escalation.ts:29-32,42,172-200 <- 这里改（传入允许目标集合，禁止项在弹审批前直接拒绝）
       -> ctx.approval.request（仅允许目标到达审批）
 
 模型调用 plugin_manager 工具
-  -> plugin_manager execute packages/boot/plugin-manager/src/tools.ts:105-110 <- 这里改（不再写死 requestedMode: 'danger-full-access'，改直接走 ctx.approval.request）
+  -> plugin_manager execute packages/boot/plugin-manager/src/tools.ts:88,105-110 <- 这里改（不再写死 requestedMode: 'danger-full-access'，改直接走 ctx.approval.request）
 
 父 agent 派发子 agent
-  -> captureDelegatedPolicyOverrides packages/subagent/subagent/src/child-agent.ts:248-255 <- 这里改（不继承/不接受被禁止的 danger-full-access）
+  -> captureDelegatedPolicyOverrides packages/subagent/subagent/src/child-agent.ts:248-255 <- 这里改（过滤父会话历史/注入的 danger-full-access 与 auto，不增加虚构覆盖参数）
 ```
 
 ### 改什么
 
 1. **沙箱提权门禁（`packages/sandbox/sandbox/src/escalation.ts:29-32,42,172-200`）**：
    - `EscalationRequest` 增加可选字段 `allowedTargets?: readonly SandboxMode[]`（默认 `ESCALATION_TARGETS`，保持 SDK 向后兼容）。
-   - `approveEscalation()` 在校验严格加宽（`WIDER_MODES[effectiveMode]`）后、调用 `approval.approver.request()` 之前，检查 `requestedMode` 是否在 `allowedTargets` 中；不在时立即抛出错误拒绝，**不弹出审批、不执行命令、不写入已批准记录**，且错误文本不建议用户切换到 `danger-full-access`（验证 `tool-execution-T16`、`tool-execution-T19`、`tool-execution-T20`）。
-   - 当请求提权到其他被允许的更宽模式（例如从 `read-only` 提权到 `workspace-write`）时，照旧走 `approval.approver.request()` 审批流程（验证 `tool-execution-T17`）。
-2. **工具层接入（`packages/shell/tool-bash/src/index.ts:208`、`packages/shell/tool-pwsh/src/index.ts:218`、`packages/core/tool-executor-ptc/src/ptc.ts:106`）**：
-   - 工具从 `ctx.sandboxPolicy`（结合 `ctx.get('permissionPresets')` / `ctx.get('systemPolicy')` 可达的沙箱模式集合）推导当前组合允许的提权目标 `allowedEscalationTargets`：发布组合中仅含 `['workspace-write']`，不含 `'danger-full-access'`。
-   - 工具参数 schema 的 `sandbox_permissions.enum` 与执行时传给 `approveEscalation` 的 `allowedTargets` 均使用该集合；即使模型绕过 schema 提示硬传 `danger-full-access`，执行期门禁仍在审批前直接拒绝（验证 `tool-execution-T16`、`tool-execution-T18`）。
-3. **插件管理工具（`packages/boot/plugin-manager/src/tools.ts:105-110`）**：
+   - `approveEscalation()` 在校验严格加宽（`WIDER_MODES[effectiveMode]`）后、调用 `approval.approver.request()` 之前，检查 `requestedMode` 是否在 `allowedTargets` 中；不在时立即抛出错误拒绝，**不弹出审批、不执行命令、不写入已批准记录**，且错误文本（含 `sandboxPermissionsDescription` 与 `escalationHintMarker`）在 `allowedTargets` 不含 `danger-full-access` 时不再建议切换到 `danger-full-access`（验证 `tool-execution-T16`、`tool-execution-T19`、`tool-execution-T20`）。
+   - 当请求提权到其他被允许的更宽模式（例如会话处于 `read-only` 时提权到 `workspace-write`）时，照旧走 `approval.approver.request()` 审批流程（验证 `tool-execution-T17`）。
+2. **工具层全覆盖接入（`packages/shell/tool-bash/src/index.ts:208`、`packages/shell/tool-pwsh/src/index.ts:218`、`packages/fs/tool-fs/src/sandbox.ts:43-50,59-72,102-112`、`packages/core/tool-executor-ptc/src/ptc.ts:106`）**：
+   - 四个工具（含负责 `write`/`edit`/`apply_patch` 文件写提权的 `FsSandboxController`！）统一从 `ctx.sandboxPolicy`（结合 `allowedModes` / `ctx.get('permissionPresets')` / `ctx.get('systemPolicy')` 可达的沙箱模式集合）推导当前组合允许的提权目标 `allowedEscalationTargets`：发布组合中仅含 `['workspace-write']`，绝不含 `'danger-full-access'`。
+   - 工具参数 schema 的 `sandbox_permissions.enum`（含 `FsSandboxController#schemaFields`）与执行时传给 `approveEscalation` 的 `allowedTargets`（含 `FsSandboxController#resolvePolicy:102-111`）均使用该集合；即使模型绕过 schema 提示硬传 `danger-full-access`，执行期门禁仍在审批前直接拒绝（验证 `tool-execution-T16`、`tool-execution-T18`）。
+3. **插件管理工具（`packages/boot/plugin-manager/src/tools.ts:88,105-110`）**：
    - 删除硬编码的 `approveEscalation({ requestedMode: 'danger-full-access', ... })` 及其描述中的 `"Every action requires danger-full-access permission"`。
-   - 改为直接通过 `ctx.get('approval')?.request(...)` 请求针对本次插件管理操作（`plugin_manager`）的一次性用户审批（无审批服务或无 agent 时 fail-closed 拒绝），审批选项不涉及 `danger-full-access`（验证 `tool-execution-T21`、`tool-execution-T24`）。
-4. **子 agent 策略继承与覆盖（`packages/subagent/subagent/src/child-agent.ts:248-255`）**：
-   - `captureDelegatedPolicyOverrides()` 在发布组合中不再透传 `danger-full-access`（仅当 `permissionPresets` 允许该模式时才可捕获）；若调用方尝试为子 agent 指定 `danger-full-access` 覆盖，立即拒绝并保持父 agent 的允许模式（验证 `tool-execution-T22`、`tool-execution-T23`、`tool-execution-T25`）。
+   - 改为直接通过 `ctx.get('approval')?.request(...)` 请求针对本次插件管理操作（`plugin_manager`）的一次性用户审批（无审批服务、无 agent 或结果非 `'allowed-once'` 时 fail-closed 拒绝），审批选项不涉及 `danger-full-access`（验证 `tool-execution-T21`、`tool-execution-T24`）。
+4. **子 agent 策略继承钳制（`packages/subagent/subagent/src/child-agent.ts:248-255`）**：
+   - 不在 `subagent` 工具上新增任何虚构的沙箱覆盖入参；直接收紧 `captureDelegatedPolicyOverrides(parent)`：查询 `parent.ctx.get('sandboxPolicy')` 允许模式集合与 `parent.ctx.get('permissionPresets')` 允许预设集合，当父会话日志中因历史遗留或手工写入含有被当前发布组合/系统策略禁止的 `permission/preset`（`'danger-full-access'` 或 `'auto'`）或 `sandbox/mode: 'danger-full-access'` 时，拒绝将其写入 `DelegatedPolicyOverrides`（`permissionPreset` 置 `undefined`，`sandboxMode` 按 `sandboxPolicy.resolve({ session: parent.session }).mode` 钳制为 `'workspace-write'`），确保子 agent 始终以父 agent 生效的受限模式（`workspace-write` + `approvalPolicy: 'never'`）运行（验证 `tool-execution-T22`、`tool-execution-T23`、`tool-execution-T25`）。
 5. **没动的相关模块和原因**：
    - `packages/interaction/user-approval`：通用审批通道本身不绑定具体沙箱模式，复用即可。
 
@@ -134,7 +133,7 @@ Shell 工具请求沙箱包装命令
    - `SandboxUnavailableError` 保留 `SANDBOX_UNAVAILABLE` 错误码，删除原消息中的 `" — otherwise switch the consumer to danger-full-access."`（`:145-146`），改为明确提示本机缺少可用沙箱后端（`bwrap` 或 Landlock）并拒绝在无隔离状态下执行命令。
 3. **只读暴露当前沙箱方式（本节为唯一属主，协同 `intranet-gateway` R76）**：
    - 在 `packages/sandbox/sandbox/src/index.ts:174-193` 导出类型 `export type SandboxBackendName = 'bwrap' | 'landlock' | 'seatbelt' | 'windows-acl' | 'custom' | 'unavailable'`，并在 `SandboxProvider` 抽象基类声明具体只读方法 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`（基类默认返回 `Promise.resolve('unavailable')`）。
-   - 在 `packages/sandbox/sandbox-local/src/index.ts:252-267` 的 `LocalSandboxProvider` 实现 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`，复用单次探测缓存 `selectedRunner`（已探测则直接返回缓存的 runner 名称，配置了 `runnerCommand` 返回 `'custom'`，全部不可用返回 `'unavailable'`）。`intranet-gateway-D5`（`S56`）直接从 `@deepseek-ai/dsh-sandbox` 导入 `SandboxBackendName` 并调用该方法，不重复修改 `packages/sandbox/*`。
+   - 在 `packages/sandbox/sandbox-local/src/index.ts:252-267` 的 `LocalSandboxProvider` 实现 `activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>`，复用单次探测缓存 `selectedRunner`（已探测则直接返回缓存的 runner 名称，配置了 `runnerCommand` 返回 `'custom'`，全部不可用返回 `'unavailable'`）。`intranet-gateway-D5`（`S85`）直接从 `@deepseek-ai/dsh-sandbox` 导入 `SandboxBackendName` 并调用该方法，不重复修改 `packages/sandbox/*`。
 4. **没动的相关模块和原因**：
    - `packages/ssh/*`：SSH 远端沙箱不在一期范围（Q38），保持不变。
    - `apps/desktop/scripts/linux-launcher.sh`：不随包附带 `bwrap`（Q28），无需修改 `PATH`。

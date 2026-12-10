@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AdminLockedBadge } from '../src/AdminLockedBadge.tsx'
 import { SettingsSecretField, SettingsValueField } from '../src/settings-form/fields.tsx'
 
 afterEach(cleanup)
@@ -80,6 +81,47 @@ describe('SettingsValueField', () => {
     expect(screen.getByLabelText('Command timeout')).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: 'Reset to default' })).toHaveProperty('disabled', true)
   })
+
+  it('locks the input, hides reset, and renders AdminLockedBadge when policy-locked', () => {
+    const onEdit = vi.fn()
+    const onReset = vi.fn()
+    render(
+      <SettingsValueField
+        {...frame}
+        locked
+        lockedLabel="Configured by administrator"
+        overridden
+        text="9000"
+        onEdit={onEdit}
+        onReset={onReset}
+      />,
+    )
+
+    const input = screen.getByLabelText('Command timeout') as HTMLInputElement
+    expect(input.disabled).toBe(true)
+    expect(input.readOnly).toBe(true)
+    expect(screen.getByText('Configured by administrator')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reset to default' })).toBeNull()
+    expect(screen.queryByText('Overridden')).toBeNull()
+    fireEvent.change(input, { target: { value: '1234' } })
+    expect(onEdit).not.toHaveBeenCalled()
+  })
+
+  it('renders locked state cleanly even when lockedLabel is omitted', () => {
+    render(<SettingsValueField {...frame} locked text="9000" onEdit={vi.fn()} onReset={vi.fn()} />)
+
+    expect(screen.getByLabelText('Command timeout')).toHaveProperty('disabled', true)
+    expect(document.querySelector('[data-admin-locked-badge="true"]')).toBeNull()
+  })
+})
+
+describe('AdminLockedBadge', () => {
+  it('renders the localized copy inside a read-only capsule badge', () => {
+    render(<AdminLockedBadge label="由管理员配置" className="custom-badge" />)
+    const text = screen.getByText('由管理员配置')
+    expect(text.getAttribute('title')).toBe('由管理员配置')
+    expect(text.closest('.custom-badge')).toBeTruthy()
+  })
 })
 
 describe('SettingsSecretField', () => {
@@ -148,5 +190,27 @@ describe('SettingsSecretField', () => {
     )
 
     expect(screen.getByLabelText('API key')).toHaveProperty('disabled', true)
+  })
+
+  it('locks the secret control and renders AdminLockedBadge when policy-locked', () => {
+    const onEdit = vi.fn()
+    render(
+      <SettingsSecretField
+        {...secret}
+        locked
+        lockedLabel="Configured by administrator"
+        text=""
+        configured
+        stateLabel="A key is configured."
+        onEdit={onEdit}
+      />,
+    )
+
+    const input = screen.getByLabelText('API key') as HTMLInputElement
+    expect(input.disabled).toBe(true)
+    expect(input.readOnly).toBe(true)
+    expect(screen.getByText('Configured by administrator')).toBeTruthy()
+    fireEvent.change(input, { target: { value: 'ds-new' } })
+    expect(onEdit).not.toHaveBeenCalled()
   })
 })

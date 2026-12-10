@@ -1,16 +1,19 @@
 /** Local plugin installation through the official browser form and two real Host processes. */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
-import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpsServer } from 'node:https'
+import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { chromium, type Page } from 'playwright'
 import { expect, it, onTestFailed, onTestFinished } from 'vitest'
+import { materializeTlsFixture } from '../../../packages/host/webserver/tests/tls-fixture.ts'
 import { REPO_ROOT, newEnglishPage, saveFailureShot } from './support.ts'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/plugins/fixture-live-client', import.meta.url))
 const PACKAGE = '@fixture/live-client'
+const CLIENT_KEY_FIXTURE = 'k-local-plugin-fixture'
 
 interface PluginRuntime {
   executable: string
@@ -52,7 +55,12 @@ class PluginServer {
   private closed: Promise<void> | undefined
   private output = ''
 
-  constructor(private readonly world: string, private readonly endpoint: string, private readonly runtime: PluginRuntime) {}
+  constructor(
+    private readonly world: string,
+    private readonly endpoint: string,
+    private readonly enterpriseEnv: NodeJS.ProcessEnv,
+    private readonly runtime: PluginRuntime,
+  ) {}
 
   async start(): Promise<string> {
     if (this.child !== undefined) throw new Error('Plugin Host is already running')
@@ -64,7 +72,7 @@ class PluginServer {
     ], {
       cwd: this.world,
       env: {
-        ...process.env, ...this.runtime.environment, NODE_OPTIONS: '', NODE_PATH: '',
+        ...process.env, ...this.runtime.environment, ...this.enterpriseEnv, NODE_OPTIONS: '', NODE_PATH: '',
         DSH_HOME: join(this.world, 'home'), DSH_AGENTS_HOME: join(this.world, 'agents'),
         DSH_BUNDLED_SKILL_DIR: join(this.world, 'skills'), DSH_TELEMETRY_DISABLED: '1',
         DEEPSEEK_API_KEY: 'keyless-local-plugin-fixture', DEEPSEEK_BASE_URL: this.endpoint,
@@ -122,7 +130,7 @@ async function assertLivePlugin(page: Page, text = 'Live plugin enabled'): Promi
   expect(await page.evaluate(() => Number(document.documentElement.dataset.liveHits))).toBe(previous + 1)
 }
 
-async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoint: string): Promise<void> {
+async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoint: string, authOrigin: string): Promise<void> {
   // import { en } from '@deepseek-ai/dsh-client-ui-settings-intranet/client/locales'
   // Host-face tests mirror Client-owned copy; see this directory's README.
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -140,10 +148,98 @@ async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoi
     gateway: { diagnosis: 'not-tested', modelCount: null, httpStatus: null },
   })
   expect(json).not.toContain('keyless-local-plugin-fixture')
+  expect(json).not.toContain(CLIENT_KEY_FIXTURE)
   expect(json).not.toContain(endpoint)
+  expect(json).not.toContain(authOrigin)
   await settings.getByRole('link', { name: 'Export JSON', exact: true }).waitFor()
   await settings.getByRole('button', { name: 'Close', exact: true }).click()
   await settings.waitFor({ state: 'hidden' })
+}
+
+async function prepareEnterpriseFixtures(world: string): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv }> {
+  const tls = await materializeTlsFixture(join(world, 'tls'))
+  const [key, cert] = await Promise.all([readFile(tls.keyFile), readFile(tls.certFile)])
+  const authServer = createHttpsServer({ key, cert }, (request, response) => {
+    request.resume()
+    if ((request.url === '/auth/refresh' || request.url === '/auth/login') && request.method === 'POST') {
+      const now = Date.now()
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        userId: 'usr_fixture_local_plugin',
+        username: 'fixture-user',
+        displayName: 'Fixture User',
+        company: 'Fixture Corp',
+        department: 'QA',
+        accessToken: 'fixture-access-token',
+        accessExpiresAt: now + 3_600_000,
+        refreshToken: 'fixture-refresh-token',
+        refreshExpiresAt: now + 86_400_000,
+        mustChangePassword: false,
+      }))
+      return
+    }
+    if (request.url === '/auth/logout' && request.method === 'POST') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end('{}')
+      return
+    }
+    if (request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-chat', object: 'model', owned_by: 'fixture' }] }))
+      return
+    }
+    response.writeHead(404).end()
+  })
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    authServer.close((error) => { if (error) reject(error); else resolve() })
+    authServer.closeAllConnections()
+  }))
+  await new Promise<void>((resolve, reject) => {
+    authServer.once('error', reject)
+    authServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = authServer.address()
+  if (address === null || typeof address === 'string') throw new Error('Local enterprise auth fixture did not listen')
+  const authOrigin = ['https://127.0.0.1', String(address.port)].join(':')
+  const enterpriseConfigPath = join(world, 'enterprise.json')
+  await writeFile(enterpriseConfigPath, JSON.stringify({
+    schema: 1,
+    authBase: `${authOrigin}/auth`,
+    gatewayBase: `${authOrigin}/v1`,
+    clientKey: CLIENT_KEY_FIXTURE,
+  }))
+  const homeDir = join(world, 'home')
+  await mkdir(homeDir, { recursive: true, mode: 0o700 })
+  await chmod(homeDir, 0o700)
+  const credentialsPath = join(homeDir, '.credentials.yaml')
+  await writeFile(credentialsPath, [
+    'version: 1',
+    'records:',
+    '  identity-enterprise/default:',
+    '    kind: grant',
+    '    payload:',
+    '      version: 1',
+    `      authBase: ${JSON.stringify(`${authOrigin}/auth`)}`,
+    '      refreshToken: "fixture-refresh-token"',
+    `      refreshExpiresAt: ${String(Date.now() + 86_400_000)}`,
+    '      profile:',
+    '        userId: "usr_fixture_local_plugin"',
+    '        username: "fixture-user"',
+    '        displayName: "Fixture User"',
+    '        company: "Fixture Corp"',
+    '        department: "QA"',
+    '',
+  ].join('\n'), { mode: 0o600 })
+  await chmod(credentialsPath, 0o600)
+  return {
+    authOrigin,
+    enterpriseEnv: {
+      DSH_DESKTOP_ENTERPRISE_CONFIG: enterpriseConfigPath,
+      DSH_ENTERPRISE_DEPLOY_PATH: join(world, 'absent-deploy.yml'),
+      NODE_EXTRA_CA_CERTS: tls.caFile,
+      SSL_CERT_FILE: tls.caFile,
+    },
+  }
 }
 
 it('installs a local directory through the official form and retains its client plugin after restart', async () => {
@@ -177,7 +273,8 @@ it('installs a local directory through the official form and retains its client 
   const address = model.address()
   if (address === null || typeof address === 'string') throw new Error('Local model fixture did not listen')
   const endpoint = `http://127.0.0.1:${String(address.port)}`
-  const server = new PluginServer(world, endpoint, runtime)
+  const { authOrigin, enterpriseEnv } = await prepareEnterpriseFixtures(world)
+  const server = new PluginServer(world, endpoint, enterpriseEnv, runtime)
   onTestFinished(() => server.stop())
   const url = await server.start()
   const profile = join(world, 'home', 'profiles', 'web')
@@ -211,8 +308,9 @@ it('installs a local directory through the official form and retains its client 
     await writeFile(join(REPO_ROOT, '.artifacts', 'web-local-plugin-install.log'), server.logs())
   })
   await page.goto(url, { waitUntil: 'load' })
-  await page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 20_000 })
-  await assertLocalDiagnostics(page, runtime, endpoint)
+  await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
+  await assertLocalDiagnostics(page, runtime, endpoint, authOrigin)
   expect(await page.locator('[data-live-client]').count()).toBe(0)
   await page.getByRole('button', { name: 'Plugins', exact: true }).click()
   await page.getByRole('button', { name: 'Add plugin', exact: true }).click()
@@ -230,6 +328,7 @@ it('installs a local directory through the official form and retains its client 
 
   await server.stop()
   await page.goto(await server.start(), { waitUntil: 'load' })
+  await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
   await assertLivePlugin(page)
   expect(await readProfile()).toEqual(selected)
   expect(registryRequests).toEqual([])

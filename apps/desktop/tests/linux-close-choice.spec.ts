@@ -14,15 +14,15 @@ function setup(language = 'zh') {
 }
 
 it.each([
-  { language: 'zh', message: '关闭 DeepSeek Harness？',
+  { language: 'zh', message: '关闭 JZ_Harness_Assistant？',
     detail: '最小化后任务会继续运行，可从任务栏恢复窗口。退出应用将停止客户端。', buttons: ['最小化', '退出应用'] },
-  { language: 'en', message: 'Close DeepSeek Harness?',
+  { language: 'en', message: 'Close JZ_Harness_Assistant?',
     detail: 'Minimize to keep tasks running and restore the window from the taskbar. Exit to stop the application.',
     buttons: ['Minimize', 'Exit application'] },
 ])('shows an explicit close choice in $language without changing the window', ({ language, message, detail, buttons }) => {
   const f = setup(language)
   f.choice.close(f.actions)
-  expect(f.show).toHaveBeenCalledExactlyOnceWith({ type: 'question', title: 'DeepSeek Harness',
+  expect(f.show).toHaveBeenCalledExactlyOnceWith({ type: 'question', title: 'JZ_Harness_Assistant',
     message, detail, buttons, defaultId: 0, cancelId: -1 })
   expect(f.actions.minimize).not.toHaveBeenCalled()
   expect(f.actions.quit).not.toHaveBeenCalled()

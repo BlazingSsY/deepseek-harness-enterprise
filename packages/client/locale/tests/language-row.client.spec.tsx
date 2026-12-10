@@ -91,4 +91,44 @@ describe('LanguageRow', () => {
     act(() => { b.store.actions.sync('fr', OPTIONS, 2) })
     expect(screen.getByRole('button', { name: /fr/ })).toBeDefined()
   })
+
+  it('closes the menu, disables the selector, and shows AdminLockedBadge when locked reactively', () => {
+    const store = createLanguageRowStore().create()
+    store.actions.sync('en', OPTIONS, 0)
+    const locked = createSnapshotStore(false)
+    const setLocale = vi.fn()
+    render(<LanguageRow
+      useSessions={emptySessions()}
+      useSessionStatus={useSessionStatus}
+      usePanelInfo={usePanelInfo}
+      useSessionRetainInfo={() => undefined}
+      useResource={useResource}
+      useWorkspaces={emptyWorkspaces()}
+      {...allowAllAccess}
+      useContextMenu={contextMenuHook()}
+      useStore={bindSnapshotSelector(store)}
+      actions={store.actions}
+      t={(key: string) => key === 'language.title' ? 'Language' : key}
+      setLocale={setLocale}
+      locked={locked}
+    />)
+
+    const trigger = screen.getByRole('button', { name: /English/ })
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('menuitem', { name: '中文' })).toBeDefined()
+
+    act(() => { locked.set(true) })
+
+    expect(screen.getByText('settings.configuredByAdmin')).toBeDefined()
+    expect(trigger.hasAttribute('disabled')).toBe(true)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: '中文' })).toBeNull()
+
+    act(() => { locked.set(false) })
+    expect(trigger.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '中文' }))
+    expect(setLocale).toHaveBeenCalledWith('zh')
+  })
 })

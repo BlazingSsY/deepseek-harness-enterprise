@@ -28,6 +28,12 @@ export async function smokeDesktopRuntime(
   const profile = join(home, 'profiles', 'desktop')
   const hostEnvironment = {
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => !/^(?:npm|pnpm|corepack)_/iu.test(name))),
+    ...(runtime.platform === 'linux' ? {
+      DSH_DESKTOP_ENTERPRISE_CONFIG: join(resourcesRuntime, 'enterprise', 'enterprise.json'),
+      DSH_DESKTOP_SYSTEM_POLICY: join(resourcesRuntime, 'enterprise', 'policy.yml'),
+      DSH_ENTERPRISE_DEPLOY_PATH: join(home, 'deploy.yml'),
+      DSH_SYSTEM_POLICY_OVERRIDE: join(home, 'policy.yml'),
+    } : {}),
     DSH_HOME: home, HOME: home, USERPROFILE: home,
     XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_STATE_HOME: home,
     APPDATA: home, LOCALAPPDATA: home,

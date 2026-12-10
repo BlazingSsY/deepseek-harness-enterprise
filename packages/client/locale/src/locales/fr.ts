@@ -34,7 +34,7 @@ export const fr = {
   'collapse': 'Réduire',
   'expand': 'Développer',
   'back': 'Retour',
-  'brand.localBuild': 'Version locale de DSH',
+  'brand.localBuild': 'JZ_Harness_Assistant',
   'workspace.defaultName': 'Espace de travail par défaut',
   'unknown': 'Inconnu',
   'none': 'Aucun',
@@ -44,4 +44,6 @@ export const fr = {
   'markdown.truncatedCharacters': '… tronqué à {total} caractères',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
+  'settings.configuredByAdmin': "Configuré par l'administrateur",
+  'settings.policyLocked': "Configuré par l'administrateur ; ce paramètre ne peut pas être modifié.",
 } satisfies Record<keyof typeof en, string>

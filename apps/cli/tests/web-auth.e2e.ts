@@ -1,5 +1,6 @@
 /** Real `dsh web` authentication against a temporary Harness home. */
 
+import { enterpriseClientEnv } from './fixtures/enterprise-client.ts'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
@@ -55,6 +56,7 @@ function cleanEnvironment(root: string, dshHome: string): NodeJS.ProcessEnv {
   return {
     ...env,
     DSH_AGENTS_HOME: join(root, '.agents'),
+    ...enterpriseClientEnv,
     DSH_HOME: dshHome,
     DSH_TELEMETRY_DISABLED: '1',
     NODE_NO_WARNINGS: '1',

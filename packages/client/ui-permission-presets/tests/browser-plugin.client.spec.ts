@@ -186,6 +186,8 @@ describe('ui-permission browser plugin', () => {
     await expect(selectInjected.select('auto')).resolves.toBe(true)
     expect(b.commands).toEqual(['/permission auto'])
     expect(b.catalogCalls()).toBe(1)
+    await selectInjected.refreshCatalog?.()
+    expect(b.catalogCalls()).toBe(2)
   })
 
   it('availability follows the session projection; options mark the current value active', async () => {

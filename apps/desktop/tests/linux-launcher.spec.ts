@@ -65,8 +65,11 @@ it.skipIf(process.platform === 'win32')('honors opt-in, opt-out and the switch t
   expect(launch({}, ['--', '--ozone-platform=wayland'])).toContain('arg=--ozone-platform=x11')
 })
 
-it.skipIf(process.platform === 'win32')('does not change Node-mode Host or CLI arguments', () => {
-  expect(launch({ ELECTRON_RUN_AS_NODE: '1' }, ['host.js', '--test'])).toEqual(['GDK_GL=UNSET', 'arg=host.js', 'arg=--test'])
+it.skipIf(process.platform === 'win32').each([false, true])('account-T40 enables system CAs in Node mode (flag supplied=%s)', (hasFlag) => {
+  const args = [...hasFlag ? ['--use-system-ca'] : [], 'host.js', '--test']
+  expect(launch({ ELECTRON_RUN_AS_NODE: '1' }, args)).toEqual([
+    'GDK_GL=UNSET', 'arg=--use-system-ca', 'arg=host.js', 'arg=--test',
+  ])
 })
 
 it.skipIf(process.platform === 'win32')('does not select X11 without a display', () => {

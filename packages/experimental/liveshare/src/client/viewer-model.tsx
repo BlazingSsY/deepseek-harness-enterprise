@@ -69,7 +69,7 @@ interface ObservedFold {
 
 /** The Host's advisory catalog: the default route plus the display names to label it with. */
 interface Catalog {
-  readonly default: StatedModel
+  readonly default: StatedModel | null
   readonly groups: readonly CatalogGroup[]
 }
 
@@ -166,7 +166,7 @@ export function ViewerModelSeat(
         if (cancelled || value === undefined) return
         setNames(catalogNames(value.groups))
         setReasoning(catalogReasoning(value.groups))
-        setFallback(value.default)
+        setFallback(value.default ?? undefined)
       })
       .catch(() => { /* an unreadable catalog leaves the model id stated */ })
     return () => { cancelled = true }
@@ -174,7 +174,7 @@ export function ViewerModelSeat(
   // The Session's own selection wins; the Host's default speaks for a Session that has not chosen
   // one yet, which is the same answer the owner's own selector shows.
   const model = fold?.next ?? fallback
-  if (model === undefined) return null
+  if (model == null) return null
   const route = `${model.provider}/${model.model}`
   const effort = names === undefined || reasoning === undefined
     ? model.reasoningEffort

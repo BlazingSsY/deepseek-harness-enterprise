@@ -1,0 +1,20 @@
+[Unit]
+Description=DeepSeek Harness enterprise server
+After=network.target
+
+[Service]
+Type=simple
+User=dsh-server
+UMask=0077
+StateDirectory=dsh-enterprise-server
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/dsh-enterprise-server
+Environment="DSH_HOME=/var/lib/dsh-enterprise-server"
+Environment="NODE_OPTIONS=--use-system-ca"
+EnvironmentFile=/etc/dsh-enterprise-server/env
+ExecStart=/usr/bin/env dsh --profile enterprise-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

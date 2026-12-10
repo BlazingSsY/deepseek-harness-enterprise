@@ -14,7 +14,7 @@
 
 ### 2026-11-19 系统策略锁定所有途径，DEB 和 AppImage 都强制
 
-profile、home patch、`--patch`、环境变量（如 `DSH_PERMISSION_MODE`）、锁定字段上的 `!!js` 表达式、插入的新行都改不了锁定值（Q19，R108）；AppImage 也强制内嵌策略（Q18，R107）；CLI 启动和桌面 Host 启动两条路径都生效（Q37，R101）。策略文件用标准 patch 数组格式（Q25）。状态：已定，待实现
+profile、home patch、`--patch`、环境变量（如 `DSH_PERMISSION_MODE`）、锁定字段上的 `!!js` 表达式、插入的新行（含匿名 `insert`、`agent-preset.config.plugins` 与 `cordis:include` 子树）都改不了锁定值（Q19，R108）；AppImage 也强制内嵌策略（Q18，R107）；CLI 启动和桌面 Host 启动两条路径都生效（Q37，R101）。策略文件支持标准 patch 数组或顶层 `{ gatewayBase, allowedModelIds, patches }` 格式（均禁 `!!js`，Q25）。状态：已定，待实现
 
 ### 2026-11-19 内嵌配置缺失时打包失败，运行时显示错误页
 

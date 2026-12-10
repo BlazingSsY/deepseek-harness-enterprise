@@ -658,9 +658,9 @@
 - 类型：正常
 - 需求：R111
 - 优先级：P1
-- 怎么验：单测（门禁脚本测试）
+- 怎么验：单测（门禁脚本测试，`scripts/tests/verify-default-product-isolation.spec.ts` 及 `pnpm run hygiene`）
 - 给定 当前发布组合
-- 当 运行 `pnpm run doc-sync` 中的该门禁
+- 当 运行 `pnpm run hygiene` 中的 `verify-default-product-isolation` 门禁
 - 那么 通过
 
 ### app-boot-T59 出错：有人把 deepseek-account 加回发布组合

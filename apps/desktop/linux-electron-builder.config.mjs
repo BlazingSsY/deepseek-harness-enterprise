@@ -11,8 +11,10 @@ import { normalizeLinuxPackagePermissions } from './scripts/linux-package-permis
 import { prepareLinuxPackageIcons } from './scripts/linux-package-icons.mjs'
 import { resolveKylinDistributionVersion } from '../../scripts/kylin-distribution-version.mjs'
 import { createLinuxVoiceBeforeRemoveScript, createLinuxVoiceAfterRemoveScript } from './scripts/linux-voice-maintainer.mjs'
+import { verifyEnterpriseEmbedResources } from './scripts/enterprise-embed.mjs'
 
 const APP_ROOT = fileURLToPath(new URL('.', import.meta.url))
+const THIRD_PARTY_NOTICES = join(APP_ROOT, '..', '..', 'THIRD_PARTY_NOTICES.md')
 
 /**
  * Map one prepared Linux target into the DEB and AppImage application payload.
@@ -56,6 +58,14 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
     linux: {
       ...metadata.linux,
       icon: icons,
+      desktop: {
+        ...metadata.linux?.desktop,
+        entry: {
+          ...metadata.linux?.desktop?.entry,
+          Name: 'JZ_Harness_Assistant',
+          Comment: metadata.linux.description,
+        },
+      },
       ...(distribution.revision === undefined ? {} : {
         artifactName: `deepseek-harness-${distribution.artifactVersion}-\${arch}.\${ext}`,
       }),
@@ -64,7 +74,12 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       ...metadata.appImage,
       desktop: {
         ...metadata.appImage?.desktop,
-        entry: { ...metadata.appImage?.desktop?.entry, StartupWMClass: 'deepseek-harness-appimage' },
+        entry: {
+          ...metadata.appImage?.desktop?.entry,
+          Name: 'JZ_Harness_Assistant',
+          Comment: metadata.linux.description,
+          StartupWMClass: 'deepseek-harness-appimage',
+        },
       },
     },
     directories: { ...metadata.directories, output: join(root, 'artifacts') },
@@ -81,7 +96,7 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       }),
       ...packaged === undefined ? {} : { dshBuildCommit: packaged.commit, dshBuildDirty: packaged.dirty },
     },
-    protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }],
+    protocols: [{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }],
     files: [
       'lib/main.js',
       'lib/welcome/**/*',
@@ -97,9 +112,13 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
     extraResources: [
       { from: runtime, to: 'runtime', filter: ['**/*', '!**/._*', '!**/.DS_Store'] },
       { from: join(icons, '256x256.png'), to: 'icon.png' },
+      { from: THIRD_PARTY_NOTICES, to: 'THIRD_PARTY_NOTICES.md' },
     ],
     publish: null,
     beforePack: async () => {
+      await verifyEnterpriseEmbedResources(runtime)
+      const noticesSource = await readFile(THIRD_PARTY_NOTICES, 'utf8')
+      if (noticesSource.trim() === '') throw new Error('Linux package: THIRD_PARTY_NOTICES.md must not be empty')
       await prepareLinuxPackageIcons(join(APP_ROOT, 'resources/icon-windows.png'), icons)
       const { verifyDesktopRuntime } = await import('./lib/types/runtime-tree.js')
       await verifyDesktopRuntime(dsh, version, { platform: 'linux', arch })
@@ -108,8 +127,15 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       await verifyDesktopRuntime(dsh, version, { platform: 'linux', arch })
     },
     afterPack: async ({ appOutDir }) => {
-      await normalizeLinuxPackagePermissions(appOutDir)
       const resources = join(appOutDir, 'resources')
+      await verifyEnterpriseEmbedResources(join(resources, 'runtime'), runtime)
+      const expectedNotices = await readFile(THIRD_PARTY_NOTICES)
+      if (expectedNotices.length === 0) throw new Error('Linux package: THIRD_PARTY_NOTICES.md must not be empty')
+      const installedNotices = await readFile(join(resources, 'THIRD_PARTY_NOTICES.md'))
+      if (!installedNotices.equals(expectedNotices)) {
+        throw new Error('Linux package: installed THIRD_PARTY_NOTICES.md differs from source')
+      }
+      await normalizeLinuxPackagePermissions(appOutDir)
       const packagedDsh = join(resources, 'app/dsh')
       const expected = await readFile(join(dsh, 'desktop-runtime.json'))
       const actual = await readFile(join(packagedDsh, 'desktop-runtime.json'))

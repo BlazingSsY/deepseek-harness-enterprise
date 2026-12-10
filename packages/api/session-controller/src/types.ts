@@ -131,11 +131,20 @@ export interface ModelCatalogFailure {
 
 /** Host-generation model catalog and the default used by unconfigured Sessions. */
 export interface ModelCatalog {
-  readonly default: ModelSelection
+  /** Default selection applied to Sessions without an explicit model, or null when unselected. */
+  readonly default: ModelSelection | null
   /** Provider routes with at least one currently available catalog model. */
   readonly routableProviders: readonly string[]
   readonly groups: readonly ModelProviderGroup[]
   readonly failures: readonly ModelCatalogFailure[]
+  /** Intranet catalog synchronization status when enterprise intranet model sync is active. */
+  readonly catalogStatus?: 'ok' | 'cached' | 'never-fetched' | 'invalid-client-config' | 'signed-out'
+  /** Most recently cleared offline/revoked default selection awaiting user reselection. */
+  readonly clearedSelection?: {
+    readonly provider: string
+    readonly model: string
+    readonly seq: number
+  }
 }
 
 /** One client-requested mutation of a still-pending queue item. */
@@ -184,7 +193,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/wait-timeout': Record<string, never>
     'session/provider-credentials-unavailable': Record<string, never>
     'session/provider-models-unavailable': { readonly provider: string }
-    'session/model-unavailable': { readonly provider: string; readonly model: string }
+    'session/model-unavailable': { readonly provider?: string; readonly model?: string }
     'session/conflict': {
       readonly sessionId: SessionId
       readonly requestedCwd: string

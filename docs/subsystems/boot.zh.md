@@ -141,6 +141,7 @@ configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; overr
  * @param entry Current Loader entry, also used to detect replacement during the write.
  * @param change Derive a raw config from the current entry and its inherited layer.
  * @returns Fulfillment after Loader reconciliation completes.
+ * @throws {PolicyLockedError} When the derived configuration alters a field locked by system policy.
  */
 async edit( entry: Entry, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>, ): Promise<void>
 ```

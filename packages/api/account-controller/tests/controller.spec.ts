@@ -1,93 +1,77 @@
-/** Account Remote delegation preserves provider results, failures, and stream lifetime. */
+/** Enterprise account operations preserve the identity provider's result and stream. */
 import { Context } from '@deepseek-ai/cordis'
-import type { DeepSeekAccount } from '@deepseek-ai/dsh-deepseek-account'
-import type { AccountBonusBatch, AccountBonusOrderId, AccountClientMetadata, AccountUserId } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { AccountView, SignInAttemptId } from '../src/types.ts'
+import type { EnterpriseAccountView, EnterpriseSignInAttemptId, EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise/types'
 import { afterEach, expect, it, vi } from 'vitest'
 import AccountController from '../src/index.ts'
 
+const signedOut: EnterpriseAccountView = { status: 'signed-out', attempt: null, profile: null }
+const profile = {
+  userId: 'usr_0123456789abcdef0123456789abcdef' as EnterpriseUserId,
+  username: 'fixture-user',
+  displayName: 'Fixture User',
+  company: 'Example Company',
+  department: 'Engineering',
+}
 const roots: Context[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map(ctx => ctx.fiber.dispose())) })
-const state: AccountView = { status: 'signed-out', links: { usageUrl: 'https://platform.example/usage', topUpUrl: 'https://platform.example/top_up' }, attempt: null }
-const client: AccountClientMetadata = { version: '0.0.0-test', locale: 'zh-CN', timezoneOffsetSeconds: 28_800 }
 
 function fixture() {
   const ctx = new Context()
   roots.push(ctx)
   const provider = {
-    getState: vi.fn<DeepSeekAccount['getState']>().mockResolvedValue(state),
-    getProfile: vi.fn<DeepSeekAccount['getProfile']>().mockResolvedValue({ status: 'failed' }),
-    getBalance: vi.fn<DeepSeekAccount['getBalance']>().mockResolvedValue(null),
-    getUnnotifiedBonuses: vi.fn<DeepSeekAccount['getUnnotifiedBonuses']>().mockResolvedValue(null),
-    ackBonusNotified: vi.fn<DeepSeekAccount['ackBonusNotified']>().mockResolvedValue(false),
-    startSignIn: vi.fn<DeepSeekAccount['startSignIn']>().mockResolvedValue(state),
-    cancelSignIn: vi.fn<DeepSeekAccount['cancelSignIn']>().mockResolvedValue(state),
-    signOut: vi.fn<DeepSeekAccount['signOut']>().mockResolvedValue(state),
-    watch: vi.fn<DeepSeekAccount['watch']>(),
+    profile,
+    getState: vi.fn(() => signedOut),
+    startSignIn: vi.fn().mockResolvedValue(signedOut),
+    changePassword: vi.fn().mockResolvedValue(signedOut),
+    cancelSignIn: vi.fn().mockResolvedValue(signedOut),
+    retryStartupRefresh: vi.fn().mockResolvedValue(signedOut),
+    signOut: vi.fn().mockResolvedValue(signedOut),
+    watch: vi.fn(),
   }
-  ctx.provide('deepseekAccount', provider as never)
+  ctx.provide('enterpriseIdentity', provider as never)
+  ctx.provide('agents', { list: () => [] } as never)
   return { ctx, provider, controller: new AccountController(ctx) }
 }
 
-it('delegates account operations without coupling profile and balance queries', async () => {
-  const { provider, controller } = fixture()
-  expect(await controller.getState()).toBe(state)
-  expect(await controller.getProfile(client)).toEqual({ status: 'failed' })
-  expect(provider.getBalance).not.toHaveBeenCalled()
-  expect(await controller.getBalance(client)).toBeNull()
-  expect(await controller.startSignIn(client, 'http://127.0.0.1:8080', 'desktop')).toBe(state)
-  expect(provider.startSignIn).toHaveBeenCalledExactlyOnceWith(client, 'http://127.0.0.1:8080', 'desktop')
-  const id = 'attempt' as SignInAttemptId
-  expect(await controller.cancelSignIn(id)).toBe(state)
+it('delegates enterprise sign-in, password change, startup retry and sign-out', async () => {
+  const { controller, provider } = fixture()
+  const signIn = { username: 'fixture-user', password: 'fixture-original' }
+  const change = { oldPassword: 'fixture-original', newPassword: 'fixture-updated' }
+  const id = '7' as EnterpriseSignInAttemptId
+  await expect(controller.getState()).resolves.toEqual(signedOut)
+  await expect(controller.getProfile()).resolves.toEqual(profile)
+  await expect(controller.startSignIn(signIn)).resolves.toBe(signedOut)
+  await expect(controller.changePassword(change)).resolves.toBe(signedOut)
+  await expect(controller.cancelSignIn(id)).resolves.toBe(signedOut)
+  await expect(controller.retryStartupRefresh()).resolves.toBe(signedOut)
+  await expect(controller.signOut()).resolves.toBe(signedOut)
+  expect(provider.startSignIn).toHaveBeenCalledExactlyOnceWith(signIn)
+  expect(provider.changePassword).toHaveBeenCalledExactlyOnceWith(change)
   expect(provider.cancelSignIn).toHaveBeenCalledExactlyOnceWith(id)
-  expect(await controller.signOut(client)).toBe(state)
-  expect(provider.signOut).toHaveBeenCalledExactlyOnceWith(client)
-  const failure = new Error('storage unavailable')
-  provider.signOut.mockRejectedValueOnce(failure)
-  await expect(controller.signOut(client)).rejects.toBe(failure)
+  expect(provider.retryStartupRefresh).toHaveBeenCalledExactlyOnceWith()
+  expect(provider.signOut).toHaveBeenCalledExactlyOnceWith()
+  expect(controller).not.toHaveProperty('getBalance')
+  expect(controller).not.toHaveProperty('getUnnotifiedBonuses')
+  expect(controller).not.toHaveProperty('ackBonusNotified')
 })
 
-it('delegates bonus reads and acknowledgements without altering their values', async () => {
-  const { provider, controller } = fixture()
-  const accountId = 'account' as AccountUserId
-  const orderId = 'order' as AccountBonusOrderId
-  const batch: AccountBonusBatch = { accountId, bonuses: [{ orderId, expiresAt: '2026-10-21T12:00:00Z', message: '已赠送您 5.00 元 DSH 体验赠金。' }] }
-  provider.getUnnotifiedBonuses.mockResolvedValueOnce(batch)
-  expect(await controller.getUnnotifiedBonuses(client)).toBe(batch)
-  expect(provider.getUnnotifiedBonuses).toHaveBeenCalledExactlyOnceWith(client)
-  provider.ackBonusNotified.mockResolvedValueOnce(true)
-  expect(await controller.ackBonusNotified(accountId, orderId, client)).toBe(true)
-  expect(provider.ackBonusNotified).toHaveBeenCalledExactlyOnceWith(accountId, orderId, client)
-  const failure = new Error('unavailable')
-  provider.getUnnotifiedBonuses.mockRejectedValueOnce(failure)
-  await expect(controller.getUnnotifiedBonuses(client)).rejects.toBe(failure)
-})
-
-it('passes the subscriber lifetime to the provider and returns its state stream', async () => {
-  const { provider, controller } = fixture()
+it('keeps the identity stream lifetime and forwards enterprise expiry to current subscribers', async () => {
+  const { controller, ctx, provider } = fixture()
   const lifetime = new AbortController()
-  const stream: AsyncIterable<AccountView> = { async *[Symbol.asyncIterator]() { yield state } }
+  const stream = { async *[Symbol.asyncIterator]() { yield signedOut } }
   provider.watch.mockReturnValue(stream)
   expect(controller.watch(lifetime.signal)).toBe(stream)
   expect(provider.watch).toHaveBeenCalledExactlyOnceWith(lifetime.signal)
-  const received: AccountView[] = []
-  for await (const value of stream) received.push(value)
-  expect(received).toEqual([state])
-})
-
-it('delivers expiry only to current subscribers and stops on disconnect', async () => {
-  const { ctx, controller } = fixture()
-  ctx.emit('deepseek-account/session-expired')
-  const lifetime = new AbortController()
-  const iterator = controller.watchExpiry(lifetime.signal)[Symbol.asyncIterator]()
-  const first = iterator.next()
-  ctx.emit('deepseek-account/session-expired')
-  expect(await first).toEqual({ done: false, value: 'session-expired' })
-  const next = iterator.next()
+  const expiry = controller.watchExpiry(lifetime.signal)[Symbol.asyncIterator]()
+  const secondTab = controller.watchExpiry(lifetime.signal)[Symbol.asyncIterator]()
+  const next = expiry.next()
+  const nextTab = secondTab.next()
+  ctx.emit('enterprise-identity/session-expired')
+  expect(await next).toEqual({ done: false, value: 'session-expired' })
+  expect(await nextTab).toEqual({ done: false, value: 'session-expired' })
+  const pendingTab = secondTab.next()
+  const pending = expiry.next()
   lifetime.abort()
-  expect(await next).toEqual({ done: true, value: undefined })
-  const reconnect = new AbortController()
-  const reopened = controller.watchExpiry(reconnect.signal)[Symbol.asyncIterator]().next()
-  reconnect.abort()
-  expect(await reopened).toEqual({ done: true, value: undefined })
+  expect(await pending).toEqual({ done: true, value: undefined })
+  expect(await pendingTab).toEqual({ done: true, value: undefined })
 })

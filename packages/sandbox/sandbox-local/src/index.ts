@@ -35,7 +35,14 @@ import {
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { SandboxProvider, SandboxUnavailableError, SandboxUnsupportedPolicyError, canonicalPath } from '@deepseek-ai/dsh-sandbox'
-import type { ConfinedArgv, ConfinedSandboxMode, RunnerFailureRule, SandboxEnforcement, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
+import type {
+  ConfinedArgv,
+  ConfinedSandboxMode,
+  RunnerFailureRule,
+  SandboxBackendName,
+  SandboxEnforcement,
+  SandboxPolicy,
+} from '@deepseek-ai/dsh-sandbox'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { AclWriteGrant, assertTempRootOutsideWorkspace, registerAclDiagnosisSkill, tempWriteSid, workspaceWriteSid } from '@deepseek-ai/dsh-sandbox-windows-acl'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -200,6 +207,31 @@ function assertPositiveFinite(name: string, value: number): void {
 }
 
 /**
+ * Await a shared single-flight promise while allowing an individual caller's
+ * {@link AbortSignal} to reject only that caller without aborting shared waiters.
+ */
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
+  if (signal === undefined) return promise
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+/**
  * The denial dialect each runner's kernel speaks — the case-insensitive stderr substrings a
  * denied file effect produces under it, carried on every wrap (the seam's
  * `ConfinedArgv.denialSignatures`).
@@ -263,8 +295,12 @@ export class LocalSandboxProvider extends SandboxProvider {
   private readonly runnerCommand: string[] | undefined
   private readonly configuredRunnerFailureSignatures: string[]
   private readonly probeTimeoutMs: number
-  /** Cached chain verdict; undefined until the first confined wrap needs it. */
+  /** Cached chain verdict; undefined until the first probe resolves. */
   private selectedRunner: SelectedRunner | 'unavailable' | undefined
+  /** In-flight single-flight verdict shared across concurrent callers until settled. */
+  private pendingVerdict: Promise<SelectedRunner | 'unavailable'> | undefined
+  /** Per-provider count of fail-closed confinement refusals surfaced as {@link SandboxUnavailableError}. */
+  private unavailableCount = 0
   /**
    * Server-lifetime write grants (windows-acl rung): the STANDING
    * workspace-root grant per workspace (its ACE is the cross-session reuse
@@ -333,14 +369,31 @@ export class LocalSandboxProvider extends SandboxProvider {
         runnerFailureRules: [{ fatalSignatures: this.configuredRunnerFailureSignatures }],
       })
     }
-    const selected = this.selectRunner(policy.mode)
+    const selected = await this.selectRunner(policy.mode, signal)
     const runnerArgv = this.runnerArgv(selected.runner, policy)
-    return Promise.resolve<ConfinedArgv>({
+    return {
       argv: [...runnerArgv, '--', ...argv],
       enforcement: selected.enforcement,
       denialSignatures: DENIAL_SIGNATURES[selected.runner],
       runnerFailureRules: RUNNER_FAILURE_RULES[selected.runner],
-    })
+    }
+  }
+
+  /**
+   * Report the confinement backend currently active on this host, reusing the
+   * provider's single-flight probe verdict unless a custom `runnerCommand`
+   * is configured.
+   *
+   * @param signal - cancellation for this caller while awaiting the verdict.
+   * @returns `'custom'` for a configured `runnerCommand`, the selected platform
+   *   backend name (`'bwrap'`, `'landlock'`, `'seatbelt'`, or `'windows-acl'`),
+   *   or `'unavailable'` when no usable backend exists.
+   */
+  override async activeBackend(signal?: AbortSignal): Promise<SandboxBackendName> {
+    signal?.throwIfAborted()
+    if (this.runnerCommand !== undefined) return 'custom'
+    const verdict = await awaitWithSignal(this.resolveVerdict(), signal)
+    return verdict === 'unavailable' ? 'unavailable' : verdict.runner
   }
 
   /** The selected rung's runner invocation (program + profile arguments) for one policy. */
@@ -503,10 +556,51 @@ export class LocalSandboxProvider extends SandboxProvider {
    * functional probes in chain order. Fail closed when the platform has no
    * chain or no candidate passes — the command never runs.
    */
-  private selectRunner(mode: ConfinedSandboxMode): SelectedRunner {
-    this.selectedRunner ??= this.chainVerdict()
-    if (this.selectedRunner === 'unavailable') throw new SandboxUnavailableError(mode)
-    return this.selectedRunner
+  private async selectRunner(mode: ConfinedSandboxMode, signal?: AbortSignal): Promise<SelectedRunner> {
+    signal?.throwIfAborted()
+    const verdict = await awaitWithSignal(this.resolveVerdict(), signal)
+    if (verdict === 'unavailable') {
+      const unavailableCount = ++this.unavailableCount
+      this.ctx.logger.error(
+        `sandbox.confine.unavailable mode=${mode} reason=${JSON.stringify('no usable sandbox backend on host')} unavailableCount=${unavailableCount}`,
+      )
+      throw new SandboxUnavailableError(mode)
+    }
+    return verdict
+  }
+
+  /**
+   * Resolve and cache the platform chain verdict in a single-flight promise
+   * shared by concurrent callers across `confine()` and `activeBackend()`.
+   */
+  private resolveVerdict(): Promise<SelectedRunner | 'unavailable'> {
+    if (this.selectedRunner !== undefined) return Promise.resolve(this.selectedRunner)
+    if (this.pendingVerdict === undefined) {
+      this.pendingVerdict = (async () => {
+        try {
+          // Yield one microtask so concurrent callers share this flight and one
+          // caller's AbortSignal cannot preempt or poison the probe for others.
+          await Promise.resolve()
+          if (this.selectedRunner !== undefined) return this.selectedRunner
+          const verdict = this.chainVerdict()
+          this.selectedRunner = verdict
+          this.logBackendSelected(verdict)
+          return verdict
+        } finally {
+          this.pendingVerdict = undefined
+        }
+      })()
+    }
+    return this.pendingVerdict
+  }
+
+  /** Emit the one-time `sandbox.backend.selected` diagnostic after initial probe resolution. */
+  private logBackendSelected(verdict: SelectedRunner | 'unavailable'): void {
+    if (verdict === 'unavailable') {
+      this.ctx.logger.warn('sandbox.backend.selected runner=unavailable enforcement=none')
+      return
+    }
+    this.ctx.logger.info(`sandbox.backend.selected runner=${verdict.runner} enforcement=${verdict.enforcement}`)
   }
 
   /** Walk this platform's chain: sole candidate unprobed, several probed in order, none usable → unavailable. */

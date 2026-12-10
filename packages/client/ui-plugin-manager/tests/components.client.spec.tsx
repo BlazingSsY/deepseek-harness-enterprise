@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { ChangeResult, PluginEntryId, PluginInstallRequestId, PluginUpdateResult, PluginVersion, RegistryAttempt } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ChangeResult, PluginEntryId, PluginInstallRequestId, PluginUpdateResult, PluginVersion, ReadOnlyReason, RegistryAttempt } from '@deepseek-ai/dsh-api-remotes/client'
 import { allowAllAccess, bindSnapshotSelector, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ConfigForm, ConfigFormSnapshot, SettingsMirrorSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -943,7 +943,8 @@ describe('PluginManagerPage', () => {
 
   it.each([
     ['@deepseek-ai/dsh-experimental-agent-team-profile', true],
-    ['@deepseek-ai/dsh-experimental-auto-review', true],
+    ['@deepseek-ai/dsh-experimental-voice-input-bundle', true],
+    ['@deepseek-ai/dsh-experimental-auto-review', false],
     ['@deepseek-ai/dsh-experimental-fixture-input', false],
     ['@deepseek-ai/dsh-cua-bundle', true],
     ['@acme/dsh-local-tools', false],
@@ -1385,7 +1386,7 @@ describe('PluginManagerPage', () => {
 
     it.each([
       '@deepseek-ai/dsh-experimental-session-titles-bundle',
-      '@deepseek-ai/dsh-personalized-recommendations',
+      '@deepseek-ai/dsh-experimental-ralph-bundle',
     ])('returns %s details to the secondary page and retains it across React remounts', (name) => {
       const b = renderTab({ packages: [pkg({ name, official: true, enabled: false })] })
       fireEvent.click(screen.getByRole('button', { name: en.moreAction }))
@@ -1403,7 +1404,7 @@ describe('PluginManagerPage', () => {
 
     it.each([
       '@deepseek-ai/dsh-experimental-inspector-profile',
-      '@deepseek-ai/dsh-personalized-recommendations',
+      '@deepseek-ai/dsh-cua-bundle',
     ])('pins enabled %s onto the main list and removes it when disabled', (first) => {
       const team = '@deepseek-ai/dsh-experimental-agent-team-profile'
       const second = '@deepseek-ai/dsh-experimental-cot-translation-bundle'
@@ -3075,5 +3076,108 @@ describe('registry versions and updates', () => {
     set({ update: { ...base, phase: 'done', steps: ['checking', 'removing'], lost: 'socket closed' } })
     expect(within(dialog()).getByText(en.updateLost)).toBeTruthy()
     expect([...dialog().querySelectorAll('li')].map(item => item.getAttribute('data-state'))).toEqual(['done', 'unknown'])
+  })
+
+  it('disables toggle and uninstall and displays Configured by administrator for policy-locked plugins while keeping other reasons intact (client-ui-T12)', () => {
+    const { actions, navigation, setLanguage } = renderTab({
+      packages: [
+        pkg({
+          name: 'dsh-policy-pkg',
+          readOnlyReason: 'policy-locked',
+          rows: [row({ rowId: 'locked-entry', moduleName: 'dsh-policy-pkg', entryId: 'include:locked' as PluginEntryId, readOnlyReason: 'policy-locked' })],
+        }),
+        pkg({
+          name: 'dsh-row-policy-pkg',
+          rows: [row({ rowId: 'policy-row', moduleName: 'dsh-row-policy-pkg/policy', entryId: 'include:policy-row' as PluginEntryId, readOnlyReason: 'policy-locked' })],
+        }),
+        pkg({ name: 'dsh-protected', readOnlyReason: 'management-required' }),
+      ],
+    })
+
+    const policyCard = document.querySelector('[data-plugin-package="dsh-policy-pkg"]') as HTMLElement
+    const rowPolicyCard = document.querySelector('[data-plugin-package="dsh-row-policy-pkg"]') as HTMLElement
+    const protectedCard = document.querySelector('[data-plugin-package="dsh-protected"]') as HTMLElement
+
+    const policySwitch = within(policyCard).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-policy-pkg') })
+    expect(policySwitch).toHaveProperty('disabled', true)
+    expect(policyCard.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(en.configuredByAdmin)
+
+    const rowPolicySwitch = within(rowPolicyCard).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-row-policy-pkg') })
+    expect(rowPolicySwitch).toHaveProperty('disabled', true)
+    expect(rowPolicyCard.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(en.configuredByAdmin)
+
+    const protectedSwitch = within(protectedCard).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-protected') })
+    expect(protectedSwitch).toHaveProperty('disabled', true)
+    expect(protectedSwitch.getAttribute('title')).toBe(en.reasonManagementRequired)
+    expect(protectedCard.querySelector('[data-admin-locked-badge="true"]')).toBeNull()
+
+    setLanguage(zh)
+    expect(policyCard.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(zh.configuredByAdmin)
+    setLanguage(en)
+
+    fireEvent.click(within(policyCard).getByRole('button', { name: en.openDetail.replace('{name}', 'dsh-policy-pkg') }))
+    const detail = document.querySelector('[data-plugin-detail="dsh-policy-pkg"]') as HTMLElement
+    expect(within(detail).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-policy-pkg') })).toHaveProperty('disabled', true)
+    expect(within(detail).getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-policy-pkg') })).toHaveProperty('disabled', true)
+    expect(within(detail).getByText(en.reasonPolicyLocked)).toBeTruthy()
+    expect(detail.querySelectorAll('[data-admin-locked-badge="true"]')).toHaveLength(2)
+    const detailRow = detail.querySelector('[data-plugin-row="include:locked"]') as HTMLElement
+    expect(within(detailRow).getByRole('switch', { name: en.partToggle.replace('{name}', 'dsh-policy-pkg') })).toHaveProperty('disabled', true)
+
+    fireEvent.click(within(detail).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-policy-pkg') }))
+    fireEvent.click(within(detail).getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-policy-pkg') }))
+    fireEvent.click(within(detailRow).getByRole('switch', { name: en.partToggle.replace('{name}', 'dsh-policy-pkg') }))
+    expect(actions.setEnabled).not.toHaveBeenCalled()
+    expect(actions.uninstall).not.toHaveBeenCalled()
+    expect(actions.setRowEnabled).not.toHaveBeenCalled()
+
+    act(() => { navigation.actions.setView({ kind: 'package', name: 'dsh-row-policy-pkg' }) })
+    const rowDetail = document.querySelector('[data-plugin-detail="dsh-row-policy-pkg"]') as HTMLElement
+    expect(within(rowDetail).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-row-policy-pkg') })).toHaveProperty('disabled', true)
+    expect(within(rowDetail).getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-row-policy-pkg') })).toHaveProperty('disabled', true)
+    expect(rowDetail.querySelectorAll('[data-admin-locked-badge="true"]')).toHaveLength(2)
+  })
+
+  it('disables actions, shows fallback read-only copy, and logs a warning without throwing on unknown readOnlyReason (client-ui-T13)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const rawReason: string = 'future-policy-reason'
+      const unknownReason = rawReason as ReadOnlyReason
+      const { actions } = renderTab({
+        packages: [
+          pkg({
+            name: 'dsh-future',
+            readOnlyReason: unknownReason,
+            rows: [row({ rowId: 'future-row', moduleName: 'dsh-future/part', entryId: 'include:future-row' as PluginEntryId, readOnlyReason: unknownReason })],
+          }),
+        ],
+      })
+
+      const card = document.querySelector('[data-plugin-package="dsh-future"]') as HTMLElement
+      const cardSwitch = within(card).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-future') })
+      expect(cardSwitch).toHaveProperty('disabled', true)
+      expect(cardSwitch.getAttribute('title')).toBe(en.reasonReadOnlyFallback)
+      expect(within(card).getByText(en.reasonReadOnlyFallback)).toBeTruthy()
+      expect(card.querySelector('[data-admin-locked-badge="true"]')).toBeNull()
+      expect(warn.mock.calls.some(args => String(args[0]).includes('plugin_manager.ui.unknown_readonly_reason')
+        && String(args[0]).includes('future-policy-reason'))).toBe(true)
+
+      fireEvent.click(within(card).getByRole('button', { name: en.openDetail.replace('{name}', 'dsh-future') }))
+      const detail = document.querySelector('[data-plugin-detail="dsh-future"]') as HTMLElement
+      expect(within(detail).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-future') })).toHaveProperty('disabled', true)
+      expect(within(detail).getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-future') })).toHaveProperty('disabled', true)
+      expect(within(detail).getAllByText(en.reasonReadOnlyFallback)).toHaveLength(2)
+      const detailRow = detail.querySelector('[data-plugin-row="include:future-row"]') as HTMLElement
+      expect(within(detailRow).getByRole('switch', { name: en.partToggle.replace('{name}', 'dsh-future/part') })).toHaveProperty('disabled', true)
+
+      fireEvent.click(within(detail).getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-future') }))
+      fireEvent.click(within(detail).getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-future') }))
+      fireEvent.click(within(detailRow).getByRole('switch', { name: en.partToggle.replace('{name}', 'dsh-future/part') }))
+      expect(actions.setEnabled).not.toHaveBeenCalled()
+      expect(actions.uninstall).not.toHaveBeenCalled()
+      expect(actions.setRowEnabled).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

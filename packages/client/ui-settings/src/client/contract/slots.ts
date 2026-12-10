@@ -166,6 +166,24 @@ export interface SettingsLauncherOwnerProps {
   settingsShortcut?: { readonly keys: readonly string[]; readonly aria?: string | undefined }
   /** Open the settings panel. */
   openSettings: () => void
+  /** Close the settings panel after an account state change. */
+  closeSettings?: () => void
   /** @param id - registered onboarding editor to open explicitly. */
   openOnboarding: (id: string) => void
+}
+
+/** Cross-plugin navigation service implemented by the settings shell. */
+export interface SettingsNavigation {
+  /**
+   * Open the settings dialog directly on one registered section id.
+   * @param sectionId - registered `settings.section` id (for example, `'intranet'`).
+   */
+  openSection(sectionId: string): void
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Cross-plugin settings navigation registered while the settings shell is mounted. */
+    settingsNavigation: SettingsNavigation
+  }
 }

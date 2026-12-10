@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
-import { Button, JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, JsonBlock, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './IntranetSection.module.css'
 
@@ -77,6 +77,22 @@ export function IntranetSection({ collect, t }: IntranetSectionProps) {
         <dl className={css.facts}>{(['httpProxyConfigured', 'httpsProxyConfigured', 'allProxyConfigured', 'noProxyConfigured', 'extraCaConfigured'] as const).map(key =>
           <div className={css.fact} key={key}><dt>{t(key)}</dt><dd>{t(report.network[key] ? 'configured' : 'absent')}</dd></div>)}</dl>
         <p className={css.description}>{t('configurationHint')}</p>
+      </div>
+      <div className={css.card}>
+        <h3 className={css.subtitle}>{t('sandbox')}</h3>
+        <dl className={css.facts}>
+          <div className={css.fact}>
+            <dt>{t('sandboxBackend')}</dt>
+            <dd>
+              {report.sandbox.backend === 'unavailable'
+                ? <Tag tone="warning">{t(`sandboxBackend.${report.sandbox.backend}`)}</Tag>
+                : t(`sandboxBackend.${report.sandbox.backend}`)}
+            </dd>
+          </div>
+        </dl>
+        {report.sandbox.backend === 'unavailable' && (
+          <p className={css.warning} role="status">{t('sandboxUnavailableWarning')}</p>
+        )}
       </div>
       <div className={css.card}>
         <h3 className={css.subtitle}>{t('gateway')}</h3>

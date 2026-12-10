@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import type { Provider } from '@earendil-works/pi-ai'
@@ -17,20 +17,28 @@ describe('provider metadata', () => {
     expect(Object.keys(PROVIDER_DATA)).toEqual(builtinProviders().map(provider => provider.id))
   })
 
-  it('checks the staged snapshot even when the working file is fresh, without changing either', () => {
+  it.each(['separate worktree', 'edition subdirectory'] as const)('checks the staged snapshot with the %s layout even when the working file is fresh, without changing either', layout => {
     const fixture = mkdtempSync(join(tmpdir(), 'dsh-provider-data-'))
-    const relative = 'packages/llm/llm-pi-ai/src/provider-data.generated.ts'
+    const edition = fileURLToPath(new URL('../../../../', import.meta.url))
+    const metadata = 'packages/llm/llm-pi-ai/src/provider-data.generated.ts'
+    const relative = layout === 'edition subdirectory' ? `${basename(edition)}/${metadata}` : metadata
     const snapshot = readFileSync(new URL('../src/provider-data.generated.ts', import.meta.url), 'utf8')
-    const git = (args: readonly string[]): string => execFileSync('git', [...args], { cwd: fixture, encoding: 'utf8' })
+    const env = { ...process.env, GIT_DIR: join(fixture, '.git'), GIT_WORK_TREE: fixture, GIT_INDEX_FILE: join(fixture, '.git', 'index') }
+    const git = (args: readonly string[]): string => execFileSync('git', [...args], { cwd: fixture, encoding: 'utf8', env })
     const check = (): string => execFileSync(process.execPath, [
       fileURLToPath(new URL('../scripts/gen-provider-data.ts', import.meta.url)), '--check', '--cached',
     ], {
       cwd: fixture, encoding: 'utf8', stdio: 'pipe',
-      env: { ...process.env, GIT_DIR: join(fixture, '.git'), GIT_WORK_TREE: fixture },
+      env: { ...env, GIT_WORK_TREE: layout === 'edition subdirectory' ? dirname(edition) : fixture },
     })
     try {
       git(['init', '-q'])
-      mkdirSync(join(fixture, 'packages/llm/llm-pi-ai/src'), { recursive: true })
+      if (layout === 'edition subdirectory') {
+        mkdirSync(dirname(join(fixture, metadata)), { recursive: true })
+        writeFileSync(join(fixture, metadata), snapshot)
+        git(['add', metadata])
+      }
+      mkdirSync(dirname(join(fixture, relative)), { recursive: true })
       writeFileSync(join(fixture, relative), `${snapshot}// stale staged snapshot\n`)
       git(['add', relative])
       writeFileSync(join(fixture, relative), snapshot)
