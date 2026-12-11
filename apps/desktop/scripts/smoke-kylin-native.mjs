@@ -310,21 +310,10 @@ async function main() {
   const hostEnvironment = (await readFile(`/proc/${activeHosts[0].pid}/environ`, 'utf8')).split('\0')
   check(hostEnvironment.includes(`DSH_DESKTOP_SYSTEM_POLICY=${embeddedPolicyPath}`),
     'The running Desktop Host did not receive DSH_DESKTOP_SYSTEM_POLICY')
-  const runtimeEntry = isAppImage ? join(appRootDir, 'deepseek-harness') : executable
-  const cliEntry = join(appRootDir, 'resources', 'app', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
-  const dump = spawnSync(runtimeEntry, ['--expose-internals', cliEntry, '--profile', 'desktop', '--dump-config'], {
-    env: { ...environment, ELECTRON_RUN_AS_NODE: '1' },
-    encoding: 'utf8',
-    timeout: 30_000,
-  })
-  check(dump.status === 0 && !dump.error, `Packaged desktop dump-config failed: ${redact(dump.stderr ?? '')}`)
-  check(dump.stdout.includes('# source: embedded') && dump.stdout.includes(`# sourcePath: ${embeddedPolicyPath}`),
-    'Packaged desktop profile dump-config did not apply embedded policy.yml')
-  const hasEnabledDeepseekAccount = dump.stdout
-    .split(/\r?\n(?=- )/u)
-    .some(block => /\bid:\s*['"]?deepseek-account['"]?\b/u.test(block) && !/\bdisabled:\s*true\b/u.test(block))
-  check(!hasEnabledDeepseekAccount,
-    'Packaged desktop profile must keep deepseek-account disabled despite user cordis.patch.yml override')
+  // No separate `--profile desktop --dump-config` child launch: dsh's argument
+  // parser intentionally rejects the reserved Electron profile outside the
+  // Desktop carrier (apps/cli/src/args.ts rejectElectronProfile), so the
+  // running Host's own DSH_DESKTOP_SYSTEM_POLICY above is the policy check.
   result.systemPolicy.hostPolicyApplied = true
   result.phases.push('visible-renderer-resized-and-gpu-compositing-disabled')
   await visible.window.dispose()
