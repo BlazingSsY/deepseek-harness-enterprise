@@ -1294,6 +1294,7 @@ describe('buildSystemPolicyPatchLayer', () => {
 
     const bundlePatches = [{
       insert: [
+        { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
         { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox', disabled: false },
         { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'workspace-write', customNote: 'keep-me' } },
       ],

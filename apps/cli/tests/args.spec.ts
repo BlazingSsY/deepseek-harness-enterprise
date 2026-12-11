@@ -339,6 +339,7 @@ describe('formatConfigDump and collectConfigDumpLayers with systemPolicy (T19)',
         patchPaths: [join(root, 'bundle.yml')],
         patches: [{
           insert: [
+            { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
             { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox', disabled: false },
             { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
             { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },

@@ -130,6 +130,20 @@ const BUILT_IN_IDENTITY_CONFIG_LOCKS: readonly CompiledConfigLock[] = [
     stripPaths: [],
   },
 ]
+/**
+ * Enterprise built-in required-plugin rule (review 2, blocker B1): under any
+ * active system policy the `system-prompt` registry row itself stays mounted.
+ * A local patch cannot disable the row wholesale — that would strip
+ * `harness:identity` together with every other section and silently undo the
+ * config locks above. Pinned exactly like the sandbox/approval required
+ * plugins, but hard-coded so an administrator override policy that replaces
+ * `resources/default-policy.yml` whole cannot drop the requirement either.
+ */
+const BUILT_IN_IDENTITY_PLUGIN_RULE = {
+  id: 'system-prompt',
+  moduleName: SYSTEM_PROMPT_MODULE_NAME,
+  disabled: false,
+} as const
 const SANDBOX_LOCAL_MODULE_NAME = '@deepseek-ai/dsh-sandbox-local'
 const SANDBOX_POLICY_MODULE_NAME = '@deepseek-ai/dsh-sandbox-policy'
 const SANDBOX_LOCAL_RESERVED_CONFIG_KEYS: readonly string[] = ['runnerCommand', 'runnerFailureSignatures']
@@ -1358,6 +1372,11 @@ function compilePolicyRules(policy: SystemPolicy): CompiledPolicy {
   // policy file, including administrator overrides that replace the embedded
   // default policy whole.
   configLocks.push(...BUILT_IN_IDENTITY_CONFIG_LOCKS)
+
+  // Review 2 blocker B1: the prompt registry row is required under every
+  // active policy file, so no patch can disable it to strip harness:identity.
+  pluginRules.push(BUILT_IN_IDENTITY_PLUGIN_RULE)
+  requiredRules.push(BUILT_IN_IDENTITY_PLUGIN_RULE)
 
   const lockShellApprovalInAllPresets = [...presetPolicies.values()].some(preset =>
     preset.configLocks.some((lock) => {

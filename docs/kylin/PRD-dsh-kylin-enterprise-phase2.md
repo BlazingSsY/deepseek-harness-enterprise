@@ -5,7 +5,7 @@
 | 文档版本 | v2.0（二期需求基线：Agent 身份认同、中航机载品牌 Logo 全触点替换、Ant Design 网页版运维管理后台） |
 | 编写日期 | 2026-12-11 |
 | 目标仓库 | 企业版独立子仓库 `BlazingSsY/deepseek-harness-enterprise`（本地路径 `D:/Git Project/Deepseek Harness Kylin/enterprise`，Git Submodule） |
-| 当前代码基线 | 企业版 `v0.1.1`（一期统一登录、模型自动接入、系统策略与高危安全加固已完成并合入 `main` 分支 `dad67ff2`） |
+| 当前代码基线 | 企业版 `v0.1.1`（一期统一登录、模型自动接入、系统策略与高危安全加固已完成并合入 `main` 分支，对应基线标签 `v0.1.1`） |
 | 外部输入资产 | 图标源目录 `D:/Git Project/Deepseek Harness Kylin/Logo/`；B/S 管理后台 UI 参考库 `D:/Git Project/前端设计/B-S架构典型UI参考.html#s=crm&st=modern&p=harbour&v=queue` |
 | 目标平台 | 客户端：银河麒麟桌面 V10（amd64 / arm64，AppImage + DEB）及开发/验证环境（Linux / Windows Web & Desktop）；服务端：内网 Linux 节点（`dsh-enterprise-server`） |
 | 前置文档 | 一期 PRD 见 `docs/kylin/PRD-dsh-kylin-enterprise.md` |

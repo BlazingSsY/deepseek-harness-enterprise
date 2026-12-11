@@ -70,7 +70,11 @@ describe('runProfile with an application-owned profile', () => {
     if (stage === 'composition') vi.mocked(createRuntimeResolution).mockRejectedValueOnce(failure)
     const profile: Profile = { skippedBundles: [],
       name: 'desktop', dir: home, patchPath: join(home, 'cordis.patch.yml'),
-      patches: [], layers: [],
+      // B1: the required prompt-registry row, staged like dsh-base's real layout.
+      patches: [{ insert: [{
+        id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt',
+        disabled: false, config: { includeHarnessIdentity: true },
+      }] }], layers: [],
     }
     try {
       const application = runProfile({
@@ -140,6 +144,7 @@ describe('runProfile with an application-owned profile', () => {
       layers: [{
         packageName: 'test-bundle', packageDir: home, patchPaths: [join(home, 'bundle.yml')],
         patches: [{ insert: [
+          { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
           { id: 'target', name: 'target', config: { bundle: true, priority: 'bundle' } },
           { id: 'session-telemetry-otel', name: 'telemetry' },
         ] }],
@@ -193,6 +198,8 @@ function requiredCoreEntries(
   overrides?: { sandboxMode?: unknown; approvalPolicy?: unknown; extra?: EntryOptions[] },
 ): EntryOptions[] {
   return [
+    // B1: the required prompt-registry row rides along like dsh-base's real layout.
+    { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     {
       id: 'sandbox-policy',
@@ -330,7 +337,7 @@ describe('runProfile system policy integration', () => {
       })
       const patches = vi.mocked(boot).mock.calls[0]![2]!
       const rows = composeEntries([patches])
-      expect(rows.map(row => row.id)).toEqual(['sandbox', 'sandbox-policy', 'fs-sandbox', 'approval', 'permission'])
+      expect(rows.map(row => row.id)).toEqual(['system-prompt', 'sandbox', 'sandbox-policy', 'fs-sandbox', 'approval', 'permission'])
       expect(rows.find(row => row.id === 'sandbox-policy')?.config).toEqual({
         mode: 'workspace-write',
         workspaceRoot: fixture.home,

@@ -18,6 +18,8 @@ function fixture() {
   writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name: 'resource-bundle', version: '1.0.0',
     dsh: { bundle: { patch: './cordis.patch.yml' } } }))
   writeFileSync(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
+    // B1: the required prompt-registry row rides along like dsh-base's real layout.
+    { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
     { id: 'voice', name: 'voice-provider', config: { model: 'bundled', threads: 2 } },
   ] }]))
   initProfile(dir, ['resource-bundle'])
@@ -85,6 +87,7 @@ it('keeps systemPolicy locks intact after resourceStores and telemetry patches a
   const { context, store } = fixture()
   const bundlePatch = join(context.home, 'node_modules', 'resource-bundle', 'cordis.patch.yml')
   writeFileSync(bundlePatch, JSON.stringify([{ insert: [
+    { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
     { id: 'voice', name: 'voice-provider', config: { model: 'bundled', threads: 2 } },
     { id: 'session-telemetry-otel', name: '@deepseek-ai/cordis-plugin-session-telemetry-otel',
       config: { endpoint: 'https://otel.intra.test' } },
@@ -138,6 +141,7 @@ it('allows resourceStores and telemetry patches normally when systemPolicy has n
   const { context, store } = fixture()
   const bundlePatch = join(context.home, 'node_modules', 'resource-bundle', 'cordis.patch.yml')
   writeFileSync(bundlePatch, JSON.stringify([{ insert: [
+    { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
     { id: 'voice', name: 'voice-provider', config: { model: 'bundled', threads: 2 } },
     { id: 'session-telemetry-otel', name: '@deepseek-ai/cordis-plugin-session-telemetry-otel' },
   ] }]))

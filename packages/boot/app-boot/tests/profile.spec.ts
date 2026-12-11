@@ -845,7 +845,22 @@ describe('readProfilePatches with systemPolicy', () => {
     context: ProfileContext
   } {
     const home = tmp()
-    const installAnchor = stageInstallation({ base: { patch: bundlePatch } })
+    // B1: every policy-governed composition stages the required prompt-registry row
+    // beside the test's own bundle entries, mirroring dsh-base's real layout.
+    const installAnchor = stageInstallation({
+      base: {
+        patch: [
+          '- insert:',
+          '    - id: system-prompt',
+          '      name: "@deepseek-ai/dsh-system-prompt"',
+          '      disabled: false',
+          '      config:',
+          '        includeHarnessIdentity: true',
+          '',
+          bundlePatch,
+        ].join('\n'),
+      },
+    })
     const dir = resolveProfileDir('test', home)
     initProfile(dir, ['base'])
     const patchPath = join(dir, PROFILE_PATCH_FILENAME)
@@ -961,7 +976,7 @@ describe('readProfilePatches with systemPolicy', () => {
       'gatewayBase: https://gw.intra.test/v1\nallowedModelIds:\n  - model-a\npatches: []\n',
     )
     const untouchedComposed = composeEntries([readProfilePatches('test', untouched.context)])
-    expect(untouchedComposed[0]?.config).toBeUndefined()
+    expect(untouchedComposed.find(row => row.id === 'llm-intranet-sync')?.config).toBeUndefined()
   })
 
   it('T28 strips !!js expressions on locked paths (including DSH_PERMISSION_MODE) and preserves unlocked sibling fields', () => {
@@ -1535,7 +1550,8 @@ describe('readProfilePatches with systemPolicy', () => {
     const composed = composeEntries([patches], message => warnings.push(message))
     expect(warnings).toEqual([])
     expect(patches.some(patch => patch.id === 'no-such-plugin')).toBe(false)
-    expect(composed.map(row => row.id)).toEqual(['other'])
+    // The staged prompt-registry row (B1) composes beside the test's own row.
+    expect(composed.map(row => row.id)).toEqual(['system-prompt', 'other'])
 
     const enabledMissing = stagePolicyContext(
       '- insert:\n    - id: other\n      name: other-plugin\n',
@@ -1687,6 +1703,11 @@ describe('readProfilePatches with systemPolicy', () => {
 
     const baseBundle = [
       '- insert:',
+      '    - id: system-prompt',
+      '      name: "@deepseek-ai/dsh-system-prompt"',
+      '      disabled: false',
+      '      config:',
+      '        includeHarnessIdentity: true',
       '    - id: ok-explicit-group',
       '      name: cordis:group',
       '      group: true',
@@ -1916,7 +1937,8 @@ describe('readProfilePatches with systemPolicy', () => {
       ].join('\n'),
     )
     const presetOnlyComposed = composeEntries([readProfilePatches('test', presetOnlyCtx.context)])
-    const presetOnlyPlugins = (presetOnlyComposed[0]?.config as Record<string, unknown>).plugins as Record<string, unknown>[]
+    const presetRow = presetOnlyComposed.find(row => row.id === 'preset-only')
+    const presetOnlyPlugins = (presetRow?.config as Record<string, unknown>).plugins as Record<string, unknown>[]
     expect(presetOnlyPlugins[0]?.disabled).toBe(true)
   })
 })

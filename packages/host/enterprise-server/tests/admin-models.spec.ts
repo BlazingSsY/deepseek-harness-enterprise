@@ -180,7 +180,10 @@ test('T71 rejects empty department grants and invalid URLs without writing rows'
   const model = fixture.model('M')
   await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'departments', grants: [] }),
     400, 'invalid_request', 'grants')
-  for (const upstreamBaseUrl of ['not-a-url', '', 'ftp://upstream.test/v1', 'https://user:pass@upstream.test/v1']) {
+  for (const upstreamBaseUrl of [
+    'not-a-url', '', 'ftp://upstream.test/v1', 'https://user:pass@upstream.test/v1',
+    'https://upstream.test/v1?x=1', 'https://upstream.test/v1#frag',
+  ]) {
     await expectApiError(await fixture.manage('POST', '', { ...model, upstreamBaseUrl }),
       400, 'invalid_request', 'upstreamBaseUrl')
   }

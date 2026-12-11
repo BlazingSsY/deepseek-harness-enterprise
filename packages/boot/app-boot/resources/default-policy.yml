@@ -2,14 +2,15 @@
 # Overrides are read from /etc/dsh-kylin/policy.yml and replace this file whole.
 # Only JSON-schema YAML literals are permitted; !!js expressions are rejected.
 
-# Built-in agent identity (IDN-03): the 机载Harness办公助手
+# Built-in agent identity (IDN-03, review 2 B1): the 机载Harness办公助手
 # identity section is locked on — local user patches cannot set
-# includeHarnessIdentity: false — and no agent-preset persona may own the
-# complete system prompt via complete: true. Both locks are additionally
-# hard-coded in system-policy.ts, so an administrator override policy cannot
-# drop them either.
+# includeHarnessIdentity: false and cannot disable the system-prompt row
+# itself — and no agent-preset persona may own the complete system prompt via
+# complete: true. Both locks are additionally hard-coded in system-policy.ts,
+# so an administrator override policy cannot drop them either.
 - id: system-prompt
   name: '@deepseek-ai/dsh-system-prompt'
+  disabled: false
   config:
     includeHarnessIdentity: true
 

@@ -43,6 +43,18 @@ export function parseUpstreamBaseUrl(value: unknown): string | undefined {
   return value.trim()
 }
 
+/**
+ * Compare two gateway base URLs as the same destination, ignoring whitespace
+ * and trailing slashes.
+ * @param left - First gateway base URL.
+ * @param right - Second gateway base URL.
+ * @returns Whether both URLs address the same upstream endpoint.
+ */
+export function sameUpstreamBaseUrl(left: string, right: string): boolean {
+  const normalize = (value: string): string => value.trim().replace(/\/+$/u, '')
+  return normalize(left) === normalize(right)
+}
+
 function statusDetail(statusCode: number, phase: 'models' | 'chat'): string {
   if (statusCode === 401 || statusCode === 403) return '上游 API Key 无效或未授权 (' + String(statusCode) + ')'
   if (statusCode === 404) return phase === 'chat' ? '上游模型名不存在 (404)' : '上游接口不存在 (404)'

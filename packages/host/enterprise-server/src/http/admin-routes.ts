@@ -12,7 +12,7 @@ import type { OverviewService } from '../services/overview-service.ts'
 import type { SessionService } from '../services/session-service.ts'
 import type { SettingsService } from '../services/settings-service.ts'
 import type { UpstreamProbeService } from '../services/upstream-probe-service.ts'
-import { parseUpstreamBaseUrl } from '../services/upstream-probe-service.ts'
+import { parseUpstreamBaseUrl, sameUpstreamBaseUrl } from '../services/upstream-probe-service.ts'
 import { parseNewUser, type UserAdminResult, type UserAdminService } from '../services/user-admin-service.ts'
 import type { EnterpriseUserId } from '../types.ts'
 import { authenticateAdminRequest } from './admin-guard.ts'
@@ -606,14 +606,32 @@ async function probeResponse(
   let modelName: string | undefined
   let apiKey: string | undefined
   if (requestedModelId !== undefined) {
-    const stored = probe.resolveModelTarget(requestedModelId, typeof upstreamApiKey === 'string' ? upstreamApiKey : undefined)
+    const suppliedKey = typeof upstreamApiKey === 'string' ? upstreamApiKey : undefined
+    const stored = probe.resolveModelTarget(requestedModelId, suppliedKey)
     if (stored === undefined) {
       logAdminAudit(audit, {
         adminUserId, action: 'model.probe', targetId: requestedModelId, result: 'rejected', errorCode: 'not_found',
       })
       return serializeEnterpriseError('not_found')
     }
-    baseUrl = typeof upstreamBaseUrl === 'string' && upstreamBaseUrl.length > 0 ? upstreamBaseUrl : stored.upstreamBaseUrl
+    const override = typeof upstreamBaseUrl === 'string' && upstreamBaseUrl.trim().length > 0
+      ? upstreamBaseUrl.trim()
+      : undefined
+    if (override !== undefined) {
+      // The stored credential may only travel to the model's own gateway. Redirecting
+      // the probe to a different base URL without a replacement key is refused.
+      const validatedOverride = parseUpstreamBaseUrl(override)
+      if (validatedOverride !== undefined && !sameUpstreamBaseUrl(validatedOverride, stored.upstreamBaseUrl)
+        && (suppliedKey === undefined || suppliedKey.trim().length === 0)) {
+        logAdminAudit(audit, {
+          adminUserId, action: 'model.probe', targetId: requestedModelId, result: 'rejected', errorCode: 'invalid_request',
+        })
+        return serializeEnterpriseError('invalid_request', { field: 'upstreamApiKey' })
+      }
+      baseUrl = validatedOverride ?? override
+    } else {
+      baseUrl = stored.upstreamBaseUrl
+    }
     modelName = typeof upstreamModel === 'string' && upstreamModel.length > 0 ? upstreamModel : stored.upstreamModel
     apiKey = stored.upstreamApiKey
   } else {

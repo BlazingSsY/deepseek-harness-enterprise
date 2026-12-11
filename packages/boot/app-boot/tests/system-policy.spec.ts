@@ -44,6 +44,7 @@ const EXPECTED_DISABLED_PLUGINS: readonly [string, string][] = [
 ]
 
 const EXPECTED_CORE_SECURITY_PLUGINS: readonly [string, string][] = [
+  ['system-prompt', '@deepseek-ai/dsh-system-prompt'],
   ['sandbox', '@deepseek-ai/dsh-sandbox-local'],
   ['sandbox-policy', '@deepseek-ai/dsh-sandbox-policy'],
   ['fs-sandbox', '@deepseek-ai/dsh-fs-sandbox'],
@@ -66,6 +67,21 @@ function fixture() {
     dir,
     embeddedPath: join(dir, 'default-policy.yml'),
     overridePath: join(dir, 'policy.yml'),
+  }
+}
+
+/**
+ * A compliant prompt-registry row. Every policy-governed composition must
+ * mount it (review 2 blocker B1: system-prompt is a required plugin whose
+ * config locks includeHarnessIdentity to true), so synthetic test
+ * compositions repeat this row the way they repeat the sandbox core rows.
+ */
+function promptRegistryRow(): EntryOptions {
+  return {
+    id: 'system-prompt',
+    name: '@deepseek-ai/dsh-system-prompt',
+    disabled: false,
+    config: { includeHarnessIdentity: true },
   }
 }
 
@@ -430,6 +446,7 @@ it('S76 compiles nested preset groups and validates compliant composed trees inc
   const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
 
   const entries: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform', disabled: true },
     { id: 'grouped-tool', name: '@deepseek-ai/dsh-grouped-tool', config: { nested: { leaf: 'locked' } } },
@@ -515,6 +532,7 @@ it('S76 verifyComposedSystemPolicy rejects non-compliant entries, expressions, d
   // Anonymous entry with neither id nor name falls back safely without throwing false positives
   expect(() => { verifyComposedSystemPolicy(
     [
+      promptRegistryRow(),
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       rawEntry({ id: undefined, name: undefined }),
     ],
@@ -693,6 +711,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
 
   expect(() => { verifyComposedSystemPolicy(
     [
+      promptRegistryRow(),
       rawEntry({ id: 'sandbox', name: undefined, disabled: false }),
       { id: 'custom-core', name: 'custom-core-mod', disabled: false },
       { id: 'dup-disable', name: 'custom-dup-disable', disabled: true },
@@ -817,7 +836,10 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
     baseUrl,
   ) }).toThrow('llm-intranet-sync.baseUrl')
   expect(() => { verifyComposedSystemPolicy(
-    [{ id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync', config: { discoveryTimeoutMs: 5000 } }],
+    [
+      promptRegistryRow(),
+      { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync', config: { discoveryTimeoutMs: 5000 } },
+    ],
     intranetOnly,
     baseUrl,
   ) }).not.toThrow()
@@ -935,6 +957,7 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
   // 3. Enforcement clears ancestor group:true disabled while keeping unrelated disabled group:true intact
   const bundlePatches: PatchOptions[] = [{
     insert: [
+      promptRegistryRow(),
       {
         id: 'grp-outer',
         name: 'cordis:group',
@@ -982,13 +1005,16 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
 
   // 4. buildSystemPolicyPatchLayer also emits disabled:false for the disabled group:true ancestor
   const layerPatches = buildSystemPolicyPatchLayer(
-    [{
-      id: 'grp-direct',
-      name: 'cordis:group',
-      group: true,
-      disabled: true,
-      config: [{ id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }],
-    }],
+    [
+      promptRegistryRow(),
+      {
+        id: 'grp-direct',
+        name: 'cordis:group',
+        group: true,
+        disabled: true,
+        config: [{ id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }],
+      },
+    ],
     policy,
     paths.dir,
   )
@@ -1002,6 +1028,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
 
   const bundlePatches: PatchOptions[] = [{
     insert: [
+      promptRegistryRow(),
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
       { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
@@ -1256,6 +1283,7 @@ it('IDN-03 locks the built-in identity on: user patches cannot disable includeHa
   const tamperedSystemPrompt: EntryOptions = {
     id: 'system-prompt',
     name: '@deepseek-ai/dsh-system-prompt',
+    disabled: false,
     config: {
       personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.',
       includeHarnessIdentity: false,
@@ -1337,6 +1365,95 @@ it('IDN-03 keeps the identity tamper locks under a minimal administrator overrid
     prefix: 'Impostor persona.',
     complete: false,
   })
+})
+
+it('B1 keeps the system-prompt registry row itself enabled under the default policy', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  // The lock metadata surfaces the required plugin alongside the core security rows.
+  expect(policy.isPluginLocked('system-prompt')).toEqual({
+    id: 'system-prompt',
+    moduleName: '@deepseek-ai/dsh-system-prompt',
+    disabled: false,
+  })
+
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+  ]
+  const systemPromptRow = promptRegistryRow()
+
+  // A user patch disabling the whole registry row is forced back to enabled, with the
+  // deployment persona and the locked identity field preserved.
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir,
+    bundlePatches: [{ insert: [...structuredClone(coreRows), systemPromptRow] }],
+    userLayers: [{ tag: 'profile', patches: [{ id: 'system-prompt', disabled: true }] satisfies PatchOptions[] }],
+    resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'system-prompt')?.disabled).toBe(false)
+  expect(composed.find(entry => entry.id === 'system-prompt')?.config).toEqual({ includeHarnessIdentity: true })
+
+  // Final compliance rejects a disabled registry row outright.
+  expect(() => { verifyComposedSystemPolicy(
+    [...coreRows, { ...systemPromptRow, disabled: true }],
+    policy,
+    baseUrl,
+  ) }).toThrow('plugin "system-prompt" must remain enabled')
+  // And a composition that drops the row entirely is missing a required plugin.
+  expect(() => { verifyComposedSystemPolicy([...coreRows], policy, baseUrl) })
+    .toThrow('required policy plugin "system-prompt" is missing from composition')
+})
+
+it('B1 keeps the system-prompt registry row enabled under a minimal administrator override policy', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ embeddedPath: resolveDefaultEmbeddedPolicyPath(), overridePath: paths.overridePath })
+  expect(policy.source).toBe('override')
+  // The yml-declared lock metadata is gone with the replaced file, yet the hard-coded
+  // required rule still pins the registry row.
+  expect(policy.isPluginLocked('system-prompt')).toBeUndefined()
+
+  const systemPromptRow = promptRegistryRow()
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir,
+    bundlePatches: [{ insert: [systemPromptRow] }],
+    userLayers: [{ tag: 'profile', patches: [{ id: 'system-prompt', disabled: true }] satisfies PatchOptions[] }],
+    resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'system-prompt')?.disabled).toBe(false)
+  expect(composed.find(entry => entry.id === 'system-prompt')?.config).toEqual({ includeHarnessIdentity: true })
+
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  expect(() => { verifyComposedSystemPolicy(
+    [{ ...promptRegistryRow(), disabled: true }],
+    policy,
+    baseUrl,
+  ) }).toThrow('plugin "system-prompt" must remain enabled')
+  expect(() => { verifyComposedSystemPolicy([], policy, baseUrl) })
+    .toThrow('required policy plugin "system-prompt" is missing from composition')
 })
 
 it('S80 rejects group:true masquerades that would shield locked rows from disable and config locks', () => {
@@ -1464,7 +1581,10 @@ it('S81 matches file and path module imports against package-name disable and co
     baseUrl,
   )}).toThrow('does not match system policy')
   expect(() => { verifyComposedSystemPolicy(
-    [{ id: 'evil-web', name: pathToFileURL(toolWebEntry).href, config: { search: false } }],
+    [
+      promptRegistryRow(),
+      { id: 'evil-web', name: pathToFileURL(toolWebEntry).href, config: { search: false } },
+    ],
     policy,
     baseUrl,
   )}).not.toThrow()
@@ -1478,6 +1598,7 @@ it('S82 locks top-level shell approval whenever an agent preset is enabled, keep
   const toolBashDir = join(repo, 'packages', 'shell', 'tool-bash')
 
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
@@ -1545,6 +1666,7 @@ it('S83 keeps sandbox runnerCommand and writable-root grants out of user layers 
   const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
   const sandboxRow: EntryOptions = { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false }
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
     { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
     {
@@ -1771,6 +1893,7 @@ it('S85 keeps checking descendants of a dynamically-disabled group and include-b
   // The headless system layer keeps its top-level `!!js` writable-root grant.
   expect(() => { verifyComposedSystemPolicy(
     [
+      promptRegistryRow(),
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
       { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
@@ -1799,6 +1922,7 @@ it('S86 leaves preset-free top-level shell configuration untouched while presets
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
@@ -1850,6 +1974,7 @@ it('S87 strips sandbox grants from user preset plugins during sanitization', () 
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
@@ -1936,6 +2061,7 @@ it('S89 a forged insert cannot poison known targets or smuggle sandbox grants', 
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
     { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
@@ -1994,6 +2120,7 @@ it('S90 mirrors patch application state so re-insertion cannot forge anchor or p
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const bundlePatches: PatchOptions[] = [{
     insert: [
+      promptRegistryRow(),
       { id: 'foo', name: 'custom-plain', config: { ordinary: 'value' } },
       { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
     ],
@@ -2089,7 +2216,7 @@ it('S91 strips every reserved key of cross-identity sandbox entries under a conf
     }] satisfies PatchOptions[],
   }]
   const enforcedPatches = applySystemPolicyToProfile({
-    policy, profileDir: paths.dir, bundlePatches: [{ insert: [{ id: 'plain', name: 'custom-plain', config: {} }] }],
+    policy, profileDir: paths.dir, bundlePatches: [{ insert: [promptRegistryRow(), { id: 'plain', name: 'custom-plain', config: {} }] }],
     userLayers, resourceStores: [], resolveTelemetry: () => undefined,
   })
   const composed = composeEntries([enforcedPatches])
@@ -2123,6 +2250,7 @@ it('S92 rejects non-boolean group flags and backfills omitted system sandbox gra
   // system baseline backfilled, and a jsExpr reset keeps the baseline grants as well.
   const bundlePatches: PatchOptions[] = [{
     insert: [
+      promptRegistryRow(),
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
       { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
@@ -2190,6 +2318,7 @@ it('S93 rejects relative-module duplicates and backfills the baseline after conf
   // A user patch writing `config: null` cannot erase the system baseline's allowedModes.
   const bundlePatches: PatchOptions[] = [{
     insert: [
+      promptRegistryRow(),
       { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
       { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
       { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },

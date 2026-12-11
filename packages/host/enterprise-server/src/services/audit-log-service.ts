@@ -123,8 +123,16 @@ export class AdminAuditRecorder implements AdminAuditLogger {
     })
     try {
       this.logs.record(entry)
-    } catch {
+    } catch (error) {
       // Audit persistence is best effort; the audited response still succeeds.
+      // The failure is surfaced as a sanitized structured log: only the safe
+      // action metadata and the error message, never credentials or keys.
+      this.info('enterprise.admin.audit.persist_failed', {
+        action: entry.action,
+        ...(entry.targetId === undefined ? {} : { targetId: entry.targetId }),
+        result: entry.result,
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 }

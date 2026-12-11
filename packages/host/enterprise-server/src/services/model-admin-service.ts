@@ -58,12 +58,6 @@ function positiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-function upstreamUrl(value: unknown): value is string {
-  if (!nonblank(value)) return false
-  const url = URL.parse(value)
-  return url !== null && (url.protocol === 'http:' || url.protocol === 'https:') && url.username === '' && url.password === ''
-}
-
 function modelCapabilities(value: unknown): value is ModelConfiguration['capabilities'] {
   if (!isJsonObject(value) || Object.keys(value).length !== 3) return false
   return 'tools' in value && typeof value.tools === 'boolean'
@@ -75,8 +69,9 @@ function modelConfiguration(
   id: string, body: Record<string, unknown>, current?: ModelConfiguration,
 ): ModelConfiguration | InvalidModel {
   const values: Record<string, unknown> = { upstreamModel: id, status: 'online', ...current, ...body }
-  const upstreamBaseUrl = values['upstreamBaseUrl']
-  if (!upstreamUrl(upstreamBaseUrl)) return invalid('upstreamBaseUrl')
+  // Shared gateway URL rules: http/https only, no userinfo, query, or fragment.
+  const upstreamBaseUrl = parseUpstreamBaseUrl(values['upstreamBaseUrl'])
+  if (upstreamBaseUrl === undefined) return invalid('upstreamBaseUrl')
   const upstreamModel = values['upstreamModel']
   if (!nonblank(upstreamModel)) return invalid('upstreamModel')
   const contextLength = values['contextLength']

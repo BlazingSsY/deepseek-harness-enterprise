@@ -240,6 +240,8 @@ function createDesktopPolicyFixture() {
   ].join('\n'))
   writeFileSync(join(profileDir, PROFILE_PATCH_FILENAME), JSON.stringify([
     { insert: [
+      // B1: the required prompt-registry row, staged like dsh-base's real layout.
+      { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
       { id: 'web-search', name: './web-search.mjs', disabled: false },
       { id: 'host-observer', name: './observe-host.mjs' },
     ] },

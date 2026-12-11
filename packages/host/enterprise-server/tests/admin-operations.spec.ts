@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
@@ -286,6 +287,66 @@ test('T91 probes upstream gateways with sanitized outcomes and no secret leakage
   const audit = await readOk(await fixture.json('/admin/api/audit-logs?action=model.probe', 'GET', undefined, fixture.adminToken))
   const wire = JSON.stringify(audit)
   expect(wire.includes(fixture.upstreamKey)).toBe(false)
+})
+
+test('T91b refuses to send a stored model key to a different base URL', async () => {
+  const fixture = await operationsFixture()
+  const attackerHits: string[] = []
+  const attacker = createServer((request, response) => {
+    attackerHits.push(String(request.headers.authorization))
+    request.resume()
+    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+    response.end('{}')
+  })
+  onTestFinished(async () => {
+    if (!attacker.listening) return
+    await new Promise<void>((resolve, reject) => {
+      attacker.close((error) => {
+        if (error === undefined) resolve()
+        else reject(error)
+      })
+      attacker.closeAllConnections()
+    })
+  })
+  const listening = once(attacker, 'listening')
+  attacker.listen(0, '127.0.0.1')
+  await listening
+  const attackerAddress = attacker.address()
+  assert(attackerAddress !== null && typeof attackerAddress !== 'string')
+  const attackerBaseUrl = 'http://127.0.0.1:' + String(attackerAddress.port) + '/v1'
+
+  // Redirecting a stored model's probe to another gateway without supplying a
+  // replacement key is refused instead of leaking the stored credential.
+  for (const path of ['/admin/api/models/probe', '/admin/api/models/A/probe']) {
+    const hijack = await fixture.json(path, 'POST', { modelId: 'A', upstreamBaseUrl: attackerBaseUrl }, fixture.adminToken)
+    expect(hijack.status, path).toBe(400)
+    expect(await hijack.json()).toMatchObject({ error: { code: 'invalid_request', field: 'upstreamApiKey' } })
+  }
+  await delay(150)
+  expect(attackerHits).toEqual([])
+  expect(fixture.rows("SELECT upstream_api_key FROM models WHERE id = 'A'")).toEqual([{ upstream_api_key: fixture.upstreamKey }])
+
+  // The refusal is audited without any credential material.
+  const audit = await readOk(await fixture.json(
+    '/admin/api/audit-logs?action=model.probe&result=rejected', 'GET', undefined, fixture.adminToken,
+  ))
+  expect((audit['items'] as unknown[]).length).toBeGreaterThanOrEqual(2)
+  expect(JSON.stringify(audit).includes(fixture.upstreamKey)).toBe(false)
+
+  // Overriding with the same gateway (ignoring the trailing slash) still reuses the stored key.
+  const sameBase = await readOk(await fixture.json('/admin/api/models/A/probe', 'POST', {
+    upstreamBaseUrl: fixture.upstreamBaseUrl + '/',
+  }, fixture.adminToken))
+  expect(sameBase['ok']).toBe(true)
+  expect(fixture.lastAuthorizations()).toBe('Bearer ' + fixture.upstreamKey)
+  expect(attackerHits).toEqual([])
+
+  // An explicit replacement key may target any base URL.
+  const redirected = await readOk(await fixture.json('/admin/api/models/A/probe', 'POST', {
+    upstreamBaseUrl: attackerBaseUrl, upstreamApiKey: fixture.upstreamKey,
+  }, fixture.adminToken))
+  expect(redirected['ok']).toBe(true)
+  expect(attackerHits).toEqual(['Bearer ' + fixture.upstreamKey])
 })
 
 test('T92 rotates upstream keys atomically with an optional probe-first check', async () => {
