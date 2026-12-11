@@ -124,9 +124,9 @@ jobs:
             exit 1
           fi
           sudo apt-get install -y "$PWD/${candidates[0]}"
-          # The packaged CLI only reads its embedded enterprise.json; the local-plugin
-          # install e2e swaps in its fixture configuration and restores the shipped file.
-          sudo chown "$(id -u):$(id -g)" "/opt/DeepSeek Harness/resources/runtime/enterprise/enterprise.json"
+          # The packaged CLI only reads its embedded enterprise.json and ca.pem; the
+          # local-plugin install e2e swaps in its fixture files and restores the shipped ones.
+          sudo chown -R "$(id -u):$(id -g)" "/opt/DeepSeek Harness/resources/runtime/enterprise"
           node scripts/kylin-ci.mjs deb-gui
           xvfb-run --auto-servernum node apps/desktop/scripts/smoke-kylin-native.mjs \
             --deb "${candidates[0]}" --out "$RUNNER_TEMP/kylin-deb-native-smoke"
@@ -151,5 +151,7 @@ jobs:
           path: |
             ${{ runner.temp }}/kylin-native-smoke/result.json
             ${{ runner.temp }}/kylin-deb-native-smoke/result.json
+            .artifacts/web-local-plugin-install.log
+            .artifacts/web-local-plugin-install.png
           if-no-files-found: ignore
           retention-days: 1

@@ -28,8 +28,14 @@ function tlsPems(): { cert: string; key: string } {
       days: 30,
       algorithm: 'sha256',
       extensions: [
-        { name: 'basicConstraints', cA: false },
-        { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
+        // CA-marked on purpose: the packaged Electron runtime (BoringSSL) refuses
+        // a self-signed non-CA leaf as a trust anchor even when it is supplied
+        // through NODE_EXTRA_CA_CERTS, while plain Node accepts it — the same
+        // certificate must anchor trust in both runtimes. keyCertSign keeps the
+        // CA declaration usable, and serverAuth plus the loopback SANs below
+        // keep the certificate valid as the server's own leaf.
+        { name: 'basicConstraints', cA: true },
+        { name: 'keyUsage', digitalSignature: true, keyEncipherment: true, keyCertSign: true },
         { name: 'extKeyUsage', serverAuth: true },
         {
           name: 'subjectAltName',

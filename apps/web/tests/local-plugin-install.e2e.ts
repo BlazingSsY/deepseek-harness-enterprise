@@ -223,12 +223,21 @@ async function prepareEnterpriseFixtures(
   } else {
     // The packaged CLI enforces its embedded enterprise configuration and strips
     // DSH_DESKTOP_ENTERPRISE_CONFIG / DSH_ENTERPRISE_DEPLOY_PATH (dsh-desktop-host cli.ts),
-    // so the fixture must become the package's own embedded file. The shipped file
-    // is restored afterwards; CI grants the test write access to the installed copy.
-    const embeddedPath = join(runtime.appImageRoot, 'resources', 'runtime', 'enterprise', 'enterprise.json')
+    // so the fixture must become the package's own embedded files — including the
+    // ca.pem trust anchor the packaged CLI loads beside them. The shipped files
+    // are restored afterwards; CI grants the test write access to the installed copy.
+    const embeddedDir = join(runtime.appImageRoot, 'resources', 'runtime', 'enterprise')
+    const embeddedPath = join(embeddedDir, 'enterprise.json')
     const shipped = await readFile(embeddedPath)
     onTestFinished(() => writeFile(embeddedPath, shipped))
     await writeFile(embeddedPath, JSON.stringify(config))
+    const embeddedCaPath = join(embeddedDir, 'ca.pem')
+    const shippedCa = await readFile(embeddedCaPath).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+      throw error
+    })
+    onTestFinished(() => shippedCa === undefined ? rm(embeddedCaPath, { force: true }) : writeFile(embeddedCaPath, shippedCa))
+    await writeFile(embeddedCaPath, tls.ca)
     overrides = {}
   }
   const homeDir = join(world, 'home')
