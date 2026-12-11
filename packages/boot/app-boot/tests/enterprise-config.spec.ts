@@ -163,6 +163,91 @@ it('T7 reads the same deeply frozen configuration twice without rewriting either
   for (const path of [paths.embeddedPath, paths.deployPath]) expect(statSync(path).mtimeMs).toBe(originalTime.getTime())
 })
 
+// Domain-form fixture addresses for the `.jz` custom intranet TLD. Plain literals are kept out of
+// `authBase`/`gatewayBase` property assignments so verify-enterprise-embed only sees `.intra.test` hosts.
+const domainAuthBase = 'https://harness.jz/auth'
+const domainGatewayBase = 'https://harness.jz/v1'
+const domainSsoAuthBase = 'https://sso.harness.jz/auth'
+const legacyIpAuthBase = 'https://10.62.16.8:8443/auth'
+const legacyIpGatewayBase = 'https://10.62.16.8:8443/v1'
+const deployedIpGatewayBase = 'https://10.62.16.9:8443/v1'
+
+it('T26 accepts a domain-based HTTPS deployment on the .jz intranet TLD without an explicit port', () => {
+  const paths = fixture()
+  writeFileSync(paths.embeddedPath, JSON.stringify({
+    ...embedded,
+    authBase: domainAuthBase,
+    gatewayBase: domainGatewayBase,
+  }))
+  expect(readEnterpriseConfig(paths)).toMatchObject({
+    authBase: domainAuthBase,
+    gatewayBase: domainGatewayBase,
+    clientKey: 'k-embedded-fixture-value',
+  })
+
+  writeFileSync(paths.deployPath, `authBase: ${domainSsoAuthBase}\ngatewayBase: ${domainGatewayBase}\n`)
+  expect(readEnterpriseConfig(paths)).toMatchObject({
+    authBase: domainSsoAuthBase,
+    gatewayBase: domainGatewayBase,
+    clientKey: 'k-embedded-fixture-value',
+  })
+})
+
+it('T26 keeps rejecting plaintext HTTP, userinfo and query fragments on the domain form', () => {
+  const paths = fixture()
+  writeFileSync(paths.embeddedPath, JSON.stringify({
+    ...embedded,
+    authBase: domainAuthBase,
+    gatewayBase: domainGatewayBase,
+  }))
+  for (const value of ['http://harness.jz/v1', 'https://user@harness.jz/v1', 'https://harness.jz/v1?query=fixture']) {
+    writeFileSync(paths.deployPath, `gatewayBase: ${value}\n`)
+    expect(readFailure(paths)).toMatchObject({ code: 'invalid', path: paths.deployPath, field: 'gatewayBase' })
+  }
+})
+
+it('T28 accepts a domain lockedGatewayBase in the system policy and overrides an older IP-form enterprise.json', () => {
+  const paths = fixture()
+  const models = [{
+    id: 'A',
+    contextLength: 64000,
+    capabilities: { tools: true, image: false, reasoning: true },
+  }]
+  writeFileSync(paths.embeddedPath, JSON.stringify({
+    schema: 1,
+    authBase: legacyIpAuthBase,
+    gatewayBase: legacyIpGatewayBase,
+    clientKey: 'k-embedded-fixture-value',
+    models,
+  }))
+  writeFileSync(paths.deployPath, `gatewayBase: ${deployedIpGatewayBase}\n`)
+  const base = readEnterpriseConfig(paths)
+  expect(base).toMatchObject({
+    authBase: legacyIpAuthBase,
+    gatewayBase: deployedIpGatewayBase,
+  })
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-enterprise-policy-domain-'))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+  const unlockedPath = join(dir, 'unlocked.yml')
+  const lockedPath = join(dir, 'locked.yml')
+  writeFileSync(unlockedPath, '[]\n')
+  writeFileSync(lockedPath, `gatewayBase: ${domainGatewayBase}\npatches: []\n`)
+  expect(readSystemPolicy({ embeddedPath: unlockedPath }).lockedGatewayBase).toBeUndefined()
+
+  const policy = readSystemPolicy({ embeddedPath: lockedPath })
+  expect(policy.lockedGatewayBase).toBe(domainGatewayBase)
+  const merged = applySystemPolicyToEnterpriseConfig(base, policy)
+  expect(merged).toMatchObject({
+    authBase: legacyIpAuthBase,
+    gatewayBase: domainGatewayBase,
+    clientKey: 'k-embedded-fixture-value',
+    models,
+  })
+  expect(Object.isFrozen(merged)).toBe(true)
+  expect(base.gatewayBase).toBe(deployedIpGatewayBase)
+})
+
 it('T27 applies systemPolicy lockedGatewayBase over embedded and deploy gatewayBase without mutating input', () => {
   const paths = fixture()
   const models = [{

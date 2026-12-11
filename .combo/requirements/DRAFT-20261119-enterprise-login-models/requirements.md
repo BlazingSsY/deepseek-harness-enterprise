@@ -124,6 +124,12 @@
 | R112 | 因退出登录而中断的对话显示"已退出登录"，不提 DeepSeek | PRD §5.2；Q35 | 给定一轮对话正在运行，当用户退出登录，那么该轮显示"已退出登录" | 必须 | `account` |
 | ~~R113~~ | 改由 R29、R114 代替：内网走 HTTPS（Q10 更正） | PRD §5.2；Q10 | — | — | `account` |
 | R114 | 客户端信任操作系统证书库中的证书，不内嵌 CA 也能以 HTTPS 访问认证服务和网关 | PRD §5.2、§5.3；Q10 | 给定服务端证书由已装进操作系统证书库的内网 CA 签发、安装包未内嵌 CA，当用户登录并拉取模型，那么证书校验通过、登录成功并拉到模型 | 必须 | `account` |
+| R115 | 客户端打包内嵌的认证地址与网关地址改为自建域名：`authBase=https://harness.jz/auth`、`gatewayBase=https://harness.jz/v1`，走标准 HTTPS 443 端口，地址中不出现显式端口和 IP 字面量 | 变更请求 2026-12-11 | 给定本次打包产出的 `enterprise.json`，当检查其中 `authBase` 与 `gatewayBase`，那么分别是 `https://harness.jz/auth` 与 `https://harness.jz/v1`，且整个文件中搜不到任何 IP 字面量 | 必须 | `desktop-app` |
+| R116 | 内网 DNS 提供自建域名 `harness.jz` 的 A 记录，解析到网关服务器 `10.128.4.9` | 变更请求 2026-12-11 | 给定终端使用内网 DNS（AD DNS / dnsmasq / CoreDNS，试点期允许 hosts 文件），当解析 `harness.jz`，那么返回 `10.128.4.9` | 必须 | `enterprise-server` |
+| R117 | 服务端 TLS 证书由既有内网根 CA 签发，`CN=harness.jz`，SAN 至少含 `DNS:harness.jz`，过渡期可同时含 `IP:10.128.4.9` | 变更请求 2026-12-11 | 给定已信任该根 CA 的现有客户端，当访问 `https://harness.jz`，那么证书校验通过，无需重新分发任何信任材料 | 必须 | `enterprise-server` |
+| R118 | 域名接入支持 443 直绑与反向代理两种部署形态，反向代理转发流式推理（SSE）响应时不得缓冲 | 变更请求 2026-12-11 | 给定客户端经反向代理以流式方式调用 `https://harness.jz/v1/chat/completions`，当上游逐段产出，那么客户端逐段收到（`proxy_buffering off`、`X-Accel-Buffering: no`），无整段积压 | 应该 | `enterprise-server` |
+| R119 | 旧 IP+端口打包的客户端可通过系统策略迁移到域名网关：在 `policy.yml` 中写 `lockedGatewayBase=https://harness.jz/v1` | 变更请求 2026-12-11 | 给定内嵌 `https://10.128.4.9:18088/v1` 的旧包安装了该策略，当启动并登录，那么模型列表与推理请求都发往 `https://harness.jz/v1`，无需重新打包 | 必须 | `app-boot` |
+| R120 | `harness.jz` 名称解析失败时，客户端按既有退避探测与缓存回退处理，并能在诊断入口看到失败原因 | 变更请求 2026-12-11 | 给定 DNS 故障期间启动客户端，当模型列表拉取失败，那么沿用上一次成功拉到的列表（如有）并按退避间隔重试；从未拉到过时不显示写死的模型 | 应该 | `intranet-gateway` |
 
 - 一行只写一个能观察到的行为。出现"并且还要"，就拆成两行。
 - 验收标准写成能检查的例子（给定……当……那么……，或者输入→输出），不是把需求再说一遍。
@@ -203,3 +209,14 @@
 ## 留给澄清的疑点
 
 记录时发现的矛盾、含糊、缺材料、没给上限的地方，一条一行，写上来源和相关需求。`clarify` 会把它们搬进问题表，然后清空这一节。
+
+## 变更请求（2026-12-11 追加）——企业网关访问方式由固定 IP+端口改为自建域名
+
+> 本节为追加记录，只新增 R115–R120；历史编号一律不重排、不回收、不改写。变更详见 `README.md` 的"需求变更记录"。
+
+- 背景：一期交付的固定 IP+端口访问方式（`https://10.128.4.9:18088/v1`）在 IP 调整、端口记忆与证书续期上运维成本高，需求方要求改为自建域名 `harness.jz`，DNS 解析指向 `10.128.4.9`，客户端打包内嵌域名地址、零 IP 字面量。
+- 客户端访问地址：认证 `https://harness.jz/auth`，网关 `https://harness.jz/v1`；标准 HTTPS 443，地址不含显式端口；打包产物 `enterprise.json` 中不出现任何 IP 字面量（R115）。
+- 内网 DNS：为 `harness.jz` 添加指向 `10.128.4.9` 的 A 记录，部署于 AD DNS / dnsmasq / CoreDNS 均可；试点期允许终端用 hosts 文件过渡（R116）。
+- TLS 证书：SAN 至少含 `DNS:harness.jz`，过渡期可加 `IP:10.128.4.9` 以兼容直连 IP 的旧方式；由既有内网根 CA 签发，现有已信任该 CA 的客户端平滑兼容（R117）。443 可由 `enterprise-server` 直接绑定，或经 nginx / caddy 反向代理终结 TLS；反向代理必须对 SSE 流式响应关闭缓冲（`proxy_buffering off`、`X-Accel-Buffering: no`）（R118）。
+- 存量客户端迁移：旧 IP 打包的客户端不重新打包，通过系统策略 `policy.yml` 写 `lockedGatewayBase=https://harness.jz/v1` 迁移到域名网关（R119）；DEB 场景亦可用 `/etc/dsh-kylin/deploy.yml` 覆盖地址（R32 既有机制）。
+- DNS 失败诊断：`harness.jz` 名称解析失败（"名称解析失败"类错误）时复用既有退避探测与上一次成功列表的缓存回退，诊断入口可见失败原因，不显示写死的兜底模型（R120，与 R44、R48、R49 同一机制）。

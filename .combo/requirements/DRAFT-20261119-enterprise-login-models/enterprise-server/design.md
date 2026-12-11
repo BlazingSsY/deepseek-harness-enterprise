@@ -350,3 +350,33 @@ GET / | GET /admin/* | GET /assets/*
 - 密码最小长度或复杂度策略的具体阈值（当前仅要求非空且改密时不能与旧密码相同，后续可作为配置项加进 `EnterpriseServer.Config` 或 `settings`）。
 - 后台日志的落盘轮转周期与保留天数（由 systemd `journald` 或运维日志收集配置决定）。
 - 指标暴露形式（先写结构化 JSON 日志供采集，是否在同一端口或仅 `127.0.0.1` 挂 `/metrics` 按运维监控体系定）。
+
+## enterprise-server-D7 部署配置变更：自建域名 `harness.jz` 的 443 TLS 接入（变更请求 2026-12-11 追加）
+
+- 需求：R116、R117、R118（变更请求 2026-12-11 追加，详见 requirements.md 末节）
+- 边界：本节只追加部署、证书与 DNS 配置，不改 `packages/host/enterprise-server` 源码；签出的证书与密钥是运维交付物，不进入仓库（R33）。
+
+### 调用链
+
+```
+https://harness.jz/v1/*  (客户端内嵌 gatewayBase，内网 DNS A 记录 harness.jz -> 10.128.4.9)
+  -> [形态 A] WebServer tls.certFile/tls.keyFile 监听 0.0.0.0:443 直绑    （既有 D1 WebServer TLS 配置，无代码改动）
+  -> [形态 B] nginx 443 终结 TLS -> proxy_pass http://127.0.0.1:18088     （nginx-harness.jz.conf 新增部署模板）
+    -> WebServer (DSH_ENTERPRISE_HOST=127.0.0.1，DSH_ENTERPRISE_PORT=18088)
+```
+
+### 改什么
+
+1. **TLS 证书（R117）**：用既有内网根 CA（`ca.pem`/`ca.key`）签新服务端证书：`CN=harness.jz`，`subjectAltName=DNS:harness.jz, IP:10.128.4.9`（过渡期兼容直连 IP），有效期 3650 天，`keyUsage=digitalSignature, keyEncipherment`，`extendedKeyUsage=serverAuth`；已信任该根 CA 的存量客户端免重新分发信任（与 `enterprise-server-deploy-10.128.4.9` 部署包同源 CA）。
+2. **443 直绑（R118 形态 A）**：`enterprise-server.env` 写 `DSH_ENTERPRISE_HOST=0.0.0.0`、`DSH_ENTERPRISE_PORT=443`、`DSH_ENTERPRISE_TLS_CERT/KEY` 指向新证书，沿用 D1 的原生 HTTPS 监听。
+3. **反向代理（R118 形态 B）**：nginx 监听 443 终结 TLS 后转发到 `127.0.0.1:18088`；SSE 流式转发不得缓冲：`proxy_buffering off`、`proxy_cache off`、`proxy_http_version 1.1`、`proxy_set_header Connection ""`、`proxy_read_timeout 600s`、`proxy_send_timeout 600s`、`add_header X-Accel-Buffering "no" always`；探活用既有 `GET /healthz`（D1 契约）。
+4. **内网 DNS（R116）**：`harness.jz` 的 A 记录指向 `10.128.4.9`，由 AD DNS / dnsmasq / CoreDNS 承载，部署模板随包提供（`dnsmasq-harness.jz.conf`、`Corefile.harness.jz`）；试点期允许终端 hosts 文件过渡。
+
+### 契约
+
+- 服务端路由不感知域名（与 Host 头无关），域名仅由 DNS + TLS 承载；客户端可见地址唯一化为 `https://harness.jz/auth` 与 `https://harness.jz/v1`，标准 443，无显式端口。
+- 迁移过渡期内证书 SAN 同时含 `IP:10.128.4.9`，存量 `https://10.128.4.9:18088/v1` 客户端可继续直连旧监听；迁移完成后下线 18088 监听。
+
+### 数据与迁移
+
+无数据库结构变更；迁移只动部署层（证书、env、DNS、反代），存量用户、模型与内置 key 数据不动。旧包迁移见 `app-boot-D8`。

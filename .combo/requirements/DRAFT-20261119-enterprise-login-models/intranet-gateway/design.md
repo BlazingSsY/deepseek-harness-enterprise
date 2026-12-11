@@ -319,3 +319,31 @@ runProfile / desktop-host 启动              apps/cli/src/profile-boot.ts:247-2
 
 - `probeInitialBackoffMs` 的默认初始值（当前暂定 5000 ms，可经 `Config` 调整，不改退避上限规则）。
 - `IntranetSection` 中“沙箱”卡片的展示顺序（放在“网络”与“网关”之间或“网关”之后）。
+
+## intranet-gateway-D7 部署变更：域名接入后的 DNS 解析失败诊断与回退（变更请求 2026-12-11 追加）
+
+- 需求：R120（变更请求 2026-12-11 追加，详见 requirements.md 末节）
+- 边界：本节只追加部署层诊断口径，不改 `dsh-llm-intranet-sync` 与 `ui-settings-intranet` 源码；域名接入后的发现、拉取与推理链路全部复用既有 D1–D6 机制。
+
+### 调用链
+
+```
+内嵌 gatewayBase=https://harness.jz/v1（DNS A 记录 harness.jz -> 10.128.4.9，见 enterprise-server-D7）
+  -> 模型列表拉取/推理请求域名解析失败（getaddrinfo 类“名称解析失败”）
+    -> 既有 D3 退避探测 + R48 上次成功列表缓存回退 + R49 免死模型提示   （无代码改动）
+      -> 内网诊断页可见失败原因（既有 D5，不回显网关 URL 与凭据）
+```
+
+### 改什么
+
+- 无代码改动：`harness.jz` 名称解析失败与现在的 IP 直连不可达走同一条既有链路（D3 按退避间隔探测、恢复即重拉；D4 拉取失败用用户上次成功列表；R49 从未拉到过时提示“无法连接模型服务”并给重试与诊断入口）。
+- 部署/运维口径追加：内网诊断页与运维手册中，把“名称解析失败”类错误归因为 DNS 侧问题（A 记录缺失、终端未用内网 DNS、试点 hosts 被改），排查指向 `enterprise-server-D7` 的 DNS 模板；客户端侧不新增任何写死的 IP 兜底地址（R33、R115）。
+
+### 契约
+
+- 诊断信息沿用既有脱敏规则：错误消息与诊断报告不含网关 URL、用户令牌与内置 key。
+
+### 数据与迁移
+
+无数据变更。
+

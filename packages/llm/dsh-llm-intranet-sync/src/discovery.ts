@@ -25,6 +25,32 @@ export class IntranetDiscoveryError extends LlmError {
   }
 }
 
+/** Structured transport codes that identify a DNS name-resolution failure. */
+const DNS_RESOLUTION_CODES: ReadonlySet<string> = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'ERR_NAME_NOT_RESOLVED'])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Whether a fetch failure chain is a DNS name-resolution failure rather than a refused
+ * connection, TLS error, or timeout. Node emits structured `code`s (`ENOTFOUND`,
+ * `EAI_AGAIN`, `EAI_NONAME`, undici's `ERR_NAME_NOT_RESOLVED`) while some wrapped
+ * getaddrinfo failures carry only the syscall name in the innermost cause's message;
+ * only codes and that fixed marker are inspected, never host names or free text.
+ */
+export function isDnsResolutionFailure(error: unknown): boolean {
+  let current: unknown = error
+  const seen = new Set<unknown>()
+  while (isRecord(current) && !seen.has(current)) {
+    seen.add(current)
+    if (typeof current.code === 'string' && DNS_RESOLUTION_CODES.has(current.code)) return true
+    if (typeof current.message === 'string' && current.message.toLowerCase().includes('getaddrinfo')) return true
+    current = current.cause
+  }
+  return false
+}
+
 /**
  * Probe the configured gateway using both credentials and the caller's deadline.
  * @param input - authenticated gateway connection and optional capability warning sink.
@@ -57,6 +83,7 @@ export async function probeIntranetModels(input: ProbeOptions, signal?: AbortSig
     if (signal?.aborted) throw new LlmError('intranet model discovery cancelled', 'ABORTED')
     if (deadline.aborted) throw new LlmError('intranet model discovery timed out', 'INTRANET_DISCOVERY_TIMEOUT')
     if (error instanceof IntranetDiscoveryError) throw error
+    if (isDnsResolutionFailure(error)) throw new LlmError('intranet gateway DNS resolution failed', 'INTRANET_DNS_RESOLUTION_FAILED')
     throw new LlmError('intranet model discovery failed', 'DISCOVERY_FAILED')
   }
 }

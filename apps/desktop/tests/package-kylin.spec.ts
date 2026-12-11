@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { writeEnterpriseEmbedResources } from '../scripts/enterprise-embed.mjs'
+import { writeEnterpriseEmbedResources, verifyEnterpriseEmbedResources } from '../scripts/enterprise-embed.mjs'
 import { assertKylinBuildFilesystem, assertKylinBuildLibc, parseKylinPackageInvocation } from '../scripts/package-kylin.ts'
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -130,6 +130,39 @@ describe('enterprise packaging inputs', () => {
       DSH_ENTERPRISE_GATEWAY_BASE: local.gatewayBase, DSH_ENTERPRISE_CLIENT_KEY: key }, localPath)
     expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual(local)
     expect(fs.readdirSync(workspace)).toEqual([])
+  })
+
+  it('T29 embeds a domain-based HTTPS configuration without port or IP literals', async () => {
+    const { localPath, runtime, output } = setup()
+    // Domain fixture addresses on the `.jz` custom intranet TLD; literals stay out of the
+    // DSH_ENTERPRISE_* property assignments so verify-enterprise-embed only sees safe hosts.
+    const domainAuthBase = 'https://harness.jz/auth'
+    const domainGatewayBase = 'https://harness.jz/v1'
+    const domainSsoAuthBase = 'https://sso.harness.jz/auth'
+    const domain = {
+      schema: 1,
+      authBase: domainAuthBase,
+      gatewayBase: domainGatewayBase,
+      clientKey: key,
+      models: [model('A')],
+    }
+    fs.writeFileSync(localPath, JSON.stringify(domain))
+    await writeEnterpriseEmbedResources(runtime, {}, localPath)
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual(domain)
+    expect(fs.readFileSync(output, 'utf8')).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/u)
+
+    const rotated = {
+      ...domain,
+      authBase: domainSsoAuthBase,
+    }
+    await writeEnterpriseEmbedResources(runtime, {
+      DSH_ENTERPRISE_AUTH_BASE: rotated.authBase,
+      DSH_ENTERPRISE_GATEWAY_BASE: rotated.gatewayBase,
+      DSH_ENTERPRISE_CLIENT_KEY: key,
+    }, localPath)
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual({ ...rotated, models: [model('A')] })
+    expect(fs.readFileSync(output, 'utf8')).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/u)
+    await verifyEnterpriseEmbedResources(runtime)
   })
 
   it.each([

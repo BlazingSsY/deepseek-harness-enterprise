@@ -73,6 +73,11 @@ it.each([
   [new LlmError('private endpoint', 'INTRANET_DISCOVERY_TIMEOUT'), 'timeout'],
   [new LlmError('private endpoint', 'INTRANET_DISCOVERY_EMPTY'), 'empty-catalog'],
   [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'ENOTFOUND' }) }), 'dns'],
+  [new LlmError('private endpoint', 'INTRANET_DNS_RESOLUTION_FAILED'), 'dns'],
+  [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'EAI_AGAIN' }) }), 'dns'],
+  [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'EAI_NONAME' }) }), 'dns'],
+  [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'ERR_NAME_NOT_RESOLVED' }) }), 'dns'],
+  [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'ECONNREFUSED' }) }), 'connection'],
   [new LlmError('private endpoint', 'DISCOVERY_FAILED', { cause: Object.assign(new Error('secret hostname'), { code: 'CERT_HAS_EXPIRED' }) }), 'certificate'],
 ] as const)('classifies a probe failure as %s without its raw text', async (error, expected) => {
   const ctx = new Context()

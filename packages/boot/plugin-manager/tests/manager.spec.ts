@@ -2362,6 +2362,15 @@ function writePolicyBundle(dir: string, name: string, rows: unknown[], select = 
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
 }
 
+/** Stage the unconditionally required `system-prompt` registry row (B1) with a minimal fake package. */
+function stageRequiredSystemPrompt(dir: string): void {
+  writePolicyPluginPackage(dir, '@deepseek-ai/dsh-system-prompt', 'systemPromptProbe')
+  const corePatchPath = join(dir, 'node_modules', 'core', 'cordis.patch.yml')
+  const rows = JSON.parse(readFileSync(corePatchPath, 'utf8')) as { insert: Record<string, unknown>[] }[]
+  rows[0]!.insert.push({ id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' })
+  writeFileSync(corePatchPath, JSON.stringify(rows))
+}
+
 it('app-boot-T46 refuses enabling a policy-locked disabled plugin and preserves cordis.patch.yml', async () => {
   const policy = createTestPolicy([
     '- id: deepseek-account',
@@ -2371,6 +2380,7 @@ it('app-boot-T46 refuses enabling a policy-locked disabled plugin and preserves 
   ].join('\n'))
   const originalPatch = '# keep comment intact\n- id: deepseek-account\n  disabled: false\n'
   const { ctx, dir, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
     writePolicyBundle(profileDir, 'account-pack', [
       { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
@@ -2407,11 +2417,13 @@ it('app-boot-T46 marks a policy-locked direct cordis.yml entry without a patch c
     '',
   ].join('\n'))
   const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
     writeFileSync(join(profileDir, 'cordis.yml'), '- id: direct-account\n  name: "@deepseek-ai/dsh-deepseek-account-platform"\n  disabled: true\n')
   }, false, { policy })
 
   expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  expect(ctx.get('systemPromptProbe')).toBe(true)
   const listed = (await manager.listPlugins()).find(row => row.moduleName === '@deepseek-ai/dsh-deepseek-account-platform')
   expect(listed).toBeDefined()
   expect(listed).toMatchObject({
@@ -2433,6 +2445,7 @@ it('falls back to profile.systemPolicy when the systemPolicy service is not regi
     '',
   ].join('\n'))
   const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
     writePolicyBundle(profileDir, 'account-pack', [
       { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
@@ -2440,6 +2453,7 @@ it('falls back to profile.systemPolicy when the systemPolicy service is not regi
   }, false, { policy, provideService: false })
 
   expect(ctx.get('systemPolicy')).toBeUndefined()
+  expect(ctx.get('systemPromptProbe')).toBe(true)
   expect((await manager.listPlugins()).find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
     enabled: false,
     readOnlyReason: 'policy-locked',
@@ -2459,6 +2473,7 @@ it('app-boot-T47 activates unlocked plugins in a bundle while leaving policy-loc
     '',
   ].join('\n'))
   const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
   }, false, { policy })
 
@@ -2493,6 +2508,7 @@ it('app-boot-T48 refuses disabling a policy-locked required plugin and preserves
   ].join('\n'))
   const originalPatch = '# keep intranet sync enabled\n- id: managed\n  disabled: false\n'
   const { ctx, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
     writePolicyBundle(profileDir, 'intranet-pack', [
       { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
@@ -2528,6 +2544,7 @@ it('refuses disabling a bundle with a policy-locked required plugin before chang
     '',
   ].join('\n'))
   const { ctx, dir, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
     writePolicyBundle(profileDir, 'intranet-pack', [
       { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
@@ -2577,6 +2594,7 @@ it('refuses enabling a fully policy-disabled bundle before changing package.json
     '',
   ].join('\n'))
   const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
     writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
     writePolicyBundle(profileDir, 'account-pack', [
       { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },

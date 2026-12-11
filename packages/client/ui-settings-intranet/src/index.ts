@@ -32,6 +32,8 @@ function transportCode(error: unknown): string | undefined {
 }
 
 /** Classify structured codes only; no message parsing and no untrusted diagnostic text. */
+const DNS_DIAGNOSIS_CODES: ReadonlySet<string> = new Set(['INTRANET_DNS_RESOLUTION_FAILED', 'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'ERR_NAME_NOT_RESOLVED'])
+
 function diagnosis(error: unknown): IntranetReport['gateway'] {
   const status = error instanceof LlmError ? error.failure.status ?? null : null
   if (status === 401 || status === 403) return { diagnosis: 'authentication', modelCount: null, httpStatus: status }
@@ -45,7 +47,7 @@ function diagnosis(error: unknown): IntranetReport['gateway'] {
         : code === 'INTRANET_DISCOVERY_EMPTY' ? 'empty-catalog'
           : code === 'ABORTED' ? 'cancelled'
             : code === 'INVALID_CREDENTIAL' || code === 'MISSING_CREDENTIAL' ? 'authentication'
-              : code === 'ENOTFOUND' || code === 'EAI_AGAIN' ? 'dns'
+              : code !== undefined && DNS_DIAGNOSIS_CODES.has(code) ? 'dns'
                 : code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH' ? 'connection'
                   : code !== undefined && ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(code) ? 'certificate' : undefined
     if (result !== undefined) return { diagnosis: result, modelCount: null, httpStatus: status }

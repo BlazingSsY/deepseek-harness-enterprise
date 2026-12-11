@@ -256,6 +256,14 @@ it('T14 preserves systemPolicy locks without duplicate stacking across profile H
   ].join('\n')
   writeFileSync(policyPath, policyText)
   const systemPolicy = readSystemPolicy({ overridePath: policyPath })
+  // B1: the required system-prompt registry row must stay staged in every composition.
+  const systemPromptDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
+  mkdirSync(systemPromptDir, { recursive: true })
+  writeFileSync(join(systemPromptDir, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-system-prompt', version: '1.0.0', type: 'module', exports: './index.mjs',
+  }))
+  writeFileSync(join(systemPromptDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("systemPromptProbe", true) }\n')
+  const systemPromptRow = { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' }
   const profile: ProfileContext = {
     name: 'test',
     dir,
@@ -271,6 +279,7 @@ it('T14 preserves systemPolicy locks without duplicate stacking across profile H
   writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
     { id: 'timer', name: 'cordis:timer' },
     { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+    systemPromptRow,
     { id: 'probe', name: 'cordis:probe', config: { value: 'initial', label: 'boot' } },
     { id: 'banned', name: 'cordis:banned' },
   ] }]))
@@ -301,6 +310,7 @@ it('T14 preserves systemPolicy locks without duplicate stacking across profile H
   writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
     { id: 'timer', name: 'cordis:timer' },
     { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+    systemPromptRow,
     { id: 'probe', name: 'cordis:probe', config: { value: 'profile-bypass', label: 'reloaded-profile' } },
     { id: 'banned', name: 'cordis:banned', disabled: false },
   ] }]))

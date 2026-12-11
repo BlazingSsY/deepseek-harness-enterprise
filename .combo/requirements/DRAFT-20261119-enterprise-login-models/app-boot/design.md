@@ -398,3 +398,32 @@ packages/experimental/webworker-runtime/src/worker-host.ts:225  require('@deepse
 
 - `dsh --dump-config` 输出策略层注释的具体文案格式（如 `# == system-policy (...)`），待实现时与既有 dump 注释风格对齐。
 - `packages/boot/app-boot/resources/default-policy.yml` 中每条锁定项的注释说明文案。
+
+## app-boot-D8 部署与打包配置变更：域名网关内嵌与 `lockedGatewayBase` 存量迁移（变更请求 2026-12-11 追加）
+
+- 需求：R115、R119（变更请求 2026-12-11 追加，详见 requirements.md 末节）
+- 边界：本节只追加打包注入值与运维侧策略/部署文件，不改 `packages/boot/app-boot` 与打包脚本源码；域名、证书与真实 key 不进入仓库（R33）。
+
+### 调用链
+
+```
+打包期：DSH_ENTERPRISE_AUTH_BASE / DSH_ENTERPRISE_GATEWAY_BASE / enterprise.local.json
+  -> enterprise.json 内嵌（域名值，零 IP 字面量）                                      （既有 D1 读取校验，无代码改动）
+运行期（存量旧包）：/etc/dsh-kylin/policy.yml 顶层写 gatewayBase: https://harness.jz/v1
+  -> systemPolicy.lockedGatewayBase                                                    （既有 D2 R85 提取）
+    -> applySystemPolicyToEnterpriseConfig / intranet-gateway-D6 双保险生效            （既有机制）
+```
+
+### 改什么
+
+1. **打包内嵌值改为域名（R115）**：本次及后续打包注入 `authBase=https://harness.jz/auth`、`gatewayBase=https://harness.jz/v1`（标准 443，无显式端口）；D1 既有校验（`https:`、不含用户信息/查询/片段、拒绝未知顶层键）不变，`enterprise.json` 全文不出现任何 IP 字面量。
+2. **存量 IP+端口旧包迁移（R119）**：旧包不重打，在 `/etc/dsh-kylin/policy.yml` 顶层写 `gatewayBase: https://harness.jz/v1`，经既有 D2 提取为 `SystemPolicy.lockedGatewayBase`，由 D3 注入点与 `intranet-gateway-D6` 双保险把模型列表与推理请求改发域名网关，用户补丁改不回（R85、R108 既有约束）；DEB 场景也可用 `/etc/dsh-kylin/deploy.yml` 只覆盖 `authBase`/`gatewayBase`（R32 既有机制，无锁定强制力，适合自愿迁移）。
+
+### 契约
+
+- 迁移策略文件是运维交付物，不进仓库；`lockedGatewayBase` 值必须是不含用户信息/查询/片段的 `https:` URL（与 `shared-D4` 同规）。
+
+### 数据与迁移
+
+无客户端本地数据变更；迁移不要求重新登录，令牌与刷新令牌照常使用（服务端路由不变，见 `enterprise-server-D7`）。
+

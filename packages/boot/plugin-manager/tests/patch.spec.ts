@@ -192,7 +192,16 @@ async function bootLockedPolicyManager(existingPatch?: string) {
   await writeFile(join(coreDir, 'package.json'), JSON.stringify({
     name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
   }))
-  await writeFile(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'manager', name: 'cordis:manager' }] }]))
+  await writeFile(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [
+    { id: 'manager', name: 'cordis:manager' },
+    { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' },
+  ] }]))
+  const systemPromptDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
+  await mkdir(systemPromptDir, { recursive: true })
+  await writeFile(join(systemPromptDir, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-system-prompt', version: '1.0.0', type: 'module', exports: './index.mjs',
+  }))
+  await writeFile(join(systemPromptDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("systemPromptProbe", true) }\n')
   const accountPackDir = join(dir, 'node_modules', 'account-pack')
   await mkdir(accountPackDir, { recursive: true })
   await writeFile(join(accountPackDir, 'package.json'), JSON.stringify({

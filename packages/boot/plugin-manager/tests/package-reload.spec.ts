@@ -105,10 +105,21 @@ async function fixture(options: {
   writeFileSync(join(core, 'package.json'), JSON.stringify({
     name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
   }))
-  writeFileSync(join(core, 'cordis.patch.yml'), JSON.stringify([{ insert: [
+  const coreInsert: Record<string, unknown>[] = [
     { id: 'manager', name: 'cordis:manager' },
     { id: 'sibling', name: './sibling.mjs' },
-  ] }]))
+  ]
+  if (options.systemPolicy !== undefined) {
+    // B1: the required system-prompt registry row must stay staged in every composition.
+    coreInsert.push({ id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' })
+    const systemPromptDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
+    mkdirSync(systemPromptDir, { recursive: true })
+    writeFileSync(join(systemPromptDir, 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh-system-prompt', version: '1.0.0', type: 'module', exports: './index.mjs',
+    }))
+    writeFileSync(join(systemPromptDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("systemPromptProbe", true) }\n')
+  }
+  writeFileSync(join(core, 'cordis.patch.yml'), JSON.stringify([{ insert: coreInsert }]))
   writeFileSync(join(core, 'sibling.mjs'), `
 export function apply(ctx) {
   ctx.get('packageReloadTrace').push('start:sibling');

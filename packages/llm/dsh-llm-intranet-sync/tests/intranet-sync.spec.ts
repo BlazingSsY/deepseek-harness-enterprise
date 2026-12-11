@@ -14,6 +14,7 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import * as IntranetSync from '../src/index.ts'
 import { probeIntranetModels } from '../src/discovery.ts'
+import { gatewayBase } from '../src/config.ts'
 import { SAFE_USER_ID_RE, UserModelCache } from '../src/model-cache.ts'
 import { IntranetSyncController } from '../src/sync-controller.ts'
 import { gateway, signedIn, textReply, toolReply } from './gateway.ts'
@@ -637,6 +638,95 @@ it('classifies deadline and caller cancellation while the gateway request remain
   const pending = probeIntranetModels(probe, controller.signal)
   controller.abort()
   await expect(pending).rejects.toMatchObject({ code: 'ABORTED' })
+})
+
+it('normalizes HTTPS domain gateway bases while preserving the portless domain host', () => {
+  // The `.jz` custom intranet TLD stays a plain host: no explicit port means the HTTPS default 443.
+  const domainGateway = 'https://harness.jz'
+  const domainGatewayV1 = 'https://harness.jz/v1'
+  expect(gatewayBase(domainGateway)).toBe(domainGatewayV1)
+  expect(gatewayBase('https://harness.jz/')).toBe(domainGatewayV1)
+  expect(gatewayBase(domainGatewayV1)).toBe(domainGatewayV1)
+  expect(gatewayBase('https://harness.jz/v1/')).toBe(domainGatewayV1)
+  expect(gatewayBase('https://harness.jz:443')).toBe(domainGatewayV1)
+  expect(gatewayBase('https://gw.intra.test:8443/v1')).toBe('https://gw.intra.test:8443/v1')
+})
+
+it('classifies DNS resolution failures distinctly from refused connections and other transport failures', async (test) => {
+  const transportFailure = (message: string, code?: string): TypeError => Object.assign(new TypeError('fetch failed'), {
+    ...(code === undefined ? {} : { cause: Object.assign(new Error(message), { code }) }),
+  })
+  const dnsFetchFailure = (code: string): TypeError => Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error(`getaddrinfo ${code} gateway.invalid`), { code }),
+  })
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+  test.onTestFinished(() => { fetchSpy.mockRestore() })
+  const probe = { baseURL: 'https://gateway.invalid', accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 3000 }
+  for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'ERR_NAME_NOT_RESOLVED']) {
+    fetchSpy.mockRejectedValueOnce(dnsFetchFailure(code))
+    await expect(probeIntranetModels(probe)).rejects.toMatchObject({ code: 'INTRANET_DNS_RESOLUTION_FAILED' })
+  }
+  // A cause chain whose innermost cause names the getaddrinfo syscall without a code is DNS too.
+  fetchSpy.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), {
+    cause: new Error('getaddrinfo failure without a structured code'),
+  }))
+  await expect(probeIntranetModels(probe)).rejects.toMatchObject({ code: 'INTRANET_DNS_RESOLUTION_FAILED' })
+  // Refused connections and TLS failures keep their own classes and never report DNS.
+  for (const [message, code] of [['connect ECONNREFUSED gateway.invalid:443', 'ECONNREFUSED'], ['connect ETIMEDOUT gateway.invalid:443', 'ETIMEDOUT'], ['unable to verify the first certificate', 'DEPTH_ZERO_SELF_SIGNED_CERT']] as const) {
+    fetchSpy.mockRejectedValueOnce(transportFailure(message, code))
+    await expect(probeIntranetModels(probe)).rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
+  }
+})
+
+const domainAuth = 'https://harness.jz/auth'
+const domainGateway = 'https://harness.jz'
+
+it('keeps backoff and last-known-good cache fallback while the gateway name fails DNS resolution', async (test) => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(listing('A', 'B'))
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+  const ctx = await host(test, 'https://harness.jz', [], signedIn(), false)
+  registerTestCleanup(test, async () => {
+    await settleTimed(ctx.fiber.dispose())
+    fetchSpy.mockRestore()
+    vi.useRealTimers()
+  })
+  const { controller, dispose } = await mountWithController(ctx, {
+    refreshIntervalMs: 60_000, probeInitialBackoffMs: 5_000, probeMaxBackoffMs: 20_000,
+  })
+  expect(controller.catalogStatus()).toBe('ok')
+  expect(fetchSpy.mock.calls.map(([input]) => input as string)).toEqual(['https://harness.jz/v1/models'])
+
+  const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+  test.onTestFinished(() => { warn.mockRestore() })
+  const dnsFetchFailure = (code: string): TypeError => Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error(`getaddrinfo ${code} harness.jz`), { code }),
+  })
+  fetchSpy.mockRejectedValue(dnsFetchFailure('ENOTFOUND'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(controller.catalogStatus()).toBe('ok')
+  expect(warn.mock.calls.flat().join(' ')).toContain('INTRANET_DNS_RESOLUTION_FAILED')
+  // The doubled DNS backoff schedules the next probe: 5s, then 10s, then capped at 20s.
+  await vi.advanceTimersByTimeAsync(4_999)
+  expect(fetchSpy).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(4)
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(fetchSpy).toHaveBeenCalledTimes(5)
+  await dispose()
+
+  // A fresh boot on the same home falls back to the last-known-good cached catalog.
+  const offlineIdentity = signedIn()
+  const offline = new Context()
+  registerTestCleanup(test, () => settleTimed(offline.fiber.dispose()))
+  offline.provide('enterpriseConfig', { authBase: domainAuth, gatewayBase: domainGateway, clientKey: 'k-fixture', models: [] })
+  offline.provide('enterpriseIdentity', offlineIdentity)
+  await offline.plugin(LlmRuntime)
+  fetchSpy.mockRejectedValueOnce(dnsFetchFailure('EAI_AGAIN')).mockRejectedValueOnce(dnsFetchFailure('EAI_AGAIN'))
+  await offline.plugin(IntranetSync, { refreshIntervalMs: 60_000, probeInitialBackoffMs: 5_000 })
+  expect((await offline.llm.listModels('intranet')).map(model => model.id)).toEqual(['A', 'B'])
 })
 
 async function route(test: TestContext) {
