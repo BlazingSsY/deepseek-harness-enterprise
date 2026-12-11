@@ -107,7 +107,7 @@ export async function assembleKylinPackage(
 ): Promise<void> {
   const environment: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-      !/^DSH_ENTERPRISE_(?:AUTH_BASE|GATEWAY_BASE|CLIENT_KEY|MODELS_JSON|MODELS_FILE)$/iu.test(name))),
+      !/^DSH_ENTERPRISE_(?:AUTH_BASE|GATEWAY_BASE|CLIENT_KEY|MODELS_JSON|MODELS_FILE|CA_CERT|CA_CERT_FILE)$/iu.test(name))),
     DSH_DESKTOP_TARGET_PLATFORM: 'linux',
     DSH_DESKTOP_TARGET_ARCH: invocation.arch,
     DSH_DESKTOP_UNSIGNED: '1',

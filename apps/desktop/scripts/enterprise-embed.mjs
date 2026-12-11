@@ -1,11 +1,12 @@
 /** Linux Desktop packaging of the enterprise client installation settings. */
-import { randomUUID } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const filename = 'enterprise.json'
 const policyFilename = 'policy.yml'
+const caFilename = 'ca.pem'
 const defaultPolicyPath = fileURLToPath(new URL('../../../packages/boot/app-boot/resources/default-policy.yml', import.meta.url))
 const settings = {
   authBase: 'DSH_ENTERPRISE_AUTH_BASE',
@@ -141,6 +142,23 @@ async function validatePolicyText(text) {
   }
 }
 
+function extractPemCertificates(text, target = caFilename) {
+  nonblank(text, 'caCert', target)
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+  if (!blocks || blocks.length === 0) invalid('caCert', target)
+  const remainder = text.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu, '').trim()
+  if (remainder !== '') invalid('caCert', target)
+  for (const block of blocks) {
+    try {
+      const cert = new X509Certificate(block)
+      if (!cert.subject) invalid('caCert', target)
+    } catch {
+      invalid('caCert', target)
+    }
+  }
+  return blocks.join('\n') + '\n'
+}
+
 /**
  * Write the merged installation configuration and embedded system policy atomically with mode 0644.
  * @param {string} runtime Prepared target runtime directory.
@@ -153,10 +171,22 @@ export async function writeEnterpriseEmbedResources(runtime, env, localPath, pol
   const config = await resolveEnterpriseEmbedConfig(env, localPath)
   const policyText = await readText(policyPath, policyFilename, false, policyFilename)
   nonblank(policyText, policyFilename, policyFilename)
+  let rawCa
+  if (env.DSH_ENTERPRISE_CA_CERT?.trim()) {
+    rawCa = env.DSH_ENTERPRISE_CA_CERT
+  } else if (env.DSH_ENTERPRISE_CA_CERT_FILE?.trim()) {
+    rawCa = await readText(env.DSH_ENTERPRISE_CA_CERT_FILE, 'caCert file', false, caFilename)
+  }
+  const caPem = rawCa === undefined ? undefined : extractPemCertificates(rawCa, caFilename)
   const directory = join(runtime, 'enterprise')
   await mkdir(directory, { recursive: true })
   await writeAtomicFile(directory, filename, JSON.stringify(config, undefined, 2) + '\n')
   await writeAtomicFile(directory, policyFilename, policyText)
+  if (caPem === undefined) {
+    await rm(join(directory, caFilename), { force: true })
+  } else {
+    await writeAtomicFile(directory, caFilename, caPem)
+  }
 }
 
 /**
@@ -178,5 +208,14 @@ export async function verifyEnterpriseEmbedResources(runtime, preparedRuntime) {
   if (preparedRuntime !== undefined
     && policyText !== await readText(join(preparedRuntime, policyRelative), policyFilename, false, policyFilename)) {
     throw new Error('Installed policy.yml differs from the prepared resource')
+  }
+  const caRelative = join('enterprise', caFilename)
+  const caText = await readText(join(runtime, caRelative), 'caCert', true, caFilename)
+  if (caText !== undefined) extractPemCertificates(caText, caFilename)
+  if (preparedRuntime !== undefined) {
+    const preparedCaText = await readText(join(preparedRuntime, caRelative), 'caCert', true, caFilename)
+    if (caText !== preparedCaText) {
+      throw new Error('Installed ca.pem differs from the prepared resource')
+    }
   }
 }

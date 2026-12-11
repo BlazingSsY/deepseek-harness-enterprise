@@ -245,6 +245,8 @@ function runBuildProbe(
             DSH_ENTERPRISE_CLIENT_KEY: runEnv.DSH_ENTERPRISE_CLIENT_KEY,
             DSH_ENTERPRISE_MODELS_JSON: runEnv.DSH_ENTERPRISE_MODELS_JSON,
             DSH_ENTERPRISE_MODELS_FILE: runEnv.DSH_ENTERPRISE_MODELS_FILE,
+            DSH_ENTERPRISE_CA_CERT: runEnv.DSH_ENTERPRISE_CA_CERT,
+            DSH_ENTERPRISE_CA_CERT_FILE: runEnv.DSH_ENTERPRISE_CA_CERT_FILE,
           },
         })
       },
@@ -426,4 +428,14 @@ it('rejects malformed enterprise JSON or multiline clientKey values without echo
   }, missingLocalPath)
   expect(badAuth.status).not.toBe(0)
   expect(badAuth.stderr).toMatch(/authBase.*DSH_ENTERPRISE_AUTH_BASE/u)
+
+  const badCa = runPreflightProbe(entryUrl, {
+    DSH_ENTERPRISE_AUTH_BASE: 'https://sso.intra.test/auth',
+    DSH_ENTERPRISE_GATEWAY_BASE: 'https://gw.intra.test/v1',
+    DSH_ENTERPRISE_CLIENT_KEY: leakedMarker,
+    DSH_ENTERPRISE_CA_CERT: 'not-a-valid-pem-certificate',
+  }, missingLocalPath)
+  expect(badCa.status).not.toBe(0)
+  expect(badCa.stderr).toMatch(/caCert.*DSH_ENTERPRISE_CA_CERT/u)
+  expect(badCa.stdout + badCa.stderr).not.toContain(leakedMarker)
 })

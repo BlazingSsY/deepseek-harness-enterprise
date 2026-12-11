@@ -1,7 +1,8 @@
 /** Electron Node-mode child lifecycle for the shared Web application. */
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
 import { desktopNodeEnvironment } from './node-environment.ts'
@@ -237,8 +238,13 @@ export class DesktopHostProcess {
         !STRIPPED_ENTERPRISE_ENV_KEYS.has(process.platform === 'win32' ? key.toUpperCase() : key),
       ))
       : { ...this.environment }
+    const embeddedCa = this.enterpriseConfig === undefined ? undefined : join(dirname(this.enterpriseConfig), 'ca.pem')
+    const caEnv = embeddedCa !== undefined && !base.NODE_EXTRA_CA_CERTS?.trim() && existsSync(embeddedCa)
+      ? { NODE_EXTRA_CA_CERTS: embeddedCa }
+      : {}
     return {
       ...base,
+      ...caEnv,
       ...this.enterpriseConfig === undefined ? {} : { DSH_DESKTOP_ENTERPRISE_CONFIG: this.enterpriseConfig },
       ...this.systemPolicy === undefined ? {} : { DSH_DESKTOP_SYSTEM_POLICY: this.systemPolicy },
     }

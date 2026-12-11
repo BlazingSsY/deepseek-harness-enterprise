@@ -1,6 +1,6 @@
 /** Build native Kylin CI artifacts from an immutable source without publishing a release. */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { appendFileSync, createReadStream, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -20,6 +20,8 @@ const ENTERPRISE_ENV_NAMES = [
   'DSH_ENTERPRISE_CLIENT_KEY',
   'DSH_ENTERPRISE_MODELS_FILE',
   'DSH_ENTERPRISE_MODELS_JSON',
+  'DSH_ENTERPRISE_CA_CERT',
+  'DSH_ENTERPRISE_CA_CERT_FILE',
 ]
 const ENTERPRISE_TOP_FIELDS = ['schema', 'authBase', 'gatewayBase', 'clientKey', 'models']
 const ENTERPRISE_MODEL_FIELDS = ['id', 'displayName', 'contextLength', 'maxOutputTokens', 'capabilities']
@@ -64,6 +66,35 @@ function readEnterpriseModelsFile(path) {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     throw enterprisePreflightError('models file', 'DSH_ENTERPRISE_MODELS_FILE')
+  }
+}
+
+function readEnterpriseCaFile(path) {
+  let bytes
+  try {
+    bytes = readFileSync(path)
+  } catch {
+    throw enterprisePreflightError('caCert file', 'DSH_ENTERPRISE_CA_CERT_FILE')
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw enterprisePreflightError('caCert file', 'DSH_ENTERPRISE_CA_CERT_FILE')
+  }
+}
+
+function validateEnterpriseCaCert(text, envName) {
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+  if (!blocks || blocks.length === 0) throw enterprisePreflightError('caCert', envName)
+  const remainder = text.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu, '').trim()
+  if (remainder !== '') throw enterprisePreflightError('caCert', envName)
+  for (const block of blocks) {
+    try {
+      const cert = new X509Certificate(block)
+      if (!cert.subject) throw enterprisePreflightError('caCert', envName)
+    } catch {
+      throw enterprisePreflightError('caCert', envName)
+    }
   }
 }
 
@@ -150,6 +181,11 @@ export function preflightKylinEnterpriseEmbed(
   } else if (typeof env.DSH_ENTERPRISE_MODELS_FILE === 'string' && env.DSH_ENTERPRISE_MODELS_FILE.trim() !== '') {
     modelsEnvName = 'DSH_ENTERPRISE_MODELS_FILE'
     merged.models = parseEnterpriseJson(readEnterpriseModelsFile(env.DSH_ENTERPRISE_MODELS_FILE), 'models', modelsEnvName)
+  }
+  if (typeof env.DSH_ENTERPRISE_CA_CERT === 'string' && env.DSH_ENTERPRISE_CA_CERT.trim() !== '') {
+    validateEnterpriseCaCert(env.DSH_ENTERPRISE_CA_CERT, 'DSH_ENTERPRISE_CA_CERT')
+  } else if (typeof env.DSH_ENTERPRISE_CA_CERT_FILE === 'string' && env.DSH_ENTERPRISE_CA_CERT_FILE.trim() !== '') {
+    validateEnterpriseCaCert(readEnterpriseCaFile(env.DSH_ENTERPRISE_CA_CERT_FILE), 'DSH_ENTERPRISE_CA_CERT_FILE')
   }
   const keys = [merged.clientKey, local.clientKey]
   const row = assertEnterpriseFields(merged, ENTERPRISE_TOP_FIELDS, 'enterprise.json', keys)

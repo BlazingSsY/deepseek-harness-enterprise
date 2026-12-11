@@ -10,7 +10,10 @@ const REQUIRED_ENTERPRISE_ENV_VARS = [
   'DSH_ENTERPRISE_CLIENT_KEY',
 ] as const
 
-const OPTIONAL_ENTERPRISE_ENV_VARS = ['DSH_ENTERPRISE_MODELS_JSON'] as const
+const OPTIONAL_ENTERPRISE_ENV_VARS = [
+  'DSH_ENTERPRISE_MODELS_JSON',
+  'DSH_ENTERPRISE_CA_CERT',
+] as const
 
 const TRACKED_ENTERPRISE_SECRET_ENV_SET: ReadonlySet<string> = new Set([
   ...REQUIRED_ENTERPRISE_ENV_VARS,
@@ -21,6 +24,7 @@ const ALL_TRACKED_ENTERPRISE_NAMES = [
   ...REQUIRED_ENTERPRISE_ENV_VARS,
   ...OPTIONAL_ENTERPRISE_ENV_VARS,
   'DSH_ENTERPRISE_MODELS_FILE',
+  'DSH_ENTERPRISE_CA_CERT_FILE',
   'authBase',
   'gatewayBase',
   'clientKey',
@@ -63,8 +67,8 @@ function validateEnvMapping(env: unknown, contextLabel: string): void {
   if (env === undefined) return
   if (!isRecord(env)) throw new Error(`Kylin workflow: ${contextLabel} env must be a mapping`)
   for (const [key, value] of Object.entries(env)) {
-    if (key === 'DSH_ENTERPRISE_MODELS_FILE') {
-      throw new Error(`Kylin workflow: ${contextLabel} env must not pass DSH_ENTERPRISE_MODELS_FILE into docker`)
+    if (key === 'DSH_ENTERPRISE_MODELS_FILE' || key === 'DSH_ENTERPRISE_CA_CERT_FILE') {
+      throw new Error(`Kylin workflow: ${contextLabel} env must not pass ${key} into docker`)
     }
     if (key === 'authBase' || key === 'gatewayBase' || key === 'clientKey') {
       throw new Error(`Kylin workflow: ${contextLabel} env must not define raw ${key}`)
@@ -101,7 +105,12 @@ export function verifyKylinPackageWorkflow(yamlText: string): void {
       validateEnvMapping(step.env, label)
       if (typeof step.run !== 'string') continue
 
-      for (const name of [...REQUIRED_ENTERPRISE_ENV_VARS, ...OPTIONAL_ENTERPRISE_ENV_VARS, 'DSH_ENTERPRISE_MODELS_FILE']) {
+      for (const name of [
+        ...REQUIRED_ENTERPRISE_ENV_VARS,
+        ...OPTIONAL_ENTERPRISE_ENV_VARS,
+        'DSH_ENTERPRISE_MODELS_FILE',
+        'DSH_ENTERPRISE_CA_CERT_FILE',
+      ]) {
         const inlineAssign = new RegExp(`(?:--env\\s+|\\b)${name}=`, 'u')
         if (inlineAssign.test(step.run)) {
           throw new Error(`Kylin workflow: ${label} must not pass inline ${name}= value in run command (must read from secrets.*)`)

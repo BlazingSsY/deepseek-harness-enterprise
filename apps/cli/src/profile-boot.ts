@@ -10,8 +10,9 @@
  * @module @deepseek-ai/dsh/profile-boot
  */
 
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -250,6 +251,23 @@ export interface ResolvedProfileRuntime {
   installAnchor: string
 }
 
+let trustedEmbeddedCaPath: string | undefined
+
+function trustEmbeddedEnterpriseCa(embeddedConfigPath: string): void {
+  const caPath = join(dirname(resolve(embeddedConfigPath)), 'ca.pem')
+  if (trustedEmbeddedCaPath === caPath || !existsSync(caPath)) return
+  const blocks = readFileSync(caPath, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+  if (!blocks || blocks.length === 0) return
+  const merged = new Set<string>([
+    ...tls.getCACertificates('default'),
+    ...tls.getCACertificates('system'),
+    ...tls.getCACertificates('extra'),
+    ...blocks,
+  ])
+  tls.setDefaultCACertificates([...merged])
+  trustedEmbeddedCaPath = caPath
+}
+
 /**
  * Resolve the enterprise client's installation file and deployment address overrides.
  * @param installationPath - Embedded file in a packaged runtime, defaulting to the source checkout's local file.
@@ -258,10 +276,13 @@ export interface ResolvedProfileRuntime {
 export function readClientEnterpriseConfig(
   installationPath = fileURLToPath(new URL('../../desktop/enterprise.local.json', import.meta.url)),
 ): EnterpriseConfig {
-  return readEnterpriseConfig({
-    embeddedPath: process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? installationPath,
+  const embeddedPath = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? installationPath
+  const config = readEnterpriseConfig({
+    embeddedPath,
     deployPath: process.env.DSH_ENTERPRISE_DEPLOY_PATH ?? '/etc/dsh-kylin/deploy.yml',
   })
+  trustEmbeddedEnterpriseCa(embeddedPath)
+  return config
 }
 
 const NON_POLICY_PROFILES = new Set(['enterprise-server', 'sdk', 'sdk-minimal', 'acp'])
