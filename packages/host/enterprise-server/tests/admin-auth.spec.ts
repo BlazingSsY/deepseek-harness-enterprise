@@ -133,15 +133,15 @@ describe('enterprise administrator authentication', () => {
     const shell = await fetch(fixture.origin)
     expect(shell.status).toBe(200)
     const html = await shell.text()
-    expect(html).toContain('href="/admin/users"')
-    expect(html).toContain('用户管理')
-    expect(html).toContain('href="/admin/models"')
-    expect(html).toContain('模型管理')
+    expect(html).toContain('管理后台')
+    expect(html).toContain('src="/admin/assets/index.js"')
 
-    const asset = await fetch(fixture.origin + '/assets/models-view.js')
+    const asset = await fetch(fixture.origin + '/admin/assets/index.js')
     expect(asset.status).toBe(200)
     expect(asset.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    expect(await asset.text()).toContain('mountModelsView')
+    const script = await asset.text()
+    expect(script).toContain('/admin/users')
+    expect(script).toContain('/admin/models')
   })
 
   it('T50 denies ordinary users at login, the management guard, and administrator password change', async () => {
@@ -171,32 +171,27 @@ describe('enterprise administrator authentication', () => {
       401, TOKEN_EXPIRED)
 
     const url = fixture.origin + '/admin/users'
-    const response = await fetch(url)
-    expect(response.status).toBe(200)
-    const dom = new JSDOM(await response.text(), { url })
-    const { document, location, sessionStorage, HTMLInputElement } = dom.window
+    expect((await fetch(url)).status).toBe(200)
+    const dom = new JSDOM('', { url })
     const key = 'dsh.enterprise.admin'
+    const { sessionStorage } = dom.window
     sessionStorage.setItem(key, JSON.stringify({ ...session, accessExpiresAt: Date.now() + 60_000 }))
     const request = fetch
-    let status: number | undefined
-    vi.stubGlobal('document', document)
-    vi.stubGlobal('location', location)
     vi.stubGlobal('sessionStorage', sessionStorage)
-    vi.stubGlobal('HTMLInputElement', HTMLInputElement)
-    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-      const reply = await request(new URL(path, url), init)
-      status = reply.status
-      return reply
-    })
+    vi.stubGlobal('fetch', (path: string, init?: RequestInit) => request(new URL(path, url), init))
     try {
-      const modulePath = new URL('../static/main.js', import.meta.url).href
-      await import(modulePath)
-      await vi.waitFor(() => {
-        expect(status).toBe(401)
-        expect(sessionStorage.getItem(key)).toBeNull()
-        expect(document.getElementById('login-view')?.hidden).toBe(false)
-        expect(document.getElementById('workspace')?.hidden).toBe(true)
-      })
+      // Computed paths keep the browser-only sources out of the Host type program.
+      const source = (name: string): string => new URL('../admin-ui/src/' + name, import.meta.url).href
+      const { api } = await import(source('api.ts')) as { api: (path: string) => Promise<unknown> }
+      const { getSession, sessionNotice } = await import(source('session.ts')) as {
+        getSession: () => unknown
+        sessionNotice: () => string | undefined
+      }
+      expect(getSession()).toMatchObject({ accessToken: session.accessToken })
+      await expect(api('/users')).rejects.toMatchObject({ status: 401, code: 'token_expired' })
+      expect(getSession()).toBeUndefined()
+      expect(sessionNotice()).toContain('登录已过期')
+      expect(sessionStorage.getItem(key)).toBeNull()
     } finally {
       vi.unstubAllGlobals()
       dom.window.close()
@@ -279,13 +274,11 @@ describe('same-listener administration shell', () => {
     assert(etag !== null)
     expect(etag).toMatch(/^W\//u)
     const html = await root.text()
-    expect(html).toContain('用户管理')
-    expect(html).toContain('模型管理')
-    expect(html).toContain('action="/admin/api/login"')
-    expect(html).toContain('action="/admin/api/change-password"')
-    expect(html).toMatch(/<script[^>]+type="module"[^>]+src="\/assets\/main\.js"/u)
-    expect(html).toContain('href="/assets/styles.css"')
+    expect(html).toContain('lang="zh-CN"')
+    expect(html).toContain('管理后台')
     expect(html).not.toMatch(/(?:src|href)="(?:https?:)?\/\//iu)
+    // The policy forbids inline scripts, so every script must come from a file.
+    expect(html).not.toMatch(/<script(?![^>]*\ssrc=)/iu)
 
     const conditional = await fetch(origin, { headers: { 'if-none-match': etag } })
     expect(conditional.status).toBe(304)
@@ -293,18 +286,25 @@ describe('same-listener administration shell', () => {
     expect(head.status).toBe(200)
     expect(await head.text()).toBe('')
 
-    const scriptResponse = await fetch(origin + '/assets/main.js')
-    expect(scriptResponse.status).toBe(200)
-    expect(scriptResponse.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    const scriptText = await scriptResponse.text()
-    expect(scriptText).toContain('sessionStorage')
-    expect(scriptText).toContain('response.status === 401')
-    expect(scriptText).toContain("form.getAttribute('action')")
+    const references = [...html.matchAll(/(?:src|href)="([^"]+)"/gu)].map(match => match[1] ?? '')
+    expect(references.some(path => path.endsWith('.js'))).toBe(true)
+    expect(references.some(path => path.endsWith('.css'))).toBe(true)
+    for (const path of references) {
+      const response = await fetch(origin + path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('content-type'), path).not.toContain('text/html')
+      if (path.endsWith('.css')) expect(await response.text()).not.toMatch(/@import|url\(\s*["']?(?:https?:)?\/\//iu)
+      else await response.arrayBuffer()
+    }
+  })
 
-    const styleResponse = await fetch(origin + '/assets/styles.css')
-    expect(styleResponse.status).toBe(200)
-    expect(styleResponse.headers.get('content-type')).toBe('text/css; charset=utf-8')
-    expect((await styleResponse.text()).length).toBeGreaterThan(0)
+  it.each(['/admin', '/admin/login', '/admin/queue', '/admin/users', '/admin/models', '/admin/api-keys',
+    '/admin/settings', '/admin/audit'])('serves the application page at %s', async (path) => {
+    const { origin } = await adminFixture()
+    const response = await fetch(origin + path)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await response.text()).toContain('<div id="root"></div>')
   })
 
   it('keeps missing APIs, asset requests, and traversal outside the page fallback', async () => {

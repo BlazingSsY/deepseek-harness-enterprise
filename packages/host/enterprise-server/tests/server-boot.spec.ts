@@ -137,14 +137,15 @@ describe('Shipped enterprise-server profile', () => {
     await expectHealthy(fixture.start(), fixture.url)
 
     using db = new DatabaseSync(fixture.dbPath, { readOnly: true })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
     expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
-    expect(tableNames(db)).toEqual(['client_keys', 'model_grants', 'models', 'refresh_tokens', 'settings', 'users'])
+    expect(tableNames(db)).toEqual(['admin_audit_logs', 'client_keys', 'model_grants', 'models', 'refresh_tokens', 'settings', 'users'])
     expect(db.prepare('SELECT username, role, status, must_change_password FROM users').all()).toEqual([
       { username: 'admin', role: 'admin', status: 'active', must_change_password: 1 },
     ])
     expect(db.prepare('SELECT id FROM models').all()).toEqual([])
     expect(db.prepare("SELECT value FROM settings WHERE key = 'lock_threshold'").get()).toEqual({ value: '5' })
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'upstream_timeout_ms'").get()).toEqual({ value: '30000' })
   }, caseTimeout)
 
   it('T3 reports the unsupported SQLite version and exits without changing the database', async () => {
@@ -153,11 +154,11 @@ describe('Shipped enterprise-server profile', () => {
     await writeFile(fixture.dbPath, '', { flag: 'wx', mode: 0o600 })
     {
       using db = new DatabaseSync(fixture.dbPath)
-      db.exec("CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 2")
+      db.exec("CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 3")
     }
     const before = await readFile(fixture.dbPath)
 
-    await expectFailedStartup(fixture.start(), /schema version\s+2\b[^\r\n]*supported version\s+1\b/iu)
+    await expectFailedStartup(fixture.start(), /schema version\s+3\b[^\r\n]*supported version\s+2\b/iu)
 
     expect(await readFile(fixture.dbPath)).toEqual(before)
     await expect(fetch(fixture.url, { signal: AbortSignal.timeout(750) })).rejects.toMatchObject({
@@ -207,7 +208,7 @@ describe('Shipped enterprise-server profile', () => {
     expect(remaining.nodeChildProcess.exitCode).toBeNull()
 
     using db = new DatabaseSync(fixture.dbPath, { readOnly: true, timeout: 5000 })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
     expect(db.prepare("SELECT username FROM users WHERE role = 'admin'").all()).toEqual([{ username: 'admin' }])
   }, caseTimeout)
 

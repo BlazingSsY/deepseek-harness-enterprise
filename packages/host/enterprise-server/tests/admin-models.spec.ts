@@ -124,11 +124,32 @@ test('T68 creates a model with department visibility and lists its capabilities'
   expect(await fixture.catalog(await fixture.member(true))).toEqual([])
 })
 
+test('T68b clears an existing maxOutputTokens limit back to null on edit', async () => {
+  const fixture = await modelsFixture()
+  await json(await fixture.manage('POST', '', fixture.model('M')), 201)
+  expect(await json(await fixture.manage('GET', '/M'), 200)).toMatchObject({ id: 'M', maxOutputTokens: 8192 })
+
+  // An explicit null clears the stored limit instead of keeping the prior value.
+  const cleared = await json(await fixture.manage('PATCH', '/M', { maxOutputTokens: null }), 200)
+  expect(cleared).toMatchObject({ id: 'M', maxOutputTokens: null })
+  expect(fixture.rows("SELECT max_output_tokens FROM models WHERE id = 'M'")).toEqual([{ max_output_tokens: null }])
+  // The public catalog omits the field entirely when the limit is cleared.
+  const catalog = await fixture.catalog(await fixture.member()) as Array<Record<string, unknown>>
+  expect(catalog).toMatchObject([{ id: 'M' }])
+  expect(catalog[0]).not.toHaveProperty('maxOutputTokens')
+
+  // The cleared state round-trips: a later edit can set a numeric limit again.
+  expect(await json(await fixture.manage('PATCH', '/M', { maxOutputTokens: 4096 }), 200))
+    .toMatchObject({ id: 'M', maxOutputTokens: 4096 })
+  // Non-null invalid values are still rejected.
+  await expectApiError(await fixture.manage('PATCH', '/M', { maxOutputTokens: 0 }), 400, 'invalid_request', 'maxOutputTokens')
+})
+
 test('T69 lists and reads models with only masked key metadata', async () => {
   const fixture = await modelsFixture()
   const key = credential()
   await json(await fixture.manage('POST', '', fixture.model('M', key)), 201)
-  const expected = { id: 'M', upstreamApiKeySet: true, upstreamApiKeyLast4: key.slice(-4) }
+  const expected = { id: 'M', hasUpstreamApiKey: true, upstreamKeyLast4: key.slice(-4) }
   const list = await json(await fixture.manage('GET'), 200)
   expect(list).toMatchObject([expected])
   const detail = await json(await fixture.manage('GET', '/M'), 200)
@@ -137,7 +158,7 @@ test('T69 lists and reads models with only masked key metadata', async () => {
   expect(JSON.stringify({ list, detail })).not.toContain(key)
   const short = credential().slice(0, 3)
   expect(await json(await fixture.manage('POST', '', fixture.model('S', short)), 201))
-    .toMatchObject({ upstreamApiKeySet: true, upstreamApiKeyLast4: '****' })
+    .toMatchObject({ hasUpstreamApiKey: true, upstreamKeyLast4: null })
   const logDump = fixture.logs.join('\n')
   expect(logDump).toContain('enterprise.admin.audit')
   expect(logDump).not.toContain(key)
@@ -297,9 +318,9 @@ test('validates fields, rejects malformed requests and wrong methods, and serves
 
   const page = await fetch(fixture.origin + '/admin/models')
   expect(page.status).toBe(200)
-  expect(await page.text()).toContain('模型管理')
-  const view = await fetch(fixture.origin + '/assets/models-view.js')
+  expect(await page.text()).toContain('src="/admin/assets/index.js"')
+  const view = await fetch(fixture.origin + '/admin/assets/index.js')
   expect(view.status).toBe(200)
   expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-  expect(await view.text()).toContain(MODELS)
+  expect(await view.text()).toContain('/models')
 })

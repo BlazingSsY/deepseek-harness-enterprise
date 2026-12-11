@@ -1,9 +1,7 @@
-.wordmark {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 15px;
-  line-height: 24px;
-  letter-spacing: 0;
+/* Official brand mark artwork: the horizontal combination wordmark or the
+   square emblem, blue on a transparent canvas so both themes read it. */
+.mark {
+  display: block;
+  object-fit: contain;
+  user-select: none;
 }

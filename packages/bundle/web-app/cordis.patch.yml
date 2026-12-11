@@ -16,8 +16,11 @@
 
 - id: system-prompt
   config:
+    # Enterprise office-assistant persona (IDN-02): the role description aligns
+    # with the built-in harness:identity contract; no upstream model-vendor
+    # branding and no {{model}} interpolation here.
     personaPrefix: >-
-      You are a coding agent powered by the {{model}} model.
+      You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.
 
 # Full-text session search is opt-in (the base row's `openAt: never`). This
 # restatement keeps the Web values on one ephemeral in-memory index; a

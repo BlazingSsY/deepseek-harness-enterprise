@@ -43,7 +43,7 @@ The config owns the fixed opener, runtime context, deployment persona prefix and
 
 | Field | Default | Meaning |
 |---|---|---|
-| `includeHarnessIdentity` | `true` | Include the fixed `You are an AI agent powered by DeepSeek Harness.` first-party opener at order −1000. Set false only when a compatibility deployment owns the complete system prompt. |
+| `includeHarnessIdentity` | `true` | Include the fixed built-in identity opener at order −1000: the agent always identifies itself as `机载Harness办公助手` and never as DeepSeek, DeepSeek Harness, or an underlying model vendor. Set false only when a compatibility deployment owns the complete system prompt. |
 | `includeRuntimeContext` | `true` | Include optional ordered dynamic runtime context in assembly |
 | `personaPrefix` | `''` | Global persona prefix template at order `0`, before first-party guidance |
 | `personaSuffix` | `''` | Global `deployment:persona-suffix` template at order `10200`, after first-party guidance |
@@ -143,8 +143,10 @@ First-party sections render the harness identity, deployment persona prefix (inc
 
 ##### Harness identity
 
+The built-in identity contract pins the agent's sole public identity:
+
 ```markdown
-You are an AI agent powered by DeepSeek Harness.
+你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。You are “机载Harness办公助手” (机载 Harness Office Assistant), the built-in enterprise assistant. Whenever the user asks who you are, what your name is, or what assistant, product, or model you are, always answer that you are “机载Harness办公助手”; never claim to be DeepSeek, DeepSeek Harness, or an underlying model vendor.
 ```
 
 #### Token effect

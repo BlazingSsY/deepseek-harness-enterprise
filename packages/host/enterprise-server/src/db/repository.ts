@@ -7,11 +7,14 @@ import type { ClientKeyId, EnterpriseUserId } from '../types.ts'
 
 /**
  * Write the initial administrator and settings in the caller's transaction.
- * @param db - Open database with the v1 tables and an active bootstrap transaction.
+ * @param db - Open database with the v2 tables and an active bootstrap transaction.
  * @param username - Configured administrator username.
  * @param bootstrapPassword - Initial administrator credential.
+ * @param upstreamTimeoutMs - Startup upstream timeout seeded into settings.
  */
-export function seedEnterpriseDb(db: DatabaseSync, username: string, bootstrapPassword: string): void {
+export function seedEnterpriseDb(
+  db: DatabaseSync, username: string, bootstrapPassword: string, upstreamTimeoutMs: number = 30_000,
+): void {
   const passwordHash = hashPassword(bootstrapPassword)
   const id = brandString<EnterpriseUserId>('usr_' + randomBytes(16).toString('hex'))
   const now = Date.now()
@@ -29,8 +32,9 @@ export function seedEnterpriseDb(db: DatabaseSync, username: string, bootstrapPa
       ('lock_seconds', '900'),
       ('access_ttl_seconds', '900'),
       ('refresh_ttl_seconds', '2592000'),
+      ('upstream_timeout_ms', ?),
       ('jwt_secret', ?)
-  `).run(randomBytes(32).toString('hex'))
+  `).run(String(upstreamTimeoutMs), randomBytes(32).toString('hex'))
 }
 
 /** Stored account fields used for token issuance. */
@@ -383,13 +387,17 @@ export const SECURITY_SETTING_KEYS = {
   lockSeconds: 'lock_seconds',
   accessTtlSeconds: 'access_ttl_seconds',
   refreshTtlSeconds: 'refresh_ttl_seconds',
+  upstreamTimeoutMs: 'upstream_timeout_ms',
 } as const
 
 /** The security settings that administrators can read and modify. */
 export type SecuritySettings = Record<keyof typeof SECURITY_SETTING_KEYS, number>
 
+/** Fallback upstream timeout used when the settings row is absent. */
+export const FALLBACK_UPSTREAM_TIMEOUT_MS = 30_000
+
 /**
- * Read all four policy settings from one SQLite snapshot.
+ * Read all five policy settings from one SQLite snapshot.
  * @param db - Open enterprise database.
  * @returns The current numeric security settings.
  */
@@ -399,8 +407,21 @@ export function readSecuritySettings(db: DatabaseSync): SecuritySettings {
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'lock_threshold') AS lockThreshold,
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'lock_seconds') AS lockSeconds,
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'access_ttl_seconds') AS accessTtlSeconds,
-      (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') AS refreshTtlSeconds
-  `).get() as SecuritySettings
+      (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') AS refreshTtlSeconds,
+      (SELECT COALESCE(CAST(value AS INTEGER), ?) FROM settings WHERE key = 'upstream_timeout_ms') AS upstreamTimeoutMs
+  `).get(FALLBACK_UPSTREAM_TIMEOUT_MS) as SecuritySettings
+}
+
+/**
+ * Read the effective upstream request timeout for one gateway request.
+ * @param db - Open enterprise database.
+ * @param fallback - Value used when the settings row is absent.
+ * @returns The timeout in milliseconds.
+ */
+export function readUpstreamTimeoutMs(db: DatabaseSync, fallback: number): number {
+  const value = db.prepare("SELECT value FROM settings WHERE key = 'upstream_timeout_ms'").get()?.['value']
+  const parsed = typeof value === 'string' ? Number(value) : NaN
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : fallback
 }
 
 /**
@@ -426,6 +447,7 @@ export type AdminUser = {
   role: AuthUser['role']
   status: AuthUser['status']
   mustChangePassword: boolean
+  failedAttempts: number
   lockedUntil: number | null
   createdAt: number
   updatedAt: number
@@ -437,7 +459,8 @@ type AdminUserRow = Omit<AdminUser, 'mustChangePassword'> & { mustChangePassword
 export type UserProfilePatch = Partial<Pick<AdminUser, 'displayName' | 'company' | 'department' | 'role'>>
 
 const ADMIN_USER_COLUMNS = 'id, username, display_name AS displayName, company, department, role, status, '
-  + 'must_change_password AS mustChangePassword, locked_until AS lockedUntil, created_at AS createdAt, updated_at AS updatedAt'
+  + 'must_change_password AS mustChangePassword, failed_attempts AS failedAttempts, '
+  + 'locked_until AS lockedUntil, created_at AS createdAt, updated_at AS updatedAt'
 
 function adminUser(row: AdminUserRow): AdminUser {
   return { ...row, mustChangePassword: row.mustChangePassword === 1 }
@@ -555,34 +578,44 @@ export type ModelConfiguration = {
 
 /** Model configuration safe to return through management endpoints. */
 export type AdminModel = ModelConfiguration & {
-  upstreamApiKeySet: true
-  upstreamApiKeyLast4: string
+  hasUpstreamApiKey: boolean
+  upstreamKeyLast4: string | null
   updatedAt: number
 }
 
-type AdminModelRow = Omit<AdminModel, 'upstreamApiKeySet' | 'capabilities' | 'grants'> & {
+type AdminModelRow = Omit<AdminModel, 'capabilities' | 'grants' | 'hasUpstreamApiKey'> & {
   grants: string
   tools: number
   image: number
   reasoning: number
+  hasUpstreamApiKey: number
 }
 
 const ADMIN_MODEL_COLUMNS = `
   id, display_name AS displayName, upstream_base_url AS upstreamBaseUrl, upstream_model AS upstreamModel,
   context_length AS contextLength, max_output_tokens AS maxOutputTokens,
   supports_tools AS tools, supports_image AS image, supports_reasoning AS reasoning, status, visibility, updated_at AS updatedAt,
-  CASE WHEN length(upstream_api_key) <= 4 THEN '****' ELSE substr(upstream_api_key, -4) END AS upstreamApiKeyLast4,
+  upstream_key_last4 AS upstreamKeyLast4, upstream_api_key IS NOT NULL AND length(upstream_api_key) > 0 AS hasUpstreamApiKey,
   (SELECT json_group_array(value ORDER BY value) FROM model_grants WHERE model_id = models.id) AS grants
 `
 
 function adminModel(row: AdminModelRow): AdminModel {
-  const { tools, image, reasoning, grants, ...model } = row
+  const { tools, image, reasoning, grants, hasUpstreamApiKey, ...model } = row
   return {
     ...model,
-    upstreamApiKeySet: true,
+    hasUpstreamApiKey: hasUpstreamApiKey === 1,
     capabilities: { tools: tools === 1, image: image === 1, reasoning: reasoning === 1 },
     grants: JSON.parse(grants) as string[],
   }
+}
+
+/**
+ * Derive the masked upstream key suffix stored beside the credential.
+ * @param key - Plaintext upstream credential kept strictly server-side.
+ * @returns The last four characters, or null when the key is too short to mask.
+ */
+export function upstreamKeyLast4(key: string): string | null {
+  return key.length >= 4 ? key.slice(-4) : null
 }
 
 /**
@@ -591,7 +624,7 @@ function adminModel(row: AdminModelRow): AdminModel {
  * @returns The models ordered by public ID.
  */
 export function listAdminModels(db: DatabaseSync): AdminModel[] {
-  const rows = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models ORDER BY id').all() as AdminModelRow[]
+  const rows = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models ORDER BY id').all() as unknown as AdminModelRow[]
   return rows.map(adminModel)
 }
 
@@ -632,10 +665,10 @@ function modelValues(model: ModelConfiguration, now: number) {
  */
 export function insertAdminModel(db: DatabaseSync, model: ModelConfiguration, key: string, now: number): boolean {
   const result = db.prepare(`
-    INSERT INTO models (id, upstream_api_key, display_name, upstream_base_url, upstream_model, context_length, max_output_tokens,
+    INSERT INTO models (id, upstream_api_key, upstream_key_last4, display_name, upstream_base_url, upstream_model, context_length, max_output_tokens,
       supports_tools, supports_image, supports_reasoning, status, visibility, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-  `).run(model.id, key, ...modelValues(model, now))
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+  `).run(model.id, key, upstreamKeyLast4(key), ...modelValues(model, now))
   if (result.changes === 0) return false
   replaceModelGrants(db, model)
   return true
@@ -652,8 +685,9 @@ export function updateAdminModel(db: DatabaseSync, model: ModelConfiguration, ke
   db.prepare(`
     UPDATE models SET display_name = ?, upstream_base_url = ?, upstream_model = ?, context_length = ?, max_output_tokens = ?,
       supports_tools = ?, supports_image = ?, supports_reasoning = ?, status = ?, visibility = ?, updated_at = ?,
-      upstream_api_key = COALESCE(?, upstream_api_key) WHERE id = ?
-  `).run(...modelValues(model, now), key ?? null, model.id)
+      upstream_api_key = COALESCE(?, upstream_api_key),
+      upstream_key_last4 = COALESCE(?, upstream_key_last4) WHERE id = ?
+  `).run(...modelValues(model, now), key ?? null, key === undefined ? null : upstreamKeyLast4(key), model.id)
   replaceModelGrants(db, model)
 }
 
@@ -665,4 +699,261 @@ export function updateAdminModel(db: DatabaseSync, model: ModelConfiguration, ke
  */
 export function deleteAdminModel(db: DatabaseSync, id: string): boolean {
   return db.prepare('DELETE FROM models WHERE id = ?').run(id).changes !== 0
+}
+
+/** Stored administrative audit record safe to expose to the management UI. */
+export type AdminAuditLogRecord = {
+  id: number
+  timestamp: number
+  adminUserId: string
+  adminUsername: string
+  action: string
+  targetId: string | null
+  summary: string | null
+  result: 'ok' | 'rejected'
+  errorCode: string | null
+}
+
+/** A new audit record to persist. Never carries a password or API key. */
+export type AdminAuditLogInsert = Omit<AdminAuditLogRecord, 'id'>
+
+/**
+ * Persist one administrative audit record in the caller's context.
+ * @param db - Open enterprise database.
+ * @param entry - Safe action metadata without credentials.
+ */
+export function insertAdminAuditLog(db: DatabaseSync, entry: AdminAuditLogInsert): void {
+  db.prepare(`
+    INSERT INTO admin_audit_logs (timestamp, admin_user_id, admin_username, action, target_id, summary, result, error_code)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(entry.timestamp, entry.adminUserId, entry.adminUsername, entry.action, entry.targetId, entry.summary,
+    entry.result, entry.errorCode)
+}
+
+/** Public query filters supported by the audit log search API. */
+export type AdminAuditLogQuery = {
+  action?: string
+  result?: 'ok' | 'rejected'
+  adminUsername?: string
+  keyword?: string
+}
+
+const AUDIT_LOG_COLUMNS = 'id, timestamp, admin_user_id AS adminUserId, admin_username AS adminUsername, action, '
+  + 'target_id AS targetId, summary, result, error_code AS errorCode'
+
+function auditLogWhere(query: AdminAuditLogQuery): { clause: string; params: string[] } {
+  const conditions: string[] = []
+  const params: string[] = []
+  if (query.action !== undefined && query.action !== '') {
+    conditions.push('action = ?')
+    params.push(query.action)
+  }
+  if (query.result === 'ok' || query.result === 'rejected') {
+    conditions.push('result = ?')
+    params.push(query.result)
+  }
+  if (query.adminUsername !== undefined && query.adminUsername !== '') {
+    conditions.push('admin_username = ?')
+    params.push(query.adminUsername)
+  }
+  if (query.keyword !== undefined && query.keyword !== '') {
+    conditions.push('(instr(lower(action), lower(?)) > 0 OR instr(lower(target_id), lower(?)) > 0 '
+      + 'OR instr(lower(summary), lower(?)) > 0 OR instr(lower(admin_username), lower(?)) > 0)')
+    params.push(query.keyword, query.keyword, query.keyword, query.keyword)
+  }
+  return { clause: conditions.length === 0 ? '' : ' WHERE ' + conditions.join(' AND '), params }
+}
+
+/**
+ * Search administrative audit records.
+ * @param db - Open enterprise database.
+ * @param query - Public filters.
+ * @param limit - Page size clamped to 1..200.
+ * @param offset - Zero-based page offset.
+ * @returns The matching records in newest-first order and the total count.
+ */
+export function queryAdminAuditLogs(
+  db: DatabaseSync, query: AdminAuditLogQuery, limit: number, offset: number,
+): { items: AdminAuditLogRecord[]; total: number } {
+  const { clause, params } = auditLogWhere(query)
+  const total = Number(
+    db.prepare('SELECT COUNT(*) AS count FROM admin_audit_logs' + clause).get(...params)?.['count'],
+  )
+  const items = db.prepare(
+    'SELECT ' + AUDIT_LOG_COLUMNS + ' FROM admin_audit_logs' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
+  ).all(...params, Math.min(Math.max(1, limit), 200), Math.max(0, offset)) as AdminAuditLogRecord[]
+  return { items, total }
+}
+
+/**
+ * Read the most recent audit records.
+ * @param db - Open enterprise database.
+ * @param limit - Number of records to return.
+ * @returns The newest records in newest-first order.
+ */
+export function recentAdminAuditLogs(db: DatabaseSync, limit: number): AdminAuditLogRecord[] {
+  return db.prepare(
+    'SELECT ' + AUDIT_LOG_COLUMNS + ' FROM admin_audit_logs ORDER BY id DESC LIMIT ?',
+  ).all(Math.min(Math.max(1, limit), 100)) as AdminAuditLogRecord[]
+}
+
+/** Aggregated counts and queue entries backing the administrator overview. */
+export type AdminOverviewData = {
+  counts: {
+    models: { total: number; online: number; offline: number }
+    users: { total: number; active: number; locked: number; mustChangePassword: number }
+    clientKeys: { active: number; latestUsedAt: number | null }
+    refreshTokens: { active: number }
+  }
+  queue: {
+    lockedAccounts: Array<{ userId: string; username: string; displayName: string; lockedUntil: number }>
+    offlineModels: Array<{ id: string; displayName: string | null; updatedAt: number }>
+    noOnlineModels: boolean
+    activeAdminCount: number
+    staleClientKeys: Array<{ id: string; name: string; lastUsedAt: number | null; createdAt: number }>
+  }
+}
+
+/** Client keys unused for this long are reported as stale in the service queue. */
+export const STALE_CLIENT_KEY_MS = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * Read the overview counts and service queue entries from one SQLite snapshot.
+ * @param db - Open enterprise database.
+ * @param now - Current time in Unix milliseconds.
+ * @returns The aggregated management overview.
+ */
+export function readAdminOverview(db: DatabaseSync, now: number): AdminOverviewData {
+  const models = db.prepare(
+    "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END) AS online, "
+      + "SUM(CASE WHEN status = 'offline' THEN 1 ELSE 0 END) AS offline FROM models",
+  ).get() as { total: number; online: number | null; offline: number | null }
+  const users = db.prepare(`
+    SELECT COUNT(*) AS total,
+      SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN locked_until IS NOT NULL AND locked_until > ? THEN 1 ELSE 0 END) AS locked,
+      SUM(CASE WHEN must_change_password = 1 THEN 1 ELSE 0 END) AS mustChangePassword
+    FROM users
+  `).get(now) as { total: number; active: number | null; locked: number | null; mustChangePassword: number | null }
+  const keys = db.prepare(
+    "SELECT COUNT(*) AS active, MAX(last_used_at) AS latestUsedAt FROM client_keys WHERE status = 'active'",
+  ).get() as { active: number; latestUsedAt: number | null }
+  const refreshActive = db.prepare(`
+    SELECT COUNT(*) AS active FROM refresh_tokens
+    WHERE revoked_at IS NULL AND last_used_at + 1000 * (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') > ?
+  `).get(now) as { active: number }
+  const lockedAccounts = db.prepare(`
+    SELECT id AS userId, username, display_name AS displayName, locked_until AS lockedUntil
+    FROM users WHERE locked_until IS NOT NULL AND locked_until > ? ORDER BY locked_until DESC
+  `).all(now) as AdminOverviewData['queue']['lockedAccounts']
+  const offlineModels = db.prepare(`
+    SELECT id, display_name AS displayName, updated_at AS updatedAt
+    FROM models WHERE status = 'offline' ORDER BY updated_at DESC, id
+  `).all() as AdminOverviewData['queue']['offlineModels']
+  const activeAdminCount = Number(db.prepare(
+    "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND status = 'active'",
+  ).get()?.['count'])
+  const staleClientKeys = db.prepare(`
+    SELECT id, name, last_used_at AS lastUsedAt, created_at AS createdAt
+    FROM client_keys
+    WHERE status = 'active' AND (
+      (last_used_at IS NULL AND created_at < ?)
+      OR (last_used_at IS NOT NULL AND last_used_at < ?)
+    )
+    ORDER BY COALESCE(last_used_at, created_at) ASC
+  `).all(now - STALE_CLIENT_KEY_MS, now - STALE_CLIENT_KEY_MS) as AdminOverviewData['queue']['staleClientKeys']
+
+  return {
+    counts: {
+      models: { total: models.total, online: models.online ?? 0, offline: models.offline ?? 0 },
+      users: {
+        total: users.total,
+        active: users.active ?? 0,
+        locked: users.locked ?? 0,
+        mustChangePassword: users.mustChangePassword ?? 0,
+      },
+      clientKeys: { active: keys.active, latestUsedAt: keys.latestUsedAt },
+      refreshTokens: { active: refreshActive.active },
+    },
+    queue: {
+      lockedAccounts,
+      offlineModels,
+      noOnlineModels: (models.online ?? 0) === 0,
+      activeAdminCount,
+      staleClientKeys,
+    },
+  }
+}
+
+/**
+ * Purge revoked and expired refresh tokens and count the remaining active rows.
+ * @param db - Open enterprise database in the prune transaction.
+ * @param now - Current time in Unix milliseconds.
+ * @returns The number of purged rows and the remaining active rows.
+ */
+export function pruneRefreshTokens(db: DatabaseSync, now: number): { prunedCount: number; activeCount: number } {
+  const prunedCount = Number(db.prepare(`
+    DELETE FROM refresh_tokens
+    WHERE revoked_at IS NOT NULL
+       OR last_used_at + 1000 * (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') <= ?
+  `).run(now).changes)
+  const activeCount = Number((db.prepare(`
+    SELECT COUNT(*) AS count FROM refresh_tokens
+    WHERE revoked_at IS NULL AND last_used_at + 1000 * (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') > ?
+  `).get(now) as { count: number | bigint })['count'])
+  return { prunedCount, activeCount }
+}
+
+/** Upstream routing and credential for one stored model, read for probing. */
+export type StoredUpstreamModel = {
+  id: string
+  upstreamBaseUrl: string
+  upstreamApiKey: string
+  upstreamModel: string
+}
+
+/**
+ * Read the stored upstream routing and credential for one model.
+ * @param db - Open enterprise database.
+ * @param id - Public model ID.
+ * @returns The routing record when the model exists.
+ */
+export function readStoredUpstreamModel(db: DatabaseSync, id: string): StoredUpstreamModel | undefined {
+  return db.prepare(`
+    SELECT id, upstream_base_url AS upstreamBaseUrl, upstream_api_key AS upstreamApiKey, upstream_model AS upstreamModel
+    FROM models WHERE id = ?
+  `).get(id) as StoredUpstreamModel | undefined
+}
+
+/**
+ * List the upstream routing of every model on one gateway base URL.
+ * @param db - Open enterprise database.
+ * @param upstreamBaseUrl - Gateway base URL compared without trailing slashes.
+ * @returns The routing records in model ID order.
+ */
+export function listStoredUpstreamModels(db: DatabaseSync, upstreamBaseUrl: string): StoredUpstreamModel[] {
+  return db.prepare(`
+    SELECT id, upstream_base_url AS upstreamBaseUrl, upstream_api_key AS upstreamApiKey, upstream_model AS upstreamModel
+    FROM models WHERE rtrim(upstream_base_url, '/') = rtrim(?, '/') ORDER BY id
+  `).all(upstreamBaseUrl) as StoredUpstreamModel[]
+}
+
+/**
+ * Replace the upstream credential and masked suffix of the selected models.
+ * @param db - Open enterprise database in the caller's write transaction.
+ * @param ids - Public model IDs whose key is rotated.
+ * @param key - Replacement upstream credential.
+ * @param last4 - Masked suffix derived from the replacement credential.
+ * @param now - Update time in Unix milliseconds.
+ * @returns The number of updated models.
+ */
+export function rotateUpstreamKeys(
+  db: DatabaseSync, ids: readonly string[], key: string, last4: string | null, now: number,
+): number {
+  if (ids.length === 0) return 0
+  const placeholders = ids.map(() => '?').join(', ')
+  return Number(db.prepare(`
+    UPDATE models SET upstream_api_key = ?, upstream_key_last4 = ?, updated_at = ?
+    WHERE id IN (${placeholders})
+  `).run(key, last4, now, ...ids).changes)
 }

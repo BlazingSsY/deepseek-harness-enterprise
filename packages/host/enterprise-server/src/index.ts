@@ -4,16 +4,23 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-timer'
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
-import { openEnterpriseDb } from './db/schema.ts'
-import { adminRoutes, clientKeysRoute, modelsRoute, settingsRoute, usersRoute } from './http/admin-routes.ts'
+import { readUpstreamTimeoutMs } from './db/repository.ts'
+import { ENTERPRISE_SERVER_SCHEMA_VERSION, openEnterpriseDb } from './db/schema.ts'
+import {
+  adminRoutes, auditLogsRoute, clientKeysRoute, modelsRoute, overviewRoute, sessionsRoute, settingsRoute, usersRoute,
+} from './http/admin-routes.ts'
 import { createAdminStatic } from './http/admin-static.ts'
 import { createChangePasswordHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
 import { gatewayRoutes } from './http/gateway-routes.ts'
+import { AdminAuditRecorder, AuditLogService } from './services/audit-log-service.ts'
 import { AuthService } from './services/auth-service.ts'
 import { ClientKeyService } from './services/client-key-service.ts'
 import { ModelAdminService } from './services/model-admin-service.ts'
+import { OverviewService } from './services/overview-service.ts'
 import { ProxyService } from './services/proxy-service.ts'
+import { SessionService } from './services/session-service.ts'
 import { SettingsService } from './services/settings-service.ts'
+import { UpstreamProbeService } from './services/upstream-probe-service.ts'
 import { UserAdminService } from './services/user-admin-service.ts'
 import type { EnterpriseDbConfig } from './types.ts'
 
@@ -111,19 +118,28 @@ export default class EnterpriseServer extends Service {
         handler: createChangePasswordHandler(auth, config.maxJsonBodyBytes),
       })
 
-      const proxy = new ProxyService(db, config.upstreamTimeoutMs, ctx.logger)
+      const proxy = new ProxyService(db, () => readUpstreamTimeoutMs(db, config.upstreamTimeoutMs), ctx.logger)
       yield () => proxy.close()
       for (const route of gatewayRoutes(db, proxy, config.maxJsonBodyBytes, now, ctx.logger)) {
         yield ctx.webServer.register(route)
       }
 
+      const audit = new AdminAuditRecorder(ctx.logger, new AuditLogService(db, now))
+      const upstreamProbe = new UpstreamProbeService(db)
       const users = new UserAdminService(db, now)
       yield () => users.close()
-      for (const route of adminRoutes(auth, config.maxJsonBodyBytes)) yield ctx.webServer.register(route)
-      yield ctx.webServer.register(usersRoute(auth, users, config.maxJsonBodyBytes, config.maxCsvBodyBytes, ctx.logger))
-      yield ctx.webServer.register(modelsRoute(auth, new ModelAdminService(db, now), config.maxJsonBodyBytes, ctx.logger))
-      yield ctx.webServer.register(clientKeysRoute(auth, new ClientKeyService(db, now), config.maxJsonBodyBytes, ctx.logger))
-      yield ctx.webServer.register(settingsRoute(auth, new SettingsService(db), config.maxJsonBodyBytes, ctx.logger))
+      for (const route of adminRoutes(auth, config.maxJsonBodyBytes, audit)) yield ctx.webServer.register(route)
+      yield ctx.webServer.register(usersRoute(auth, users, config.maxJsonBodyBytes, config.maxCsvBodyBytes, audit))
+      yield ctx.webServer.register(modelsRoute(
+        auth, new ModelAdminService(db, now, upstreamProbe), upstreamProbe, config.maxJsonBodyBytes, audit,
+      ))
+      yield ctx.webServer.register(clientKeysRoute(auth, new ClientKeyService(db, now), config.maxJsonBodyBytes, audit))
+      yield ctx.webServer.register(settingsRoute(auth, new SettingsService(db), config.maxJsonBodyBytes, audit))
+      yield ctx.webServer.register(overviewRoute(
+        auth, new OverviewService(db, now, ENTERPRISE_SERVER_SCHEMA_VERSION),
+      ))
+      yield ctx.webServer.register(auditLogsRoute(auth, new AuditLogService(db, now)))
+      yield ctx.webServer.register(sessionsRoute(auth, new SessionService(db, now), audit))
       const adminStatic = await createAdminStatic(config.adminStaticDir ?? DEFAULT_ADMIN_STATIC_DIR)
       yield ctx.webServer.registerFallback(adminStatic)
 

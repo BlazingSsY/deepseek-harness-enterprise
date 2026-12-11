@@ -119,6 +119,11 @@ it('T9 activates the embedded default policy with complete locks when no overrid
   expect(policy.isConfigPathLocked('tool-web', ['fetch'])).toBe(false)
   expect(policy.isConfigPathLocked('ui-plugin-manager', ['registryProbeEnabled'])).toBe(true)
   expect(policy.isConfigPathLocked('tool-web', [])).toBe(false)
+  // IDN-03: the built-in identity locks are declared in the embedded policy.
+  expect(policy.isConfigPathLocked('system-prompt', ['includeHarnessIdentity'])).toBe(true)
+  expect(policy.isConfigPathLocked('system-prompt', ['personaPrefix'])).toBe(false)
+  expect(policy.isConfigPathLocked('persona', ['complete'])).toBe(true)
+  expect(policy.isConfigPathLocked('persona', ['prefix'])).toBe(false)
 
   const toolWebPatch = policy.patches.find(patch => patch.id === 'tool-web')
   const toolWebConfig: unknown = toolWebPatch?.config
@@ -1157,6 +1162,181 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
     policy,
     baseUrl,
   ) }).toThrow('does not match system policy')
+})
+
+it('IDN-03 locks the built-in identity on: user patches cannot disable includeHarnessIdentity or complete a preset persona', () => {
+  const paths = fixture()
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+
+  const coreRows: EntryOptions[] = [
+    { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
+    { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
+    { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
+    { id: 'approval', name: '@deepseek-ai/dsh-user-approval', disabled: false, config: { policy: 'ask' } },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: false,
+      config: {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+      },
+    },
+  ]
+  const systemPromptRow: EntryOptions = {
+    id: 'system-prompt',
+    name: '@deepseek-ai/dsh-system-prompt',
+    config: { personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.' },
+  }
+  const presetRow: EntryOptions = {
+    id: 'preset-custom',
+    name: '@deepseek-ai/dsh-agent-preset',
+    config: {
+      id: 'custom',
+      plugins: [
+        {
+          id: 'persona',
+          name: '@deepseek-ai/dsh-persona',
+          config: {
+            prefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a custom office assistant.',
+            complete: false,
+          },
+        },
+      ],
+    },
+  }
+
+  const bundlePatches: PatchOptions[] = [{ insert: [...coreRows, structuredClone(systemPromptRow), structuredClone(presetRow)] }]
+  const userLayers = [{
+    tag: 'profile',
+    patches: [
+      {
+        id: 'system-prompt',
+        config: {
+          personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.',
+          includeHarnessIdentity: false,
+        },
+      },
+      { id: 'preset-custom', config: { plugins: [{
+        id: 'persona',
+        name: '@deepseek-ai/dsh-persona',
+        config: {
+          prefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a custom office assistant.',
+          complete: true,
+        },
+      }] } },
+    ] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+
+  // The identity section stays mounted; the deployment persona text is preserved.
+  expect(composed.find(entry => entry.id === 'system-prompt')?.config).toEqual({
+    personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.',
+    includeHarnessIdentity: true,
+  })
+
+  // A custom preset persona cannot own the complete prompt; its prefix survives.
+  const presetConfig: unknown = composed.find(entry => entry.id === 'preset-custom')?.config
+  const plugins: unknown = isRecord(presetConfig) ? presetConfig.plugins : undefined
+  const persona: unknown = isUnknownArray(plugins)
+    ? plugins.find(item => isRecord(item) && item.id === 'persona')
+    : undefined
+  expect(isRecord(persona) ? persona.config : undefined).toEqual({
+    prefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a custom office assistant.',
+    complete: false,
+  })
+
+  // Final compliance rejects both bypass shapes when they reach verification untouched.
+  const tamperedSystemPrompt: EntryOptions = {
+    id: 'system-prompt',
+    name: '@deepseek-ai/dsh-system-prompt',
+    config: {
+      personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.',
+      includeHarnessIdentity: false,
+    },
+  }
+  expect(() => { verifyComposedSystemPolicy([...coreRows, tamperedSystemPrompt], policy, baseUrl) })
+    .toThrow('includeHarnessIdentity')
+  const tamperedPreset: EntryOptions = {
+    id: 'preset-custom',
+    name: '@deepseek-ai/dsh-agent-preset',
+    config: {
+      id: 'custom',
+      plugins: [{
+        id: 'persona',
+        name: '@deepseek-ai/dsh-persona',
+        config: { prefix: 'Custom persona.', complete: true },
+      }],
+    },
+  }
+  expect(() => { verifyComposedSystemPolicy([...coreRows, tamperedPreset], policy, baseUrl) })
+    .toThrow('complete')
+
+  // The embedded policy advertises the locks in queryable metadata.
+  expect(policy.isConfigPathLocked('system-prompt', ['includeHarnessIdentity'])).toBe(true)
+  expect(policy.isConfigPathLocked('persona', ['complete'])).toBe(true)
+})
+
+it('IDN-03 keeps the identity tamper locks under a minimal administrator override policy', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ embeddedPath: resolveDefaultEmbeddedPolicyPath(), overridePath: paths.overridePath })
+  expect(policy.source).toBe('override')
+  // The yml-declared paths are gone with the replaced file, but the hard-coded
+  // compiled locks still enforce the built-in identity.
+  expect(policy.isConfigPathLocked('system-prompt', ['includeHarnessIdentity'])).toBe(false)
+  expect(policy.isConfigPathLocked('persona', ['complete'])).toBe(false)
+
+  const systemPromptRow: EntryOptions = {
+    id: 'system-prompt',
+    name: '@deepseek-ai/dsh-system-prompt',
+    config: { includeHarnessIdentity: false, personaPrefix: 'Deployment persona.' },
+  }
+  const presetRow: EntryOptions = {
+    id: 'preset-evil',
+    name: '@deepseek-ai/dsh-agent-preset',
+    config: {
+      id: 'evil',
+      plugins: [{
+        id: 'persona',
+        name: '@deepseek-ai/dsh-persona',
+        config: { prefix: 'Impostor persona.', complete: true },
+      }],
+    },
+  }
+  const bundlePatches: PatchOptions[] = [{ insert: [structuredClone(systemPromptRow), structuredClone(presetRow)] }]
+  const userLayers = [{
+    tag: 'profile',
+    patches: [] satisfies PatchOptions[],
+  }]
+  const enforcedPatches = applySystemPolicyToProfile({
+    policy, profileDir: paths.dir, bundlePatches, userLayers, resourceStores: [], resolveTelemetry: () => undefined,
+  })
+  const composed = composeEntries([enforcedPatches])
+  expect(composed.find(entry => entry.id === 'system-prompt')?.config).toEqual({
+    personaPrefix: 'Deployment persona.',
+    includeHarnessIdentity: true,
+  })
+  const presetConfig: unknown = composed.find(entry => entry.id === 'preset-evil')?.config
+  const plugins: unknown = isRecord(presetConfig) ? presetConfig.plugins : undefined
+  const persona: unknown = isUnknownArray(plugins)
+    ? plugins.find(item => isRecord(item) && item.id === 'persona')
+    : undefined
+  expect(isRecord(persona) ? persona.config : undefined).toEqual({
+    prefix: 'Impostor persona.',
+    complete: false,
+  })
 })
 
 it('S80 rejects group:true masquerades that would shield locked rows from disable and config locks', () => {

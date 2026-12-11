@@ -28,6 +28,9 @@
     "static/**",
     "lib/types/**/*.d.ts"
   ],
+  "scripts": {
+    "build:admin-ui": "vite build --config admin-ui/vite.config.ts"
+  },
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh-brand": "workspace:*",
@@ -38,7 +41,13 @@
     "@deepseek-ai/cordis": "workspace:~"
   },
   "devDependencies": {
+    "@ant-design/icons": "^5.6.1",
     "@deepseek-ai/cordis": "workspace:~",
-    "@deepseek-ai/cordis-plugin-timer": "workspace:~"
+    "@deepseek-ai/cordis-plugin-timer": "workspace:~",
+    "@vitejs/plugin-react": "^4.7.0",
+    "antd": "^5.29.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^6.4.3"
   }
 }

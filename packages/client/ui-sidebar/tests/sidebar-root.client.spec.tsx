@@ -227,7 +227,7 @@ describe('SidebarRoot shell', () => {
 
     expect(screen.getByText('JZ_Harness_Assistant')).toBeTruthy()
     expect(screen.getByText('1.2.3-rc.4-0123456-dirty')).toBeTruthy()
-    expect(container.querySelector('svg')).not.toBeNull()
+    expect(container.querySelector('img[alt=""]')).not.toBeNull()
   })
 
   it.each([
@@ -295,7 +295,7 @@ describe('SidebarRoot shell', () => {
     // The fallback mark copies too, and its click still reaches document.
     const documentClick = vi.fn()
     document.addEventListener('click', documentClick)
-    const mark = screen.getByText('JZ_Harness_Assistant').closest('[aria-hidden]')!.querySelector('svg')!
+    const mark = screen.getByText('JZ_Harness_Assistant').closest('[aria-hidden]')!.querySelector('img')!
     await act(async () => { fireEvent.click(mark) })
     document.removeEventListener('click', documentClick)
     expect(documentClick).toHaveBeenCalledOnce()
@@ -314,7 +314,7 @@ describe('SidebarRoot shell', () => {
   })
 
   it('retains the local-build fallback without complete build metadata', () => {
-    render(<SidebarRoot
+    const { container } = render(<SidebarRoot
       drawer={false}
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
@@ -328,7 +328,13 @@ describe('SidebarRoot shell', () => {
         options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
     />)
 
-    expect(screen.getByText('JZ_Harness_Assistant')).toBeTruthy()
+    // Without build metadata the expanded row shows only the horizontal
+    // 机载 wordmark fallback: the artwork carries the brand name,
+    // so no text rides beside it.
+    const mark = container.querySelector('img[alt=""]')
+    expect(mark).not.toBeNull()
+    expect(mark?.getAttribute('height')).toBe('26')
+    expect(screen.queryByText('JZ_Harness_Assistant')).toBeNull()
   })
 
   it('hands the region its wide flag and clamps expandSidebar to the collapsed state', () => {

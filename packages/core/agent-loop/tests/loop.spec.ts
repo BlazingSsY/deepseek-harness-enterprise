@@ -67,6 +67,9 @@ function systemOf(request: GenerateOptions | undefined): string | undefined {
   return head.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
 }
 
+/** The built-in 机载Harness办公助手 identity section text (dsh-system-prompt). */
+const IDENTITY = '你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。You are “机载Harness办公助手” (机载 Harness Office Assistant), the built-in enterprise assistant. Whenever the user asks who you are, what your name is, or what assistant, product, or model you are, always answer that you are “机载Harness办公助手”; never claim to be DeepSeek, DeepSeek Harness, or an underlying model vendor.'
+
 /** All user-message texts recorded in the log (to assert what actually ran). */
 function userTexts(agent: Agent): string[] {
   return agent.session.snapshotEvents()
@@ -544,7 +547,7 @@ describe('agent loop', () => {
     await waitForIdle(ctx, agent)
 
     const request = adapter.requests[0]
-    expect(systemOf(request)).toBe('You are an AI agent powered by DeepSeek Harness.\n\nYou are a test agent on mock.\n\nUse the noop tool wisely.')
+    expect(systemOf(request)).toBe(`${IDENTITY}\n\nYou are a test agent on mock.\n\nUse the noop tool wisely.`)
     expect(request!.tools?.map(t => t.name)).toEqual(['noop'])
   })
 
@@ -561,7 +564,7 @@ describe('agent loop', () => {
     send(agent, 'hi')
     await waitForIdle(ctx, agent)
 
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nA coding agent.')
+    expect(systemOf(adapter.requests[0])).toBe(`${IDENTITY}\n\nA coding agent.`)
     expect((await ctx.systemPrompt.assemble({ agent, scope: agent })).variables).not.toHaveProperty('cwd')
   })
 
@@ -599,7 +602,7 @@ describe('agent loop', () => {
     await waitForIdle(ctx, agent)
 
     expect(adapter.requests).toHaveLength(1)
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nIn /rescued.')
+    expect(systemOf(adapter.requests[0])).toBe(`${IDENTITY}\n\nIn /rescued.`)
     const turnEnds = agent.session.snapshotEvents().filter(e => e.type === 'turn/end')
     expect(turnEnds).toHaveLength(2)
     expect(turnEnds[1]?.type === 'turn/end' && turnEnds[1].data.reason.kind).toBe('completed')
@@ -616,7 +619,7 @@ describe('agent loop', () => {
 
     expect(adapter.requests).toHaveLength(1)
     expect(adapter.requests[0]!.model).toBe('mock')
-    expect(systemOf(adapter.requests[0])).toBe('You are an AI agent powered by DeepSeek Harness.\n\nYou run on mock.')
+    expect(systemOf(adapter.requests[0])).toBe(`${IDENTITY}\n\nYou run on mock.`)
   })
 
   it('sends no system message when system-prompt/assemble short-circuits with an empty assembly', async () => {
@@ -658,7 +661,7 @@ describe('agent loop', () => {
       send(agent, 'second')
       await secondIdle
       expect(adapter.requests).toHaveLength(2)
-      expect(systemOf(adapter.requests[1])).toBe('You are an AI agent powered by DeepSeek Harness.')
+      expect(systemOf(adapter.requests[1])).toBe(IDENTITY)
       expect(adapter.requests[1]?.messages.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
       const replacement = agent.session.snapshotEvents().findLast(event => event.type === 'system/message')
       expect(replacement).toMatchObject({

@@ -19,7 +19,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
+  IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast, Tooltip, useModalLayer,
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -29,6 +29,43 @@ import type {
 } from './contract/slots.ts'
 import { FIXED_PANEL_ID } from './panel-pins.ts'
 import css from './SidebarRoot.module.css'
+import avicAirborneLogo from './assets/avic-airborne-logo.png'
+import avicLogo from './assets/avic-logo.png'
+
+/** Height of the horizontal brand mark in the expanded row, in pixels. */
+const WIDE_BRAND_MARK_HEIGHT = 26
+
+/** Width/height ratio of the horizontal brand mark artwork. */
+const HORIZONTAL_MARK_ASPECT = 310 / 96
+
+/**
+ * The square 机载 emblem fallback, rendered when no package
+ * occupies the brand-mark slot. Decorative — the host wrapper is aria-hidden.
+ * @param props.size - square edge in pixels.
+ * @returns the mark img element.
+ */
+function AvicSquareMark({ size }: { size: number }) {
+  return <img src={avicLogo} alt="" width={size} height={size} className={css.markImage} draggable={false} />
+}
+
+/**
+ * The horizontal 机载 combination wordmark fallback for the
+ * expanded brand row: the artwork itself carries the brand name, so the row
+ * shows no text beside it. Decorative — the host wrapper is aria-hidden.
+ * @returns the mark img element.
+ */
+function AvicHorizontalMark() {
+  return (
+    <img
+      src={avicAirborneLogo}
+      alt=""
+      width={Math.round(WIDE_BRAND_MARK_HEIGHT * HORIZONTAL_MARK_ASPECT)}
+      height={WIDE_BRAND_MARK_HEIGHT}
+      className={css.markImage}
+      draggable={false}
+    />
+  )
+}
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
 const COLLAPSE_SETTLE_MS = 150
@@ -253,7 +290,7 @@ export function SidebarRoot({
   }
 
   const darwinDesktop = isDarwinDesktop()
-  // Rail resting state is the whale mark; hovering swaps in the panel icon
+  // Rail resting state is the square brand mark; hovering swaps in the panel icon
   // (the expand affordance, figma sidebar-hover flow). Expanded it is a plain
   // panel icon.
   const toggle = (
@@ -269,7 +306,7 @@ export function SidebarRoot({
       >
         {!wide && !windowsTitlebar && (
           <span className={css.railMark} aria-hidden="true">
-            {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
+            {renderSlot('sidebar.brand.mark', { size: 24, variant: 'square' }, { fallback: <AvicSquareMark size={24} /> })}
           </span>
         )}
         {/* Rail icons render at 18 (figma rail spec); expanded keeps the glyph-native sizes. */}
@@ -313,16 +350,18 @@ export function SidebarRoot({
           const identity = (
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
-                {renderSlot('sidebar.brand.mark', { size: 24 }, {
+                {renderSlot('sidebar.brand.mark', { size: WIDE_BRAND_MARK_HEIGHT, variant: 'horizontal' }, {
                   fallback: buildVersion === undefined
-                    ? <FishLogo size={24} />
-                    : <span className={css.copyVersion} data-copy-version onClick={copyVersion(buildVersion)}><FishLogo size={24} /></span>,
+                    ? <AvicHorizontalMark />
+                    : <span className={css.copyVersion} data-copy-version onClick={copyVersion(buildVersion)}><AvicHorizontalMark /></span>,
                 })}
               </span>
               <span className={css.brandName}>
                 {renderSlot('sidebar.brand.name', {}, {
+                  // The horizontal mark artwork already carries the wordmark, so
+                  // only the local-build diagnostics keep a name beside it.
                   fallback: buildVersion === undefined
-                    ? <span className={css.fallbackBrandName}>{t('brand.localBuild')}</span>
+                    ? null
                     : (
                       <span className={clsx(css.localBuildBrand, css.copyVersion)} data-copy-version onClick={copyVersion(buildVersion)}>
                         <span className={css.localBuildTitle}>{t('brand.localBuild')}</span>

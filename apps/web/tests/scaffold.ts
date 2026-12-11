@@ -1236,8 +1236,11 @@ export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string)
       let normalized = value
         .replace(/Anonymous user: [0-9a-f-]{36}(?=\.$)/gi, 'Anonymous user: {{anonymousUserId}}')
         // The checkout path and listener port differ per machine and run.
-        .replace(/Current DeepSeek Harness implementation checkout: "(?:[^"\\]|\\.)*"\./g, 'Current DeepSeek Harness implementation checkout: "{{sourceRoot}}".')
-        .replace(/Current DeepSeek Harness Web GUI URL: "(?:[^"\\]|\\.)*"\./g, 'Current DeepSeek Harness Web GUI URL: "{{webUrl}}".')
+        // Sessions admitted before the identity reform keep the legacy
+        // paragraph spelling verbatim (harness-dev-context legacy projection),
+        // so both spellings are normalized.
+        .replace(/Current (?:DeepSeek Harness|机载Harness办公助手) implementation checkout: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 implementation checkout: "{{sourceRoot}}".')
+        .replace(/Current (?:DeepSeek Harness|机载Harness办公助手) Web GUI URL: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 Web GUI URL: "{{webUrl}}".')
       for (const cwd of cwdSpellings) normalized = replaceWebCwd(normalized, cwd)
       return normalized
     })) as { type?: unknown; data?: { endpoint?: unknown } }

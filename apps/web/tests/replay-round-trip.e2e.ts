@@ -33,6 +33,10 @@ import {
 } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip', import.meta.url))
+/** The built-in 机载Harness办公助手 identity section text (IDN-01). */
+const IDENTITY = '你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。You are “机载Harness办公助手” (机载 Harness Office Assistant), the built-in enterprise assistant. Whenever the user asks who you are, what your name is, or what assistant, product, or model you are, always answer that you are “机载Harness办公助手”; never claim to be DeepSeek, DeepSeek Harness, or an underlying model vendor.'
+/** The deployment personaPrefix (IDN-02, dsh-web-app bundle). */
+const PERSONA = 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.'
 const FIXTURE = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/session.v3.jsonl', import.meta.url))
 const UI_EXPECTED = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/ui.expected.md', import.meta.url))
 const ECHO_EXPECTED = fileURLToPath(new URL('../../../snapshots/web/fresh-round-trip/submission-echo.expected.md', import.meta.url))
@@ -226,8 +230,8 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     if (system === undefined) throw new Error('the settled Web request has no system prompt')
     const paragraphs = system.split('\n\n')
     expect(paragraphs.slice(0, 2)).toEqual([
-      'You are an AI agent powered by DeepSeek Harness.',
-      'You are a coding agent powered by the deepseek-v4-flash model.',
+      IDENTITY,
+      PERSONA,
     ])
     const cwd = agent.session.header.cwd
     if (cwd === undefined) throw new Error('the Web session has no working directory')
@@ -236,7 +240,7 @@ describe('web e2e: fresh round trip through the real assembly', () => {
       .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
     expect(userText.some(text => text.includes(`Current working directory: ${JSON.stringify(cwd)}.`))).toBe(true)
     expect(system).not.toContain(scaffold.baseUrl)
-    expect(userText.some(text => text.includes(`Current DeepSeek Harness Web GUI URL: ${JSON.stringify(scaffold.baseUrl)}.`))).toBe(true)
+    expect(userText.some(text => text.includes(`Current 机载Harness办公助手 Web GUI URL: ${JSON.stringify(scaffold.baseUrl)}.`))).toBe(true)
     const suffix = paragraphs.slice(-2).join('\n\n')
       .split(REPO_ROOT).join('{{sourceRoot}}')
       .split(join(scaffold.workspaceCwd, 'workspace')).join('{{cwd}}')

@@ -2,6 +2,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { readSecuritySettings, SECURITY_SETTING_KEYS, type SecuritySettings, writeSecuritySettings } from '../db/repository.ts'
 
+/** Inclusive range accepted for the runtime upstream timeout. */
+const UPSTREAM_TIMEOUT_MS_MIN = 5_000
+const UPSTREAM_TIMEOUT_MS_MAX = 600_000
+
 /** Result of validating and persisting a partial security settings update. */
 export type SettingsUpdate =
   | { kind: 'success'; settings: SecuritySettings }
@@ -15,7 +19,7 @@ export class SettingsService {
   constructor(private readonly db: DatabaseSync) {}
 
   /**
-   * Read the four configurable security policy values without internal secrets.
+   * Read the five configurable security policy values without internal secrets.
    * @returns The current security settings.
    */
   read(): SecuritySettings {
@@ -33,6 +37,9 @@ export class SettingsService {
       if (!Object.hasOwn(SECURITY_SETTING_KEYS, name)) return { kind: 'invalid_request' }
       const field = name as keyof SecuritySettings
       if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+        return { kind: 'invalid_request', field }
+      }
+      if (field === 'upstreamTimeoutMs' && (value < UPSTREAM_TIMEOUT_MS_MIN || value > UPSTREAM_TIMEOUT_MS_MAX)) {
         return { kind: 'invalid_request', field }
       }
       patch[field] = value

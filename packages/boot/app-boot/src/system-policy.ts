@@ -105,6 +105,31 @@ const PRESET_SHELL_APPROVAL_TARGET_IDS = new Set([
 const CORDIS_GROUP_MODULE_NAMES = new Set(['cordis:group', '@deepseek-ai/cordis-plugin-group'])
 const CORDIS_INCLUDE_MODULE_NAMES = new Set(['cordis:include', '@deepseek-ai/cordis-plugin-include'])
 const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
+const SYSTEM_PROMPT_MODULE_NAME = '@deepseek-ai/dsh-system-prompt'
+const PERSONA_MODULE_NAME = '@deepseek-ai/dsh-persona'
+/**
+ * Enterprise built-in identity tamper locks (IDN-03): under any active system
+ * policy the `harness:identity` section stays mounted — a local patch cannot
+ * set `includeHarnessIdentity: false` — and no agent-preset persona may own
+ * the complete system prompt through `complete: true`. The same locks are
+ * declared in `resources/default-policy.yml` so they surface in lock
+ * metadata; these compiled copies guarantee enforcement even when an
+ * administrator override policy replaces that file whole.
+ */
+const BUILT_IN_IDENTITY_CONFIG_LOCKS: readonly CompiledConfigLock[] = [
+  {
+    id: 'system-prompt',
+    moduleName: SYSTEM_PROMPT_MODULE_NAME,
+    entries: [{ path: ['includeHarnessIdentity'], value: true }],
+    stripPaths: [],
+  },
+  {
+    id: 'persona',
+    moduleName: PERSONA_MODULE_NAME,
+    entries: [{ path: ['complete'], value: false }],
+    stripPaths: [],
+  },
+]
 const SANDBOX_LOCAL_MODULE_NAME = '@deepseek-ai/dsh-sandbox-local'
 const SANDBOX_POLICY_MODULE_NAME = '@deepseek-ai/dsh-sandbox-policy'
 const SANDBOX_LOCAL_RESERVED_CONFIG_KEYS: readonly string[] = ['runnerCommand', 'runnerFailureSignatures']
@@ -1328,6 +1353,11 @@ function compilePolicyRules(policy: SystemPolicy): CompiledPolicy {
       stripPaths: INTRANET_SYNC_LOCKED_PATHS,
     })
   }
+
+  // IDN-03: the built-in identity tamper locks apply under every active
+  // policy file, including administrator overrides that replace the embedded
+  // default policy whole.
+  configLocks.push(...BUILT_IN_IDENTITY_CONFIG_LOCKS)
 
   const lockShellApprovalInAllPresets = [...presetPolicies.values()].some(preset =>
     preset.configLocks.some((lock) => {

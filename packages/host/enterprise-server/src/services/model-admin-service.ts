@@ -1,9 +1,11 @@
 /** Validate and persist the configuration used by the enterprise model gateway. */
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  deleteAdminModel, insertAdminModel, listAdminModels, readAdminModel, updateAdminModel, type AdminModel, type ModelConfiguration,
+  deleteAdminModel, insertAdminModel, listAdminModels, listStoredUpstreamModels, readAdminModel, readStoredUpstreamModel,
+  rotateUpstreamKeys, updateAdminModel, upstreamKeyLast4, type AdminModel, type ModelConfiguration, type StoredUpstreamModel,
 } from '../db/repository.ts'
 import { isJsonObject } from '../http/auth-routes.ts'
+import { parseUpstreamBaseUrl } from './upstream-probe-service.ts'
 
 type InvalidModel = { kind: 'invalid_request'; field: string }
 
@@ -12,6 +14,25 @@ export type ModelWriteResult =
   | { kind: 'success'; model: AdminModel }
   | InvalidModel
   | { kind: 'model_exists' | 'not_found' }
+
+/** Result of a batch upstream key rotation. */
+export type RotateKeyResult =
+  | { kind: 'success'; updated: number; models: AdminModel[] }
+  | InvalidModel
+  | { kind: 'not_found' }
+  | { kind: 'probe_failed' }
+
+/** Input of a batch upstream key rotation. */
+export type RotateKeyInput = {
+  /** Gateway base URL selecting every model routed through it. */
+  upstreamBaseUrl?: string
+  /** Explicit model IDs to rotate. */
+  modelIds?: string[]
+  /** Replacement upstream credential. */
+  upstreamApiKey: string
+  /** Probe with the new credential before mutating the database. */
+  probeFirst?: boolean
+}
 
 const SETTINGS = new Set([
   'displayName', 'upstreamBaseUrl', 'upstreamApiKey', 'upstreamModel', 'contextLength', 'maxOutputTokens',
@@ -61,7 +82,10 @@ function modelConfiguration(
   const contextLength = values['contextLength']
   if (!positiveInteger(contextLength)) return invalid('contextLength')
   const maxOutputTokens = body['maxOutputTokens']
-  if (maxOutputTokens !== undefined && !positiveInteger(maxOutputTokens)) return invalid('maxOutputTokens')
+  // An explicit null clears the limit; a number must stay a positive integer.
+  if (maxOutputTokens !== undefined && maxOutputTokens !== null && !positiveInteger(maxOutputTokens)) {
+    return invalid('maxOutputTokens')
+  }
   const displayName = body['displayName']
   if (displayName !== undefined && typeof displayName !== 'string') return invalid('displayName')
   const capabilities = values['capabilities']
@@ -77,7 +101,7 @@ function modelConfiguration(
     upstreamBaseUrl,
     upstreamModel,
     contextLength,
-    maxOutputTokens: maxOutputTokens ?? current?.maxOutputTokens ?? null,
+    maxOutputTokens: maxOutputTokens === undefined ? current?.maxOutputTokens ?? null : maxOutputTokens,
     displayName: displayName === undefined ? current?.displayName ?? null : displayName || null,
     capabilities,
     status,
@@ -86,13 +110,23 @@ function modelConfiguration(
   }
 }
 
+/** Minimal probe surface accepted by batch key rotation. */
+export interface RotationProbe {
+  probe(request: { upstreamBaseUrl: string; upstreamModel?: string; upstreamApiKey?: string }): Promise<{ ok: boolean }>
+}
+
 /** Applies validated model changes and grant changes within one SQLite transaction. */
 export class ModelAdminService {
   /**
    * @param db - The enterprise server's open database.
    * @param now - The clock in Unix milliseconds.
+   * @param probe - Optional probe service used by `probeFirst` key rotation.
    */
-  constructor(private readonly db: DatabaseSync, private readonly now: () => number) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly now: () => number,
+    private readonly probe?: RotationProbe,
+  ) {}
 
   /**
    * List model configurations and their visibility grants.
@@ -159,6 +193,70 @@ export class ModelAdminService {
    */
   delete(id: string): boolean {
     return this.transaction(() => deleteAdminModel(this.db, id))
+  }
+
+  /**
+   * Read the upstream routing of every model selected for a key rotation.
+   * @param input - Administrator-supplied selection and credential.
+   * @returns The selected models or the validation or lookup rejection.
+   */
+  private resolveRotationTargets(
+    input: RotateKeyInput,
+  ): { kind: 'success'; targets: StoredUpstreamModel[] } | InvalidModel | { kind: 'not_found' } {
+    if (input.upstreamApiKey.trim().length === 0) return invalid('upstreamApiKey')
+    const hasIds = input.modelIds !== undefined
+    const hasBaseUrl = input.upstreamBaseUrl !== undefined
+    if (hasIds === hasBaseUrl) return invalid(input.modelIds !== undefined ? 'upstreamBaseUrl' : 'modelIds')
+    if (hasIds && (!Array.isArray(input.modelIds) || input.modelIds.some(id => typeof id !== 'string' || id.length === 0))) {
+      return invalid('modelIds')
+    }
+    if (hasBaseUrl) {
+      const url = parseUpstreamBaseUrl(input.upstreamBaseUrl)
+      if (url === undefined) return invalid('upstreamBaseUrl')
+      const targets = listStoredUpstreamModels(this.db, url)
+      return targets.length === 0 ? { kind: 'not_found' } : { kind: 'success', targets }
+    }
+    const ids = input.modelIds as string[]
+    const resolved = ids.flatMap((id) => {
+      const model = readStoredUpstreamModel(this.db, id)
+      return model === undefined ? [] : [model]
+    })
+    if (resolved.length !== ids.length || resolved.length === 0) return { kind: 'not_found' }
+    return { kind: 'success', targets: resolved }
+  }
+
+  /**
+   * Replace the upstream credential of the selected models atomically, optionally
+   * verifying the new credential with a probe first.
+   * @param input - Administrator-supplied selection, credential, and probe flag.
+   * @returns The masked updated models or the reason the rotation was refused.
+   */
+  async rotateUpstreamKey(input: RotateKeyInput): Promise<RotateKeyResult> {
+    const resolved = this.resolveRotationTargets(input)
+    if (resolved.kind !== 'success') return resolved
+    const key = input.upstreamApiKey.trim()
+
+    if (input.probeFirst === true) {
+      if (this.probe === undefined) return { kind: 'invalid_request', field: 'probeFirst' }
+      const first = resolved.targets[0] as StoredUpstreamModel
+      const outcome = await this.probe.probe({
+        upstreamBaseUrl: first.upstreamBaseUrl,
+        upstreamModel: first.upstreamModel,
+        upstreamApiKey: key,
+      })
+      if (!outcome.ok) return { kind: 'probe_failed' }
+    }
+
+    const last4 = upstreamKeyLast4(key)
+    return this.transaction(() => {
+      const updated = rotateUpstreamKeys(this.db, resolved.targets.map(target => target.id), key, last4, this.now())
+      if (updated === 0) return { kind: 'not_found' }
+      const models = resolved.targets.flatMap((target) => {
+        const model = readAdminModel(this.db, target.id)
+        return model === undefined ? [] : [model]
+      })
+      return { kind: 'success', updated, models }
+    })
   }
 
   private updated(id: string): ModelWriteResult {

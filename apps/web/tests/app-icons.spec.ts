@@ -1,10 +1,10 @@
-/** Committed install icon dimensions and the generator's SVG crop and safe-zone scale. */
+/** Committed install icon dimensions and the generator's tile and safe-zone rendering. */
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  APP_ICON_VARIANTS, ICON_OUTPUT_DIRECTORY, MASKABLE_ARTWORK_SCALE, TILE_SOURCE,
-  maskableDocument, tileDocument,
+  APP_ICON_VARIANTS, FAVICON_MARK_EDGE, ICON_OUTPUT_DIRECTORY, MASKABLE_ARTWORK_SCALE, TILE_SOURCE,
+  renderAppIcons, renderFaviconDocument, renderMaskableIcon, renderTileIcon,
 } from '../scripts/render-app-icons.ts'
 import { pngSize } from './png-size.ts'
 
@@ -16,28 +16,38 @@ describe('web install icons', () => {
     }
   })
 
-  it('crops the desktop shadow and scales only the maskable artwork', async () => {
-    const source = await readFile(TILE_SOURCE, 'utf8')
-    const tile = tileDocument(source)
-    const maskable = maskableDocument(source)
-    expect(tile).toContain('viewBox="40 32 1024 1024"')
-    expect(tile).not.toContain('<g filter="url(#filter0_d_1637_371)">')
-    expect(tile).not.toContain(`scale(${MASKABLE_ARTWORK_SCALE})`)
-    expect(tile).toContain('<g filter="url(#filter1_ddi_1637_371)">')
-    expect(tile).toContain(source.match(/<path\b[^>]*>/u)![0])
-    expect(tile).toContain(source.match(/<defs>[\s\S]*<\/defs>/u)![0])
-    expect(maskable).toContain(`transform="translate(552 544) scale(${MASKABLE_ARTWORK_SCALE}) translate(-552 -544)"`)
+  it('renders the brand mark on an opaque white tile and scales only the maskable artwork', async () => {
+    const source = await readFile(TILE_SOURCE)
+    const tile = await renderTileIcon(source, 96)
+    expect(pngSize(tile)).toEqual([96, 96])
+    const maskable = await renderMaskableIcon(source, 96)
+    expect(pngSize(maskable)).toEqual([96, 96])
+    // Only the maskable variant shrinks the artwork into the platform safe zone.
+    expect(MASKABLE_ARTWORK_SCALE).toBeLessThan(1)
+    // Both renderings composite onto an opaque white tile; the mark rides the alpha channel.
+    const pngUrl = (png: Buffer): string => `data:image/png;base64,${png.toString('base64')}`
+    expect(pngUrl(tile)).not.toBe(pngUrl(maskable))
+  })
+
+  it('re-renders every committed variant deterministically from the artwork', async () => {
+    const source = await readFile(TILE_SOURCE)
+    const rendered = await renderAppIcons(source)
+    for (const { variant, png } of rendered) {
+      expect(png).toEqual(await readFile(join(ICON_OUTPUT_DIRECTORY, variant.file)))
+    }
+  })
+
+  it('embeds a square raster brand mark in the favicon documents', async () => {
+    const source = await readFile(TILE_SOURCE)
+    const favicon = await renderFaviconDocument(source)
+    expect(favicon).toContain(`width="${String(FAVICON_MARK_EDGE)}" height="${String(FAVICON_MARK_EDGE)}"`)
+    expect(favicon).toContain('data:image/png;base64,')
+    expect(await readFile(join(ICON_OUTPUT_DIRECTORY, 'favicon.svg'), 'utf8')).toBe(favicon)
+    expect(await readFile(join(ICON_OUTPUT_DIRECTORY, 'favicon-dark.svg'), 'utf8')).toBe(favicon)
   })
 
   it('rejects non-PNG bytes and incomplete image headers', () => {
     expect(() => pngSize(Buffer.from('<svg/>'))).toThrow(/PNG IHDR/)
     expect(() => pngSize(Buffer.alloc(33))).toThrow(/PNG IHDR/)
-  })
-
-  it('fails loudly on a source without the tile it transforms', () => {
-    expect(() => tileDocument('')).toThrow(/no root element/)
-    expect(() => tileDocument('<svg></svg>')).toThrow(/no shadowed tile group/)
-    expect(() => maskableDocument('<svg><g filter="url(#filter0_d_1637_371)"></g></svg>'))
-      .toThrow(/no artwork group/)
   })
 })

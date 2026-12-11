@@ -7,8 +7,11 @@ export interface EnterpriseDbConfig {
   readonly dbPath: string
   /** Username used to create the administrator during bootstrap. */
   readonly bootstrapAdminUsername: string
-  /** Required for schema version 0. Existing v1 databases ignore this value. */
+  /** Required for schema version 0. Existing databases ignore this value. */
   readonly bootstrapAdminPassword?: string
+  /** Upstream request timeout in milliseconds seeded into settings when the
+   * row is absent. Defaults to 30000. */
+  readonly upstreamTimeoutMs?: number
 }
 
 /** Internal identifier for an enterprise user. */

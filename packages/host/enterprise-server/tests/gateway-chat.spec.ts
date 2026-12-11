@@ -12,6 +12,7 @@ import Timer from '@deepseek-ai/cordis-plugin-timer'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { assert, describe, expect, it, onTestFinished } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
+import { readUpstreamTimeoutMs } from '../src/db/repository.ts'
 import { openEnterpriseDb } from '../src/db/schema.ts'
 import { createLoginHandler } from '../src/http/auth-routes.ts'
 import { gatewayRoutes } from '../src/http/gateway-routes.ts'
@@ -126,6 +127,7 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
     dbPath: join(root, 'enterprise.sqlite'),
     bootstrapAdminUsername: 'u1001',
     bootstrapAdminPassword: d1Passphrase,
+    upstreamTimeoutMs: options.upstreamTimeoutMs ?? 30_000,
   }
   {
     using db = await openEnterpriseDb(dbConfig)
@@ -880,7 +882,7 @@ describe('POST /v1/chat/completions proxy', () => {
     `).run('http://127.0.0.1:' + String(address.port) + '/v1', START)
 
     const auth = new AuthService(db, () => START)
-    const proxy = new ProxyService(db, 30_000, ctx.logger)
+    const proxy = new ProxyService(db, () => readUpstreamTimeoutMs(db, 30_000), ctx.logger)
     const disposers: Array<() => void> = []
     onTestFinished(async () => {
       for (const dispose of disposers) dispose()

@@ -102,7 +102,9 @@ async function expectError(response: Response, status: number, code: string, fie
   })
 }
 
-const DEFAULTS = { lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000 }
+const DEFAULTS = {
+  lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000, upstreamTimeoutMs: 30_000,
+}
 
 async function readSettings(response: Response): Promise<unknown> {
   expect(response.status).toBe(200)
@@ -155,6 +157,7 @@ describe('enterprise security settings administration', () => {
     for (const [field, value] of [
       ['lockThreshold', 0], ['lockSeconds', -1], ['accessTtlSeconds', 0], ['refreshTtlSeconds', 'abc'],
       ['lockSeconds', 2.5], ['refreshTtlSeconds', 9_007_199_254_740_992],
+      ['upstreamTimeoutMs', 4_999], ['upstreamTimeoutMs', 600_001], ['upstreamTimeoutMs', 30_000.5],
     ] as const) {
       await expectError(await server.request(PATH, 'PATCH', admin, { [field]: value }), 400, 'invalid_request', field)
     }
@@ -233,14 +236,14 @@ describe('enterprise security settings administration', () => {
     const admin = await accessToken(await server.login('admin', 'admin'))
     const maximum = 9_007_199_254_740_991
     const policy = { lockThreshold: 1, lockSeconds: maximum, accessTtlSeconds: maximum, refreshTtlSeconds: maximum }
-    expect(await readSettings(await server.request(PATH, 'PATCH', admin, policy))).toEqual(policy)
+    expect(await readSettings(await server.request(PATH, 'PATCH', admin, policy))).toEqual({ ...DEFAULTS, ...policy })
 
     const renewed = await server.login('admin', 'admin')
     expect(renewed.status).toBe(200)
     const body: unknown = await renewed.json()
     assert(typeof body === 'object' && body !== null && 'accessToken' in body && typeof body.accessToken === 'string')
     expect(body).toHaveProperty('accessExpiresAt', 9_007_199_254_740_000)
-    expect(await readSettings(await server.request(PATH, 'GET', body.accessToken))).toEqual(policy)
+    expect(await readSettings(await server.request(PATH, 'GET', body.accessToken))).toEqual({ ...DEFAULTS, ...policy })
 
     const member = await server.login('u1001', 'client')
     expect(member.status).toBe(200)
@@ -248,6 +251,16 @@ describe('enterprise security settings administration', () => {
     const wrong = randomBytes(24).toString('base64url')
     await expectError(await server.login('u2001', 'client', wrong), 401, 'invalid_credentials')
     expect((await server.login('u2001', 'client')).status).toBe(423)
+  })
+
+  it('accepts the inclusive upstream timeout range and persists it into settings', async () => {
+    const server = await fixture()
+    const admin = await accessToken(await server.login('admin', 'admin'))
+    for (const upstreamTimeoutMs of [5_000, 600_000]) {
+      expect(await readSettings(await server.request(PATH, 'PATCH', admin, { upstreamTimeoutMs })))
+        .toEqual({ ...DEFAULTS, upstreamTimeoutMs })
+    }
+    expect(server.readRows("SELECT value FROM settings WHERE key = 'upstream_timeout_ms'")).toEqual([{ value: '600000' }])
   })
 
   it('requires a current full administrator token and serves the settings shell asset', async () => {
@@ -268,10 +281,10 @@ describe('enterprise security settings administration', () => {
 
     const page = await fetch(server.origin + '/admin/settings')
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain('安全设置')
-    const view = await fetch(server.origin + '/assets/settings-view.js')
+    expect(await page.text()).toContain('src="/admin/assets/index.js"')
+    const view = await fetch(server.origin + '/admin/assets/index.js')
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    expect(await view.text()).toContain(PATH)
+    expect(await view.text()).toContain('/settings')
   })
 })

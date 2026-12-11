@@ -1,6 +1,6 @@
-/** Serve the packaged management page and its fixed local assets. */
+/** Serve the packaged management SPA, its local assets, and the admin route fallback. */
 import { createHash } from 'node:crypto'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, readdir, realpath } from 'node:fs/promises'
 import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 
@@ -10,7 +10,39 @@ interface StaticAsset {
   etag: string
 }
 
-async function loadAsset(root: string, file: string, contentType: string): Promise<StaticAsset> {
+/**
+ * Offline Ant Design v5 SPA policy: local scripts, styles, images, fonts, and
+ * connections only; inline styles are permitted for `@ant-design/cssinjs`.
+ */
+const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+  + "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+  + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.css': 'text/css; charset=utf-8',
+  '.gif': 'image/gif',
+  '.htm': 'text/html; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+}
+
+function contentTypeFor(file: string): string {
+  return CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream'
+}
+
+async function loadAsset(root: string, file: string): Promise<StaticAsset> {
   const path = await realpath(join(root, file))
   const fromRoot = relative(root, path)
   if (fromRoot === '' || isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep)) {
@@ -20,9 +52,34 @@ async function loadAsset(root: string, file: string, contentType: string): Promi
   const content = await readFile(path)
   return {
     content,
-    contentType,
+    contentType: contentTypeFor(file),
     etag: 'W/"' + createHash('sha256').update(content).digest('base64url') + '"',
   }
+}
+
+async function collectAssets(root: string): Promise<Map<string, StaticAsset>> {
+  const assets = new Map<string, StaticAsset>()
+  const walk = async (relativeDir: string): Promise<void> => {
+    for (const entry of await readdir(join(root, relativeDir), { withFileTypes: true })) {
+      const relativeFile = relativeDir === '' ? entry.name : relativeDir + '/' + entry.name
+      if (entry.isDirectory()) {
+        await walk(relativeFile)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const asset = await loadAsset(root, relativeFile)
+      if (relativeFile === 'index.html') continue
+      // Each packaged file is reachable from the site root and the /admin SPA
+      // prefix so hashed Vite assets and legacy root-level scripts both work.
+      assets.set('/' + relativeFile, asset)
+      assets.set('/admin/' + relativeFile, asset)
+      // The original management page kept its scripts at the package root but
+      // referenced them under /assets/; keep that alias for compatibility.
+      if (relativeDir === '') assets.set('/assets/' + entry.name, asset)
+    }
+  }
+  await walk('')
+  return assets
 }
 
 function staticPath(url: string | undefined): string | undefined {
@@ -36,31 +93,25 @@ function staticPath(url: string | undefined): string | undefined {
   }
 }
 
+function hasAssetExtension(path: string): boolean {
+  const lastSegment = path.slice(path.lastIndexOf('/') + 1)
+  return lastSegment.includes('.')
+}
+
+function isReservedPath(path: string): boolean {
+  return /^\/(?:auth|v1|admin\/api|healthz)(?:\/|$)/u.test(path)
+}
+
 /**
- * Load the fixed management assets and create the GET and HEAD fallback.
- * @param directory - The trusted static directory containing the page, module, and stylesheet.
+ * Load the packaged SPA assets and create the GET and HEAD fallback handler
+ * with client-side route support: `/admin/*` requests that are not API calls
+ * and do not look like static assets fall back to `index.html` with 200 OK.
+ * @param directory - The trusted static directory containing the SPA build.
  * @returns The handler for the management SPA and its assets.
  */
 export async function createAdminStatic(directory: string): Promise<WebRoute['handler']> {
   const root = await realpath(directory)
-  const [page, script, usersScript, modelsScript, clientKeysScript, settingsScript, styles] = await Promise.all([
-    loadAsset(root, 'index.html', 'text/html; charset=utf-8'),
-    loadAsset(root, 'main.js', 'text/javascript; charset=utf-8'),
-    loadAsset(root, 'users-view.js', 'text/javascript; charset=utf-8'),
-    loadAsset(root, 'models-view.js', 'text/javascript; charset=utf-8'),
-    loadAsset(root, 'client-keys-view.js', 'text/javascript; charset=utf-8'),
-    loadAsset(root, 'settings-view.js', 'text/javascript; charset=utf-8'),
-    loadAsset(root, 'styles.css', 'text/css; charset=utf-8'),
-  ])
-  const assets = new Map<string, StaticAsset>([
-    ['/', page],
-    ['/assets/main.js', script],
-    ['/assets/users-view.js', usersScript],
-    ['/assets/models-view.js', modelsScript],
-    ['/assets/client-keys-view.js', clientKeysScript],
-    ['/assets/settings-view.js', settingsScript],
-    ['/assets/styles.css', styles],
-  ])
+  const [assets, page] = await Promise.all([collectAssets(root), loadAsset(root, 'index.html')])
 
   return (req, res) => {
     const path = staticPath(req.url)
@@ -69,7 +120,7 @@ export async function createAdminStatic(directory: string): Promise<WebRoute['ha
       res.writeHead(403).end()
       return
     }
-    if (/^\/(?:auth|v1|admin\/api|healthz)(?:\/|$)/u.test(path)) {
+    if (isReservedPath(path)) {
       req.resume()
       res.writeHead(404).end()
       return
@@ -80,14 +131,15 @@ export async function createAdminStatic(directory: string): Promise<WebRoute['ha
       return
     }
 
-    const asset = assets.get(path) ?? (path.startsWith('/assets/') || extname(path) !== '' ? undefined : page)
+    const asset = path === '/' ? page : (assets.get(path) ?? (hasAssetExtension(path) ? undefined : page))
     if (asset === undefined) {
       res.writeHead(404).end()
       return
     }
+
     const headers = {
       'cache-control': 'no-cache',
-      'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'content-security-policy': CONTENT_SECURITY_POLICY,
       'x-content-type-options': 'nosniff',
       etag: asset.etag,
     }

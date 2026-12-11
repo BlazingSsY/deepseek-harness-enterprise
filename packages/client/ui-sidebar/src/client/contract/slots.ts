@@ -21,12 +21,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /**
      * Brand mark rendered in the expanded brand row and collapsed rail.
      * Declared by this package's `sidebar` entry; deployments may replace
-     * the shell's fish fallback without replacing the surrounding controls.
+     * the shell's 机载 mark fallback without replacing the surrounding controls.
      */
     'sidebar.brand.mark': { kind: 'single'; scope: 'root'; owner: SidebarBrandMarkOwnerProps }
     /**
      * Brand name rendered beside the expanded mark. Declared by this
-     * package's `sidebar` entry; the shell supplies a generic text fallback.
+     * package's `sidebar` entry; the shell supplies a generic text fallback
+     * for local-build diagnostics, and the shipped horizontal mark carries
+     * the wordmark itself.
      */
     'sidebar.brand.name': { kind: 'single'; scope: 'root'; owner: SidebarBrandNameOwnerProps }
     /**
@@ -59,8 +61,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Geometry supplied to the sidebar brand-mark occupant. */
 export interface SidebarBrandMarkOwnerProps {
-  /** Requested square edge in pixels. */
+  /** Requested mark height in pixels. */
   size: number
+  /**
+   * Which brand rendering the host surface requests: the horizontal
+   * combination wordmark for the expanded brand row, or the square emblem
+   * for the collapsed rail. Squares default for occupants that ignore it.
+   */
+  variant?: 'square' | 'horizontal'
 }
 
 /** Empty owner share for the sidebar brand-name occupant. */

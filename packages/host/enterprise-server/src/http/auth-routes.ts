@@ -1,7 +1,8 @@
 /** HTTP handlers for the enterprise authentication routes. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import type { AuthAudience, AuthService } from '../services/auth-service.ts'
+import type { AdminAuditRecorder } from '../services/audit-log-service.ts'
+import type { AuthAudience, AuthService, ChangePasswordResult, LoginResult } from '../services/auth-service.ts'
 import { serializeEnterpriseError } from './errors.ts'
 
 /**
@@ -111,14 +112,46 @@ export function readBearerToken(authorization: string | undefined): string | und
   return /^Bearer +(\S+)$/iu.exec(authorization ?? '')?.[1]
 }
 
+function auditAdminLogin(audit: AdminAuditRecorder | undefined, username: string, result: LoginResult): void {
+  if (audit === undefined) return
+  if (result.kind === 'success') {
+    audit.record({ adminUserId: result.body.userId, action: 'admin.login', result: 'ok' })
+    return
+  }
+  audit.record({
+    adminUserId: '',
+    adminUsername: username,
+    action: 'admin.login',
+    result: 'rejected',
+    errorCode: result.kind === 'unavailable' ? 'service_unavailable' : result.kind,
+  })
+}
+
+function auditAdminChangePassword(audit: AdminAuditRecorder | undefined, result: ChangePasswordResult): void {
+  if (audit === undefined) return
+  if (result.kind === 'success') {
+    audit.record({ adminUserId: result.body.userId, action: 'admin.change_password', result: 'ok' })
+    return
+  }
+  audit.record({
+    adminUserId: '',
+    action: 'admin.change_password',
+    result: 'rejected',
+    errorCode: result.kind === 'unavailable' ? 'service_unavailable' : result.kind,
+  })
+}
+
 /**
  * Create the handler for the exact enterprise login path.
  * @param auth - The service that verifies credentials and issues tokens.
- * @param maxBytes - Maximum request body size in bytes.
+ * @param maxBytes - Maximum JSON request body size in bytes.
  * @param audience - The client or administrator login surface.
+ * @param audit - Optional recorder persisting administrator login audit records.
  * @returns A handler that writes the public login response.
  */
-export function createLoginHandler(auth: AuthService, maxBytes: number, audience: AuthAudience = 'client'): WebRoute['handler'] {
+export function createLoginHandler(
+  auth: AuthService, maxBytes: number, audience: AuthAudience = 'client', audit?: AdminAuditRecorder,
+): WebRoute['handler'] {
   return createAuthPostHandler(maxBytes, async (body) => {
     if (!('username' in body) || typeof body.username !== 'string' || body.username.length === 0) {
       return serializeEnterpriseError('invalid_request', { field: 'username' })
@@ -128,6 +161,7 @@ export function createLoginHandler(auth: AuthService, maxBytes: number, audience
     }
 
     const result = await auth.login(body.username, body.password, audience)
+    if (audience === 'admin') auditAdminLogin(audit, body.username, result)
     if (result.kind === 'success') return Response.json(result.body)
     if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
     if (result.kind === 'account_locked') return serializeEnterpriseError(result.kind, result)
@@ -176,10 +210,11 @@ export function createLogoutHandler(auth: AuthService, maxBytes: number): WebRou
  * @param auth - The service that verifies credentials and replaces tokens.
  * @param maxBytes - Maximum request body size in bytes.
  * @param audience - The client or administrator password change surface.
+ * @param audit - Optional recorder persisting administrator change audit records.
  * @returns A handler that writes replacement credentials or a public error.
  */
 export function createChangePasswordHandler(
-  auth: AuthService, maxBytes: number, audience: AuthAudience = 'client',
+  auth: AuthService, maxBytes: number, audience: AuthAudience = 'client', audit?: AdminAuditRecorder,
 ): WebRoute['handler'] {
   return createAuthPostHandler(maxBytes, async (body, authorization) => {
     const token = readBearerToken(authorization)
@@ -192,6 +227,7 @@ export function createChangePasswordHandler(
     }
 
     const result = await auth.changePassword(token, body.oldPassword, body.newPassword, audience)
+    if (audience === 'admin') auditAdminChangePassword(audit, result)
     if (result.kind === 'success') return Response.json(result.body)
     if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
     if (result.kind === 'account_locked') return serializeEnterpriseError(result.kind, result)

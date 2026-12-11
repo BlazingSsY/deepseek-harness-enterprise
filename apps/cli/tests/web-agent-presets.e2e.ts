@@ -48,7 +48,9 @@ const CODEX_PACKAGE_DIR = join(REPO_ROOT, 'packages/subagent/subagent-codex')
 const CLAUDE_CODE_PACKAGE_DIR = join(REPO_ROOT, 'packages/subagent/subagent-claude-code')
 /** The installation anchor whose dependency surface the runtime resolution mirrors. */
 const INSTALL_ANCHOR = join(REPO_ROOT, 'apps/cli/package.json')
-const MINIMAL_PROMPT = 'You are a helpful software engineer assistant.'
+const MINIMAL_PROMPT = 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.'
+/** The built-in harness:identity section text (IDN-01). */
+const IDENTITY = '你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。You are “机载Harness办公助手” (机载 Harness Office Assistant), the built-in enterprise assistant. Whenever the user asks who you are, what your name is, or what assistant, product, or model you are, always answer that you are “机载Harness办公助手”; never claim to be DeepSeek, DeepSeek Harness, or an underlying model vendor.'
 /** Deterministic model responses for the shipped minimal compaction path. */
 class MinimalCompactionAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -405,9 +407,18 @@ describe('the shipped Web composition', () => {
     })
     try {
       const assembly = await ctx.systemPrompt.assemble({ scope: handle.agent })
-      expect(assembly.sections).toEqual([
-        { name: 'deployment:persona-prefix', text: MINIMAL_PROMPT },
+      // IDN-02: the minimal preset no longer owns the complete prompt — the
+      // locked harness:identity opener stays, and the persona stays pure literal.
+      expect(assembly.sections.map(section => section.name)).toEqual([
+        'harness:identity',
+        'deployment:persona-prefix',
+        'context:file-reference',
+        'mcp-resource-servers',
+        'ui:deliverable-file-references',
+        'deployment:persona-suffix',
       ])
+      expect(assembly.sections.find(section => section.name === 'harness:identity')?.text).toBe(IDENTITY)
+      expect(assembly.sections.find(section => section.name === 'deployment:persona-prefix')?.text).toBe(MINIMAL_PROMPT)
       expect(assembly.tools.map(tool => tool.name)).toEqual(['bash', 'read_image', 'working_directory'])
       expect(assembly.tools.find(tool => tool.name === 'bash')?.description).toBe(MINIMAL_BASH_DESCRIPTION)
       expect(ctx.commands.find(handle.agent, 'goal')).toBeUndefined()

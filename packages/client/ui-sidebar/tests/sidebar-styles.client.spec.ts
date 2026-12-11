@@ -85,12 +85,14 @@ describe('SidebarRoot.module.css', () => {
   })
 
   it('keeps full-size brand artwork with a compact mark-to-name gap', () => {
-    expect(declarations('.brandIdentity')?.get('gap')).toBe('5px')
-    expect(declarations('.brandIdentity')?.get('height')).toBe('24px')
+    expect(declarations('.brandIdentity')?.get('gap')).toBe('8px')
+    // 28px fits the 26px horizontal wordmark with optical alignment.
+    expect(declarations('.brandIdentity')?.get('height')).toBe('28px')
     expect(declarations('.brandName')?.get('height')).toBe('24px')
     expect(declarations('.brandName')?.get('line-height')).toBe('24px')
     expect(declarations('.brandName')?.get('font-size')).toBe('18px')
-    expect(declarations('.fallbackBrandName')?.get('font-size')).toBe('17px')
-    expect(declarations('.fallbackBrandName')?.get('white-space')).toBe('nowrap')
+    // The mark artwork keeps its aspect ratio inside its box.
+    expect(declarations('.markImage')?.get('object-fit')).toBe('contain')
+    expect(declarations('.markImage')?.get('display')).toBe('block')
   })
 })

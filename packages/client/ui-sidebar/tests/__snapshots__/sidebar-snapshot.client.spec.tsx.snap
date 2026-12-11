@@ -119,13 +119,13 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
                 class="copyVersion"
                 data-copy-version="true"
               >
-                <svg
-                  aria-hidden="true"
-                  data-content="965fe321"
-                  fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 0 23.16 17.04"
-                  width="24"
+                <img
+                  alt=""
+                  class="markImage"
+                  draggable="false"
+                  height="26"
+                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                  width="84"
                 />
               </span>
             </div>
@@ -257,12 +257,12 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
             data-slot="sidebar.brand.mark"
             style="display: contents;"
           >
-            <svg
-              aria-hidden="true"
-              data-content="965fe321"
-              fill="none"
-              height="17.6580310880829"
-              viewBox="0 0 23.16 17.04"
+            <img
+              alt=""
+              class="markImage"
+              draggable="false"
+              height="24"
+              src="/packages/client/ui-sidebar/src/client/assets/avic-logo.png"
               width="24"
             />
           </div>
@@ -367,13 +367,13 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
                 class="copyVersion"
                 data-copy-version="true"
               >
-                <svg
-                  aria-hidden="true"
-                  data-content="965fe321"
-                  fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 0 23.16 17.04"
-                  width="24"
+                <img
+                  alt=""
+                  class="markImage"
+                  draggable="false"
+                  height="26"
+                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                  width="84"
                 />
               </span>
             </div>
@@ -511,13 +511,13 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
                 class="copyVersion"
                 data-copy-version="true"
               >
-                <svg
-                  aria-hidden="true"
-                  data-content="965fe321"
-                  fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 0 23.16 17.04"
-                  width="24"
+                <img
+                  alt=""
+                  class="markImage"
+                  draggable="false"
+                  height="26"
+                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                  width="84"
                 />
               </span>
             </div>

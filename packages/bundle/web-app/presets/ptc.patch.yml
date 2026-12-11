@@ -11,7 +11,9 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are a coding agent powered by the {{model}} model.
+              # Enterprise office-assistant persona (IDN-02): aligns with the
+              # locked harness:identity contract; never names a model vendor.
+              prefix: You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

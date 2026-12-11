@@ -738,7 +738,7 @@ describe('CodexAppServerWire', () => {
     expect(initialize.params).toEqual({
       clientInfo: {
         name: 'deepseek-harness',
-        title: 'DeepSeek Harness',
+        title: '机载Harness办公助手',
         version: '0.0.1',
       },
       capabilities: {

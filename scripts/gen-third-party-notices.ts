@@ -45,6 +45,8 @@ const DEV_ONLY_AREAS = [
 const HOST_BUNDLED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   // subagent-oar/tsdown.config.ts embeds the patched adapter instead of installing a second copy.
   '@deepseek-ai/dsh-experimental-subagent-oar': ['@botiverse/oar'],
+  // enterprise-server/admin-ui/vite.config.ts bundles the administration UI into static/.
+  '@deepseek-ai/dsh-enterprise-server': ['@ant-design/icons', 'antd', 'react', 'react-dom'],
 }
 
 /** First-party public native packages: reachable at runtime but not third-party. */

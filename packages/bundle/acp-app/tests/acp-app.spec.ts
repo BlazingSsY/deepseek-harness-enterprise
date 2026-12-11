@@ -27,6 +27,12 @@ describe('dsh-acp-app bundle', () => {
     }>
     expect(patches.find(patch => patch.id === 'hmr')).toMatchObject({ disabled: true })
     expect(patches.find(patch => patch.id === 'session-title-llm')).toMatchObject({ disabled: true })
+    // IDN-02: the deployment persona is the enterprise office assistant.
+    expect(patches.find(patch => patch.id === 'system-prompt')).toMatchObject({
+      config: { personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.' },
+    })
+    const patchContent = readFileSync(resolve(root, manifest.dsh!.bundle!.patch!), 'utf8')
+    expect(patchContent).not.toContain('powered by the {{model}} model')
     const rows = patches.flatMap(patch => patch.insert ?? [])
     expect(rows.find(row => row.id === 'acp-app-startup')?.name).toBe('@deepseek-ai/dsh-acp-app')
     expect(rows.find(row => row.id === 'llm-deepseek')?.name).toBe('@deepseek-ai/dsh-llm-deepseek-api-key')

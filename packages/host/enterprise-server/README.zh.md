@@ -39,7 +39,7 @@ kind: "package-reference"
 
 打开 `/` 可进入中文管理后台。`POST /admin/api/login` 接受管理员凭据并签发短期访问令牌。首次登录需要通过 `POST /admin/api/change-password` 修改引导密码，该路由也接受完整管理员令牌用于主动改密。管理端认证只签发访问令牌，受保护的管理接口要求账号已启用、具有管理员角色，并持有当前有效的完整令牌。
 
-原生浏览器模块和样式表随 `static/` 发布，通过 `/assets/` 提供。可用 `adminStaticDir` 指向包含相同三个文件的目录。监听器只提供固定名称的静态资源，API 请求独立于页面回退，并用弱 ETag 进行缓存重新验证。
+管理界面是位于 `admin-ui/` 的 React 与 Ant Design 应用。`pnpm run build:enterprise-admin` 对其进行类型检查，并将离线产物写入随仓库跟踪和发布的 `static/`；`pnpm run build` 和 `build:artifacts` 会执行同一步骤。服务端将 `static/` 同时映射到 `/` 和 `/admin/`，其他 `/admin/*` 路径返回应用页面。可用 `adminStaticDir` 指定其他构建产物。监听器在启动时载入文件清单，API 请求独立于页面回退，并用弱 ETag 进行缓存重新验证。
 
 服务在启动时及每隔 `cleanupIntervalMs`（默认一小时）执行清理。已吊销的令牌自吊销时起保留七天，已过期的令牌自 `settings.refresh_ttl_seconds` 规定的空闲有效期结束后保留七天。清理失败时写入服务日志。卸载服务会取消定时器、注销路由、等待已开始的凭据校验结束并关闭 SQLite。
 
@@ -53,4 +53,4 @@ kind: "package-reference"
 
 ## 已知限制与延期工作
 
-管理后台提供用户管理与模型管理的导航入口。对话补全和具体管理操作需要各自的 HTTP 处理器。
+- 管理员会话没有刷新令牌，访问令牌过期后界面会返回登录页。

@@ -11,8 +11,11 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are a helpful software engineer assistant.
-              complete: true
+              # Enterprise office-assistant persona (IDN-02): pure literal text
+              # (dsh-llm's {{model}} variable is not mounted on this preset),
+              # and no complete:true — the locked harness:identity section
+              # stays part of every assembled prompt.
+              prefix: You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.
               includeRuntimeContext: false
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'

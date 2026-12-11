@@ -195,10 +195,10 @@ describe('administrator user management', () => {
 
     const page = await fetch(fixture.origin + '/admin/users')
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain('用户管理')
-    const view = await fetch(fixture.origin + '/assets/users-view.js')
+    expect(await page.text()).toContain('src="/admin/assets/index.js"')
+    const view = await fetch(fixture.origin + '/admin/assets/index.js')
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    expect(await view.text()).toContain('/admin/api/users')
+    expect(await view.text()).toContain('/users')
   })
 })

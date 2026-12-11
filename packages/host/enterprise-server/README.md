@@ -39,7 +39,7 @@ An incorrect old password counts toward the same lock as login. During the lock,
 
 Open `/` for the Chinese administration shell. `POST /admin/api/login` accepts administrator credentials and issues a short-lived access token. First login requires changing the bootstrap credential through `POST /admin/api/change-password`. That route also accepts a full administrator token for voluntary changes. Management authentication issues access tokens only, and protected routes require a current full token and an active administrator account.
 
-The native browser module and stylesheet ship in `static/` and are served from `/assets/`. Use `adminStaticDir` to select a directory with the same three files. The listener only serves fixed asset names, keeps API requests outside the page fallback, and uses weak ETags for cache revalidation.
+The administration UI is a React and Ant Design application in `admin-ui/`. `pnpm run build:enterprise-admin` type-checks it and writes the offline bundle to `static/`, which is tracked and published; `pnpm run build` and `build:artifacts` run the same step. The server maps `static/` to both `/` and `/admin/`, and returns the application page for other `/admin/*` paths. Use `adminStaticDir` to serve another build. The listener loads the file list at startup, keeps API requests outside the page fallback, and uses weak ETags for cache revalidation.
 
 Cleanup runs at startup and every `cleanupIntervalMs` (one hour by default). Revoked tokens are retained for seven days after revocation, and expired tokens for seven days after their idle lifetime in `settings.refresh_ttl_seconds`. A cleanup error goes to the service log. Unloading the service cancels the timer, unregisters the routes, waits for in-progress credential checks, and closes SQLite.
 
@@ -53,4 +53,4 @@ These operations send zero model tokens and leave cached request prefixes intact
 
 ## Known Limitations and Deferred Work
 
-The administration shell exposes navigation for user and model management. Chat completions and management operations require their respective HTTP handlers.
+- Administrator sessions have no refresh token, so the UI returns to the login page when the access token expires.

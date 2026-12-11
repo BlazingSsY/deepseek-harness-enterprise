@@ -101,13 +101,15 @@ export class ProxyService {
 
   /**
    * @param db - Open enterprise database.
-   * @param upstreamTimeoutMs - Upstream request timeout in milliseconds; for streaming
-   *   replies, the maximum upstream silence between chunks.
+   * @param getUpstreamTimeoutMs - Reads the effective upstream timeout in
+   *   milliseconds on every request so settings changes apply without a
+   *   restart; for streaming replies it is the maximum upstream silence
+   *   between chunks.
    * @param logger - Logger for gateway audit events.
    */
   constructor(
     private readonly db: DatabaseSync,
-    private readonly upstreamTimeoutMs: number,
+    private readonly getUpstreamTimeoutMs: () => number,
     private readonly logger: GatewayLogger,
   ) {}
 
@@ -214,7 +216,7 @@ export class ProxyService {
     let timer: ReturnType<typeof setTimeout> | undefined
     const armTimeout = (): void => {
       if (timer !== undefined) clearTimeout(timer)
-      timer = setTimeout(() => { controller.abort('timeout') }, this.upstreamTimeoutMs)
+      timer = setTimeout(() => { controller.abort('timeout') }, this.getUpstreamTimeoutMs())
     }
     armTimeout()
 

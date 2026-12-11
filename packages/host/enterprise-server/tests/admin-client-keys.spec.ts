@@ -242,10 +242,10 @@ describe('enterprise client key administration', () => {
 
     const page = await fetch(server.origin + '/admin/client-keys')
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain('内置 key 管理')
-    const view = await fetch(server.origin + '/assets/client-keys-view.js')
+    expect(await page.text()).toContain('src="/admin/assets/index.js"')
+    const view = await fetch(server.origin + '/admin/assets/index.js')
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    expect(await view.text()).toContain(PATH)
+    expect(await view.text()).toContain('/client-keys')
   })
 })
