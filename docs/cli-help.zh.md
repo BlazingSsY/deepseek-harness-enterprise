@@ -14,6 +14,7 @@
 - [`dsh`](#dsh)
 - [`dsh plugin`](#dsh-plugin)
 - [`dsh acp`](#dsh-acp)
+- [`dsh enterprise-server`](#dsh-enterprise-server)
 - [`dsh headless`](#dsh-headless)
 - [`dsh sdk`](#dsh-sdk)
 - [`dsh sdk-minimal`](#dsh-sdk-minimal)
@@ -96,6 +97,26 @@ Options:
 
 Example:
   dsh --profile acp     serve ACP until the client disconnects
+
+```
+
+<a id="dsh-enterprise-server"></a>
+## `dsh enterprise-server`
+
+调用方式: `dsh enterprise-server --help`, `dsh --profile enterprise-server --help`
+
+```text
+Usage: dsh --profile enterprise-server [options]
+
+Serve the SQLite-backed enterprise server on its configured listener.
+
+Options:
+  -h, --help  show this help
+
+Examples:
+  dsh enterprise-server                        serve with environment-provided settings
+  DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=... dsh enterprise-server
+                                              first start initializes the enterprise database
 
 ```
 

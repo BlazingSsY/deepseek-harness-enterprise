@@ -319,6 +319,15 @@ flowchart LR
   svc_cordisInspect["ctx.cordisInspect<br/>Dynamic Cordis inspect registry"]
   pkg_experimental_liveshare["experimental-liveshare"]
   svc_liveshareShares["ctx.liveshareShares<br/>Owner share management Remote"]
+  pkg_identity_enterprise["identity-enterprise"]
+  svc_enterpriseIdentity["ctx.enterpriseIdentity<br/>Enterprise identity and access credentials"]
+  pkg_llm_intranet_sync["llm-intranet-sync"]
+  pkg_enterprise_server["enterprise-server"]
+  svc_enterpriseServer["ctx.enterpriseServer<br/>Enterprise server host service"]
+  pkg_enterprise_server_bundle["enterprise-server-bundle"]
+  svc_intranetModels["ctx.intranetModels<br/>Intranet model catalog sync Remote"]
+  pkg_session_audit_jsonl["session-audit-jsonl"]
+  svc_sessionAuditJsonl["ctx.sessionAuditJsonl<br/>Local JSONL session audit log"]
   pkg_action_cards --> svc_actionCards
   pkg_agent --> svc_agents
   pkg_agent_default_model --> svc_agentDefaultModel
@@ -364,6 +373,7 @@ flowchart LR
   pkg_deepseek_account --> svc_deepseekAccount
   pkg_deepseek_account_platform --> svc_deepseekAccount
   pkg_deepseek_llm_api_extensions --> svc_deepseekLlmApiExtensions
+  pkg_enterprise_server --> svc_enterpriseServer
   pkg_experimental_agent_team --> svc_agentTeams
   pkg_experimental_api_speech_to_text --> svc_speechController
   pkg_experimental_browser_use_chrome_devtools_mcp --> svc_browserUse
@@ -398,11 +408,13 @@ flowchart LR
   pkg_host_directory_picker_native --> svc_directoryPicker
   pkg_host_product_telemetry_otel --> svc_productTelemetry
   pkg_host_webserver --> svc_webServer
+  pkg_identity_enterprise --> svc_enterpriseIdentity
   pkg_inspector --> svc_inspector
   pkg_jobs --> svc_jobs
   pkg_jobs_local --> svc_jobs
   pkg_llm --> svc_llm
   pkg_llm_deepseek --> svc_llm
+  pkg_llm_intranet_sync --> svc_intranetModels
   pkg_llm_pi_ai --> svc_llm
   pkg_llm_replay --> svc_llm
   pkg_lsp --> svc_lsp
@@ -428,6 +440,7 @@ flowchart LR
   pkg_sandbox_windows_acl --> svc_skills
   pkg_schedule --> svc_schedule
   pkg_session --> svc_sessions
+  pkg_session_audit_jsonl --> svc_sessionAuditJsonl
   pkg_session_log_deepseek --> svc_deepseekLlmApiExtensions
   pkg_session_log_deepseek --> svc_sessionLogDeepSeek
   pkg_session_persistence --> svc_sessionPersistence
@@ -527,6 +540,9 @@ flowchart LR
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
+  svc_enterpriseIdentity --> pkg_api_account_controller
+  svc_enterpriseIdentity --> pkg_llm_intranet_sync
+  svc_enterpriseServer --> pkg_enterprise_server_bundle
   svc_fileReferences --> pkg_api_session_controller
   svc_fileUploads --> pkg_api_session_controller
   svc_forge --> pkg_experimental_client_ui_forge
@@ -536,6 +552,7 @@ flowchart LR
   svc_headlessStartup --> pkg_headless
   svc_hmr --> pkg_app_boot
   svc_intranetDiagnostics --> pkg_client_ui_settings_intranet
+  svc_intranetModels --> pkg_api_session_controller
   svc_jobs --> pkg_api_job_controller
   svc_jobs --> pkg_tool_bash
   svc_jobs --> pkg_tool_jobs
@@ -767,5 +784,9 @@ flowchart LR
 | `ctx.dynamicCordisRunner` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | Owns the in-memory definition registry, the vm sandbox for host halves, and the request-run round trip; browser pages reach the same service over the wire through its remote namespace. |
 | `ctx.cordisInspect` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | Registers host inspect providers, mirrors the client provider manifest, and routes client queries through the dynamic Cordis transport. |
 | `ctx.liveshareShares` | `service` | [`experimental-liveshare`](../packages/experimental/liveshare) | - | - | - | Publishes the owner share-management operations as one Typert Remote namespace that the owner client face calls; every method delegates to the same operations the same-origin routes used. |
+| `ctx.enterpriseIdentity` | `service` | [`identity-enterprise`](../packages/credentials/identity-enterprise) | - | [`api-account-controller`](../packages/api/account-controller), [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | Signs in against the configured authentication server, maintains the token set and refresh grant, and exposes the account projection that Host consumers read. |
+| `ctx.enterpriseServer` | `service` | [`enterprise-server`](../packages/host/enterprise-server) | - | [`enterprise-server-bundle`](../packages/bundle/enterprise-server) | - | Owns one enterprise database, its admin, auth, and gateway HTTP routes, and the refresh-token cleanup timer; the enterprise server bundle composes it behind the shared web server. |
+| `ctx.intranetModels` | `service` | [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | [`api-session-controller`](../packages/api/session-controller) | - | Discovers intranet model metadata for the signed-in account, serves catalog status to Host services, and publishes manual refresh over its Typert Remote namespace. |
+| `ctx.sessionAuditJsonl` | `service` | [`session-audit-jsonl`](../packages/session/session-audit-jsonl) | - | - | - | Captures credential-redacted identity, model call, shell, file write, approval, plugin, and policy events into append-only JSONL with fail-isolated writes and hot-reloadable configuration. |
 
 Maintenance mode: hybrid: services are discovered from Cordis declarations; interface/implementation/consumer roles are classified in `scripts/gen-doc-graphs.ts` with a completeness guard.

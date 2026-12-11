@@ -11,6 +11,14 @@ English | [中文](README.zh.md)
 
 This Cordis plugin provides `ctx.enterpriseIdentity` for enterprise sign-in and first-login password changes. It publishes credential-free account views and lifecycle events for clients.
 
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+<a id="use-this-package"></a>
 ## Use this package
 
 Mount the default export in a Host that provides `credentials` and `enterpriseConfig`. The plugin sends authentication requests only to the configured HTTPS base and refuses redirects. A first-login password change uses a restricted token held in memory. Successful sign-in saves the refresh grant through the local credential provider in `$DSH_HOME/.credentials.yaml` with mode `0600` on POSIX. Passwords stay in their requests and access tokens stay in memory. If certificate chain or hostname verification fails during sign-in, the client reports `tls-cert-error` and writes no grant.
@@ -39,4 +47,9 @@ The package leaves model request prefixes unchanged.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-The Host keeps pending revocations in memory for its current lifetime. The server expires outstanding tokens through its configured token lifetime.
+- **Pending revocations are process-local** — the Host keeps them in memory for its current lifetime; the server expires outstanding tokens through its configured token lifetime.
+
+<a id="dev-note"></a>
+### Dev Note
+
+The [credentials subsystem](../../../docs/subsystems/credentials.md#enterprise-identity) owns the forwarded notifications and the Host service contract.

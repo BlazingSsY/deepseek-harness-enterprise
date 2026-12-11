@@ -11,6 +11,15 @@ English | [中文](README.zh.md)
 
 `dsh --profile enterprise-server` starts the Cordis timer, the Host WebServer, and the [enterprise database service](../../host/enterprise-server/README.md). The service is ready when `GET /healthz` returns `200 {"ok":true}` on its configured port.
 
+## Table of Contents
+
+- [Configuration](#configuration)
+- [Linux service](#linux-service)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+<a id="configuration"></a>
 ## Configuration
 
 | Environment variable | Default or meaning |
@@ -38,4 +47,9 @@ Starting this profile issues zero model requests and consumes zero model tokens.
 
 ## Known Limitations and Deferred Work
 
-The listener reads its certificate and key at startup. Restart the service after replacing either file.
+- **The listener reads its certificate and key at startup** — restart the service after replacing either file.
+
+<a id="dev-note"></a>
+### Dev Note
+
+The composition is declared in [`cordis.patch.yml`](./cordis.patch.yml); the [enterprise-server startup module](../../bundle/enterprise-server/src/startup.ts) parses the invocation so `--help` starts no listener.

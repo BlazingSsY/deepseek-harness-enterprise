@@ -39,16 +39,17 @@ Web 组合为控制器挂载 `enterpriseIdentity` 和 `agents`。`watchExpiry(si
 <a id="model-experience"></a>
 ## 模型体验
 
-账号凭据仅用于身份验证。
+无，因为账号凭据仅用于身份验证。
 
 #### KV Cache effect
 
 模型请求前缀保持原样。
 
-<a id="known-limitations-and-deferred-work"></a>
 ## 已知限制与后续工作
 
-账号资料取自最近一次成功登录或续期。
+<a id="known-limitations-and-deferred-work"></a>
+
+- **账号资料取自最近一次已确定的登录或续期** —— 账号状态反映最近一次成功登录或续期，不包含仍在进行中的尝试。
 
 <a id="dev-note"></a>
 ### 开发备注

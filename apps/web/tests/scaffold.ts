@@ -514,6 +514,12 @@ function provideEnterpriseAccountFixture(ctx: Context): void {
       ctx.emit('enterprise-identity/signed-out', 'user', username)
       return Promise.resolve(view)
     },
+    // dsh-llm-intranet-sync resolves the gateway credential through these; without
+    // them every scaffold boot fails the plugin with "identity.accessToken is not a function".
+    accessToken: (signal?: AbortSignal) => (signal?.aborted
+      ? Promise.reject(new DOMException('Enterprise token request was aborted', 'AbortError'))
+      : Promise.resolve('fixture-enterprise-access')),
+    invalidateAccessToken: async (_token: string, _serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled') => undefined,
   }
   ctx.provide('enterpriseIdentity', provider as Context['enterpriseIdentity'])
 }

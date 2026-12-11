@@ -10,6 +10,6 @@ The enterprise edition uses the 0.2.2-rc.1 application baseline. Read the [produ
 
 ## Run from source
 
-Run `pnpm install --frozen-lockfile` in this directory, then `pnpm run build`. See the [development guide](docs/development.md), [upstream project overview](../official-docs/README.md), and [safety notice](../official-docs/SAFETY.md).
+Run `pnpm install --frozen-lockfile` in this directory, then `pnpm run build`. See the [development guide](docs/development.md). The upstream project overview and safety notice are not part of this repository: a checkout that carries the parent workspace reads them from `../official-docs/README.md` and `../official-docs/SAFETY.md`.
 
 After building, run `pnpm dsh web` to start this edition’s Web interface.

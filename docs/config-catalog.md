@@ -54,15 +54,15 @@ export type Config = z.infer<typeof Config>
 ## `@deepseek-ai/dsh-agent-default-model`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/core/agent-default-model/src/index.ts:24`](../packages/core/agent-default-model/src/index.ts)
+- `source`: [`packages/core/agent-default-model/src/index.ts:32`](../packages/core/agent-default-model/src/index.ts)
 
 ```ts config-catalog
 /** Default model selection supplied by plugin configuration. */
 export interface Config {
   /** Registered provider route. */
-  provider: Volatile<string>
+  provider: Volatile<string | undefined>
   /** Provider-owned model id. */
-  model: Volatile<string>
+  model: Volatile<string | undefined>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
 }
@@ -263,7 +263,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-api-settings-controller`
 
-- `source`: [`packages/api/settings-controller/src/index.ts:35`](../packages/api/settings-controller/src/index.ts)
+- `source`: [`packages/api/settings-controller/src/index.ts:489`](../packages/api/settings-controller/src/index.ts)
 
 ```ts config-catalog
 /** Host integrations replaceable by direct unit tests. */
@@ -638,7 +638,7 @@ export type OnboardingProcess = 'compact' | 'standard' | 'detailed'
 ## `@deepseek-ai/dsh-client-ui-settings-intranet`
 
 - `inject`: `llm`
-- `source`: [`packages/client/ui-settings-intranet/src/index.ts:13`](../packages/client/ui-settings-intranet/src/index.ts)
+- `source`: [`packages/client/ui-settings-intranet/src/index.ts:14`](../packages/client/ui-settings-intranet/src/index.ts)
 
 ```ts config-catalog
 /** Select the existing plugin discovery operation; no endpoint or credential is accepted from the Client. */
@@ -901,6 +901,46 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-deepseek-account-platform -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-enterprise-server -->
+<a id="deepseek-aidsh-enterprise-server"></a>
+
+## `@deepseek-ai/dsh-enterprise-server`
+
+- `inject`: `webServer` · `timer`
+- `source`: [`packages/host/enterprise-server/src/index.ts:39`](../packages/host/enterprise-server/src/index.ts)
+
+```ts config-catalog
+/** Enterprise listener resources and the limits used by its HTTP handlers. */
+export interface Config extends EnterpriseDbConfig {
+  /** Upstream request deadline in milliseconds. */
+  upstreamTimeoutMs: number
+  /** Maximum JSON request size in bytes. */
+  maxJsonBodyBytes: number
+  /** Maximum CSV upload size in bytes. */
+  maxCsvBodyBytes: number
+  /** Time between refresh-token cleanup runs in milliseconds. */
+  cleanupIntervalMs: number
+  /** Directory for the administrator's static files. */
+  adminStaticDir?: string
+  /** Clock returning Unix milliseconds. Defaults to the system clock. */
+  clock?: () => number
+}
+
+/** Values supplied by the service when it opens enterprise persistence. */
+export interface EnterpriseDbConfig {
+  /** SQLite path, or the literal ':memory:' for a database scoped to the connection. */
+  readonly dbPath: string
+  /** Username used to create the administrator during bootstrap. */
+  readonly bootstrapAdminUsername: string
+  /** Required for schema version 0. Existing databases ignore this value. */
+  readonly bootstrapAdminPassword?: string
+  /** Upstream request timeout in milliseconds seeded into settings when the
+   * row is absent. Defaults to 30000. */
+  readonly upstreamTimeoutMs?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-enterprise-server -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-agent-team -->
 <a id="deepseek-aidsh-experimental-agent-team"></a>
@@ -1676,7 +1716,7 @@ export interface Config {
 
 - `inject`: `agentDefaultModel` · `agents` · `sessions`
 - `refs`: [`ApprovalPolicy`](subsystems/approval.md)
-- `source`: [`packages/bundle/headless/src/index.ts:48`](../packages/bundle/headless/src/index.ts)
+- `source`: [`packages/bundle/headless/src/index.ts:49`](../packages/bundle/headless/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the task and run options resolved from this app's injected provider service. */
@@ -2010,32 +2050,29 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 
 ## `@deepseek-ai/dsh-llm-intranet-sync`
 
-- `inject`: `llm`
-- `refs`: `PiAiModelProfile` (`@deepseek-ai/dsh-llm-pi-ai/provider-support`)
-- `source`: [`packages/llm/dsh-llm-intranet-sync/src/config.ts:9`](../packages/llm/dsh-llm-intranet-sync/src/config.ts)
+- `inject`: `llm` · `enterpriseConfig` · `enterpriseIdentity`
+- `source`: [`packages/llm/dsh-llm-intranet-sync/src/config.ts:8`](../packages/llm/dsh-llm-intranet-sync/src/config.ts)
 
 ```ts config-catalog
-/** Gateway discovery and explicit capability overrides for its pi-ai route. */
+/** Timing and model defaults for the embedded enterprise gateway. */
 export interface IntranetSyncConfig {
-  /** HTTP(S) gateway root or v1 base; credentials, query parameters and fragments are rejected. */
-  baseUrl: string
-  /** Bearer credential; !!js may read a deployment-owned environment variable. */
-  apiKey: string
-  /** Names retained when initial discovery fails; these are not local model weights. */
-  fallbackModels?: string[]
-  /** Unique route id; defaults to intranet-gateway. */
+  /** Unique route id; defaults to intranet. */
   providerId?: string
   /** Selector label; defaults to 企业内网大模型服务. */
   displayName?: string
   /** Complete discovery deadline in milliseconds; defaults to 3000. */
   discoveryTimeoutMs?: number
-  /** Explicit per-model capabilities, overriding discovered values and adding unlisted models. */
-  models?: PiAiModelProfile[]
-  /** Context capacity when neither discovery nor a model override specifies it; defaults to 131072. */
+  /** Interval between catalog refreshes in milliseconds; defaults to 1800000. */
+  refreshIntervalMs?: number
+  /** Initial probe backoff in milliseconds; defaults to 5000. */
+  probeInitialBackoffMs?: number
+  /** Maximum probe backoff in milliseconds; defaults to 1800000. */
+  probeMaxBackoffMs?: number
+  /** Context capacity when neither discovery nor embedded capabilities specify it; defaults to 131072. */
   defaultContextWindow?: number
-  /** Output capacity when neither discovery nor a model override specifies it; defaults to 16384. */
+  /** Output capacity when neither discovery nor embedded capabilities specify it; defaults to 16384. */
   defaultMaxTokens?: number
-  /** Deployment-owned headers sent to discovery and inference; Bearer authentication takes precedence. */
+  /** Deployment-owned headers for discovery and inference. Enterprise credentials take precedence. */
   headers?: Record<string, string>
 }
 ```
@@ -2957,7 +2994,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-sandbox-local`
 
-- `source`: [`packages/sandbox/sandbox-local/src/index.ts:45`](../packages/sandbox/sandbox-local/src/index.ts)
+- `source`: [`packages/sandbox/sandbox-local/src/index.ts:52`](../packages/sandbox/sandbox-local/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config. All optional — `static Config` supplies the defaults. */
@@ -2993,7 +3030,7 @@ export interface Config {
 
 - `inject`: `sessionProjections`
 - `refs`: [`SandboxMode`](subsystems/sandbox.md)
-- `source`: [`packages/sandbox/sandbox-policy/src/index.ts:94`](../packages/sandbox/sandbox-policy/src/index.ts)
+- `source`: [`packages/sandbox/sandbox-policy/src/index.ts:143`](../packages/sandbox/sandbox-policy/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -3006,6 +3043,13 @@ export interface Config {
 export interface Config {
   /** File-sandbox mode a session starts from (default: `read-only`). */
   mode?: SandboxMode
+  /**
+   * Permitted sandbox modes for this deployment (default: all
+   * {@link SANDBOX_MODES}). Requests, session overrides, and default modes
+   * outside this allowlist are clamped at resolution time without mutating
+   * the session log.
+   */
+  allowedModes?: SandboxMode[]
   /**
    * Absolute fallback root for agentless calls and sessions without a cwd (default:
    * `process.cwd()`). Normal agent calls use their session cwd instead.
@@ -3094,6 +3138,30 @@ export interface JsonRpcConfig {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sdk-jsonrpc-server -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-audit-jsonl -->
+<a id="deepseek-aidsh-session-audit-jsonl"></a>
+
+## `@deepseek-ai/dsh-session-audit-jsonl`
+
+- `source`: [`packages/session/session-audit-jsonl/src/index.ts:52`](../packages/session/session-audit-jsonl/src/index.ts)
+
+```ts config-catalog
+/** Configuration options for the local JSONL audit log plugin. */
+export interface Config {
+  /**
+   * Include user prompt text and assistant response text on `model_call` entries.
+   * Defaults to `false` to protect conversation privacy. Changes reload the plugin.
+   */
+  includeConversationBody: boolean
+  /**
+   * Destination path for JSONL audit records.
+   * Defaults to `dshHomePath('audit', 'audit.jsonl')`.
+   */
+  filePath?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-session-audit-jsonl -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-log-deepseek -->
 <a id="deepseek-aidsh-session-log-deepseek"></a>
@@ -3878,7 +3946,7 @@ export interface Config {
 ```ts config-catalog
 /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
 export interface Config {
-  /** Include the fixed DeepSeek Harness identity before the deployment persona (default true). */
+  /** Include the fixed built-in identity — the 机载Harness办公助手 contract — before the deployment persona (default true). */
   includeHarnessIdentity?: boolean
   /** Include optional runtime-context snapshots in model history (default true); required context remains. */
   includeRuntimeContext?: boolean
@@ -4057,6 +4125,13 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when the call did not already prompt via sandbox
+   * escalation and is not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-bash -->
@@ -4067,7 +4142,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-tool-bash-persistent`
 
 - `inject`: `tools` · `terminals` · `workingDirectory`
-- `source`: [`packages/shell/tool-bash-persistent/src/index.ts:447`](../packages/shell/tool-bash-persistent/src/index.ts)
+- `source`: [`packages/shell/tool-bash-persistent/src/index.ts:508`](../packages/shell/tool-bash-persistent/src/index.ts)
 
 ```ts config-catalog
 /** Configuration for the persistent Bash tool. */
@@ -4080,6 +4155,12 @@ export interface Config {
   maxOutputChars?: number
   /** Model-facing tool description; deployments may describe their environment. */
   description?: string
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-bash-persistent -->
@@ -4295,6 +4376,13 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when the call did not already prompt via sandbox
+   * escalation and is not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-pwsh -->
@@ -4305,7 +4393,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-tool-pwsh-persistent`
 
 - `inject`: `tools` · `terminals` · `workingDirectory`
-- `source`: [`packages/shell/tool-pwsh-persistent/src/index.ts:458`](../packages/shell/tool-pwsh-persistent/src/index.ts)
+- `source`: [`packages/shell/tool-pwsh-persistent/src/index.ts:517`](../packages/shell/tool-pwsh-persistent/src/index.ts)
 
 ```ts config-catalog
 /** Configuration for the persistent pwsh tool. */
@@ -4318,6 +4406,12 @@ export interface Config {
   maxOutputChars?: number
   /** Model-facing tool description; deployments may describe their environment. */
   description?: string
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-pwsh-persistent -->
@@ -4604,7 +4698,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-user-approval`
 
 - `inject`: `sessionProjections`
-- `source`: [`packages/interaction/user-approval/src/index.ts:152`](../packages/interaction/user-approval/src/index.ts)
+- `source`: [`packages/interaction/user-approval/src/index.ts:165`](../packages/interaction/user-approval/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config. All optional — `static Config` supplies the defaults. */
@@ -4616,6 +4710,13 @@ export interface Config {
    * prompting (the deterministic CI/unattended stance).
    */
   readonly policy?: ApprovalPolicy
+  /**
+   * Whether top-level runtime/persisted `approval/policy: 'never'` overrides
+   * are honored (default: `true` for SDK and headless compatibility; interactive
+   * release bundles set `false`). Child overrides tagged `source: 'delegation'`
+   * retain `'never'` regardless.
+   */
+  readonly allowRuntimeNever?: boolean
 }
 
 /**
@@ -4923,7 +5024,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | --- | --- | --- |
 | `@deepseek-ai/dsh-acp-app` | `cmdlineArgs` | [`packages/bundle/acp-app/src/index.ts`](../packages/bundle/acp-app/src/index.ts) |
 | `@deepseek-ai/dsh-agent` | `sessionProjections` | [`packages/core/agent/src/index.ts`](../packages/core/agent/src/index.ts) |
-| `@deepseek-ai/dsh-api-account-controller` | `deepseekAccount` · `agents` | [`packages/api/account-controller/src/index.ts`](../packages/api/account-controller/src/index.ts) |
+| `@deepseek-ai/dsh-api-account-controller` | `enterpriseIdentity` · `agents` | [`packages/api/account-controller/src/index.ts`](../packages/api/account-controller/src/index.ts) |
 | `@deepseek-ai/dsh-api-remote-access` | — | [`packages/api/remote-access/src/index.ts`](../packages/api/remote-access/src/index.ts) |
 | `@deepseek-ai/dsh-api-remotes` | `typertGateway` | [`packages/api/remotes/src/index.ts`](../packages/api/remotes/src/index.ts) |
 | `@deepseek-ai/dsh-authorization` | `credentials` | [`packages/credentials/authorization/src/index.ts`](../packages/credentials/authorization/src/index.ts) |
@@ -5013,6 +5114,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | `@deepseek-ai/dsh-host-directory-picker-auto` | `webServer` · `connection` · `loader` | [`packages/host/directory-picker-auto/src/index.ts`](../packages/host/directory-picker-auto/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-native` | — | [`packages/host/directory-picker-native/src/index.ts`](../packages/host/directory-picker-native/src/index.ts) |
 | `@deepseek-ai/dsh-host-plugin-inventory` | `loader` | [`packages/host/plugin-inventory/src/index.ts`](../packages/host/plugin-inventory/src/index.ts) |
+| `@deepseek-ai/dsh-identity-enterprise` | `credentials` · `enterpriseConfig` | [`packages/credentials/identity-enterprise/src/index.ts`](../packages/credentials/identity-enterprise/src/index.ts) |
 | `@deepseek-ai/dsh-llm` | — | [`packages/llm/llm/src/index.ts`](../packages/llm/llm/src/index.ts) |
 | `@deepseek-ai/dsh-lsp` | — | [`packages/lsp/lsp/src/index.ts`](../packages/lsp/lsp/src/index.ts) |
 | `@deepseek-ai/dsh-mcp-resources` | `tools` | [`packages/mcp/mcp-resources/src/index.ts`](../packages/mcp/mcp-resources/src/index.ts) |
@@ -5091,6 +5193,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
 | `@deepseek-ai/dsh-cua-bundle` | — | [`packages/experimental/cua-bundle/src/index.ts`](../packages/experimental/cua-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-deque` | — | [`packages/util/deque/src/index.ts`](../packages/util/deque/src/index.ts) |
+| `@deepseek-ai/dsh-enterprise-server-bundle` | — | [`packages/bundle/enterprise-server/src/index.ts`](../packages/bundle/enterprise-server/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-agent-team-profile` | — | [`packages/experimental/agent-team-profile/src/index.ts`](../packages/experimental/agent-team-profile/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-badge-skill-bundle` | — | [`packages/experimental/badge-skill-bundle/src/index.ts`](../packages/experimental/badge-skill-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-browser-use-runtime` | — | [`packages/experimental/browser-use-runtime/src/index.ts`](../packages/experimental/browser-use-runtime/src/index.ts) |

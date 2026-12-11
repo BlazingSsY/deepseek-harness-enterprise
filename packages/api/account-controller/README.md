@@ -39,16 +39,17 @@ See the [credentials subsystem](../../../docs/subsystems/credentials.md) for ide
 <a id="model-experience"></a>
 ## Model Experience
 
-Account credentials are reserved for authentication.
+None, as account credentials are reserved for authentication.
 
 #### KV Cache effect
 
 The model request prefix stays the same.
 
-<a id="known-limitations-and-deferred-work"></a>
 ## Known Limitations and Deferred Work
 
-The profile reflects the most recent successful authentication or renewal.
+<a id="known-limitations-and-deferred-work"></a>
+
+- **The profile reports the latest settled authentication** — the account projection reflects the most recent successful authentication or renewal, not in-flight attempts.
 
 <a id="dev-note"></a>
 ### Dev Note

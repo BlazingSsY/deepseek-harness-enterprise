@@ -9,14 +9,35 @@
   en: 1bf6ec0902ea2a7f
   zh: 2d3dff23c54b1e9d
 /deepseek-ai-dsh-enterprise-server/summary:
-  en: 98a9a743cb3ab679
-  zh: a265dfa89c3b9eed
+  en: 3a6f928580de7986
+  zh: 359d7985e2a4fc1d
+/deepseek-ai-dsh-enterprise-server/table-of-contents:
+  en: 35ccf77a6c0ecaf9
+  zh: 49d48acad7e4871a
+/deepseek-ai-dsh-enterprise-server/use-this-package:
+  en: 71cae477c56305a3
+  zh: a60aff5bbbc9f712
+/deepseek-ai-dsh-enterprise-server/http-interface:
+  en: 1095feb0f93e6c6f
+  zh: 1c175310d4b64495
+/deepseek-ai-dsh-enterprise-server/database-startup-and-schema:
+  en: 9e6c1f446bd6e773
+  zh: 3eb390620d763d3f
+/deepseek-ai-dsh-enterprise-server/administration-page:
+  en: 352bb077e423b841
+  zh: 23abff4e86c873ba
+/deepseek-ai-dsh-enterprise-server/token-cleanup:
+  en: ccbb9e136c93af96
+  zh: bab5030cabb2e533
 /deepseek-ai-dsh-enterprise-server/model-experience:
-  en: f0068b4acce4dab1
-  zh: e6b52642d6411565
+  en: cb7a49f753d40238
+  zh: 3523a20eecc2d024
 /deepseek-ai-dsh-enterprise-server/model-experience/kv-cache-effect:
   en: 21aa70cd5ea4c581
-  zh: ea23746aee6e34d1
+  zh: fa64dbb165ce4a24
 /deepseek-ai-dsh-enterprise-server/known-limitations-and-deferred-work:
-  en: 2f0486beabd80233
-  zh: aa754613267314af
+  en: 7aebe3a6ca7b5be0
+  zh: e4203efc32d1613a
+/deepseek-ai-dsh-enterprise-server/known-limitations-and-deferred-work/dev-note:
+  en: 69eebab9c8aa009c
+  zh: 560bdf47a2aaa2c4

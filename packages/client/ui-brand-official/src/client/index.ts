@@ -1,20 +1,9 @@
 /** Official DeepSeek Harness occupants for the generic browser-brand slots. */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { OfficialBrandMark, OfficialBrandName } from './Brand.tsx'
-
-declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface SlotMap {
-    /**
-     * The blank-session hero's brand mark, declared by ui-conversation's
-     * 'conversation' entry. Restated here (structurally identical to
-     * ui-conversation's own contract) so this package can await and occupy
-     * the hole without a runtime dependency on its declaring package.
-     */
-    'conversation.hero.brand.mark': { kind: 'single'; scope: 'root'; owner: { size: number; className?: string | undefined } }
-  }
-}
 
 /** Required service: the UI slot registry. */
 export const inject = ['slots']

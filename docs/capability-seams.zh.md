@@ -321,6 +321,15 @@ flowchart LR
   svc_cordisInspect["ctx.cordisInspect<br/>Dynamic Cordis inspect registry"]
   pkg_experimental_liveshare["experimental-liveshare"]
   svc_liveshareShares["ctx.liveshareShares<br/>Owner share management Remote"]
+  pkg_identity_enterprise["identity-enterprise"]
+  svc_enterpriseIdentity["ctx.enterpriseIdentity<br/>Enterprise identity and access credentials"]
+  pkg_llm_intranet_sync["llm-intranet-sync"]
+  pkg_enterprise_server["enterprise-server"]
+  svc_enterpriseServer["ctx.enterpriseServer<br/>Enterprise server host service"]
+  pkg_enterprise_server_bundle["enterprise-server-bundle"]
+  svc_intranetModels["ctx.intranetModels<br/>Intranet model catalog sync Remote"]
+  pkg_session_audit_jsonl["session-audit-jsonl"]
+  svc_sessionAuditJsonl["ctx.sessionAuditJsonl<br/>Local JSONL session audit log"]
   pkg_action_cards --> svc_actionCards
   pkg_agent --> svc_agents
   pkg_agent_default_model --> svc_agentDefaultModel
@@ -366,6 +375,7 @@ flowchart LR
   pkg_deepseek_account --> svc_deepseekAccount
   pkg_deepseek_account_platform --> svc_deepseekAccount
   pkg_deepseek_llm_api_extensions --> svc_deepseekLlmApiExtensions
+  pkg_enterprise_server --> svc_enterpriseServer
   pkg_experimental_agent_team --> svc_agentTeams
   pkg_experimental_api_speech_to_text --> svc_speechController
   pkg_experimental_browser_use_chrome_devtools_mcp --> svc_browserUse
@@ -400,11 +410,13 @@ flowchart LR
   pkg_host_directory_picker_native --> svc_directoryPicker
   pkg_host_product_telemetry_otel --> svc_productTelemetry
   pkg_host_webserver --> svc_webServer
+  pkg_identity_enterprise --> svc_enterpriseIdentity
   pkg_inspector --> svc_inspector
   pkg_jobs --> svc_jobs
   pkg_jobs_local --> svc_jobs
   pkg_llm --> svc_llm
   pkg_llm_deepseek --> svc_llm
+  pkg_llm_intranet_sync --> svc_intranetModels
   pkg_llm_pi_ai --> svc_llm
   pkg_llm_replay --> svc_llm
   pkg_lsp --> svc_lsp
@@ -430,6 +442,7 @@ flowchart LR
   pkg_sandbox_windows_acl --> svc_skills
   pkg_schedule --> svc_schedule
   pkg_session --> svc_sessions
+  pkg_session_audit_jsonl --> svc_sessionAuditJsonl
   pkg_session_log_deepseek --> svc_deepseekLlmApiExtensions
   pkg_session_log_deepseek --> svc_sessionLogDeepSeek
   pkg_session_persistence --> svc_sessionPersistence
@@ -529,6 +542,9 @@ flowchart LR
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
+  svc_enterpriseIdentity --> pkg_api_account_controller
+  svc_enterpriseIdentity --> pkg_llm_intranet_sync
+  svc_enterpriseServer --> pkg_enterprise_server_bundle
   svc_fileReferences --> pkg_api_session_controller
   svc_fileUploads --> pkg_api_session_controller
   svc_forge --> pkg_experimental_client_ui_forge
@@ -538,6 +554,7 @@ flowchart LR
   svc_headlessStartup --> pkg_headless
   svc_hmr --> pkg_app_boot
   svc_intranetDiagnostics --> pkg_client_ui_settings_intranet
+  svc_intranetModels --> pkg_api_session_controller
   svc_jobs --> pkg_api_job_controller
   svc_jobs --> pkg_tool_bash
   svc_jobs --> pkg_tool_jobs
@@ -769,5 +786,9 @@ flowchart LR
 | `ctx.dynamicCordisRunner` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 拥有内存定义注册表、Host 半的 vm 沙箱和 request-run 往返流程；浏览器页面通过其 Remote 命名空间在线访问同一服务。 |
 | `ctx.cordisInspect` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 注册 Host inspect 提供方、镜像 Client 提供方 manifest，并通过动态 Cordis 传输路由 Client 查询。 |
 | `ctx.liveshareShares` | `service` | [`experimental-liveshare`](../packages/experimental/liveshare) | - | - | - | 以单个 Typert Remote 命名空间发布 owner 分享管理操作，供 owner 客户端面调用；每个方法都委托给同源路由原先使用的同一组操作。 |
+| `ctx.enterpriseIdentity` | `service` | [`identity-enterprise`](../packages/credentials/identity-enterprise) | - | [`api-account-controller`](../packages/api/account-controller), [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | 向配置的认证服务器登录，维护令牌集与刷新凭据，并向 Host 消费方提供其读取的账号投影。 |
+| `ctx.enterpriseServer` | `service` | [`enterprise-server`](../packages/host/enterprise-server) | - | [`enterprise-server-bundle`](../packages/bundle/enterprise-server) | - | 持有一个企业数据库、其管理、认证与网关 HTTP 路由以及刷新令牌清理定时器；企业服务器组合包将其组合在共享 Web 服务器之后。 |
+| `ctx.intranetModels` | `service` | [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | [`api-session-controller`](../packages/api/session-controller) | - | 为已登录账号发现内网模型元数据，向 Host 服务提供目录状态，并通过其 Typert Remote 命名空间发布手动刷新。 |
+| `ctx.sessionAuditJsonl` | `service` | [`session-audit-jsonl`](../packages/session/session-audit-jsonl) | - | - | - | 将脱敏后的身份、模型调用、shell、文件写入、审批、插件与策略事件捕获到只追加的 JSONL 中，写入失败相互隔离且配置支持热重载。 |
 
 维护模式：混合模式。服务从 Cordis 声明中发现；接口、实现和消费方角色在 `scripts/gen-doc-graphs.ts` 中分类，并设有完整性守卫。

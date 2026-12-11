@@ -20,6 +20,7 @@ Writes serialize per file path, restrict to owner-only POSIX permissions, and st
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
 -----
 
@@ -102,11 +103,15 @@ Zero prompt or completion tokens. Enabling `includeConversationBody` writes `use
 
 Zero KV cache impact because request headers, tool declarations, and message histories remain untouched.
 
------
+## Known Limitations and Deferred Work
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
 
 - **Local unrotated append-only file** — Records append continuously to the configured `audit.jsonl` path; log rotation, archival, and external SIEM shipping are out of scope for this package.
 - **Process-local failure counters** — `droppedCount` and outage recovery logs track writes dropped during the active plugin lifetime rather than persisting across restarts.
 - **Best-effort Windows permissions** — Owner-only `0700`/`0600` mode tightening applies to POSIX filesystems; Windows permission inheritance follows host OS ACL defaults.
+
+<a id="dev-note"></a>
+### Dev Note
+
+Extractors live in `src/extractors.ts` and the fail-isolated writer in `src/writer.ts`; reload behavior is owned by the Loader.

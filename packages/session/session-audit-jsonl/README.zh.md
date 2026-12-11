@@ -20,6 +20,7 @@ kind: "package-reference"
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 -----
 
@@ -102,11 +103,15 @@ kind: "package-reference"
 
 零 KV cache 影响，因为请求头、工具声明与对话消息历史均未被修改。
 
------
+## 已知限制与延期工作
 
 <a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
 
 - **本地单文件追加写入不自动轮转** — 记录持续追加至配置的 `audit.jsonl` 路径；日志轮转、归档清理与外发 SIEM 推送不在本包范围内。
 - **失败计数仅在进程生命周期内有效** — `droppedCount` 与恢复日志统计当前插件实例生命周期内的写入失败次数，不在重启后持久化累计。
 - **Windows 权限依赖宿主 ACL** — `0700`/`0600` 权限收紧仅在 POSIX 文件系统生效，Windows 环境沿用宿主目录 ACL 默认继承策略。
+
+<a id="dev-note"></a>
+### 开发备注
+
+抽取逻辑位于 `src/extractors.ts`，失败隔离写入器位于 `src/writer.ts`；热重载行为由 Loader 持有。

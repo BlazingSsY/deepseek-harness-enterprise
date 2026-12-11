@@ -10,6 +10,6 @@
 
 ## 从源码运行
 
-在本目录执行 `pnpm install --frozen-lockfile` 安装此版本的依赖，再运行 `pnpm run build`。参见[开发指南](docs/development.zh.md)、[官方项目说明](../official-docs/README.md)与[安全须知](../official-docs/SAFETY.md)。
+在本目录执行 `pnpm install --frozen-lockfile` 安装此版本的依赖，再运行 `pnpm run build`。参见[开发指南](docs/development.zh.md)。上游项目说明与安全须知不属于本仓库：携带父级工作区的检出可从 `../official-docs/README.md` 与 `../official-docs/SAFETY.md` 读取。
 
 构建完成后，执行 `pnpm dsh web` 启动此版本的 Web 界面。

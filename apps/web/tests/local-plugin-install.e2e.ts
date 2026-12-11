@@ -21,13 +21,14 @@ interface PluginRuntime {
   environment: NodeJS.ProcessEnv
   nodeVersion: string
   bundledPnpm: boolean
+  appImageRoot: string | undefined
 }
 
 async function pluginRuntime(): Promise<PluginRuntime> {
   const appImageRoot = process.env.DSH_WEB_TEST_APPIMAGE_ROOT
   if (appImageRoot === undefined) {
     return { executable: process.execPath, args: [join(REPO_ROOT, 'apps/cli/lib/bin.js')], environment: {},
-      nodeVersion: process.versions.node, bundledPnpm: false }
+      nodeVersion: process.versions.node, bundledPnpm: false, appImageRoot: undefined }
   }
   if (process.platform !== 'linux' || !isAbsolute(appImageRoot)) {
     throw new Error('DSH_WEB_TEST_APPIMAGE_ROOT requires Linux and an absolute path to the extracted AppImage root')
@@ -46,7 +47,7 @@ async function pluginRuntime(): Promise<PluginRuntime> {
   await Promise.all([executable, cli, join(appImageRoot, 'resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs')]
     .map(path => access(path)))
   return { executable, args: ['--expose-internals', cli], environment: { ELECTRON_RUN_AS_NODE: '1' },
-    nodeVersion: descriptor.release.nodeVersion, bundledPnpm: true }
+    nodeVersion: descriptor.release.nodeVersion, bundledPnpm: true, appImageRoot }
 }
 
 /** A real CLI launcher: no fixture package is preinstalled in its profile. */
@@ -156,7 +157,10 @@ async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoi
   await settings.waitFor({ state: 'hidden' })
 }
 
-async function prepareEnterpriseFixtures(world: string): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv }> {
+async function prepareEnterpriseFixtures(
+  world: string,
+  runtime: PluginRuntime,
+): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv }> {
   const tls = await materializeTlsFixture(join(world, 'tls'))
   const [key, cert] = await Promise.all([readFile(tls.keyFile), readFile(tls.certFile)])
   const authServer = createHttpsServer({ key, cert }, (request, response) => {
@@ -201,13 +205,32 @@ async function prepareEnterpriseFixtures(world: string): Promise<{ authOrigin: s
   const address = authServer.address()
   if (address === null || typeof address === 'string') throw new Error('Local enterprise auth fixture did not listen')
   const authOrigin = ['https://127.0.0.1', String(address.port)].join(':')
-  const enterpriseConfigPath = join(world, 'enterprise.json')
-  await writeFile(enterpriseConfigPath, JSON.stringify({
+  const config = {
     schema: 1,
     authBase: `${authOrigin}/auth`,
     gatewayBase: `${authOrigin}/v1`,
     clientKey: CLIENT_KEY_FIXTURE,
-  }))
+  }
+  let overrides: NodeJS.ProcessEnv
+  if (runtime.appImageRoot === undefined) {
+    // A source-built CLI still accepts the test's enterprise configuration by path.
+    const enterpriseConfigPath = join(world, 'enterprise.json')
+    await writeFile(enterpriseConfigPath, JSON.stringify(config))
+    overrides = {
+      DSH_DESKTOP_ENTERPRISE_CONFIG: enterpriseConfigPath,
+      DSH_ENTERPRISE_DEPLOY_PATH: join(world, 'absent-deploy.yml'),
+    }
+  } else {
+    // The packaged CLI enforces its embedded enterprise configuration and strips
+    // DSH_DESKTOP_ENTERPRISE_CONFIG / DSH_ENTERPRISE_DEPLOY_PATH (dsh-desktop-host cli.ts),
+    // so the fixture must become the package's own embedded file. The shipped file
+    // is restored afterwards; CI grants the test write access to the installed copy.
+    const embeddedPath = join(runtime.appImageRoot, 'resources', 'runtime', 'enterprise', 'enterprise.json')
+    const shipped = await readFile(embeddedPath)
+    onTestFinished(() => writeFile(embeddedPath, shipped))
+    await writeFile(embeddedPath, JSON.stringify(config))
+    overrides = {}
+  }
   const homeDir = join(world, 'home')
   await mkdir(homeDir, { recursive: true, mode: 0o700 })
   await chmod(homeDir, 0o700)
@@ -234,8 +257,7 @@ async function prepareEnterpriseFixtures(world: string): Promise<{ authOrigin: s
   return {
     authOrigin,
     enterpriseEnv: {
-      DSH_DESKTOP_ENTERPRISE_CONFIG: enterpriseConfigPath,
-      DSH_ENTERPRISE_DEPLOY_PATH: join(world, 'absent-deploy.yml'),
+      ...overrides,
       NODE_EXTRA_CA_CERTS: tls.caFile,
       SSL_CERT_FILE: tls.caFile,
     },
@@ -273,7 +295,7 @@ it('installs a local directory through the official form and retains its client 
   const address = model.address()
   if (address === null || typeof address === 'string') throw new Error('Local model fixture did not listen')
   const endpoint = `http://127.0.0.1:${String(address.port)}`
-  const { authOrigin, enterpriseEnv } = await prepareEnterpriseFixtures(world)
+  const { authOrigin, enterpriseEnv } = await prepareEnterpriseFixtures(world, runtime)
   const server = new PluginServer(world, endpoint, enterpriseEnv, runtime)
   onTestFinished(() => server.stop())
   const url = await server.start()

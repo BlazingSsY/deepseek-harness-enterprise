@@ -16,6 +16,8 @@ Web 和 Desktop 共用工作区登录界面和设置中的账号页。
 - [使用此包](#use-this-package)
 - [理解实现](#understand-the-implementation)
 - [模型体验](#model-experience)
+- [已知限制与后续工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 <a id="use-this-package"></a>
 ## 使用此包
@@ -44,8 +46,20 @@ Remote 契约详见[账号控制器](../../api/account-controller/README.zh.md)�
 <a id="model-experience"></a>
 ## 模型体验
 
-账号凭据仅用于身份验证。
+无，因为账号凭据仅用于身份验证。
 
 #### KV Cache effect
 
 模型请求前缀保持原样。
+
+## 已知限制与后续工作
+
+<a id="known-limitations-and-deferred-work"></a>
+
+- **工作区挡板等待首个账号快照** —— Host 送达或失败首帧 `account/watch` 快照前，工作区无法交互。
+- **重连时显示最近接受的快照** —— 界面保留最近接受的账号状态，自身不主动探测认证服务。
+
+<a id="dev-note"></a>
+### 开发备注
+
+账号插件与工作区挡板和设置页共享同一份 `account/watch` 快照；Remote 契约由[账号控制器](../../api/account-controller/README.zh.md)持有。

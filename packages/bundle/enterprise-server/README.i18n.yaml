@@ -11,12 +11,15 @@
 /deepseek-ai-dsh-enterprise-server-bundle/summary:
   en: e1afbd9b5cd77a49
   zh: 4820afecc108c936
+/deepseek-ai-dsh-enterprise-server-bundle/table-of-contents:
+  en: 8628c05dba61df5b
+  zh: b67afe8d0cdeb9b4
 /deepseek-ai-dsh-enterprise-server-bundle/configuration:
   en: b67ae28c3873f9a8
-  zh: febb645196a7aeb6
+  zh: 48729bd118f2ef8f
 /deepseek-ai-dsh-enterprise-server-bundle/linux-service:
   en: cce70b288682a14e
-  zh: d5b9e6e20cb9bf7c
+  zh: 2970f0e9a791cbe2
 /deepseek-ai-dsh-enterprise-server-bundle/model-experience:
   en: eee1f3c931c63309
   zh: 2c2e546bb23bc159
@@ -24,5 +27,8 @@
   en: 562b31f3928d1a18
   zh: e4a0a268880553b9
 /deepseek-ai-dsh-enterprise-server-bundle/known-limitations-and-deferred-work:
-  en: 7c7b472f97fec031
-  zh: 2154be67b4a46c45
+  en: f48fade8989b39f1
+  zh: 8d342f30b8eb3f7c
+/deepseek-ai-dsh-enterprise-server-bundle/known-limitations-and-deferred-work/dev-note:
+  en: 1c3977ea2523eae0
+  zh: cc6d4a1dfb98df9d

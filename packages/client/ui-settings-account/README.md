@@ -16,6 +16,8 @@ Web and Desktop share a workspace login screen and an Account section under Sett
 - [Use this package](#use-this-package)
 - [Understand the implementation](#understand-the-implementation)
 - [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
 <a id="use-this-package"></a>
 ## Use this package
@@ -44,8 +46,20 @@ The [account controller](../../api/account-controller/README.md) owns the Remote
 <a id="model-experience"></a>
 ## Model Experience
 
-Account credentials are reserved for authentication.
+None, as account credentials are reserved for authentication.
 
 #### KV Cache effect
 
 The model request prefix stays the same.
+
+## Known Limitations and Deferred Work
+
+<a id="known-limitations-and-deferred-work"></a>
+
+- **The workspace overlay waits for the first account snapshot** — no workspace interaction is possible until the Host delivers or fails the initial `account/watch` snapshot.
+- **A reconnecting page shows the last accepted snapshot** — the surface keeps the previously accepted account state and does not probe the authentication service itself.
+
+<a id="dev-note"></a>
+### Dev Note
+
+The account plugin shares one `account/watch` snapshot with the workspace overlay and the Settings section; the [account controller](../../api/account-controller/README.md) owns the Remote contract.

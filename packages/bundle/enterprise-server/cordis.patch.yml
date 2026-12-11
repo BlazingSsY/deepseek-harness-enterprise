@@ -1,9 +1,23 @@
+# The shipped enterprise-server composition: the timer, the Host WebServer, and
+# the enterprise database service. The enterprise-server-app-startup plugin
+# injects `cmdlineArgs` and provides `enterpriseServerStartup` as an ordinary
+# Cordis service; the webserver and enterprise-server rows inject that service,
+# so `dsh --profile enterprise-server --help` binds no listener and opens no
+# database.
+
 - insert:
     - id: timer
       name: '@deepseek-ai/cordis-plugin-timer'
 
+    # Ordinary provider for the parsed invocation. Its plugin-level injection
+    # waits for cmdlineArgs; a rejected or helped invocation provides no
+    # enterpriseServerStartup, so the service rows below never mount.
+    - id: enterprise-server-app-startup
+      name: '@deepseek-ai/dsh-enterprise-server-bundle/startup'
+
     - id: webserver
       name: '@deepseek-ai/dsh-host-webserver'
+      inject: [enterpriseServerStartup]
       config:
         host: !!js process.env.DSH_ENTERPRISE_HOST ?? '127.0.0.1'
         port: !!js Number(process.env.DSH_ENTERPRISE_PORT ?? 8443)
@@ -17,6 +31,7 @@
 
     - id: enterprise-server
       name: '@deepseek-ai/dsh-enterprise-server'
+      inject: [enterpriseServerStartup]
       config:
         dbPath: !!js process.env.DSH_ENTERPRISE_DB_PATH ?? dshHomePath('enterprise-server', 'enterprise.sqlite')
         bootstrapAdminUsername: !!js process.env.DSH_ENTERPRISE_BOOTSTRAP_ADMIN_USERNAME ?? 'admin'
