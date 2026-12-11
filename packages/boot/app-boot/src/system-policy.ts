@@ -2528,16 +2528,6 @@ export function verifyComposedSystemPolicy(
   verifyTreeCompliance(entries, rootBaseUrl, compilePolicyRules(policy), policy, true)
 }
 
-/**
- * Sanitize user/resource layers, apply the active system policy over all bundle, user,
- * resource-store, and telemetry layers without mutating callers' inputs, and verify the
- * final composed tree against every policy lock.
- * @param options - Active policy, profile directory, and ordered patch layer inputs.
- * @returns Detached ordered patches enforcing every system policy lock with zero redundant
- * missing-plugin warnings.
- * @throws {SystemPolicyError} When any layer bypasses policy via `!!js`, duplicate core-plugin
- * `id`, external `cordis:include`, or misses a required core plugin.
- */
 /** Whether any compiled lock pins one reserved sandbox key for the row's identity. */
 function policyPinsSandboxKey(
   compiled: CompiledPolicy,
@@ -2648,6 +2638,16 @@ function reconcileSandboxReservedToSystemTree(
   return changed
 }
 
+/**
+ * Sanitize user/resource layers, apply the active system policy over all bundle, user,
+ * resource-store, and telemetry layers without mutating callers' inputs, and verify the
+ * final composed tree against every policy lock.
+ * @param options - Active policy, profile directory, and ordered patch layer inputs.
+ * @returns Detached ordered patches enforcing every system policy lock with zero redundant
+ * missing-plugin warnings.
+ * @throws {SystemPolicyError} When any layer bypasses policy via `!!js`, duplicate core-plugin
+ * `id`, external `cordis:include`, or misses a required core plugin.
+ */
 export function applySystemPolicyToProfile(options: ApplySystemPolicyOptions): PatchOptions[] {
   const { policy, profileDir, bundlePatches, userLayers, resourceStores, resolveTelemetry } = options
   const compiled = compilePolicyRules(policy)

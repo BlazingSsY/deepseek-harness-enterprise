@@ -360,16 +360,16 @@ GET / | GET /admin/* | GET /assets/*
 
 ```
 https://harness.jz/v1/*  (客户端内嵌 gatewayBase，内网 DNS A 记录 harness.jz -> 10.128.4.9)
-  -> [形态 A] WebServer tls.certFile/tls.keyFile 监听 0.0.0.0:443 直绑    （既有 D1 WebServer TLS 配置，无代码改动）
-  -> [形态 B] nginx 443 终结 TLS -> proxy_pass http://127.0.0.1:18088     （nginx-harness.jz.conf 新增部署模板）
+  -> [形态 A] WebServer tls.certFile/tls.keyFile 监听 10.128.4.9:443 直绑    （既有 D1 WebServer TLS 配置，无代码改动；D1 已注明 WebServer.Config 拒绝 0.0.0.0/::，HOST 须填本机内网网卡显式 IP）
+  -> [形态 B] nginx 443 终结 TLS -> proxy_pass http://127.0.0.1:18088     （nginx-harness.jz.conf 新增部署模板；此形态下服务端不加载 TLS 证书，监听明文 HTTP）
     -> WebServer (DSH_ENTERPRISE_HOST=127.0.0.1，DSH_ENTERPRISE_PORT=18088)
 ```
 
 ### 改什么
 
 1. **TLS 证书（R117）**：用既有内网根 CA（`ca.pem`/`ca.key`）签新服务端证书：`CN=harness.jz`，`subjectAltName=DNS:harness.jz, IP:10.128.4.9`（过渡期兼容直连 IP），有效期 3650 天，`keyUsage=digitalSignature, keyEncipherment`，`extendedKeyUsage=serverAuth`；已信任该根 CA 的存量客户端免重新分发信任（与 `enterprise-server-deploy-10.128.4.9` 部署包同源 CA）。
-2. **443 直绑（R118 形态 A）**：`enterprise-server.env` 写 `DSH_ENTERPRISE_HOST=0.0.0.0`、`DSH_ENTERPRISE_PORT=443`、`DSH_ENTERPRISE_TLS_CERT/KEY` 指向新证书，沿用 D1 的原生 HTTPS 监听。
-3. **反向代理（R118 形态 B）**：nginx 监听 443 终结 TLS 后转发到 `127.0.0.1:18088`；SSE 流式转发不得缓冲：`proxy_buffering off`、`proxy_cache off`、`proxy_http_version 1.1`、`proxy_set_header Connection ""`、`proxy_read_timeout 600s`、`proxy_send_timeout 600s`、`add_header X-Accel-Buffering "no" always`；探活用既有 `GET /healthz`（D1 契约）。
+2. **443 直绑（R118 形态 A）**：`enterprise-server.env` 写 `DSH_ENTERPRISE_HOST=10.128.4.9`（`WebServer.Config` 拒绝 `0.0.0.0` 通配地址，须填本机内网网卡显式 IP，见 D1）、`DSH_ENTERPRISE_PORT=443`、`DSH_ENTERPRISE_TLS_CERT/KEY` 指向新证书，沿用 D1 的原生 HTTPS 监听。
+3. **反向代理（R118 形态 B）**：nginx 监听 443 终结 TLS 后以明文 `http://127.0.0.1:18088` 转发，服务端保持 `DSH_ENTERPRISE_HOST=127.0.0.1` 且不加载 TLS 证书（加载了会 502）；SSE 流式转发不得缓冲：`proxy_buffering off`、`proxy_cache off`、`gzip off`、`proxy_http_version 1.1`、`proxy_set_header Connection ""`、`proxy_read_timeout 600s`、`proxy_send_timeout 600s`、`add_header X-Accel-Buffering "no" always`；探活用既有 `GET /healthz`（D1 契约）。
 4. **内网 DNS（R116）**：`harness.jz` 的 A 记录指向 `10.128.4.9`，由 AD DNS / dnsmasq / CoreDNS 承载，部署模板随包提供（`dnsmasq-harness.jz.conf`、`Corefile.harness.jz`）；试点期允许终端 hosts 文件过渡。
 
 ### 契约

@@ -38,6 +38,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * `EAI_AGAIN`, `EAI_NONAME`, undici's `ERR_NAME_NOT_RESOLVED`) while some wrapped
  * getaddrinfo failures carry only the syscall name in the innermost cause's message;
  * only codes and that fixed marker are inspected, never host names or free text.
+ * @param error - failure thrown by the gateway transport, possibly wrapping cause chains.
+ * @returns whether the failure chain identifies a DNS name-resolution failure.
  */
 export function isDnsResolutionFailure(error: unknown): boolean {
   let current: unknown = error

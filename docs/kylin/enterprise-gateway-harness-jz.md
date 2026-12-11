@@ -47,8 +47,8 @@ harness.jz:53 {
 
 两种形态任选其一，均需保证流式推理（SSE）不被缓冲：
 
-- **443 直绑**：`dsh-enterprise-server` 直接监听 `0.0.0.0:443` 并加载新证书（`DSH_ENTERPRISE_TLS_CERT`/`DSH_ENTERPRISE_TLS_KEY`）。
-- **反向代理**：nginx（或 caddy）监听 443 终结 TLS，转发到本机 `127.0.0.1:18088` 的 `dsh-enterprise-server`；服务端可保持既有 18088 监听不变。
+- **443 直绑**：`dsh-enterprise-server` 直接监听内网网卡 IP `10.128.4.9:443` 并加载新证书（`DSH_ENTERPRISE_TLS_CERT`/`DSH_ENTERPRISE_TLS_KEY`）；`WebServer.Config` 拒绝 `0.0.0.0`/`::` 通配地址，`DSH_ENTERPRISE_HOST` 必须填本机显式 IP。
+- **反向代理**：nginx（或 caddy）监听 443 终结 TLS，以明文 `http://127.0.0.1:18088` 转发到本机 `dsh-enterprise-server`；服务端保持 `DSH_ENTERPRISE_HOST=127.0.0.1`、不启用 TLS（启用会与反代的明文上游不匹配导致 502），18088 只绑回环地址不对外暴露。
 
 nginx 关键配置（完整模板见部署包 `nginx-harness.jz.conf`）：
 
@@ -68,6 +68,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_buffering off;
         proxy_cache off;
+        gzip off;
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;
         add_header X-Accel-Buffering "no" always;

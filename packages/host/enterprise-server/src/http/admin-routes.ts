@@ -259,7 +259,6 @@ export function sessionsRoute(
  * Route the management overview and service queue payload.
  * @param auth - The service that verifies administrator tokens.
  * @param overview - The service that aggregates overview data.
- * @param audit - Optional recorder for structured and persisted audit records.
  * @returns The protected overview API route.
  */
 export function overviewRoute(auth: AuthService, overview: OverviewService): WebRoute {
@@ -288,7 +287,6 @@ function positiveIntParam(value: string | null, fallback: number): number {
  * Route the persisted administrative audit log search.
  * @param auth - The service that verifies administrator tokens.
  * @param logs - The service that searches audit records.
- * @param audit - Optional recorder for structured audit records.
  * @returns The protected audit log API route.
  */
 export function auditLogsRoute(auth: AuthService, logs: AuditLogService): WebRoute {
