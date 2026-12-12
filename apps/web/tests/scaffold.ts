@@ -1245,8 +1245,8 @@ export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string)
         // Sessions admitted before the identity reform keep the legacy
         // paragraph spelling verbatim (harness-dev-context legacy projection),
         // so both spellings are normalized.
-        .replace(/Current (?:机载Harness办公助手|机载Harness办公助手) implementation checkout: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 implementation checkout: "{{sourceRoot}}".')
-        .replace(/Current (?:机载Harness办公助手|机载Harness办公助手) Web GUI URL: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 Web GUI URL: "{{webUrl}}".')
+        .replace(/Current (?:DeepSeek Harness|机载Harness办公助手) implementation checkout: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 implementation checkout: "{{sourceRoot}}".')
+        .replace(/Current (?:DeepSeek Harness|机载Harness办公助手) Web GUI URL: "(?:[^"\\]|\\.)*"\./g, 'Current 机载Harness办公助手 Web GUI URL: "{{webUrl}}".')
       for (const cwd of cwdSpellings) normalized = replaceWebCwd(normalized, cwd)
       return normalized
     })) as { type?: unknown; data?: { endpoint?: unknown } }

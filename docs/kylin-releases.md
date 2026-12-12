@@ -49,7 +49,7 @@ The Release body contains the version and installation notes, verification limit
 
 ## Release verification
 
-The portable archive contains one folder with the AppImage, a `DeepSeek Harness.desktop` launcher, the DeepSeek icon and a README. Users extract it to a permanent, writable location that allows execution and double-click the launcher. The launcher starts the AppImage in the same folder, installs the icon for the current user, and selects extract-and-run mode when FUSE 2 is unavailable. The folder contents must stay together.
+The portable archive contains one folder with the AppImage, a `JZ Harness.desktop` launcher, the DeepSeek icon and a README. Users extract it to a permanent, writable location that allows execution and double-click the launcher. The launcher starts the AppImage in the same folder, installs the icon for the current user, and selects extract-and-run mode when FUSE 2 is unavailable. The folder contents must stay together.
 
 AppImage users can select **Application → Create Application Menu Shortcut** after moving the executable to a permanent location. This explicit action registers a separate per-user entry and a readable icon without replacing the installed DEB entry. If the file moves, run it from the new location and create the shortcut again. Replace old pinned taskbar shortcuts with the new application-menu entry. Registration reports conflicts and I/O failures; it does not download anything or change application data.
 

@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { mkdtemp, readdir, readFile, writeFile, mkdir, rm, stat, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { APPIMAGE_DESKTOP_ID, installAppImageShortcut } from '../src/appimage-shortcut.ts'
 
 const roots: string[] = []
@@ -11,6 +11,17 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'dsh-appimage-shortcut-'))
   roots.push(root)
   const appImagePath = join(root, 'DeepSeek $test % "whale".AppImage')
+  const iconPath = join(root, 'icon.png')
+  await writeFile(appImagePath, 'AppImage', { mode: 0o755 })
+  await writeFile(iconPath, Buffer.from([137, 80, 78, 71]))
+  return { appImagePath, iconPath, dataHome: join(root, 'data home') }
+}
+
+/** Legacy-upgrade fixture with an NTFS-safe AppImage filename (no quoting edge cases). */
+async function legacyFixture() {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-appimage-legacy-'))
+  roots.push(root)
+  const appImagePath = join(root, 'legacy-upgrade.AppImage')
   const iconPath = join(root, 'icon.png')
   await writeFile(appImagePath, 'AppImage', { mode: 0o755 })
   await writeFile(iconPath, Buffer.from([137, 80, 78, 71]))
@@ -107,6 +118,61 @@ it('T28 overwrites an owned legacy JZ Harness AppImage shortcut in place without
   expect(entry).not.toContain('Name=DeepSeek Harness')
   expect(entry).toContain('StartupWMClass=jz-harness-appimage\n')
   expect(entry).toContain('MimeType=x-scheme-handler/dsh;\n')
+})
+
+it('T30 removes the owned legacy deepseek-harness AppImage entry and its icons on upgrade', async () => {
+  const input = await legacyFixture()
+  const applications = join(input.dataHome, 'applications')
+  const iconDirectory = join(input.dataHome, 'icons', 'hicolor', '256x256', 'apps')
+  await mkdir(applications, { recursive: true })
+  await mkdir(iconDirectory, { recursive: true })
+  const legacyEntry = join(applications, 'deepseek-harness-appimage.desktop')
+  const legacyIcon = join(iconDirectory, 'deepseek-harness-appimage-0123456789abcdef.png')
+  const legacyIconOther = join(iconDirectory, 'deepseek-harness-appimage-fedcba9876543210.png')
+  const unrelatedIcon = join(iconDirectory, 'unrelated-icon.png')
+  await writeFile(legacyEntry, [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    'Name=JZ Harness (AppImage)',
+    'Exec=/old/DeepSeek.AppImage %U',
+    `Icon=${legacyIcon}`,
+    'Terminal=false',
+    'Categories=Development;',
+    'StartupWMClass=deepseek-harness-appimage',
+    'MimeType=x-scheme-handler/dsh;',
+    'X-DeepSeek-Harness-AppImage=true',
+    '',
+  ].join('\n'))
+  await writeFile(legacyIcon, 'legacy icon')
+  await writeFile(legacyIconOther, 'legacy icon')
+  await writeFile(unrelatedIcon, 'unrelated icon')
+
+  const result = await installAppImageShortcut(input)
+  expect((await readdir(applications)).sort()).toEqual([APPIMAGE_DESKTOP_ID])
+  await expect(stat(legacyEntry)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect((await readdir(iconDirectory)).sort()).toEqual([basename(result.iconPath), 'unrelated-icon.png'])
+  expect(await readFile(unrelatedIcon, 'utf8')).toBe('unrelated icon')
+  expect(await readFile(result.iconPath)).toEqual(await readFile(input.iconPath))
+})
+
+it('T31 preserves an unrelated legacy-named entry without the ownership marker', async () => {
+  const input = await legacyFixture()
+  const applications = join(input.dataHome, 'applications')
+  const iconDirectory = join(input.dataHome, 'icons', 'hicolor', '256x256', 'apps')
+  await mkdir(applications, { recursive: true })
+  await mkdir(iconDirectory, { recursive: true })
+  const legacyEntry = join(applications, 'deepseek-harness-appimage.desktop')
+  const unrelated = '[Desktop Entry]\nName=Unrelated\n'
+  await writeFile(legacyEntry, unrelated)
+  const foreignIcon = join(iconDirectory, 'deepseek-harness-appimage-0123456789abcdef.png')
+  await writeFile(foreignIcon, 'foreign icon')
+
+  const result = await installAppImageShortcut(input)
+  expect(await readFile(legacyEntry, 'utf8')).toBe(unrelated)
+  expect(await readFile(foreignIcon, 'utf8')).toBe('foreign icon')
+  expect((await readdir(applications)).sort()).toEqual(['deepseek-harness-appimage.desktop', APPIMAGE_DESKTOP_ID].sort())
+  expect((await readdir(iconDirectory)).sort()).toEqual([basename(result.iconPath), 'deepseek-harness-appimage-0123456789abcdef.png'].sort())
 })
 
 it('T29 keeps a single identical desktop shortcut file across repeated AppImage launches', async () => {

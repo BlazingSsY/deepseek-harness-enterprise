@@ -1,6 +1,6 @@
 /** Explicit, per-user AppImage menu registration, separate from the installed DEB entry. */
 import { createHash } from 'node:crypto'
-import { access, chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -8,6 +8,10 @@ import { errorCode } from './node-error-code.ts'
 
 /** Desktop identity used by AppImage windows and their user-owned menu entry. */
 export const APPIMAGE_DESKTOP_ID = 'jz-harness-appimage.desktop'
+/** Pre-rename desktop identity whose owned entries are cleaned up on upgrade. */
+const LEGACY_DESKTOP_ID = 'deepseek-harness-appimage.desktop'
+/** Pre-rename icon naming scheme cleaned up together with the legacy entry. */
+const LEGACY_ICON_PREFIX = 'deepseek-harness-appimage-'
 const OWNERSHIP = 'X-DeepSeek-Harness-AppImage=true'
 
 /** Registration failures preserve unrelated entries; an I/O failure may leave an icon or a completed entry. */
@@ -52,9 +56,41 @@ async function assertOwnedEntry(path: string): Promise<void> {
 }
 
 /**
+ * Remove a revision-6 AppImage menu entry and its icons after the renamed entry is
+ * committed, so an upgrade leaves no duplicate menu item or stale dsh:// handler.
+ * The legacy entry is deleted only when it carries our ownership marker; unrelated
+ * files that merely share the legacy name are preserved.
+ */
+async function removeLegacyEntry(applications: string, iconDirectory: string): Promise<void> {
+  const legacyPath = join(applications, LEGACY_DESKTOP_ID)
+  let owned = false
+  try {
+    owned = (await lstat(legacyPath)).isFile()
+      && (await readFile(legacyPath, 'utf8')).split('\n').includes(OWNERSHIP)
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error
+    return
+  }
+  if (!owned) return
+  await rm(legacyPath, { force: true })
+  let names: string[]
+  try { names = await readdir(iconDirectory) } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error
+    return
+  }
+  for (const name of names) {
+    if (name.startsWith(LEGACY_ICON_PREFIX) && name.endsWith('.png')) {
+      await rm(join(iconDirectory, name), { force: true })
+    }
+  }
+}
+
+/**
  * Register or update the current AppImage after an explicit menu action.
  * The desktop file is committed last, atomically, under a writer lock. Existing
- * unrelated entries are preserved; failures are reported by the calling UI.
+ * unrelated entries are preserved; a owned revision-6 entry and its icons are
+ * removed once the renamed entry is committed; failures are reported by the
+ * calling UI.
  * @param options - Actual AppImage, packaged PNG, and absolute XDG data directory.
  * @returns The installed entry and its stable readable icon.
  */
@@ -91,6 +127,7 @@ export async function installAppImageShortcut(options: AppImageShortcutOptions):
         'MimeType=x-scheme-handler/dsh;', OWNERSHIP, '',
       ].join('\n')
       await writeFileAtomic(desktopPath, entry, { mode: 0o644, dirMode: 0o755 })
+      await removeLegacyEntry(join(dataHome, 'applications'), iconDirectory)
       return { desktopPath, iconPath }
     })
   } catch (error) {
