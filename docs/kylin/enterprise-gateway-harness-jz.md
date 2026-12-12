@@ -91,8 +91,12 @@ offline-bundle/
 │   └── enterprise-server.tar        # node:24-slim + 预构建 enterprise-server 与管理后台 static/
 ├── IMAGES_MANIFEST.json            # 镜像名、tag、digest 清单
 ├── SHA256SUMS.txt                  # 全包校验和
-├── docker-compose.yml              # nginx 443 TLS + enterprise-server + SQLite 持久卷
+├── docker-compose.yml              # nginx 443 TLS + enterprise-server + SQLite 持久化
 ├── nginx-harness.jz.conf           # 443 TLS 与 SSE 无缓冲转发配置
+├── enterprise-server.env           # 容器环境变量（引导密码经环境变量注入，不改此文件）
+├── server.crt / server.key / ca.pem  # 既有 harness.jz 证书与内网根 CA（随包交付）
+├── register-client-key.mjs         # 客户端内置 key 配对注册脚本
+├── dnsmasq-harness.jz.conf / Corefile.harness.jz  # DNS 模板
 └── load-and-deploy.sh              # 一键离线部署脚本
 ```
 
@@ -101,10 +105,10 @@ offline-bundle/
 部署步骤（目标机离线执行）：
 
 1. 把整个离线包拷到目标机，进入目录后执行 `sha256sum -c SHA256SUMS.txt`，任何一行校验失败都应停止并重新拷贝，不要继续部署。
-2. 执行 `bash load-and-deploy.sh`：脚本依次完成全包校验、镜像载入（`docker load -i images/*.tar`）、镜像存在性检查、启动容器（`docker compose up -d`）并等待服务端容器健康检查（healthz）通过；手工部署时也可按这三个命令逐步执行。
-3. 首次部署时注册首把内置 key：按脚本提示在服务端容器内执行内置 key 注册命令（`register-client-key`），把生成的 key 交给打包方注入客户端安装包；此后可在管理后台"内置 key 管理"页面继续增减 key。
-4. 复用既有 DNS 资产：按"内网 DNS 配置"一节把 `harness.jz` 的 A 记录指向目标机 IP（dnsmasq / CoreDNS / AD DNS 均可）；试点期终端可先用 hosts 文件过渡。
-5. 复用既有证书资产：把现有 `harness.jz` 服务端证书、私钥与内网根 CA 证书（`server.crt`、`server.key`、`ca.pem`）放到部署目录，保持 `chmod 600`，不要重新签发；`server.crt`/`server.key` 同时供 nginx 的 443 监听与服务端容器内的原生 TLS 监听使用，`ca.pem` 供 nginx 校验到服务端容器的 HTTPS 上游，三份文件都会被 compose 挂载进容器；已信任内网根 CA 的客户端无需任何新增信任配置，见"TLS 证书"一节。
+2. 核对并放置 TLS 证书：`server.crt`、`server.key`、`ca.pem` 已随包交付（与既有 `harness.jz` 资产同源），部署前确认三份文件都在部署目录并保持 `chmod 600`，不要重新签发；`server.crt`/`server.key` 同时供 nginx 的 443 监听与服务端容器内的原生 TLS 监听使用，`ca.pem` 供 nginx 校验到服务端容器的 HTTPS 上游，三份文件都会被 compose 挂载进容器；已信任内网根 CA 的客户端无需任何新增信任配置，见"TLS 证书"一节。
+3. 首次启动时把引导管理员密码经环境变量传给脚本：`DSH_BOOTSTRAP_ADMIN_PASSWORD='<你的强密码>' ./load-and-deploy.sh`，不要手工编辑包内 `enterprise-server.env` 填密码（手工改动会破坏 `SHA256SUMS.txt` 的后续校验）；引导管理员首次登录后台会被强制改密，改密后不再需要该变量，后续重启直接执行 `./load-and-deploy.sh`。脚本依次完成全包校验、镜像载入（`docker load -i images/*.tar`）、镜像存在性检查、启动容器（`docker compose up -d`）并等待服务端容器健康检查（healthz）通过；手工部署时也可按这三个命令逐步执行。
+4. （仅首次部署）注册客户端内置 key：`docker compose exec enterprise-server node /app/register-client-key.mjs`。该脚本把随客户端安装包一起发布的那把配对内置 key（与 `client-embed-metadata.json` 记录的同一把，尾号 `aTBA`，已内嵌在随包配对的 DEB/AppImage 客户端里）的 SHA-256 哈希注册进服务端 SQLite 的 `client_keys` 表，幂等可重复执行；它不生成新 key，也不需要重新打包客户端——客户端包内嵌的就是这把 key。注册后客户端即可登录并拉取模型，后续增减 key 在管理后台"内置 key 管理"页面操作。
+5. 复用既有 DNS 资产：按"内网 DNS 配置"一节把 `harness.jz` 的 A 记录指向目标机 IP（dnsmasq / CoreDNS / AD DNS 均可，包内附 dnsmasq 与 CoreDNS 模板）；试点期终端可先用 hosts 文件过渡。
 6. 验收：终端解析 `harness.jz` 返回目标机 IP、`curl --cacert ca.pem https://harness.jz/healthz` 返回 200、用客户端登录并完成一次流式对话逐段出字，即部署成功。
 
 构建侧约定：离线包在构建机上导出完成后，构建机上不保留任何运行中的服务端相关容器（`docker ps` 查不到），避免构建机与目标机的流量混淆；导出的镜像 digest 与 `IMAGES_MANIFEST.json` 一致，全程可复验。

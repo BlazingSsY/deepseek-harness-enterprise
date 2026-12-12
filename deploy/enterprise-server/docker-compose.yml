@@ -18,6 +18,14 @@ services:
     pull_policy: never
     env_file:
       - ./enterprise-server.env
+    environment:
+      # First-start bootstrap admin password, passed in from the operator's
+      # shell by load-and-deploy.sh WITHOUT ever editing enterprise-server.env
+      # (the env file stays byte-identical and covered by SHA256SUMS.txt, and
+      # the password never lands on disk). `environment:` overrides env_file,
+      # so an empty value here is only a hard startup error on a first start
+      # with no database — exactly what load-and-deploy.sh pre-checks.
+      DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}"
     volumes:
       # SQLite database + Harness home survive upgrades on this bind mount.
       - ./data:/var/lib/dsh-enterprise

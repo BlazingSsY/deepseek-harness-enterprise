@@ -6,8 +6,12 @@
 # exported into images/*.tar by build-offline-bundle.mjs and are loaded with
 # `docker load`.
 #
-# Usage:
-#   chmod +x load-and-deploy.sh
+# Usage (first start — supply the bootstrap admin password through the
+# environment; it is passed into the container by docker-compose.yml without
+# ever being written to enterprise-server.env or any other file on disk):
+#   DSH_BOOTSTRAP_ADMIN_PASSWORD='<强密码，至少12位>' ./load-and-deploy.sh
+#
+# Later starts (database already initialized in ./data):
 #   ./load-and-deploy.sh
 #
 # Optional environment:
@@ -49,37 +53,56 @@ docker image inspect nginx:stable-alpine >/dev/null 2>&1 \
 for f in ca.pem server.crt server.key; do
   [ -f "$f" ] || die "TLS file $f is missing"
 done
-
-if ! grep -Eq '^\s*#?\s*DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=\S' enterprise-server.env \
-   && [ -z "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
-  log "WARNING: DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD is commented out in enterprise-server.env."
-  log "         Set it only if ./data/enterprise.sqlite does not exist yet (first start)."
-fi
 if grep -q 'set-me-before-first-start' enterprise-server.env; then
-  log "WARNING: enterprise-server.env still contains the placeholder admin password."
-  log "         Edit it before the FIRST start, then comment the line out again."
+  log "WARNING: enterprise-server.env still contains the placeholder admin password line."
+  log "         Leave it commented; pass the real password via DSH_BOOTSTRAP_ADMIN_PASSWORD."
 fi
 
-if [ -n "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
-  if grep -q '^# DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=' enterprise-server.env; then
-    log "enabling DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD from the environment"
-    sed -i "s|^# DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=.*|DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=${DSH_BOOTSTRAP_ADMIN_PASSWORD}|" \
-      enterprise-server.env
-    chmod 600 enterprise-server.env
+# First-start bootstrap password: the database initializes on the first start
+# only and requires an admin password. Pass it through the environment —
+# enterprise-server.env is NEVER edited (it stays covered by SHA256SUMS.txt,
+# and the password never lands on disk). Any characters (| & \ " ' etc.) are
+# safe because the value is only passed as an environment variable.
+if [ ! -f data/enterprise.sqlite ]; then
+  password_in_env_file=no
+  grep -Eq '^[[:space:]]*DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=[[:alnum:][:punct:]]+' enterprise-server.env \
+    && password_in_env_file=yes
+  if [ "$password_in_env_file" = no ] && [ -z "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
+    printf '[load-and-deploy] ERROR: 首次启动需要管理员初始密码（./data/enterprise.sqlite 尚不存在）。\n' >&2
+    printf '请不要编辑 enterprise-server.env（保持 SHA256SUMS.txt 校验有效、密码不落盘），直接用环境变量运行：\n' >&2
+    printf '  DSH_BOOTSTRAP_ADMIN_PASSWORD=%s ./load-and-deploy.sh\n' '<强密码，至少12位>' >&2
+    printf '（密码可包含 | & \\ ! 引号等任意字符，仅作为环境变量传入容器，不会写入任何文件。）\n' >&2
+    exit 1
   fi
 fi
 
-[ -d data ] || { log "creating ./data state directory"; mkdir -m 700 data; }
+# Private material permissions (best effort on read-only bundles).
+for f in server.key enterprise-server.env; do
+  if [ -f "$f" ] && [ -w "$f" ]; then
+    chmod 600 "$f" || log "WARNING: could not chmod 600 $f"
+  fi
+done
+
+[ -d data ] || {
+  log "creating ./data state directory"
+  mkdir data 2>/dev/null || mkdir -p data
+  # Mode 700 is enforced again by the container entrypoint before the
+  # database opens; the host-side chmod is best-effort (some filesystems,
+  # e.g. Windows bind mounts, cannot represent it).
+  chmod 700 data 2>/dev/null || log "NOTE: could not chmod 700 ./data on this host; the container entrypoint enforces it"
+}
 
 # -------------------------------------------------------------------- start
 log "starting docker compose up -d (no image pulls: pull_policy never)"
 docker compose up -d
 
 log "waiting for the enterprise-server container health check (healthz)"
+cid="$(docker compose ps -q enterprise-server)"
+[ -n "$cid" ] || die "enterprise-server container not found after docker compose up"
 deadline=$((SECONDS + 180))
 while true; do
-  health="$(docker compose ps --format json enterprise-server 2>/dev/null | head -n1)" || health=""
-  if printf '%s' "$health" | grep -q '"Health":"healthy"'; then
+  health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null)" || health=""
+  if [ "$health" = "healthy" ]; then
     log "enterprise-server is healthy"
     break
   fi
