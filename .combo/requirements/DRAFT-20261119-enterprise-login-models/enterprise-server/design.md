@@ -380,3 +380,37 @@ https://harness.jz/v1/*  (客户端内嵌 gatewayBase，内网 DNS A 记录 harn
 ### 数据与迁移
 
 无数据库结构变更；迁移只动部署层（证书、env、DNS、反代），存量用户、模型与内置 key 数据不动。旧包迁移见 `app-boot-D8`。
+
+## enterprise-server-D8 纯内网离线 Docker 部署包：nginx + enterprise-server 容器化一键部署（变更请求 2026-12-12 追加）
+
+- 需求：R121、R122、R123、R124（变更请求 2026-12-12 追加，详见 requirements.md 末节）
+- 边界：本节只追加离线镜像导出与容器编排的部署设计；`deploy/` 构建产物与导出脚本由并行工作流交付，不改动 `packages/host/enterprise-server` 源码；按需求方决定，可选 caddy 备份反向代理（原拟 R125）取消，离线包不含 caddy 镜像与 `docker-compose.caddy.yml`。
+
+### 调用链
+
+```
+offline-bundle/  (images/nginx-stable-alpine.tar + images/enterprise-server.tar + IMAGES_MANIFEST.json + SHA256SUMS.txt)
+  -> load-and-deploy.sh：sha256sum -c -> docker load -> docker compose up -d
+    -> nginx 容器（443 终结客户端 TLS，SSE 无缓冲转发）
+      --HTTPS https://enterprise-server:18088（proxy_ssl_verify on，ca.pem 校验上游证书）-->  enterprise-server 容器（node:24-slim，容器内原生 TLS 监听）
+        -> WebServer（入口脚本解析本容器非通配 IPv4 注入 DSH_ENTERPRISE_HOST，满足 WebServer.Config 拒绝 0.0.0.0/::；非回环监听强制 TLS）
+SQLite 数据文件 -> 宿主机 ./data 目录 bind mount（宿主机重启与容器重建后数据不丢，对应 R1）
+```
+
+### 改什么
+
+1. **nginx 离线镜像（R121）**：`nginx:stable-alpine` 锁定 `linux/amd64` 平台与镜像摘要（digest），构建机上 `docker save` 导出为 `images/nginx-stable-alpine.tar`；`IMAGES_MANIFEST.json` 记录镜像名、tag、digest 与导出时间，`SHA256SUMS.txt` 覆盖包内全部文件，目标机载入前后均可校验一致性。
+2. **服务端离线镜像（R122）**：以 `node:24-slim` 为基底，构建机上先完成服务端与管理后台的预构建（含 Ant Design `static/` 资源），再 `COPY` 进镜像；容器内零在线 `npm install`，运行时不访问任何包仓库。入口脚本在启动时解析本容器非通配 IPv4 写入 `DSH_ENTERPRISE_HOST`（`WebServer.Config` 拒绝 `0.0.0.0`/`::` 通配地址，见 D1），监听容器内 18088，并加载挂载到 `/certs` 的既有 `server.crt`/`server.key` 启用原生 TLS（`DSH_ENTERPRISE_TLS_CERT/KEY`）：`WebServer` 对非回环监听地址强制 TLS、明文 HTTP 仅允许回环地址，因此容器监听必须是 HTTPS；这与 D7 形态 B（宿主机直装、nginx 到本机服务端走明文回环 `http://127.0.0.1:18088`）不同，容器形态为端到端 TLS。
+3. **编排与一键部署（R123）**：`docker-compose.yml` 定义两个服务，跑在私有 compose 网络 `dsh-intranet` 上，服务端监听地址不对宿主机发布，唯一入口是 nginx 发布的 443：nginx 容器加载既有 `harness.jz` 证书终结客户端 TLS，再以 `https://enterprise-server:18088` 转发到服务端容器（`proxy_ssl_server_name on`、`proxy_ssl_name harness.jz`、`proxy_ssl_verify on` 配合挂载的 `ca.pem` 校验上游证书，两跳均为 TLS，端到端加密）；SSE 无缓冲转发配置沿用 D7 形态 B 的取值（`proxy_buffering off`、`proxy_cache off`、`gzip off`、`proxy_http_version 1.1`、`proxy_set_header Connection ""`、`proxy_read_timeout 600s`、`proxy_send_timeout 600s`、`add_header X-Accel-Buffering "no" always`），服务端 `DSH_ENTERPRISE_UPSTREAM_TIMEOUT_MS=600000` 与 nginx 读超时对齐；SQLite 数据库落在宿主机 `./data` 目录 bind mount 进容器。`load-and-deploy.sh` 在目标机上依次执行 `sha256sum -c`、逐个 `docker load`、镜像存在性检查、`docker compose up -d` 并等待服务端容器 healthz 健康检查通过，支持内置 key 注册入口（`register-client-key`）创建首把内置 key。
+4. **指南与构建机清理（R124）**：纯中文离线部署指南随包交付，部署步骤与运维手册见 `docs/kylin/enterprise-gateway-harness-jz.md` 的离线部署章节；证书、环境变量与 DNS 资产全部复用既有 `harness.jz` 交付物（D7），不重新签发证书。构建机导出流程结束后停止并清理全部临时容器，`docker ps` 不残留任何服务端相关容器。
+
+### 契约
+
+- 目标机唯一前置依赖：已安装 Docker（含 compose 能力）；部署全程不访问任何公网地址（镜像、依赖、配置全部来自离线包）。
+- 客户端可见地址不变：`https://harness.jz/auth` 与 `https://harness.jz/v1`（R115）；离线包只是替换服务端的交付与运行形态，接口、路由与数据结构均不变。
+- 探活与数据持久：`GET /healthz` 返回 200（D1 契约）；`docker compose down` 与宿主机重启后 SQLite 数据不丢（R1）。
+- 端到端 TLS：nginx 与 `enterprise-server` 容器之间的内部流量同样是校验过的 HTTPS（SNI `harness.jz` + `ca.pem`），不是明文；服务端监听端口不发布到宿主机，外部唯一入口是 nginx 的 443。
+
+### 数据与迁移
+
+无数据库结构变更；从非容器化部署迁到离线包时，把既有 SQLite 数据库文件拷入持久卷即可，用户、模型与内置 key 数据不动。

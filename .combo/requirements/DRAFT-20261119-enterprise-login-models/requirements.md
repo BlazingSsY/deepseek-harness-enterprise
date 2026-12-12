@@ -130,6 +130,10 @@
 | R118 | 域名接入支持 443 直绑与反向代理两种部署形态，反向代理转发流式推理（SSE）响应时不得缓冲 | 变更请求 2026-12-11 | 给定客户端经反向代理以流式方式调用 `https://harness.jz/v1/chat/completions`，当上游逐段产出，那么客户端逐段收到（`proxy_buffering off`、`X-Accel-Buffering: no`），无整段积压 | 应该 | `enterprise-server` |
 | R119 | 旧 IP+端口打包的客户端可通过系统策略迁移到域名网关：在 `policy.yml` 中写 `lockedGatewayBase=https://harness.jz/v1` | 变更请求 2026-12-11 | 给定内嵌 `https://10.128.4.9:18088/v1` 的旧包安装了该策略，当启动并登录，那么模型列表与推理请求都发往 `https://harness.jz/v1`，无需重新打包 | 必须 | `app-boot` |
 | R120 | `harness.jz` 名称解析失败时，客户端按既有退避探测与缓存回退处理，并能在诊断入口看到失败原因 | 变更请求 2026-12-11 | 给定 DNS 故障期间启动客户端，当模型列表拉取失败，那么沿用上一次成功拉到的列表（如有）并按退避间隔重试；从未拉到过时不显示写死的模型 | 应该 | `intranet-gateway` |
+| R121 | 部署包内置 `nginx:stable-alpine` 离线镜像：固定 `linux/amd64` 平台并锁定镜像摘要（digest）导出为镜像 `.tar`，不依赖任何在线镜像仓库 | 变更请求 2026-12-12 | 给定离线部署包与无外网目标机，当执行 `docker load` 载入该 `.tar`，那么得到摘要与清单一致的 nginx 镜像，可直接用于启动 443 反向代理容器 | 必须 | `enterprise-server` |
+| R122 | `enterprise-server` 提供容器化离线运行镜像：基于 `node:24-slim`，内置预构建的服务端程序与 Ant Design 管理后台 `static/` 资源，容器内不做任何在线 `npm install`；入口脚本解析本容器非通配 IPv4 注入 `DSH_ENTERPRISE_HOST`，满足 `WebServer.Config` 拒绝通配监听地址的约束 | 变更请求 2026-12-12 | 给定该离线镜像在无外网目标机上启动，当容器就绪，那么认证、网关与管理后台接口全部可用，容器日志与抓包中没有任何外网下载记录 | 必须 | `enterprise-server` |
+| R123 | 部署包提供 `docker-compose.yml`：nginx 容器监听 443 终结 TLS 并按无缓冲方式转发流式推理（`proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`、读写超时不低于 600 秒），`enterprise-server` 的 SQLite 数据挂持久卷；配套一键离线部署脚本 `load-and-deploy.sh` 与全包校验文件 `SHA256SUMS.txt` | 变更请求 2026-12-12 | 给定校验通过的部署包，当在无外网目标机上运行 `load-and-deploy.sh`，那么两个容器全部启动且 `https://harness.jz/healthz` 返回 200；流式请求逐段到达客户端；重启宿主机后容器与数据库数据自动恢复 | 必须 | `enterprise-server` |
+| R124 | 提供纯中文离线部署指南：复用既有 `harness.jz` 证书、环境变量与 DNS 资产，不重新签发证书；离线包导出完成后，构建机上不残留任何运行中的服务端相关容器 | 变更请求 2026-12-12 | 给定按指南在构建机执行导出流程，当导出完成，那么部署包内镜像与配置文件齐全且校验和一致，构建机上 `docker ps` 查不到任何服务端相关容器；目标机按指南部署的全过程不访问任何公网地址 | 必须 | `enterprise-server` |
 
 - 一行只写一个能观察到的行为。出现"并且还要"，就拆成两行。
 - 验收标准写成能检查的例子（给定……当……那么……，或者输入→输出），不是把需求再说一遍。
@@ -220,3 +224,14 @@
 - TLS 证书：SAN 至少含 `DNS:harness.jz`，过渡期可加 `IP:10.128.4.9` 以兼容直连 IP 的旧方式；由既有内网根 CA 签发，现有已信任该 CA 的客户端平滑兼容（R117）。443 可由 `enterprise-server` 直接绑定，或经 nginx / caddy 反向代理终结 TLS；反向代理必须对 SSE 流式响应关闭缓冲（`proxy_buffering off`、`X-Accel-Buffering: no`）（R118）。
 - 存量客户端迁移：旧 IP 打包的客户端不重新打包，通过系统策略 `policy.yml` 写 `lockedGatewayBase=https://harness.jz/v1` 迁移到域名网关（R119）；DEB 场景亦可用 `/etc/dsh-kylin/deploy.yml` 覆盖地址（R32 既有机制）。
 - DNS 失败诊断：`harness.jz` 名称解析失败（"名称解析失败"类错误）时复用既有退避探测与上一次成功列表的缓存回退，诊断入口可见失败原因，不显示写死的兜底模型（R120，与 R44、R48、R49 同一机制）。
+
+## 变更请求（2026-12-12 追加）——纯内网离线 Docker 镜像包部署
+
+> 本节为追加记录，只新增 R121–R124；历史编号一律不重排、不回收、不改写。变更详见 `README.md` 的"需求变更记录"。
+
+- 背景：部署机完全无外网（或出口受控），在线 `docker pull`、`npm install` 均不可行，需要一份零外网依赖的离线 Docker 部署包，把 nginx 反向代理与 `enterprise-server` 整体容器化离线交付。
+- nginx 镜像：`nginx:stable-alpine` 固定 `linux/amd64` 平台并锁定镜像摘要（digest），`docker save` 导出为镜像 `.tar`，随包附镜像清单与全包校验文件（R121）。
+- 服务端镜像：`node:24-slim` 基底，内置预构建的 `enterprise-server` 与 Ant Design 管理后台 `static/` 资源，容器内零在线 `npm install`；入口脚本把本容器非通配 IPv4 解析为 `DSH_ENTERPRISE_HOST`，满足 `WebServer.Config` 拒绝 `0.0.0.0`/`::` 通配地址的约束（R122）。
+- 编排与一键部署：`docker-compose.yml` 由 nginx 监听 443 终结 TLS，流式（SSE）转发不缓冲（`proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`、读写超时不低于 600 秒），SQLite 数据挂持久卷；`load-and-deploy.sh` 在目标机上完成校验、镜像载入与容器启动（R123）。
+- 部署指南：纯中文离线部署指南复用既有 `harness.jz` 证书、环境变量与 DNS 资产，不重新签发证书；导出完成后构建机上不残留任何运行中的服务端容器（R124）。
+- 明确不做：可选的 caddy 备份反向代理（原拟 R125）：需求方决定仅用 nginx 即可覆盖 443 TLS 与 SSE 无缓冲的全部要求，离线包不含 `caddy:2-alpine` 镜像、`Caddyfile` 与 `docker-compose.caddy.yml`。

@@ -78,6 +78,37 @@ server {
 
 caddy 等价要点：`reverse_proxy` 默认不缓冲流式响应，保留长超时（如 `flush_interval -1` 的语义由默认透传满足），并确认未启用任何响应缓冲中间件。
 
+## 纯内网离线 Docker 镜像包部署（推荐，零外网依赖）
+
+面向完全无外网的部署机器：把 nginx 反向代理与 `enterprise-server` 全部容器化，打成一份离线镜像包整体交付；目标机只需安装 Docker，无需 `docker pull`、`npm install` 或任何公网访问。该形态对应上一节的"反向代理"形态，只是把 nginx 与服务端装进容器并离线交付，SSE 无缓冲要求同样由 nginx 配置保证；与宿主机直装时 nginx 到本机服务端走明文回环不同，容器形态下 nginx 到服务端容器之间也是校验过的 HTTPS，全程端到端 TLS。
+
+离线包内容（目录结构示例）：
+
+```text
+offline-bundle/
+├── images/
+│   ├── nginx-stable-alpine.tar      # nginx:stable-alpine，linux/amd64，固定镜像 digest
+│   └── enterprise-server.tar        # node:24-slim + 预构建 enterprise-server 与管理后台 static/
+├── IMAGES_MANIFEST.json            # 镜像名、tag、digest 清单
+├── SHA256SUMS.txt                  # 全包校验和
+├── docker-compose.yml              # nginx 443 TLS + enterprise-server + SQLite 持久卷
+├── nginx-harness.jz.conf           # 443 TLS 与 SSE 无缓冲转发配置
+└── load-and-deploy.sh              # 一键离线部署脚本
+```
+
+`docker-compose.yml` 要点：两个容器跑在私有 compose 网络 `dsh-intranet` 上，服务端的监听地址不对宿主机发布，唯一入口是 nginx 发布的 443。nginx 容器监听 443 用既有 `harness.jz` 证书终结客户端 TLS，之后以 `https://enterprise-server:18088` 转发到服务端容器并校验这一跳（`proxy_ssl_verify on` + 挂载的 `ca.pem`、`proxy_ssl_name harness.jz`）；服务端容器基于 `node:24-slim`，用挂载的 `server.crt`/`server.key` 在容器内启用原生 TLS 监听（服务端对非回环监听地址强制 TLS，明文 HTTP 只允许回环地址），入口脚本自动把本容器的非通配 IPv4 写入监听地址，不使用 `0.0.0.0`；内置预构建的服务端程序与管理后台静态资源，运行时不做任何在线安装。SSE 无缓冲配置同上一节（`proxy_buffering off`、`gzip off`、`add_header X-Accel-Buffering "no" always`、`proxy_read_timeout`/`proxy_send_timeout` 均为 600 秒）；SQLite 数据库落在宿主机 `./data` 目录并挂载进容器，容器重建与宿主机重启后数据不丢。
+
+部署步骤（目标机离线执行）：
+
+1. 把整个离线包拷到目标机，进入目录后执行 `sha256sum -c SHA256SUMS.txt`，任何一行校验失败都应停止并重新拷贝，不要继续部署。
+2. 执行 `bash load-and-deploy.sh`：脚本依次完成全包校验、镜像载入（`docker load -i images/*.tar`）、镜像存在性检查、启动容器（`docker compose up -d`）并等待服务端容器健康检查（healthz）通过；手工部署时也可按这三个命令逐步执行。
+3. 首次部署时注册首把内置 key：按脚本提示在服务端容器内执行内置 key 注册命令（`register-client-key`），把生成的 key 交给打包方注入客户端安装包；此后可在管理后台"内置 key 管理"页面继续增减 key。
+4. 复用既有 DNS 资产：按"内网 DNS 配置"一节把 `harness.jz` 的 A 记录指向目标机 IP（dnsmasq / CoreDNS / AD DNS 均可）；试点期终端可先用 hosts 文件过渡。
+5. 复用既有证书资产：把现有 `harness.jz` 服务端证书、私钥与内网根 CA 证书（`server.crt`、`server.key`、`ca.pem`）放到部署目录，保持 `chmod 600`，不要重新签发；`server.crt`/`server.key` 同时供 nginx 的 443 监听与服务端容器内的原生 TLS 监听使用，`ca.pem` 供 nginx 校验到服务端容器的 HTTPS 上游，三份文件都会被 compose 挂载进容器；已信任内网根 CA 的客户端无需任何新增信任配置，见"TLS 证书"一节。
+6. 验收：终端解析 `harness.jz` 返回目标机 IP、`curl --cacert ca.pem https://harness.jz/healthz` 返回 200、用客户端登录并完成一次流式对话逐段出字，即部署成功。
+
+构建侧约定：离线包在构建机上导出完成后，构建机上不保留任何运行中的服务端相关容器（`docker ps` 查不到），避免构建机与目标机的流量混淆；导出的镜像 digest 与 `IMAGES_MANIFEST.json` 一致，全程可复验。
+
 ## 存量客户端迁移
 
 旧 IP+端口打包的客户端不重新打包，用系统策略把网关地址锁定到域名：
