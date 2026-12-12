@@ -30,7 +30,7 @@ class UserCleanupTests(unittest.TestCase):
         (self.deb / "model.onnx").write_text("DEB voice model")
 
     def write_marker(self, **overrides):
-        marker = {"version": 1, "application": "deepseek-harness", "edition": "deb", "uid": self.uid}
+        marker = {"version": 1, "application": "jz-harness", "edition": "deb", "uid": self.uid}
         marker.update(overrides)
         self.marker.write_text(json.dumps(marker))
         self.marker.chmod(0o600)
@@ -96,7 +96,7 @@ class UserCleanupTests(unittest.TestCase):
         (self.home / ".local").symlink_to(real_local, target_is_directory=True)
         with self.assertRaises(OSError):
             cleanup.cleanup_user(str(self.home), self.uid)
-        self.assertTrue(real_local.joinpath("share", "deepseek-harness", "voice", "deb").exists())
+        self.assertTrue(real_local.joinpath("share", "jz-harness", "voice", "deb").exists())
 
     def test_removes_nested_links_without_following_their_targets(self):
         retained = self.home / "retained"
@@ -147,7 +147,7 @@ class LifecycleTests(unittest.TestCase):
     def test_checks_exact_installed_executable_including_deleted_processes(self):
         with tempfile.TemporaryDirectory() as directory:
             proc = Path(directory)
-            for pid, executable in (("41", cleanup.EXECUTABLE), ("42", cleanup.EXECUTABLE + " (deleted)"), ("43", "/tmp/.mount_deepseek/deepseek-harness"), ("44", cleanup.EXECUTABLE + "-other")):
+            for pid, executable in (("41", cleanup.EXECUTABLE), ("42", cleanup.EXECUTABLE + " (deleted)"), ("43", "/tmp/.mount_deepseek/jz-harness"), ("44", cleanup.EXECUTABLE + "-other")):
                 (proc / pid).mkdir()
                 (proc / pid / "exe").symlink_to(executable)
             (proc / "45").mkdir()  # A process which exited before readlink.

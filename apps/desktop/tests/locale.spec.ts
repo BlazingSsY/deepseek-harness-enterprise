@@ -46,7 +46,7 @@ describe('desktop locale dictionaries', () => {
     expect(resolveDesktopStartupLocale('ja', ['zh-CN']).id).toBe('ja')
   })
 
-  it('T21 uses JZ_Harness_Assistant across all shipped dictionaries without legacy branding', () => {
+  it('T21 uses JZ Harness (Chinese display name in zh) across all shipped dictionaries without legacy branding', () => {
     const dictionaries = { en, zh, ja, es, fr, de, ru, pt }
     const brandOnlyKeys = ['aboutProduct', 'welcomeTitle', 'welcomeBrand', 'welcomeTaglineBrand'] as const
     const brandedCopyKeys = [
@@ -54,8 +54,9 @@ describe('desktop locale dictionaries', () => {
       'openApplication', 'quitTitle', 'linuxCloseTitle', 'startupFailed', 'updateTitle',
     ] as const
     for (const [id, messages] of Object.entries(dictionaries)) {
-      for (const key of brandOnlyKeys) expect(messages[key], `${id}.${key}`).toBe('JZ_Harness_Assistant')
-      for (const key of brandedCopyKeys) expect(messages[key], `${id}.${key}`).toContain('JZ_Harness_Assistant')
+      const brand = id === 'zh' ? '机载Harness办公助手' : 'JZ Harness'
+      for (const key of brandOnlyKeys) expect(messages[key], `${id}.${key}`).toBe(brand)
+      for (const key of brandedCopyKeys) expect(messages[key], `${id}.${key}`).toContain(brand)
       for (const [key, value] of Object.entries(messages)) {
         expect(value, `${id}.${key}`).not.toContain('DeepSeek Harness')
         expect(value, `${id}.${key}`).not.toContain('DSH Local Build')
@@ -63,7 +64,7 @@ describe('desktop locale dictionaries', () => {
     }
   })
 
-  it('T23 falls back to English JZ_Harness_Assistant when a language is unsupported', () => {
+  it('T23 falls back to English JZ Harness when a language is unsupported', () => {
     for (const resolved of [
       resolveDesktopLocale('ko-KR'),
       resolveDesktopLocale('it-IT'),
@@ -71,10 +72,10 @@ describe('desktop locale dictionaries', () => {
       resolveDesktopStartupLocale(null, []),
     ]) {
       expect(resolved.id).toBe('en')
-      expect(resolved.messages.aboutProduct).toBe('JZ_Harness_Assistant')
-      expect(resolved.messages.aboutMenu).toBe('About JZ_Harness_Assistant')
-      expect(resolved.messages.welcomeTitle).toBe('JZ_Harness_Assistant')
-      expect(resolved.messages.startupFailed).toBe('JZ_Harness_Assistant is unavailable')
+      expect(resolved.messages.aboutProduct).toBe('JZ Harness')
+      expect(resolved.messages.aboutMenu).toBe('About JZ Harness')
+      expect(resolved.messages.welcomeTitle).toBe('JZ Harness')
+      expect(resolved.messages.startupFailed).toBe('JZ Harness is unavailable')
       expect(resolved.messages.aboutProduct.length).toBeGreaterThan(0)
     }
   })

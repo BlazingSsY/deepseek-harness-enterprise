@@ -1,4 +1,4 @@
-JZ_Harness_Assistant 无法使用
+机载Harness办公助手 无法使用
 应用无法启动或已意外停止。
 Desktop Host failed
 Plugin initialization failed

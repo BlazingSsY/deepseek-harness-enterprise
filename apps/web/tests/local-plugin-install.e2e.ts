@@ -42,7 +42,7 @@ async function pluginRuntime(): Promise<PluginRuntime> {
   expect(descriptor.platform, 'AppImage platform must match this Linux runner').toBe(process.platform)
   expect(descriptor.arch, 'AppImage architecture must match this runner').toBe(process.arch)
   expect(descriptor.release.nodeVersion).toMatch(/^\d+\.\d+\.\d+$/u)
-  const executable = join(appImageRoot, 'deepseek-harness')
+  const executable = join(appImageRoot, 'jz-harness')
   const cli = join(root, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')
   await Promise.all([executable, cli, join(appImageRoot, 'resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs')]
     .map(path => access(path)))

@@ -23,14 +23,14 @@ function fixture(): LinuxPortableStorageOptions & { readonly fixtureRoot: string
   mkdirSync(automaticParent, { mode: 0o700 })
   return { fixtureRoot, packagedLinux: true, compatibilityEnabled: true, automaticParent,
     account: { homedir: accountHome, uid: userInfo().uid }, environment: { HOME: accountHome },
-    dshHome: join(accountHome, '.dsh'), userData: join(accountHome, '.config', 'deepseek-harness') }
+    dshHome: join(accountHome, '.dsh'), userData: join(accountHome, '.config', 'jz-harness') }
 }
 
 function readOnly(options: ReturnType<typeof fixture>): LinuxPortableStorageOptions {
   if (userInfo().uid === 0 && process.platform === 'linux') {
     // Root bypasses chmod; Linux sysfs supplies an actual read-only mount for this branch.
     expect(() => { writeFileSync('/sys/.dsh-portable-probe', 'test', { flag: 'wx' }) }).toThrow(expect.objectContaining({ code: 'EROFS' }))
-    return { ...options, account: { ...options.account, homedir: '/sys' }, dshHome: '/sys/.dsh', userData: '/sys/.config/deepseek-harness' }
+    return { ...options, account: { ...options.account, homedir: '/sys' }, dshHome: '/sys/.dsh', userData: '/sys/.config/jz-harness' }
   }
   chmodSync(options.account.homedir, 0o500)
   protectedDirectories.push(options.account.homedir)
@@ -55,7 +55,7 @@ it('leaves writable defaults unchanged and removes its real write probes', () =>
 it('prepares persistent owned storage after an actual filesystem write failure without changing HOME or runtime sockets', () => {
   const options = readOnly(fixture())
   const result = selected({ ...options, environment: { ...options.environment, XDG_RUNTIME_DIR: '/run/user/1001' } })
-  expect(result.root).toBe(join(options.automaticParent ?? '', '.deepseek-harness-data'))
+  expect(result.root).toBe(join(options.automaticParent ?? '', '.jz-harness-data'))
   expect(result.environment).toEqual({
     HOME: options.environment.HOME, XDG_RUNTIME_DIR: '/run/user/1001', DSH_PORTABLE_HOME: result.root,
     DSH_HOME: join(result.root, 'harness'), DSH_VOICE_HOME: join(result.root, 'voice-home'),
@@ -73,7 +73,7 @@ it('prepares persistent owned storage after an actual filesystem write failure w
     expect(info.mode & 0o022).toBe(0)
   }
   expect(JSON.parse(readFileSync(join(result.root, '.dsh-portable-owner.json'), 'utf8'))).toEqual({
-    version: 1, application: 'deepseek-harness', purpose: 'portable-storage', uid: options.account.uid,
+    version: 1, application: 'jz-harness', purpose: 'portable-storage', uid: options.account.uid,
   })
 })
 
@@ -141,7 +141,7 @@ it('automatically supplies writable defaults without changing an explicitly sele
   const locked = readOnly(options)
   const result = selected({ ...locked, dshHome, environment: { ...locked.environment, DSH_HOME: dshHome } })
   expect(result.environment.DSH_HOME).toBe(dshHome)
-  expect(result.environment.DSH_PORTABLE_HOME).toBe(join(options.automaticParent, '.deepseek-harness-data'))
+  expect(result.environment.DSH_PORTABLE_HOME).toBe(join(options.automaticParent, '.jz-harness-data'))
   expect(existsSync(join(result.root, 'harness'))).toBe(false)
   expect(readFileSync(join(dshHome, 'session.jsonl'), 'utf8')).toBe('retained session')
 })
@@ -246,7 +246,7 @@ it('does not require a persistent AppImage parent while defaults remain writable
 it.each(['wide-directory', 'ordinary-file', 'dangling-link'] as const)
 ('ignores an unmarked %s beside the AppImage while default storage is writable', (kind) => {
   const options = fixture()
-  const candidate = join(options.automaticParent, '.deepseek-harness-data')
+  const candidate = join(options.automaticParent, '.jz-harness-data')
   if (kind === 'wide-directory') {
     mkdirSync(candidate, { mode: 0o700 })
     chmodSync(candidate, 0o777)
@@ -265,7 +265,7 @@ it.each(['wide-directory', 'ordinary-file', 'dangling-link'] as const)
 
 it('still refuses a foreign marker beside the AppImage when default storage is writable', () => {
   const options = fixture()
-  const candidate = join(options.automaticParent, '.deepseek-harness-data')
+  const candidate = join(options.automaticParent, '.jz-harness-data')
   mkdirSync(candidate, { mode: 0o700 })
   writeFileSync(join(candidate, '.dsh-portable-owner.json'), JSON.stringify({
     version: 1, application: 'another-app', purpose: 'portable-storage', uid: options.account.uid,
@@ -275,7 +275,7 @@ it('still refuses a foreign marker beside the AppImage when default storage is w
 
 it.each(['malformed', 'dangling-link'] as const)('does not ignore a %s marker when default storage is writable', (kind) => {
   const options = fixture()
-  const candidate = join(options.automaticParent, '.deepseek-harness-data')
+  const candidate = join(options.automaticParent, '.jz-harness-data')
   mkdirSync(candidate, { mode: 0o700 })
   const marker = join(candidate, '.dsh-portable-owner.json')
   if (kind === 'malformed') writeFileSync(marker, '{', { mode: 0o600 })

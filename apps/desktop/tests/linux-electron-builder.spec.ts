@@ -38,7 +38,7 @@ it('validates DEB metadata with a distribution maintainer when the upstream auth
     packager: { info: { metadata }, appInfo: { computePackageUrl: async () => metadata.homepage } },
   })
   await expect(target.checkOptions()).resolves.toMatchObject({
-    name: 'deepseek-harness', maintainer: 'BlazingSsY <140572210+BlazingSsY@users.noreply.github.com>',
+    name: 'jz-harness', maintainer: 'BlazingSsY <140572210+BlazingSsY@users.noreply.github.com>',
   })
   const withoutMaintainer: FpmTarget = Object.assign(Object.create(FpmTarget.prototype) as FpmTarget, target, {
     options: { ...target.options, maintainer: undefined },
@@ -62,7 +62,7 @@ async function fixture(includeRuntime: boolean) {
     [join(resources, 'runtime/enterprise/policy.yml'), defaultPolicy],
     [join(resources, 'THIRD_PARTY_NOTICES.md'), thirdPartyNotices],
     [join(resources, 'app/lib/main.js'), 'export {}'],
-    [join(appOutDir, 'deepseek-harness'), nativeBinary],
+    [join(appOutDir, 'jz-harness'), nativeBinary],
     [join(resources, 'runtime/primary-runtime/runtime.json'), '{}'],
     [join(resources, 'runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs'), 'export {}'],
   ]) {
@@ -70,7 +70,7 @@ async function fixture(includeRuntime: boolean) {
     await writeFile(path!, body!, { mode: 0o600 })
   }
   await chmod(appOutDir, 0o700)
-  await chmod(join(appOutDir, 'deepseek-harness'), 0o700)
+  await chmod(join(appOutDir, 'jz-harness'), 0o700)
   if (includeRuntime) await cp(source, join(resources, 'app/dsh'), { recursive: true })
   return { root, target, appOutDir, resources, descriptor, config: createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64' }, target) }
 }
@@ -118,7 +118,7 @@ it('associates Linux windows with the installed desktop entry and application ic
   const linux = config.linux
   if (linux === undefined || linux === null) throw new Error('missing Linux metadata')
   const packagedManifest = { ...manifest, ...config.extraMetadata }
-  expect(packagedManifest.desktopName).toBe('deepseek-harness.desktop')
+  expect(packagedManifest.desktopName).toBe('jz-harness.desktop')
   expect(linux.syncDesktopName).toBe(true)
   const packager = {
     info: { metadata: packagedManifest },
@@ -129,27 +129,29 @@ it('associates Linux windows with the installed desktop entry and application ic
     config,
   }
   const helper = { packager, getDescription: () => linux.description }
-  expect(LinuxTargetHelper.prototype.getDesktopFileName.call(helper)).toBe('deepseek-harness')
-  expect(config.productName).toBe('DeepSeek Harness')
+  expect(LinuxTargetHelper.prototype.getDesktopFileName.call(helper)).toBe('jz-harness')
+  expect(config.productName).toBe('jz-harness')
   expect(config.appId).toBe('com.deepseek.harness.desktop')
-  expect(linux.executableName).toBe('deepseek-harness')
-  expect(config.deb?.packageName).toBe('deepseek-harness')
-  expect(config.protocols).toEqual([{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }])
+  expect(linux.executableName).toBe('jz-harness')
+  expect(config.deb?.packageName).toBe('jz-harness')
+  expect(config.protocols).toEqual([{ name: 'JZ Harness', schemes: ['dsh'] }])
   const entry = await LinuxTargetHelper.prototype.computeDesktopEntry.call(helper, linux)
-  expect(entry).toContain('Name=JZ_Harness_Assistant\n')
-  expect(entry).toContain('Comment=专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端\n')
-  expect(entry).toContain('StartupWMClass=deepseek-harness\n')
+  expect(entry).toContain('Name=JZ Harness\n')
+  expect(entry).toContain('Name[zh_CN]=机载Harness办公助手\n')
+  expect(entry).toContain('Comment=专为企业内网定制的 机载Harness办公助手 智能体桌面端\n')
+  expect(entry).toContain('StartupWMClass=jz-harness\n')
   expect(entry).toContain('MimeType=x-scheme-handler/dsh;\n')
-  expect(entry).toContain('Icon=deepseek-harness\n')
-  expect(entry).toContain('Exec="/opt/DeepSeek Harness/deepseek-harness" %U\n')
+  expect(entry).toContain('Icon=jz-harness\n')
+  expect(entry).toContain('Exec=/opt/jz-harness/jz-harness %U\n')
   const appImageEntry = await LinuxTargetHelper.prototype.computeDesktopEntry.call(
     helper, { ...linux, ...config.appImage }, 'AppRun %U',
   )
-  expect(appImageEntry).toContain('Name=JZ_Harness_Assistant\n')
-  expect(appImageEntry).toContain('Comment=专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端\n')
-  expect(appImageEntry).toContain('StartupWMClass=deepseek-harness-appimage\n')
+  expect(appImageEntry).toContain('Name=JZ Harness\n')
+  expect(appImageEntry).toContain('Name[zh_CN]=机载Harness办公助手\n')
+  expect(appImageEntry).toContain('Comment=专为企业内网定制的 机载Harness办公助手 智能体桌面端\n')
+  expect(appImageEntry).toContain('StartupWMClass=jz-harness-appimage\n')
   expect(appImageEntry).toContain('MimeType=x-scheme-handler/dsh;\n')
-  expect(appImageEntry).toContain('Icon=deepseek-harness\n')
+  expect(appImageEntry).toContain('Icon=jz-harness\n')
   expect(appImageEntry).toContain('Exec=AppRun %U\n')
 })
 
@@ -170,8 +172,8 @@ it('records the source commit and local changes in the packaged manifest', () =>
 it.each(['x64', 'arm64'])('assigns a newer Debian iteration and distinct %s artifact names to a Kylin revision', (arch) => {
   const config = createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: arch, DSH_KYLIN_REVISION: '2' })
   expect(config.buildNumber).toBe('kylin.2')
-  expect(config.linux?.artifactName).toBe(`deepseek-harness-${manifest.version}-kylin.2-\${arch}.\${ext}`)
-  expect(config.deb?.artifactName).toBe(`deepseek-harness_${manifest.version}-kylin.2_\${arch}.\${ext}`)
+  expect(config.linux?.artifactName).toBe(`jz-harness-${manifest.version}-kylin.2-\${arch}.\${ext}`)
+  expect(config.deb?.artifactName).toBe(`jz-harness_${manifest.version}-kylin.2_\${arch}.\${ext}`)
   expect(config.extraMetadata).toMatchObject({ dshKylinRevision: 2, dshKylinVersion: `${manifest.version}-kylin.2` })
   expect(config.extraMetadata.version).toBeUndefined()
   expect(LinuxTargetHelper.prototype.getSanitizedVersion.call({ packager: { appInfo: manifest } }, 'deb'))
@@ -181,8 +183,8 @@ it.each(['x64', 'arm64'])('assigns a newer Debian iteration and distinct %s arti
 it('preserves the original package version and names without a Kylin revision', () => {
   const config = createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64' })
   expect(config.buildNumber).toBeUndefined()
-  expect(config.linux?.artifactName).toBe('deepseek-harness-${version}-${arch}.${ext}')
-  expect(config.deb?.artifactName).toBe('deepseek-harness_${version}_${arch}.${ext}')
+  expect(config.linux?.artifactName).toBe('jz-harness-${version}-${arch}.${ext}')
+  expect(config.deb?.artifactName).toBe('jz-harness_${version}_${arch}.${ext}')
   expect(config.extraMetadata).not.toHaveProperty('dshKylinRevision')
 })
 
@@ -204,11 +206,11 @@ it('uses ordinary Linux files when probing for an absent optional Office engine'
 it.skipIf(process.platform === 'win32')('assembles readable application resources and retains the prepared runtime descriptor', async () => {
   const input = await fixture(true)
   await input.config.afterPack({ appOutDir: input.appOutDir })
-  for (const path of [input.appOutDir, input.resources, join(input.appOutDir, 'deepseek-harness')]) {
+  for (const path of [input.appOutDir, input.resources, join(input.appOutDir, 'jz-harness')]) {
     expect((await lstat(path)).mode & 0o777).toBe(0o755)
   }
-  expect(await readFile(join(input.appOutDir, 'deepseek-harness.bin'), 'utf8')).toBe(nativeBinary.slice(0, -2) + '10')
-  expect(await readFile(join(input.appOutDir, 'deepseek-harness'), 'utf8')).toContain('exec \"$binary\" \"$@\"')
+  expect(await readFile(join(input.appOutDir, 'jz-harness.bin'), 'utf8')).toBe(nativeBinary.slice(0, -2) + '10')
+  expect(await readFile(join(input.appOutDir, 'jz-harness'), 'utf8')).toContain('exec \"$binary\" \"$@\"')
   expect((await lstat(join(input.resources, 'app/lib/main.js'))).mode & 0o777).toBe(0o644)
   expect(await readFile(join(input.resources, 'app/dsh/desktop-runtime.json'), 'utf8'))
     .toBe(await readFile(join(input.target, 'dsh/desktop-runtime.json'), 'utf8'))

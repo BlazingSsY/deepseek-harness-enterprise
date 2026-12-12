@@ -1,7 +1,7 @@
 # Linux package metadata; package-kylin.ts loads it through linux-electron-builder.config.mjs.
 appId: com.deepseek.harness.desktop
-productName: DeepSeek Harness
-executableName: deepseek-harness
+productName: jz-harness
+executableName: jz-harness
 copyright: Copyright © 2026 DeepSeek AI
 
 directories:
@@ -11,10 +11,10 @@ linux:
   syncDesktopName: true
   icon: resources/icon-windows.png
   category: Development
-  synopsis: JZ_Harness_Assistant 内网智能体桌面客户端
-  description: 专为企业内网定制的 JZ_Harness_Assistant 智能体桌面端
-  executableName: deepseek-harness
-  artifactName: "deepseek-harness-${version}-${arch}.${ext}"
+  synopsis: 机载Harness办公助手 内网智能体桌面客户端
+  description: 专为企业内网定制的 机载Harness办公助手 智能体桌面端
+  executableName: jz-harness
+  artifactName: "jz-harness-${version}-${arch}.${ext}"
   target:
     - target: deb
       arch:
@@ -26,11 +26,11 @@ linux:
         - arm64
 
 deb:
-  packageName: deepseek-harness
+  packageName: jz-harness
   maintainer: BlazingSsY <140572210+BlazingSsY@users.noreply.github.com>
   packageCategory: utils
   priority: optional
-  artifactName: "deepseek-harness_${version}_${arch}.${ext}"
+  artifactName: "jz-harness_${version}_${arch}.${ext}"
   depends:
     - libnotify4
     - libnss3

@@ -1,5 +1,5 @@
-JZ_Harness_Assistant
-JZ_Harness_Assistant
+JZ Harness
+JZ Harness
 Sign in timed out
 Sign in again
 Add API Key

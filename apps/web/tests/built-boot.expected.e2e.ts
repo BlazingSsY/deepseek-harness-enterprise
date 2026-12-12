@@ -64,8 +64,8 @@ it('boots the built plugin graph and renders a fixture session end to end', asyn
   expect(document.querySelector('svg[viewBox="0 0 23.16 17.04"]')).not.toBeNull()
   expect(document.querySelector('svg[viewBox="26 0 156 24"]')).toBeNull()
   expect(screen.queryByText('DSH Local Build')).toBeNull()
-  expect(screen.queryByText('DeepSeek Harness')).toBeNull()
-  screen.getByText('JZ_Harness_Assistant')
+  expect(screen.queryByText('JZ Harness')).toBeNull()
+  screen.getByText('JZ Harness')
   if (clientBuildValue('DSH_CLIENT_BUILD_PROFILE') !== 'official') {
     const version = clientBuildValue('DSH_CLIENT_VERSION')
     if (version === undefined) throw new Error('default client build record must carry DSH_CLIENT_VERSION')

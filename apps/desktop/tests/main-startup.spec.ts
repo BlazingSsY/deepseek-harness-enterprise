@@ -794,8 +794,8 @@ describe('desktop main startup', () => {
     const zh = locale === 'zh-CN'
     const expectedDialog = {
       type: 'info',
-      title: zh ? '关于 JZ_Harness_Assistant' : 'About JZ_Harness_Assistant',
-      message: 'JZ_Harness_Assistant',
+      title: zh ? '关于 机载Harness办公助手' : 'About JZ Harness',
+      message: zh ? '机载Harness办公助手' : 'JZ Harness',
       detail: `${zh ? '版本 V1.0.0' : 'Version V1.0.0'}\nCopyright © 2026 DeepSeek AI (MIT License)\n${expectedNoticesPath}`,
       buttons: [zh ? '确定' : 'OK'],
       cancelId: 0,
@@ -1239,7 +1239,7 @@ describe('desktop main startup', () => {
     try {
       await import('../src/main.ts')
       await harness.preparing.promise
-      expect(harness.app.setDesktopName).toHaveBeenCalledWith('deepseek-harness-appimage.desktop')
+      expect(harness.app.setDesktopName).toHaveBeenCalledWith('jz-harness-appimage.desktop')
       const window = harness.windows[0]!
       const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
       const application = harness.handlers.get(DESKTOP_IPC.windowsMenu)!(event, 'application', 48, 34)
@@ -1269,7 +1269,7 @@ describe('desktop main startup', () => {
     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
     const application = handler(event, 'application', 48, 34)
     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
-      '关于 JZ_Harness_Assistant', 'separator', '检查更新…',
+      '关于 机载Harness办公助手', 'separator', '检查更新…',
       ...(platform === 'win32' ? ['管理 dsh 命令…'] : ['清理语音模型…']), 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
     ])
     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
@@ -1621,9 +1621,9 @@ describe('desktop main startup', () => {
     const directory = mkdtempSync(join(tmpdir(), 'dsh-extracted-main-'))
     onTestFinished(() => { rmSync(directory, { recursive: true, force: true }) })
     writeFileSync(join(directory, 'AppRun'), '#!/bin/sh\n', { mode: 0o755 })
-    writeFileSync(join(directory, 'deepseek-harness'), '', { mode: 0o755 })
-    writeFileSync(join(directory, 'deepseek-harness.desktop'), '[Desktop Entry]\nStartupWMClass=deepseek-harness-appimage\n')
-    vi.stubGlobal('process', { ...process, platform: 'linux', execPath: join(directory, 'deepseek-harness'),
+    writeFileSync(join(directory, 'jz-harness'), '', { mode: 0o755 })
+    writeFileSync(join(directory, 'jz-harness.desktop'), '[Desktop Entry]\nStartupWMClass=jz-harness-appimage\n')
+    vi.stubGlobal('process', { ...process, platform: 'linux', execPath: join(directory, 'jz-harness'),
       resourcesPath: join(directory, 'resources') })
     vi.stubEnv('APPIMAGE', undefined)
     vi.stubEnv('APPDIR', undefined)
@@ -1633,16 +1633,16 @@ describe('desktop main startup', () => {
     const host = await readyWorkspace()
     expect(host.environment?.DSH_DESKTOP_VOICE_EDITION).toBe('appimage')
     expect(voiceStorage.prepare).toHaveBeenCalledWith(expect.objectContaining({ edition: 'appimage' }))
-    expect(harness.app.setDesktopName).toHaveBeenCalledWith('deepseek-harness-appimage.desktop')
+    expect(harness.app.setDesktopName).toHaveBeenCalledWith('jz-harness-appimage.desktop')
   })
 
   it.skipIf(process.platform === 'win32')('reports damaged AppImage metadata through startup recovery before starting its Host', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'dsh-damaged-appimage-'))
     onTestFinished(() => { rmSync(directory, { recursive: true, force: true }) })
     writeFileSync(join(directory, 'AppRun'), '#!/bin/sh\n', { mode: 0o755 })
-    writeFileSync(join(directory, 'deepseek-harness'), '', { mode: 0o755 })
-    mkdirSync(join(directory, 'deepseek-harness.desktop'))
-    vi.stubGlobal('process', { ...process, platform: 'linux', execPath: join(directory, 'deepseek-harness'),
+    writeFileSync(join(directory, 'jz-harness'), '', { mode: 0o755 })
+    mkdirSync(join(directory, 'jz-harness.desktop'))
+    vi.stubGlobal('process', { ...process, platform: 'linux', execPath: join(directory, 'jz-harness'),
       resourcesPath: join(directory, 'resources') })
     vi.stubEnv('APPIMAGE', undefined)
     await expect(import('../src/main.ts')).resolves.toBeDefined()

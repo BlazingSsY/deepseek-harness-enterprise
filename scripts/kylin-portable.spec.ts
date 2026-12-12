@@ -8,7 +8,7 @@ import {
   createKylinPortableArchive, kylinPortableLayout, smokeKylinPortableArchive, verifyKylinPortableArchive,
 } from './kylin-portable.mjs'
 
-const appImage = 'deepseek-harness-0.2.1-rc.5-kylin.3-arm64.AppImage'
+const appImage = 'jz-harness-0.2.1-rc.5-kylin.3-arm64.AppImage'
 const mtime = new Date('2026-11-23T14:19:44Z')
 
 async function artifacts(): Promise<string> {
@@ -24,14 +24,14 @@ async function artifacts(): Promise<string> {
 it('names the archive and folder after the AppImage and lists a fixed layout', () => {
   const layout = kylinPortableLayout(appImage)
   expect(layout).toMatchObject({
-    archive: `${appImage}.tar.gz`, folder: 'deepseek-harness-0.2.1-rc.5-kylin.3-arm64', version: '0.2.1-rc.5-kylin.3', arch: 'arm64',
+    archive: `${appImage}.tar.gz`, folder: 'jz-harness-0.2.1-rc.5-kylin.3-arm64', version: '0.2.1-rc.5-kylin.3', arch: 'arm64',
   })
   expect(layout.entries.map(entry => entry.path.slice(layout.folder.length))).toEqual([
-    '', '/.launcher', '/.launcher/deepseek-harness.png', '/.launcher/launch.sh', '/DeepSeek Harness.desktop', '/README.txt', `/${appImage}`,
+    '', '/.launcher', '/.launcher/jz-harness.png', '/.launcher/launch.sh', '/JZ Harness.desktop', '/README.txt', `/${appImage}`,
   ])
 })
 
-it.each(['deepseek-harness_0.2.1_arm64.deb', '../deepseek-harness-0.2.1-x86_64.AppImage', 'deepseek-harness-0.2.1-amd64.AppImage'])
+it.each(['jz-harness_0.2.1_arm64.deb', '../jz-harness-0.2.1-x86_64.AppImage', 'jz-harness-0.2.1-amd64.AppImage'])
 ('rejects %j as a portable AppImage name', (name) => {
   expect(() => kylinPortableLayout(name)).toThrow(/unsupported AppImage name/u)
 })

@@ -26,7 +26,7 @@ it.skipIf(process.platform === 'win32')('makes mode-700 application files readab
   const root = await mkdtemp(join(tmpdir(), 'linux-package-permissions-'))
   roots.push(root)
   const resources = join(root, 'resources')
-  const executable = join(root, 'deepseek-harness')
+  const executable = join(root, 'jz-harness')
   const data = join(resources, 'app.asar')
   await mkdir(resources, { mode: 0o700 })
   await writeFile(executable, 'ELF fixture', { mode: 0o700 })

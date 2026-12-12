@@ -52,7 +52,7 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       afterRemove,
       fpm: [...metadata.deb.fpm ?? [], `--before-remove=${beforeRemove}`],
       ...(distribution.revision === undefined ? {} : {
-        artifactName: `deepseek-harness_${distribution.artifactVersion}_\${arch}.\${ext}`,
+        artifactName: `jz-harness_${distribution.artifactVersion}_\${arch}.\${ext}`,
       }),
     },
     linux: {
@@ -62,12 +62,13 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
         ...metadata.linux?.desktop,
         entry: {
           ...metadata.linux?.desktop?.entry,
-          Name: 'JZ_Harness_Assistant',
+          Name: 'JZ Harness',
+          'Name[zh_CN]': '机载Harness办公助手',
           Comment: metadata.linux.description,
         },
       },
       ...(distribution.revision === undefined ? {} : {
-        artifactName: `deepseek-harness-${distribution.artifactVersion}-\${arch}.\${ext}`,
+        artifactName: `jz-harness-${distribution.artifactVersion}-\${arch}.\${ext}`,
       }),
     },
     appImage: {
@@ -76,9 +77,10 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
         ...metadata.appImage?.desktop,
         entry: {
           ...metadata.appImage?.desktop?.entry,
-          Name: 'JZ_Harness_Assistant',
+          Name: 'JZ Harness',
+          'Name[zh_CN]': '机载Harness办公助手',
           Comment: metadata.linux.description,
-          StartupWMClass: 'deepseek-harness-appimage',
+          StartupWMClass: 'jz-harness-appimage',
         },
       },
     },
@@ -96,7 +98,7 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       }),
       ...packaged === undefined ? {} : { dshBuildCommit: packaged.commit, dshBuildDirty: packaged.dirty },
     },
-    protocols: [{ name: 'JZ_Harness_Assistant', schemes: ['dsh'] }],
+    protocols: [{ name: 'JZ Harness', schemes: ['dsh'] }],
     files: [
       'lib/main.js',
       'lib/welcome/**/*',
@@ -146,7 +148,7 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
       await readFile(join(resources, 'runtime/primary-runtime/runtime.json'))
       await readFile(join(resources, 'runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs'))
       // Ozone is selected before application JavaScript; the public entry must set graphics switches first.
-      const executable = join(appOutDir, 'deepseek-harness')
+      const executable = join(appOutDir, 'jz-harness')
       // Builder's automatic fuse pass follows afterPack, when this path already contains the shell entry.
       const { flipFuses, FuseVersion, FuseV1Options } = createRequire(import.meta.resolve('app-builder-lib'))('@electron/fuses')
       await flipFuses(executable, { version: FuseVersion.V1, [FuseV1Options.RunAsNode]: true })

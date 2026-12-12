@@ -1,6 +1,6 @@
-JZ_Harness_Assistant
-JZ_Harness_Assistant
-Welcome to JZ_Harness_Assistant
+JZ Harness
+JZ Harness
+Welcome to JZ Harness
 Build potential. Explore intelligence.
 Sign in
 Add API Key

@@ -8,14 +8,14 @@ import { join } from 'node:path'
 import { create, list } from 'tar'
 
 const TEMPLATES = new URL('../apps/desktop/scripts/portable/', import.meta.url)
-const APPIMAGE_NAME = /^deepseek-harness-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(x86_64|arm64)\.AppImage$/u
+const APPIMAGE_NAME = /^jz-harness-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(x86_64|arm64)\.AppImage$/u
 const PLACEHOLDER = /@[A-Z]+@/u
 
 /** Folder shortcut filename shown by Linux file managers. */
-export const KYLIN_PORTABLE_ENTRY = 'DeepSeek Harness.desktop'
+export const KYLIN_PORTABLE_ENTRY = 'JZ Harness.desktop'
 
 /** Icon name installed under the user's hicolor theme by the launcher. */
-export const KYLIN_PORTABLE_ICON = 'deepseek-harness-portable.png'
+export const KYLIN_PORTABLE_ICON = 'jz-harness-portable.png'
 
 /**
  * Resolve the archive name and exact entry list for one final AppImage.
@@ -32,7 +32,7 @@ export function kylinPortableLayout(appImageName) {
     entries: [
       { path: folder, type: 'Directory', mode: 0o755 },
       { path: `${folder}/.launcher`, type: 'Directory', mode: 0o755 },
-      { path: `${folder}/.launcher/deepseek-harness.png`, type: 'File', mode: 0o644 },
+      { path: `${folder}/.launcher/jz-harness.png`, type: 'File', mode: 0o644 },
       { path: `${folder}/.launcher/launch.sh`, type: 'File', mode: 0o755 },
       { path: `${folder}/${KYLIN_PORTABLE_ENTRY}`, type: 'File', mode: 0o755 },
       { path: `${folder}/README.txt`, type: 'File', mode: 0o644 },
@@ -68,7 +68,7 @@ export async function createKylinPortableArchive(directory, appImageName, mtime)
   try {
     const root = join(staging, layout.folder)
     await mkdir(join(root, '.launcher'), { recursive: true })
-    await copyFile(new URL('deepseek-harness.png', TEMPLATES), join(root, '.launcher/deepseek-harness.png'))
+    await copyFile(new URL('jz-harness.png', TEMPLATES), join(root, '.launcher/jz-harness.png'))
     await writeFile(join(root, '.launcher/launch.sh'), await template('launch.sh', { APPIMAGE: appImageName }))
     await writeFile(join(root, KYLIN_PORTABLE_ENTRY), await template('entry.desktop', {}))
     await writeFile(join(root, 'README.txt'), await template('README.txt', { VERSION: layout.version, ARCH: layout.arch }))

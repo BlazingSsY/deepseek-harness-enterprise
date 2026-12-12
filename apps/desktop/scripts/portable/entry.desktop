@@ -1,11 +1,12 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=DeepSeek Harness
-Comment=Start DeepSeek Harness from this folder
-Comment[zh_CN]=从此文件夹启动 DeepSeek Harness
-Exec=sh -c "exec sh \\"\\$(dirname \\"\\$1\\")/.launcher/launch.sh\\"" deepseek-harness %k
-Icon=deepseek-harness-portable
+Name=JZ Harness
+Name[zh_CN]=机载Harness办公助手
+Comment=Start JZ Harness from this folder
+Comment[zh_CN]=从此文件夹启动 机载Harness办公助手
+Exec=sh -c "exec sh \\"\\$(dirname \\"\\$1\\")/.launcher/launch.sh\\"" jz-harness %k
+Icon=jz-harness-portable
 Terminal=false
 Categories=Development;
-StartupWMClass=deepseek-harness-appimage
+StartupWMClass=jz-harness-appimage

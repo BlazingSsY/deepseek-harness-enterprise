@@ -127,14 +127,14 @@ async function main() {
   check(process.env.DISPLAY?.trim(), 'DISPLAY is required for the X11 candidate smoke')
   const isAppImage = options.has('--appimage')
   const artifact = await realpath(resolve(options.get(isAppImage ? '--appimage' : '--deb')))
-  const executable = isAppImage ? artifact : '/opt/DeepSeek Harness/deepseek-harness'
+  const executable = isAppImage ? artifact : '/opt/jz-harness/jz-harness'
   await access(executable, 1)
   const hash = createHash('sha256')
   for await (const part of createReadStream(artifact)) hash.update(part)
   result.artifact = { path: artifact, sha256: hash.digest('hex'), kind: isAppImage ? 'AppImage' : 'DEB' }
   if (!isAppImage) {
     const archiveVersion = spawnSync('dpkg-deb', ['--field', artifact, 'Version'], { encoding: 'utf8' })
-    const installedVersion = spawnSync('dpkg-query', ['--show', '--showformat=${Version}', 'deepseek-harness'], { encoding: 'utf8' })
+    const installedVersion = spawnSync('dpkg-query', ['--show', '--showformat=${Version}', 'jz-harness'], { encoding: 'utf8' })
     check(archiveVersion.status === 0 && installedVersion.status === 0
       && archiveVersion.stdout.trim() === installedVersion.stdout.trim(), 'The installed DEB version differs from the candidate')
     result.installedVersion = installedVersion.stdout.trim()
@@ -161,9 +161,9 @@ async function main() {
   const { _electron } = createRequire(manifest)('playwright')
   const desktopRequire = createRequire(resolve(dirname(fileURLToPath(import.meta.url)), '../package.json'))
   const { generateAppRunScript } = desktopRequire('app-builder-lib/out/targets/appimage/appImageUtil.js')
-  const expectedLauncher = generateAppRunScript({ DesktopFileName: 'deepseek-harness.desktop',
-    ExecutableName: 'deepseek-harness', ProductName: 'DeepSeek Harness',
-    ProductFilename: 'DeepSeek Harness', ResourceName: 'appimagekit-deepseek-harness' })
+  const expectedLauncher = generateAppRunScript({ DesktopFileName: 'jz-harness.desktop',
+    ExecutableName: 'jz-harness', ProductName: 'jz-harness',
+    ProductFilename: 'jz-harness', ResourceName: 'appimagekit-jz-harness' })
   // Match the inherited launcher's probe without changing host policy or adding launch flags.
   const namespaceProbe = spawnSync('unshare', ['-Ur', 'true'], { env: environment, encoding: 'utf8', timeout: 10_000 })
   check(namespaceProbe.signal === null && (!namespaceProbe.error || namespaceProbe.error.code === 'ENOENT'),
@@ -206,7 +206,7 @@ async function main() {
   } else {
     check(runtime.appDir === undefined && runtime.appImage === undefined, 'The installed DEB must not use AppImage storage')
   }
-  const entry = await readFile(isAppImage ? join(runtime.appDir, 'deepseek-harness') : executable, 'utf8')
+  const entry = await readFile(isAppImage ? join(runtime.appDir, 'jz-harness') : executable, 'utf8')
   check(entry === await readFile(new URL('./linux-launcher.sh', import.meta.url), 'utf8'),
     'The installed Linux entry differs from the source launcher')
   result.linuxEntrySha256 = createHash('sha256').update(entry).digest('hex')

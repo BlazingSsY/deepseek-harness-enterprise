@@ -122,6 +122,14 @@ offline-bundle/
 - DEB 场景也可用 `/etc/dsh-kylin/deploy.yml` 只覆盖 `authBase`/`gatewayBase`（无锁定强制力，适合自愿迁移）。
 - 迁移不要求用户重新登录：令牌与刷新令牌照常使用，服务端数据库无任何结构变更。
 
+## 旧包（deepseek-harness，revision 6）升级至新包（jz-harness，revision 7+）说明
+
+- 更名范围：自发行修订号（revision）7 起，客户端用户可见的文件与标识由 `deepseek-harness` 更名为 `jz-harness`：DEB 产物 `jz-harness_<版本>_<架构>.deb`（DEB 包名 `jz-harness`，安装目录 `/opt/jz-harness`）、AppImage 产物 `jz-harness-<版本>-<架构>.AppImage`、便携压缩包 `jz-harness-<版本>-<架构>.AppImage.tar.gz`、包内主可执行文件 `jz-harness.bin`；桌面入口、启动器、窗口标题与"关于"面板统一显示 `JZ Harness`（中文显示名 `机载Harness办公助手`）。内部技术标识（`dsh` CLI、`DSH_*` 环境变量、`dsh://` 协议、`@deepseek-ai/*` npm 作用域、`dsh-enterprise-server:0.1.1-offline` 服务端镜像标签、`enterprise.json`/`systemPolicy` 字段等）全部保持不变，客户端与服务端的对接方式不变。
+- DEB 升级（避免重复菜单项）：DEB 包名由 `deepseek-harness` 改为 `jz-harness`、安装目录由 `/opt/DeepSeek Harness` 改为 `/opt/jz-harness`，`apt`/`dpkg` 因此把两者视为互不相关的不同包——安装新包不会自动替换或卸载旧包，两包并存时开始菜单会出现两个客户端入口。推荐顺序：先执行 `sudo apt remove deepseek-harness` 卸载旧包，再安装新包（`sudo apt install ./jz-harness_<版本>_<架构>.deb`，或经内网软件中心分发）；先装新包、后卸旧包同样可行，两者短暂共存期间 `/opt/DeepSeek Harness` 与 `/opt/jz-harness` 互不干扰，卸载旧包后其目录随之移除，个别残留文件可手动清理，不影响新包运行。
+- AppImage 升级：直接用新的 `jz-harness-<版本>-<架构>.AppImage` 替换旧 `.AppImage` 文件即可（可沿用原存放目录）；曾执行过"添加到应用菜单"的用户，对新文件再执行一次"添加到应用菜单"，快捷方式会原地覆盖更新并指向新文件，不会残留第二个入口。使用便携压缩包的用户解压新的 `jz-harness-<版本>-<架构>.AppImage.tar.gz`，用新文件夹整体替换旧文件夹即可。
+- 用户数据兼容：核心 `dsh` 用户数据（profile、会话记录、登录凭证）存放在 `~/.dsh`（可用 `DSH_HOME` 环境变量覆盖），与包名和产品名无关，升级后登录状态与全部会话完整保留、无需重新登录；Electron 的 `userData` 目录（窗口状态、界面偏好缓存等）跟随产品名，新包首次启动时会新建对应目录，窗口布局等本地界面偏好可能恢复默认，属预期现象，不影响任何会话与凭证数据。
+- 与网关域名化的关系：包更名与上一节"存量客户端迁移"互不冲突；旧包无论是否已迁移到 `harness.jz` 域名网关，都按本节方式升级到新包，新包内嵌地址仍为 `https://harness.jz/v1` 与 `https://harness.jz/auth`。
+
 ## DNS 故障排查
 
 `harness.jz` 名称解析失败时，客户端表现为"无法连接模型服务"类提示并按既有退避间隔重试；已登录用户沿用上一次成功拉到的模型列表（缓存回退），不显示写死的兜底模型。排查顺序：

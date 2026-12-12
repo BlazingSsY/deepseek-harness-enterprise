@@ -1,11 +1,11 @@
 {
   "darwin:en-US": {
     "menu": [
-      { "label": "About JZ_Harness_Assistant", "role": "about" },
+      { "label": "About JZ Harness", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "JZ_Harness_Assistant",
+      "applicationName": "JZ Harness",
       "applicationVersion": "1.0.0",
       "version": "",
       "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
@@ -14,11 +14,11 @@
   },
   "darwin:zh-CN": {
     "menu": [
-      { "label": "关于 JZ_Harness_Assistant", "role": "about" },
+      { "label": "关于 机载Harness办公助手", "role": "about" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "JZ_Harness_Assistant",
+      "applicationName": "JZ Harness",
       "applicationVersion": "1.0.0",
       "version": "",
       "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
@@ -27,11 +27,11 @@
   },
   "win32:zh-CN": {
     "menu": [
-      { "label": "关于 JZ_Harness_Assistant" },
+      { "label": "关于 机载Harness办公助手" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "JZ_Harness_Assistant",
+      "applicationName": "JZ Harness",
       "applicationVersion": "1.0.0",
       "version": "",
       "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",
@@ -40,11 +40,11 @@
   },
   "win32:en-US": {
     "menu": [
-      { "label": "About JZ_Harness_Assistant" },
+      { "label": "About JZ Harness" },
       { "type": "separator" }
     ],
     "options": {
-      "applicationName": "JZ_Harness_Assistant",
+      "applicationName": "JZ Harness",
       "applicationVersion": "1.0.0",
       "version": "",
       "copyright": "Copyright © 2026 DeepSeek AI (MIT License)\n<third-party notices>",

@@ -1,6 +1,6 @@
 [
   {
-    "label": "关于 JZ_Harness_Assistant",
+    "label": "关于 机载Harness办公助手",
     "role": "about"
   },
   {
@@ -24,7 +24,7 @@
   },
   {
     "role": "hide",
-    "label": "隐藏 JZ_Harness_Assistant"
+    "label": "隐藏 机载Harness办公助手"
   },
   {
     "role": "hideOthers",
@@ -39,6 +39,6 @@
   },
   {
     "role": "quit",
-    "label": "退出 JZ_Harness_Assistant"
+    "label": "退出 机载Harness办公助手"
   }
 ]

@@ -145,7 +145,7 @@ export async function assembleKylinPackage(
   const application = join(paths.artifacts, invocation.arch === 'x64' ? 'linux-unpacked' : 'linux-arm64-unpacked')
   const resources = join(application, 'resources')
   await smokePreparedRuntime(
-    join(resources, 'app', 'dsh'), join(application, 'deepseek-harness'), join(resources, 'runtime'), descriptor,
+    join(resources, 'app', 'dsh'), join(application, 'jz-harness'), join(resources, 'runtime'), descriptor,
   )
   console.log(`Kylin package: verified ${invocation.arch} DEB and AppImage payload in ${paths.artifacts}`)
 }

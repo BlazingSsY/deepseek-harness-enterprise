@@ -1,6 +1,6 @@
 [
   {
-    "label": "About JZ_Harness_Assistant",
+    "label": "About JZ Harness",
     "role": "about"
   },
   {
@@ -24,7 +24,7 @@
   },
   {
     "role": "hide",
-    "label": "Hide JZ_Harness_Assistant"
+    "label": "Hide JZ Harness"
   },
   {
     "role": "hideOthers",
@@ -39,6 +39,6 @@
   },
   {
     "role": "quit",
-    "label": "Quit JZ_Harness_Assistant"
+    "label": "Quit JZ Harness"
   }
 ]

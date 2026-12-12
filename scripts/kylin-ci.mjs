@@ -230,8 +230,8 @@ export function kylinCiArtifactNames(version, arch, revision) {
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version)) throw new Error('Kylin CI: invalid application version')
   if (arch !== 'x64' && arch !== 'arm64') throw new Error('Kylin CI: architecture must be x64 or arm64')
   const { artifactVersion } = resolveKylinDistributionVersion(version, { DSH_KYLIN_REVISION: revision })
-  const appImage = `deepseek-harness-${artifactVersion}-${arch === 'x64' ? 'x86_64' : arch}.AppImage`
-  return [appImage, `deepseek-harness_${artifactVersion}_${arch === 'x64' ? 'amd64' : arch}.deb`, `${appImage}.tar.gz`]
+  const appImage = `jz-harness-${artifactVersion}-${arch === 'x64' ? 'x86_64' : arch}.AppImage`
+  return [appImage, `jz-harness_${artifactVersion}_${arch === 'x64' ? 'amd64' : arch}.deb`, `${appImage}.tar.gz`]
 }
 
 /**
@@ -439,7 +439,7 @@ async function gui(inputs, installed = false) {
   const temporary = mkdtempSync(join(tmpdir(), 'dsh-kylin-appimage-'))
   try {
     if (installed) {
-      const difference = execFileSync('dpkg', ['--verify', 'deepseek-harness'], { encoding: 'utf8' })
+      const difference = execFileSync('dpkg', ['--verify', 'jz-harness'], { encoding: 'utf8' })
       if (difference.trim() !== '') throw new Error('Kylin CI: installed DEB contents differ from its package checksums')
     } else {
       execFileSync(join(directory, names[0]), ['--appimage-extract'], {
@@ -447,7 +447,7 @@ async function gui(inputs, installed = false) {
       })
     }
     const env = { ...process.env,
-      DSH_WEB_TEST_APPIMAGE_ROOT: installed ? '/opt/DeepSeek Harness' : join(temporary, 'squashfs-root'), DSH_TELEMETRY_DISABLED: '1' }
+      DSH_WEB_TEST_APPIMAGE_ROOT: installed ? '/opt/jz-harness' : join(temporary, 'squashfs-root'), DSH_TELEMETRY_DISABLED: '1' }
     const result = spawnSync(process.execPath, [
       join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--config', 'vitest.web.config.ts',
       'apps/web/tests/local-plugin-install.e2e.ts',

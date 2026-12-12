@@ -27,7 +27,7 @@ import time
 
 
 HOST_ENTRY = re.compile(r"[/\\]@deepseek-ai[/\\]dsh-desktop-host[/\\]lib[/\\](?:index|cli)\.js$")
-APP_NAMES = {"deepseek-harness", "deepseek-harness.bin"}
+APP_NAMES = {"jz-harness", "jz-harness.bin"}
 TCP_STATES = dict(zip(
     ("01", "02", "03", "04", "05", "06", "07", "08", "09", "0A", "0B", "0C"),
     ("ESTABLISHED", "SYN_SENT", "SYN_RECV", "FIN_WAIT1", "FIN_WAIT2", "TIME_WAIT",

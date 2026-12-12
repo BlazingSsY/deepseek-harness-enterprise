@@ -7,7 +7,7 @@ import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { errorCode } from './node-error-code.ts'
 
 /** Desktop identity used by AppImage windows and their user-owned menu entry. */
-export const APPIMAGE_DESKTOP_ID = 'deepseek-harness-appimage.desktop'
+export const APPIMAGE_DESKTOP_ID = 'jz-harness-appimage.desktop'
 const OWNERSHIP = 'X-DeepSeek-Harness-AppImage=true'
 
 /** Registration failures preserve unrelated entries; an I/O failure may leave an icon or a completed entry. */
@@ -71,7 +71,7 @@ export async function installAppImageShortcut(options: AppImageShortcutOptions):
     const icon = await readFile(sourceIcon)
     const digest = createHash('sha256').update(icon).digest('hex')
     const iconDirectory = join(dataHome, 'icons', 'hicolor', '256x256', 'apps')
-    const iconPath = join(iconDirectory, `deepseek-harness-appimage-${digest}.png`)
+    const iconPath = join(iconDirectory, `jz-harness-appimage-${digest}.png`)
     await mkdir(join(dataHome, 'applications'), { recursive: true, mode: 0o755 })
     return await withFileLock(desktopPath, async () => {
       await assertOwnedEntry(desktopPath)
@@ -84,9 +84,10 @@ export async function installAppImageShortcut(options: AppImageShortcutOptions):
       }
       await chmod(iconPath, 0o644)
       const entry = [
-        '[Desktop Entry]', 'Type=Application', 'Version=1.0', 'Name=JZ_Harness_Assistant',
+        '[Desktop Entry]', 'Type=Application', 'Version=1.0', 'Name=JZ Harness',
+        'Name[zh_CN]=机载Harness办公助手',
         `Exec=${desktopExec(appImagePath)}`, `Icon=${desktopValue(iconPath)}`,
-        'Terminal=false', 'Categories=Development;', 'StartupWMClass=deepseek-harness-appimage',
+        'Terminal=false', 'Categories=Development;', 'StartupWMClass=jz-harness-appimage',
         'MimeType=x-scheme-handler/dsh;', OWNERSHIP, '',
       ].join('\n')
       await writeFileAtomic(desktopPath, entry, { mode: 0o644, dirMode: 0o755 })

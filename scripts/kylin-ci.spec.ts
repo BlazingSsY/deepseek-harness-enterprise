@@ -29,9 +29,9 @@ it.each([
   ['arm64', 'arm64', 'arm64'],
 ])('requires the native %s desktop packages and portable archive', (arch, appImageArch, debArch) => {
   expect(kylinCiArtifactNames('0.2.1-rc.2', arch, '2')).toEqual([
-    `deepseek-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage`,
-    `deepseek-harness_0.2.1-rc.2-kylin.2_${debArch}.deb`,
-    `deepseek-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage.tar.gz`,
+    `jz-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage`,
+    `jz-harness_0.2.1-rc.2-kylin.2_${debArch}.deb`,
+    `jz-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage.tar.gz`,
   ])
 })
 

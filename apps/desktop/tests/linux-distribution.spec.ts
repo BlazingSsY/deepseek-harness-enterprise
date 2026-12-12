@@ -13,15 +13,15 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-async function fixture(marker = 'deepseek-harness-appimage') {
+async function fixture(marker = 'jz-harness-appimage') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-linux-distribution-')))
   roots.push(root)
-  const executablePath = join(root, 'deepseek-harness')
+  const executablePath = join(root, 'jz-harness')
   const appRun = join(root, 'AppRun')
-  const desktop = join(root, 'deepseek-harness.desktop')
+  const desktop = join(root, 'jz-harness.desktop')
   await writeFile(executablePath, 'binary fixture', { mode: 0o755 })
   await writeFile(appRun, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-  await writeFile(desktop, `[Desktop Entry]\nName=DeepSeek Harness\nStartupWMClass=${marker}\n`)
+  await writeFile(desktop, `[Desktop Entry]\nName=JZ Harness\nStartupWMClass=${marker}\n`)
   return { root, executablePath, appRun, desktop }
 }
 
@@ -40,7 +40,7 @@ it.each(['original.AppImage', 'run-compatible-dsh.sh'])('retains an explicit per
 
 it.skipIf(process.platform === 'win32')('keeps an ordinary DEB independent of an inherited APPDIR', async () => {
   const image = await fixture()
-  const deb = await fixture('deepseek-harness')
+  const deb = await fixture('jz-harness')
   await rm(deb.appRun)
   vi.stubEnv('APPDIR', image.root)
   expect(resolveLinuxDesktopDistribution({ executablePath: deb.executablePath, appImagePath: undefined }))
@@ -53,9 +53,9 @@ it.skipIf(process.platform === 'win32').each(['missing-launcher', 'missing-entry
   if (kind === 'missing-launcher' || kind === 'launcher-directory') await rm(input.appRun)
   if (kind === 'launcher-directory') await mkdir(input.appRun)
   if (kind === 'missing-entry') await rm(input.desktop)
-  if (kind === 'other-marker') await writeFile(input.desktop, '[Desktop Entry]\nStartupWMClass=deepseek-harness\n')
+  if (kind === 'other-marker') await writeFile(input.desktop, '[Desktop Entry]\nStartupWMClass=jz-harness\n')
   if (kind === 'marker-in-other-section') {
-    await writeFile(input.desktop, '[Desktop Entry]\nStartupWMClass=deepseek-harness\n[Desktop Action Other]\nStartupWMClass=deepseek-harness-appimage\n')
+    await writeFile(input.desktop, '[Desktop Entry]\nStartupWMClass=jz-harness\n[Desktop Action Other]\nStartupWMClass=jz-harness-appimage\n')
   }
   expect(resolveLinuxDesktopDistribution({ executablePath: input.executablePath, appImagePath: undefined }))
     .toEqual({ edition: 'deb', appImagePath: undefined })
@@ -85,9 +85,9 @@ function quoteShell(value: string): string {
 it.skipIf(process.platform === 'win32').each(['with-appdir', 'self-located', 'compatibility-wrapper'] as const)
 ('classifies the real AppRun child with its package marker: %s', async (mode) => {
   const input = await fixture()
-  await writeFile(input.appRun, generateAppRunScript({ DesktopFileName: 'deepseek-harness.desktop',
-    ExecutableName: 'deepseek-harness', ProductName: 'DeepSeek Harness', ProductFilename: 'DeepSeek Harness',
-    ResourceName: 'appimagekit-deepseek-harness' }))
+  await writeFile(input.appRun, generateAppRunScript({ DesktopFileName: 'jz-harness.desktop',
+    ExecutableName: 'jz-harness', ProductName: 'jz-harness', ProductFilename: 'jz-harness',
+    ResourceName: 'appimagekit-jz-harness' }))
   const capture = 'process.stdout.write(JSON.stringify({appImagePath:process.env.APPIMAGE,args:process.argv.slice(1)}))'
   await writeFile(input.executablePath, `#!/bin/sh\nexec ${quoteShell(process.execPath)} -e ${quoteShell(capture)} -- "$@"\n`)
   const wrapper = join(input.root, 'run-compatible-dsh.sh')

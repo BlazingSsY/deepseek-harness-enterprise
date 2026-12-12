@@ -13,7 +13,7 @@ export function desktopVoiceResourceStores(edition: string | undefined, home?: s
   if (edition !== 'deb' && edition !== 'appimage') throw new Error('Unknown Desktop voice distribution')
   if (home === undefined) throw new Error('Desktop voice home must be supplied by the launcher')
   if (!isAbsolute(home) || home.includes('\0')) throw new Error('Desktop voice home must be an absolute directory path without NUL characters')
-  const directory = join(home, '.local', 'share', 'deepseek-harness', 'voice', edition)
+  const directory = join(home, '.local', 'share', 'jz-harness', 'voice', edition)
   return [{
     packageName: '@deepseek-ai/dsh-experimental-voice-input-bundle',
     directory,

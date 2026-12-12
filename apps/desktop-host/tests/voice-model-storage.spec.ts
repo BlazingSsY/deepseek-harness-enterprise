@@ -6,13 +6,13 @@ afterEach(() => { vi.unstubAllEnvs() })
 it('routes both formats to separate model and configuration directories', () => {
   const deb = desktopVoiceResourceStores('deb', '/home/test')
   const appimage = desktopVoiceResourceStores('appimage', '/home/test')
-  expect(deb[0]?.directory).toBe('/home/test/.local/share/deepseek-harness/voice/deb')
-  expect(appimage[0]?.directory).toBe('/home/test/.local/share/deepseek-harness/voice/appimage')
+  expect(deb[0]?.directory).toBe('/home/test/.local/share/jz-harness/voice/deb')
+  expect(appimage[0]?.directory).toBe('/home/test/.local/share/jz-harness/voice/appimage')
   expect(deb[0]?.defaults).toEqual([{
     id: 'speech-to-text-sensevoice',
     name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice',
     config: {
-      dataRoot: '/home/test/.local/share/deepseek-harness/voice/deb',
+      dataRoot: '/home/test/.local/share/jz-harness/voice/deb',
       modelDirectory: undefined,
       vadModelPath: undefined,
     },
@@ -29,7 +29,7 @@ it('requires the prepared launcher home instead of independently selecting the a
   vi.stubEnv('HOME', '/somewhere/login-shell-home')
   expect(() => desktopVoiceResourceStores('appimage')).toThrow('launcher')
   expect(desktopVoiceResourceStores('appimage', '/prepared/home')[0]?.directory)
-    .toBe('/prepared/home/.local/share/deepseek-harness/voice/appimage')
+    .toBe('/prepared/home/.local/share/jz-harness/voice/appimage')
 })
 
 it.each(['', '   ', 'relative/home', '/home/test\0other'])('rejects an invalid launcher home %j', (home) => {

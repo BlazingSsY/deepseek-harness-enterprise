@@ -42,7 +42,7 @@ it('preserves unmarked existing contents and foreign ownership', async () => {
   await writeFile(join(deb.root, 'other-file'), 'unrelated')
   await expect(prepareDesktopVoiceStorage(deb)).rejects.toThrow('Unmarked')
   await expect(clearDesktopVoiceStorage(deb)).rejects.toMatchObject({ code: 'ENOENT' })
-  await writeFile(join(deb.root, '.dsh-voice-owner.json'), JSON.stringify({ version: 1, application: 'deepseek-harness', edition: 'appimage', uid: deb.uid }))
+  await writeFile(join(deb.root, '.dsh-voice-owner.json'), JSON.stringify({ version: 1, application: 'jz-harness', edition: 'appimage', uid: deb.uid }))
   await expect(prepareDesktopVoiceStorage(deb)).rejects.toThrow('ownership')
   await expect(clearDesktopVoiceStorage(deb)).rejects.toThrow('ownership')
   expect(await readFile(join(deb.root, 'other-file'), 'utf8')).toBe('unrelated')
@@ -92,7 +92,7 @@ it('keeps the OS account default independent of Harness, XDG, and process HOME o
   vi.stubEnv('XDG_DATA_HOME', '/somewhere/xdg')
   vi.stubEnv('HOME', '/somewhere/home')
   expect(resolveDesktopVoiceStorage('deb', { homedir: '/home/test', uid: userInfo().uid }).root)
-    .toBe('/home/test/.local/share/deepseek-harness/voice/deb')
+    .toBe('/home/test/.local/share/jz-harness/voice/deb')
 })
 
 it('only clears the selected edition under a custom home and preserves default models and sessions', async () => {

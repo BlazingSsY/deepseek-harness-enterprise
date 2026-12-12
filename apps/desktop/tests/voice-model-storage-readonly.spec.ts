@@ -38,9 +38,9 @@ it.each(['deb', 'appimage'] as const)('prepares owned %s voice storage under DSH
 
   const storage = resolveDesktopVoiceStorage(edition, { homedir, uid: userInfo().uid })
   await expect(prepareDesktopVoiceStorage(storage)).resolves.toBeUndefined()
-  expect(storage.root).toBe(join(voiceHome, '.local', 'share', 'deepseek-harness', 'voice', edition))
+  expect(storage.root).toBe(join(voiceHome, '.local', 'share', 'jz-harness', 'voice', edition))
   expect(JSON.parse(await readFile(join(storage.root, '.dsh-voice-owner.json'), 'utf8'))).toEqual({
-    version: 1, application: 'deepseek-harness', edition, uid: userInfo().uid,
+    version: 1, application: 'jz-harness', edition, uid: userInfo().uid,
   })
   expect(await readdir(homedir)).toEqual([])
 })

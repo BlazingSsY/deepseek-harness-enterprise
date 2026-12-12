@@ -1,5 +1,5 @@
-JZ_Harness_Assistant
-JZ_Harness_Assistant
+JZ Harness
+JZ Harness
 Browser didn’t open automatically?
 Copy sign-in link
 Completing sign in… [disabled]

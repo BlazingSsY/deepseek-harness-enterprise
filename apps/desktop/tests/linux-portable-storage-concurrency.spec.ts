@@ -54,7 +54,7 @@ it.skipIf(process.platform === 'win32')('shares a complete owner marker across s
   mkdirSync(applications, { mode: 0o700 })
   const options = { packagedLinux: true, compatibilityEnabled: true,
     account: { homedir: home, uid: userInfo().uid }, environment: { DSH_PORTABLE_HOME: root },
-    dshHome: join(home, '.dsh'), userData: join(home, '.config', 'deepseek-harness') }
+    dshHome: join(home, '.dsh'), userData: join(home, '.config', 'jz-harness') }
   const prepare = `
     const { prepareLinuxPortableStorage } = await import(${JSON.stringify(storageModule)});
     try {
@@ -96,5 +96,5 @@ it.skipIf(process.platform === 'win32')('shares a complete owner marker across s
     expect(JSON.parse(line)).toEqual({ root, home: join(root, 'harness') })
   }
   expect(JSON.parse(readFileSync(join(root, '.dsh-portable-owner.json'), 'utf8')))
-    .toEqual({ version: 1, application: 'deepseek-harness', purpose: 'portable-storage', uid: userInfo().uid })
+    .toEqual({ version: 1, application: 'jz-harness', purpose: 'portable-storage', uid: userInfo().uid })
 }, 25_000)

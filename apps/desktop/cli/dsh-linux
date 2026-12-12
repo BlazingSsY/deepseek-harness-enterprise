@@ -15,4 +15,4 @@ if [ -z "${NODE_EXTRA_CA_CERTS-}" ] && [ -r "$resources/runtime/enterprise/ca.pe
   NODE_EXTRA_CA_CERTS="$resources/runtime/enterprise/ca.pem"
   export NODE_EXTRA_CA_CERTS
 fi
-ELECTRON_RUN_AS_NODE=1 exec "$resources/../deepseek-harness" --use-system-ca --expose-internals "$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"
+ELECTRON_RUN_AS_NODE=1 exec "$resources/../jz-harness" --use-system-ca --expose-internals "$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"

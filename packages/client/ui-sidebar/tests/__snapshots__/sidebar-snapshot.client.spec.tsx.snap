@@ -144,7 +144,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
                 <span
                   class="localBuildTitle"
                 >
-                  JZ_Harness_Assistant
+                  JZ Harness
                 </span>
                 <span
                   class="buildVersion"
@@ -392,7 +392,7 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
                 <span
                   class="localBuildTitle"
                 >
-                  JZ_Harness_Assistant
+                  JZ Harness
                 </span>
                 <span
                   class="buildVersion"
@@ -536,7 +536,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
                 <span
                   class="localBuildTitle"
                 >
-                  JZ_Harness_Assistant
+                  机载Harness办公助手
                 </span>
                 <span
                   class="buildVersion"

@@ -28,8 +28,8 @@ if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO_USER-}${SUDO_UID-}${SUDO_GID-}" ]; then
         'Run as the current desktop login user, without sudo or root.'
 fi
 if [ "$#" -gt 1 ]; then
-    fail '用法：sh repair-kylin-installer-icon.sh [deepseek-harness.png]' \
-        'Usage: sh repair-kylin-installer-icon.sh [deepseek-harness.png]'
+    fail '用法：sh repair-kylin-installer-icon.sh [jz-harness.png]' \
+        'Usage: sh repair-kylin-installer-icon.sh [jz-harness.png]'
 fi
 case "${HOME-}" in
     /*) ;;
@@ -39,7 +39,7 @@ esac
 [ -d "$HOME" ] || fail '用户主目录不存在；未修改图标。' 'The user home directory does not exist; the icon was not changed.'
 
 script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-icon_source=${1:-"$script_directory/deepseek-harness.png"}
+icon_source=${1:-"$script_directory/jz-harness.png"}
 command -v sha256sum >/dev/null 2>&1 || fail '缺少 sha256sum；请使用麒麟系统自带的终端运行。' \
     'sha256sum is unavailable; run this tool in the Kylin system terminal.'
 [ -f "$icon_source" ] && [ -r "$icon_source" ] || fail '找不到配套 PNG；请完整解压修复工具后重试。' \
@@ -58,13 +58,13 @@ for directory in "$HOME/.cache" "$HOME/.cache/uksc" "$HOME/.cache/uksc/icons"; d
     fi
 done
 target_directory=$HOME/.cache/uksc/icons
-target_icon=$target_directory/deepseek-harness.png
+target_icon=$target_directory/jz-harness.png
 if [ -L "$target_icon" ] || { [ -e "$target_icon" ] && [ ! -f "$target_icon" ]; }; then
     fail '目标图标不是普通文件；未替换，请检查该路径。' \
         'The target icon is not a regular file; it was not replaced. Check that path.'
 fi
 
-temporary_icon=$(mktemp "$target_directory/.deepseek-harness.XXXXXXXX") || fail \
+temporary_icon=$(mktemp "$target_directory/.jz-harness.XXXXXXXX") || fail \
     '无法创建临时图标；请检查缓存目录权限。' 'Cannot create the temporary icon; check cache directory permissions.'
 cat -- "$icon_source" > "$temporary_icon" || fail '写入临时图标失败；原图标未改变。' \
     'Writing the temporary icon failed; the previous icon was not changed.'

@@ -23,7 +23,7 @@ case "$1" in
   *) exit 0 ;;
 esac
 if [ ! -x /usr/bin/python3 ]; then
-  echo 'DeepSeek Harness: python3 is required to check running applications before uninstalling.' >&2
+  echo 'JZ Harness: python3 is required to check running applications before uninstalling.' >&2
   exit 1
 fi
 ${cleanupProgram('before-remove')}`
@@ -42,10 +42,10 @@ case "$1" in
   remove|purge)
     if [ -x /usr/bin/python3 ]; then
 ${cleanupProgram('after-remove')}      if [ "$?" -ne 0 ]; then
-        echo 'DeepSeek Harness: voice cleanup was incomplete; retained data can be removed from the application settings.' >&2
+        echo 'JZ Harness: voice cleanup was incomplete; retained data can be removed from the application settings.' >&2
       fi
     else
-      echo 'DeepSeek Harness: python3 is unavailable; voice models were retained.' >&2
+      echo 'JZ Harness: python3 is unavailable; voice models were retained.' >&2
     fi
     ;;
 esac

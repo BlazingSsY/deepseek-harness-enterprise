@@ -68,7 +68,7 @@ class CollectorTests(unittest.TestCase):
     def test_discovery_does_not_select_searches_or_reused_anchor_pid(self):
         self.assertEqual(DIAG.process_role(["grep", "dsh-desktop-host"], "/usr/bin/grep"), "child")
         self.assertEqual(DIAG.process_role([str(SCRIPT)], "/usr/bin/python3"), "child")
-        self.assertEqual(DIAG.process_role(["/app/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js"], "/app/deepseek-harness.bin"), "host")
+        self.assertEqual(DIAG.process_role(["/app/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js"], "/app/jz-harness.bin"), "host")
         uid = self.root.stat().st_uid
         records = {
             71: {"pid": 71, "ppid": 1, "uid": uid, "role": "host", "start_ticks": 22},

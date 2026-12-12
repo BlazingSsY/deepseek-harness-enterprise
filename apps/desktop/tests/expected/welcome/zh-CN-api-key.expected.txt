@@ -1,5 +1,5 @@
-JZ_Harness_Assistant
-JZ_Harness_Assistant
+机载Harness办公助手
+机载Harness办公助手
 添加一个 API Key 开始使用
 配置 DeepSeek 官方模型，即可开始使用
 输入 API 密钥 [password]

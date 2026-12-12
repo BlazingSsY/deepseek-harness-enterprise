@@ -18,7 +18,7 @@ export interface DesktopVoiceStorage {
 }
 
 /** Voice model parent directory below the account home. */
-export const VOICE_MODEL_SEGMENTS = ['.local', 'share', 'deepseek-harness', 'voice'] as const
+export const VOICE_MODEL_SEGMENTS = ['.local', 'share', 'jz-harness', 'voice'] as const
 const OWNER_FILE = '.dsh-voice-owner.json'
 
 /**
@@ -43,7 +43,7 @@ function absent(error: unknown): boolean {
 }
 
 function owner(storage: DesktopVoiceStorage): object {
-  return { version: 1, application: 'deepseek-harness', edition: storage.edition, uid: storage.uid }
+  return { version: 1, application: 'jz-harness', edition: storage.edition, uid: storage.uid }
 }
 
 async function ownedRoot(storage: DesktopVoiceStorage, create: boolean): Promise<string | undefined> {
@@ -85,7 +85,7 @@ async function assertOwner(storage: DesktopVoiceStorage, root: string): Promise<
     const value: unknown = JSON.parse(await file.readFile('utf8'))
     if (value === null || typeof value !== 'object'
       || !('version' in value) || value.version !== 1
-      || !('application' in value) || value.application !== 'deepseek-harness'
+      || !('application' in value) || value.application !== 'jz-harness'
       || !('edition' in value) || value.edition !== storage.edition
       || !('uid' in value) || value.uid !== storage.uid) throw new Error('Invalid voice model ownership marker')
   } finally { await file.close() }

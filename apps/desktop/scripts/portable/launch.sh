@@ -1,17 +1,17 @@
 #!/bin/sh
-# Starts the bundled DeepSeek Harness AppImage from its portable folder.
+# Starts the bundled JZ Harness AppImage from its portable folder.
 # Each start installs the bundled icon under the user's data home and points the
 # folder shortcut at its absolute path, because desktop entries cannot use relative icons.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 app="$here/@APPIMAGE@"
-entry="$here/DeepSeek Harness.desktop"
-icon_source="$here/.launcher/deepseek-harness.png"
+entry="$here/JZ Harness.desktop"
+icon_source="$here/.launcher/jz-harness.png"
 icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
-icon="$icon_dir/deepseek-harness-portable.png"
+icon="$icon_dir/jz-harness-portable.png"
 
 if [ ! -f "$app" ]; then
-  echo "DeepSeek Harness: AppImage not found: $app" >&2
+  echo "JZ Harness: AppImage not found: $app" >&2
   exit 1
 fi
 [ -x "$app" ] || chmod u+x "$app"

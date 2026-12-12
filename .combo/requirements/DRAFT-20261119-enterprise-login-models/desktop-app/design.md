@@ -230,6 +230,43 @@ apps/desktop/src/main.ts:1120-1127                     app.setAboutPanelOptions(
 
 无数据变更。
 
+## desktop-app-D6 desktop-app：客户端产品文件与标识更名 deepseek-harness → jz-harness（变更请求 2026-12-12 追加）
+
+- 需求：R126、R127、R128
+
+### 调用链
+
+```
+包名与产物文件名：
+apps/desktop/electron-builder.yml:3-5,21      productName / executableName / deb.packageName   <- 改为 jz-harness 系命名（productName 决定 /opt 安装目录）
+apps/desktop/linux-electron-builder.config.mjs:55,70    deb / linux artifactName 模板                  <- deepseek-harness_… 与 deepseek-harness-… 改 jz-harness 系
+apps/desktop/linux-electron-builder.config.mjs:149-153  afterPack 可执行文件与 .bin 链接              <- jz-harness 启动器 + jz-harness.bin 主可执行文件
+scripts/kylin-ci.mjs:234 / scripts/kylin-portable.mjs          产物清单与便携包 .tar.gz 命名 <- 跟随新 AppImage 文件名
+
+桌面入口与展示名：
+apps/desktop/electron-builder.yml:13-15 与 config.mjs:56-69  .desktop Name/Comment 与包 synopsis <- JZ Harness / 机载Harness办公助手
+apps/desktop/src/locale.ts                  8 语种品牌显示名（含 tray、关于面板）                <- JZ Harness（中文 机载Harness办公助手）
+apps/desktop/scripts/portable/entry.desktop / launch.sh / scripts/linux-launcher.sh  便携包入口与启动器 <- 新展示名与新文件名
+
+保持不变的内部标识（R127）：
+appId: com.deepseek.harness.desktop、StartupWMClass: deepseek-harness-appimage、dsh:// 协议、DSH_* 环境变量、@deepseek-ai/* npm 作用域、dsh CLI、dsh-enterprise-server:0.1.1-offline 镜像标签、enterprise.json / systemPolicy 字段  <- 不改
+```
+
+### 改什么
+
+- **包文件名与安装目录（R126）**：`electron-builder.yml` 的 `productName`、`executableName`、`deb.packageName` 与 `linux.artifactName`，以及 `linux-electron-builder.config.mjs` 中带发行修订号的 `deb.artifactName` / `linux.artifactName` 模板统一改为 `jz-harness` 系命名，使产物为 `jz-harness-<版本>-<架构>.AppImage`、`jz-harness_<版本>_<架构>.deb` 与 `jz-harness-<版本>-<架构>.AppImage.tar.gz`，DEB 安装目录随 `productName` 变为 `/opt/jz-harness`；`afterPack` 中的启动器脚本命名为 `jz-harness`、原 Electron 二进制及其 `.bin` 链接命名为 `jz-harness.bin`；`scripts/kylin-ci.mjs` 的产物清单与 `scripts/kylin-portable.mjs` 的便携包命名同步跟随，相关单测快照同步更新（`apps/desktop/tests/linux-electron-builder.spec.ts` 等）。
+- **桌面入口与展示名（R127）**：`.desktop` 的 `Name`/`Comment`、包 synopsis/description、启动器、窗口标题与"关于"面板统一显示 `JZ Harness`（中文显示名 `机载Harness办公助手`），替换 desktop-app-D4 阶段的 `JZ_Harness_Assistant` 显示名；便携包 `entry.desktop`、`launch.sh`（`DeepSeek Harness.desktop` 启动器与图标文件名）与 AppImage"添加到应用菜单"注册同步改为新名称，旧快捷方式仍按既有原子覆盖机制原地更新，不残留重复入口。
+- **明确不改的项（R127）**：`appId: com.deepseek.harness.desktop`、`StartupWMClass: deepseek-harness-appimage`、`dsh://` 协议、`DSH_*` 环境变量与 secrets、`@deepseek-ai/*` npm 作用域、`dsh` CLI、`dsh-enterprise-server:0.1.1-offline` 服务端镜像标签、`enterprise.json` 与 `systemPolicy` 字段、`deepseek-harness-enterprise` 仓库名全部保持不变（沿用 R109 与二期 PRD"兼容路径与协议保持不变"中协议/WMClass 的约束，包文件名与安装目录除外）。
+- 没动的相关模块和原因：`packages/`、`scripts/` 的源码与流水线改动由并行工作流交付；本节只定命名契约与验收口径。
+
+### 契约
+
+- 接口：`dsh://open` 协议处理器、`StartupWMClass` 与 `~/.dsh`（`$DSH_HOME`）数据根不变；仅用户可见文件名、安装目录与展示名变更。
+
+### 数据与迁移
+
+核心 `dsh` 用户数据（profile、会话、凭证）位于 `~/.dsh`，与包名无关，升级后完整保留、无需重新登录；Electron `userData` 跟随产品名，新包首次启动新建目录，窗口状态等本地界面偏好可能恢复默认。旧包（revision 6）与新包（revision 7+）的 DEB 互为独立包，升级指引见 `docs/kylin/enterprise-gateway-harness-jz.md`（R128）。
+
 ## 决定
 
 | 决定 | 候选路线 | 选哪条 | 为什么 | 需求 |

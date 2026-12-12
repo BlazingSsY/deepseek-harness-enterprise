@@ -31,12 +31,12 @@ export function resolveLinuxDesktopDistribution(input: LinuxDesktopDistributionI
     const launcher = lstatSync(appRun)
     if (!launcher.isFile() || (launcher.mode & 0o111) === 0) return { edition: 'deb', appImagePath: undefined }
     accessSync(appRun, constants.X_OK)
-    const entry = readFileSync(join(root, 'deepseek-harness.desktop'), 'utf8')
+    const entry = readFileSync(join(root, 'jz-harness.desktop'), 'utf8')
     let desktopEntry = false
     for (const raw of entry.split(/\r?\n/u)) {
       const line = raw.trim()
       if (line.startsWith('[')) desktopEntry = line === '[Desktop Entry]'
-      if (desktopEntry && line === 'StartupWMClass=deepseek-harness-appimage') {
+      if (desktopEntry && line === 'StartupWMClass=jz-harness-appimage') {
         return { edition: 'appimage', appImagePath: appRun }
       }
     }

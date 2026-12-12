@@ -8,8 +8,8 @@ import stat
 import sys
 
 
-EXECUTABLE = "/opt/DeepSeek Harness/deepseek-harness"
-VOICE_PARENT = (".local", "share", "deepseek-harness", "voice")
+EXECUTABLE = "/opt/jz-harness/jz-harness"
+VOICE_PARENT = (".local", "share", "jz-harness", "voice")
 MARKER = ".dsh-voice-owner.json"
 
 
@@ -84,7 +84,7 @@ def cleanup_user(home, uid):
             raise PermissionError("invalid DEB voice ownership marker")
         with os.fdopen(marker_fd, "r", encoding="utf-8") as marker_file:
             marker = json.loads(marker_file.read(4097))
-        if marker != {"version": 1, "application": "deepseek-harness", "edition": "deb", "uid": uid}:
+        if marker != {"version": 1, "application": "jz-harness", "edition": "deb", "uid": uid}:
             raise ValueError("DEB voice ownership marker does not match this user")
         current = os.stat("deb", dir_fd=parent_fd, follow_symlinks=False)
         if (current.st_dev, current.st_ino) != (directory_stat.st_dev, directory_stat.st_ino):
@@ -114,7 +114,7 @@ def cleanup_account(account):
             os.setuid(account.pw_uid)
             cleanup_user(account.pw_dir, account.pw_uid)
         except Exception as error:
-            print("DeepSeek Harness: voice cleanup skipped for uid {}: {}".format(account.pw_uid, error), file=sys.stderr, flush=True)
+            print("JZ Harness: voice cleanup skipped for uid {}: {}".format(account.pw_uid, error), file=sys.stderr, flush=True)
             os._exit(1)
         os._exit(0)
     _, status = os.waitpid(child, 0)
@@ -130,15 +130,15 @@ def main(stage, action):
     try:
         running = installed_processes()
     except OSError as error:
-        print("DeepSeek Harness: cannot check running applications: {}".format(error), file=sys.stderr)
+        print("JZ Harness: cannot check running applications: {}".format(error), file=sys.stderr)
         return 1 if stage == "before-remove" else 0
     if running:
-        print("DeepSeek Harness is still running (PID {}). Quit the application from its close dialog before uninstalling. / 请先在关闭弹窗中选择“退出应用”，再卸载；语音模型已保留。".format(", ".join(map(str, running))), file=sys.stderr)
+        print("JZ Harness is still running (PID {}). Quit the application from its close dialog before uninstalling. / 请先在关闭弹窗中选择“退出应用”，再卸载；语音模型已保留。".format(", ".join(map(str, running))), file=sys.stderr)
         return 1 if stage == "before-remove" else 0
     if stage == "before-remove":
         return 0
     if os.geteuid() != 0:
-        print("DeepSeek Harness: package cleanup requires root; voice models were retained.", file=sys.stderr)
+        print("JZ Harness: package cleanup requires root; voice models were retained.", file=sys.stderr)
         return 0
     seen = set()
     for account in pwd.getpwall():

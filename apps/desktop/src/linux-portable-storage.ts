@@ -6,7 +6,7 @@ import { errorCode } from './node-error-code.ts'
 import { VOICE_MODEL_SEGMENTS } from './voice-model-storage.ts'
 
 const MARKER = '.dsh-portable-owner.json'
-const AUTOMATIC_NAME = '.deepseek-harness-data'
+const AUTOMATIC_NAME = '.jz-harness-data'
 const EPHEMERAL_ROOTS = ['/tmp', '/var/tmp', '/run', '/dev/shm', '/private/tmp'] as const
 
 /** Environment and locations captured before Electron claims its single-instance lock. */
@@ -111,7 +111,7 @@ function readOwner(root: string, uid: number): boolean {
     const value: unknown = JSON.parse(readFileSync(fd, 'utf8'))
     if (value === null || typeof value !== 'object'
       || !('version' in value) || value.version !== 1
-      || !('application' in value) || value.application !== 'deepseek-harness'
+      || !('application' in value) || value.application !== 'jz-harness'
       || !('purpose' in value) || value.purpose !== 'portable-storage'
       || !('uid' in value) || value.uid !== uid) throw new LinuxPortableStorageError('invalid-owner', root)
     return true
@@ -134,7 +134,7 @@ function publishOwner(root: string, uid: number): void {
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
   try {
     try {
-      writeFileSync(fd, `${JSON.stringify({ version: 1, application: 'deepseek-harness', purpose: 'portable-storage', uid })}\n`)
+      writeFileSync(fd, `${JSON.stringify({ version: 1, application: 'jz-harness', purpose: 'portable-storage', uid })}\n`)
       fsyncSync(fd)
     } finally { closeSync(fd) }
     try { linkSync(temporary, join(root, MARKER)) }

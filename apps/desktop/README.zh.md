@@ -2,7 +2,7 @@
 description: "Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用行为、开发与集成；打包、Windows 签名和发布指南分别维护构建与发布操作。"
 ---
 
-# DeepSeek Harness 桌面端
+# 机载Harness办公助手 桌面端
 
 [English](README.md) | 中文
 
@@ -48,7 +48,7 @@ Electron 在 `userData/desktop/locale-cache` 缓存最近确认的界面语言�
 
 Desktop 绑定 `127.0.0.1`，即 Electron 为就绪 URL 与 WebSocket 凭据过滤器拨号的地址。WebSocket 流按 Host 监听器使用 `ws:` 或 `wss:`；附加凭据要求 authority 与 scheme 均匹配。
 
-应用菜单第一项“**关于 DeepSeek Harness**”打开 Electron 原生关于面板，展示应用图标、产品名称和当前安装的发布版本。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 DeepSeek Harness 产品名称。这些条目保留原生动作和快捷键。macOS 从应用包读取图标，因此未打包的开发启动会显示 Electron 图标；Windows 使用随包分发的 PNG。
+应用菜单第一项“**关于 机载Harness办公助手**”打开 Electron 原生关于面板，展示应用图标、产品名称和当前安装的发布版本。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 机载Harness办公助手 产品名称。这些条目保留原生动作和快捷键。macOS 从应用包读取图标，因此未打包的开发启动会显示 Electron 图标；Windows 使用随包分发的 PNG。
 
 Desktop 的本地原生目录流程打开绑定应用窗口的 Electron 文件夹对话框，并先恢复、显示和聚焦该窗口。并发请求共用一个对话框；取消不返回路径，失败后可以重试。普通 Web 使用 Host 选择器。浏览模式列出 Host 目录。Linux 缺少 zenity 或 kdialog 时，自动选择使用浏览模式，不使用 Electron 对话框。
 
@@ -84,9 +84,9 @@ macOS 安装会创建 `/usr/local/bin/dsh`；目录权限需要时，系统会�
 
 关闭主窗口（macOS 的关闭按钮和 ⌘W；Windows 的 ×、Alt+F4 和任务栏"关闭窗口"）会隐藏窗口；Windows 首次隐藏前需要确认。页面和 Host 继续运行，任务不受影响，下次显示时仍是原来的文档，会话、草稿和滚动位置都保留；macOS 全屏窗口先退出全屏再隐藏。macOS 通过 Dock 图标、再次启动或 `dsh://open` 找回窗口，Windows 通过托盘找回。最小化行为不变。进入工作区前关闭欢迎窗口，Windows 上走退出流程，macOS 上应用留在 Dock 中且没有窗口。
 
-Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 DeepSeek Harness"和"退出 DeepSeek Harness"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.svg` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
+Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 机载Harness办公助手"和"退出 机载Harness办公助手"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.svg` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
 
-所有普通退出入口——⌘Q、应用菜单、Dock 菜单、Windows 托盘和标题栏"应用程序"菜单，以及关闭欢迎窗口引起的退出——都先向 Host 查询退出会中断什么。Host 通过私有 IPC 通道回答两项事实：与更新重启检查同一口径的运行中任务（运行中的 agent，包括子代理和等待审批的回合、排队消息、运行中或停止中的后台任务），以及本次运行中已加载会话里由 `workspace/session-activity` 的 `schedule` family 报告的已挂定时器的提醒。两项都没有时直接退出，不弹框。否则弹出一个没有父窗口的原生消息框——隐藏的窗口保持隐藏——标题为**退出 DeepSeek Harness？**，正文为三种本地化说明之一：正在运行的任务将会中断、应用关闭期间定时任务不会运行，或两者兼有。"退出"是默认按钮，Esc 等同"取消"；macOS 上"取消"在"退出"左侧，Windows 上"退出"在"取消"左侧，Windows 任务对话框显示应用图标且不跟随应用主题、始终为浅色。Host 尚未就绪或已失败时不可能有任务在跑，直接退出。查询失败或 Host 超过两秒截止时间未答复，按运行中任务处理。弹框打开期间，再次请求退出只会并入同一弹框而不叠加新弹框（macOS 上还会把它提到前面；Electron 不暴露 Windows 任务对话框的句柄）；任务开始或结束不会改变文案；点"退出"不再重新查询即停止应用；点"取消"不发生任何变化。取消由关闭欢迎窗口引起的退出时，欢迎窗口会重新显示。
+所有普通退出入口——⌘Q、应用菜单、Dock 菜单、Windows 托盘和标题栏"应用程序"菜单，以及关闭欢迎窗口引起的退出——都先向 Host 查询退出会中断什么。Host 通过私有 IPC 通道回答两项事实：与更新重启检查同一口径的运行中任务（运行中的 agent，包括子代理和等待审批的回合、排队消息、运行中或停止中的后台任务），以及本次运行中已加载会话里由 `workspace/session-activity` 的 `schedule` family 报告的已挂定时器的提醒。两项都没有时直接退出，不弹框。否则弹出一个没有父窗口的原生消息框——隐藏的窗口保持隐藏——标题为**退出 机载Harness办公助手？**，正文为三种本地化说明之一：正在运行的任务将会中断、应用关闭期间定时任务不会运行，或两者兼有。"退出"是默认按钮，Esc 等同"取消"；macOS 上"取消"在"退出"左侧，Windows 上"退出"在"取消"左侧，Windows 任务对话框显示应用图标且不跟随应用主题、始终为浅色。Host 尚未就绪或已失败时不可能有任务在跑，直接退出。查询失败或 Host 超过两秒截止时间未答复，按运行中任务处理。弹框打开期间，再次请求退出只会并入同一弹框而不叠加新弹框（macOS 上还会把它提到前面；Electron 不暴露 Windows 任务对话框的句柄）；任务开始或结束不会改变文案；点"退出"不再重新查询即停止应用；点"取消"不发生任何变化。取消由关闭欢迎窗口引起的退出时，欢迎窗口会重新显示。
 
 强制更新的安装确认在 Windows 上额外显示等待提示，macOS 只显示简短的重启说明。
 
@@ -158,7 +158,7 @@ Welcome 加载共享 Toast 的配色和阴影变量，挂载在 body 下的通�
 
 打包的 Linux 客户端接受启动器环境中的 `DSH_LINUX_COMPATIBILITY=auto|off|on`。默认 `auto` 仅在 `/etc/os-release` 中 `ID=kylin` 且 `VERSION_ID` 为 `10`、`V10` 或带点号的 V10 版本时启用兼容模式；Ubuntu Kylin 和其他发行版不自动启用。`off` 关闭这些默认设置，`on` 可在其他打包的 Linux 系统上显式启用。其他值会产生配置错误并阻止启动。非 Linux 和开发态启动忽略此设置。无法读取系统版本时，自动兼容保持关闭，并报告警告。
 
-安装后的 `deepseek-harness` shell 入口在执行 `deepseek-harness.bin` 前选择图形参数，因为 Electron 会在应用 JavaScript 执行前创建 Ozone 后端。入口保留 Node 模式的 Host/CLI 启动方式和原始参数。兼容模式关闭硬件加速，并在 `DISPLAY` 非空时选择 X11。显式传入 `--enable-gpu`、`--disable-gpu`、`--use-gl`、`--use-angle` 或 `--ignore-gpu-blocklist` 时保留用户的 GPU 选择；显式启动参数 `--ozone-platform` 或 `--ozone-platform-hint` 保留显示后端选择。Electron 自动选择的 Ozone 后端不会覆盖兼容默认值。仅在 Desktop 自行选择 X11，且用户未设置 `GDK_GL` 或 `--gtk-version` 时，应用才设置 `GDK_GL=disable`，以避开 GTK3 独立的 GL 探测。已有设置优先；兼容模块不追加关闭 sandbox 的参数，也不屏蔽 stderr。
+安装后的 `jz-harness` shell 入口在执行 `jz-harness.bin` 前选择图形参数，因为 Electron 会在应用 JavaScript 执行前创建 Ozone 后端。入口保留 Node 模式的 Host/CLI 启动方式和原始参数。兼容模式关闭硬件加速，并在 `DISPLAY` 非空时选择 X11。显式传入 `--enable-gpu`、`--disable-gpu`、`--use-gl`、`--use-angle` 或 `--ignore-gpu-blocklist` 时保留用户的 GPU 选择；显式启动参数 `--ozone-platform` 或 `--ozone-platform-hint` 保留显示后端选择。Electron 自动选择的 Ozone 后端不会覆盖兼容默认值。仅在 Desktop 自行选择 X11，且用户未设置 `GDK_GL` 或 `--gtk-version` 时，应用才设置 `GDK_GL=disable`，以避开 GTK3 独立的 GL 探测。已有设置优先；兼容模块不追加关闭 sandbox 的参数，也不屏蔽 stderr。
 
 AppImage 保留上游启动器的沙盒策略。包内 desktop 入口包含 `--no-sandbox`；直接通过 `AppRun` 启动时，若 `unshare -Ur true` 用户命名空间探测失败或命令不可用，启动器也会追加该参数。这些启动器行为独立于 Linux 兼容模式。渲染器的 `sandbox: true` 配置和原生渲染成功均不能证明操作系统沙盒已生效。
 
@@ -168,17 +168,17 @@ AppImage 保留上游启动器的沙盒策略。包内 desktop 入口包含 `--n
 
 ## 安装归属
 
-在兼容模式下，默认主目录、缓存或语音存储不可写时，AppImage 会在持久 AppImage 或 wrapper 旁，或已解包 AppImage 目录旁，使用属于当前账户的 `.deepseek-harness-data` 目录。合法且带归属标记的自动目录会在后续启动中持续复用，即使原主目录恢复可写也不会切回。Desktop 不会将当前工作目录或临时 AppImage 挂载点用作回退位置。需要回退存储时，DEB 启动或自动位置不可用的情况必须显式设置 `DSH_PORTABLE_HOME`。
+在兼容模式下，默认主目录、缓存或语音存储不可写时，AppImage 会在持久 AppImage 或 wrapper 旁，或已解包 AppImage 目录旁，使用属于当前账户的 `.jz-harness-data` 目录。合法且带归属标记的自动目录会在后续启动中持续复用，即使原主目录恢复可写也不会切回。Desktop 不会将当前工作目录或临时 AppImage 挂载点用作回退位置。需要回退存储时，DEB 启动或自动位置不可用的情况必须显式设置 `DSH_PORTABLE_HOME`。
 
 将 `DSH_PORTABLE_HOME` 设为固定的绝对路径，且其父目录已存在、可写并属于当前登录账户，即可在任意打包的 Linux 启动中选择便携存储，包括兼容模式为 `off` 时。Desktop 会创建尚不存在的根目录或接管空目录；它拒绝非空且没有归属标记的根目录、无效归属标记、根目录或父目录为符号链接，以及可被其他用户写入的目录。自动选择还拒绝临时或运行时目录。升级应用时请保留该目录；移动启动器时继续使用同一个显式路径。
 
 便携存储为缺省 `DSH_HOME` 选择 `<root>/harness`，为未设置的 `DSH_VOICE_HOME` 选择 `<root>/voice-home`，并准备私有的 Electron 数据、缓存、配置和临时目录。显式的 `DSH_HOME`、`DSH_VOICE_HOME`、XDG 路径、`TMPDIR` 和 `--user-data-dir` 仍优先；显式路径不可用时仍报告错误。`HOME` 和 `XDG_RUNTIME_DIR` 保持不变。打开 profile 前，首次提示会列出便携位置和原 Harness 位置；应用按该位置记住用户确认。原会话和设置不会复制、移动或删除。因此，新的便携 profile 可能显示为空，原数据仍留在原路径。
 
-打包的 Linux 客户端按 DEB 和 AppImage 分别保存语音模型及资源配置，默认位于操作系统账户的 `~/.local/share/deepseek-harness/voice/deb` 和 `~/.local/share/deepseek-harness/voice/appimage`，不随 `DSH_HOME` 改变。每种格式使用各自的模型；旧共享模型路径不再读取，文件仍保留。选择同一个 `DSH_HOME` 的客户端共享会话、其他插件和 Desktop 配置。
+打包的 Linux 客户端按 DEB 和 AppImage 分别保存语音模型及资源配置，默认位于操作系统账户的 `~/.local/share/jz-harness/voice/deb` 和 `~/.local/share/jz-harness/voice/appimage`，不随 `DSH_HOME` 改变。每种格式使用各自的模型；旧共享模型路径不再读取，文件仍保留。选择同一个 `DSH_HOME` 的客户端共享会话、其他插件和 Desktop 配置。
 
-若只需选择语音存储，请先创建属于当前登录账户的可写目录，并在启动 Desktop 前，在启动器环境中将 `DSH_VOICE_HOME` 设为该目录的绝对路径。此值是基准 home：最终语音目录为 `<DSH_VOICE_HOME>/.local/share/deepseek-harness/voice/<deb|appimage>`。基准目录必须已经存在，且自身不能是符号链接。空值、相对路径和含 NUL 的值会被拒绝；基准目录不可访问、归属不符或下级路径不安全时会阻止启动。即使登录 shell 配置改变环境，壳与 Host 仍使用同一个已选 home。仅选择 `DSH_VOICE_HOME` 不会改变 `DSH_HOME`，也不会迁移模型；便携存储则可按上文单独选择缺省 `DSH_HOME`。
+若只需选择语音存储，请先创建属于当前登录账户的可写目录，并在启动 Desktop 前，在启动器环境中将 `DSH_VOICE_HOME` 设为该目录的绝对路径。此值是基准 home：最终语音目录为 `<DSH_VOICE_HOME>/.local/share/jz-harness/voice/<deb|appimage>`。基准目录必须已经存在，且自身不能是符号链接。空值、相对路径和含 NUL 的值会被拒绝；基准目录不可访问、归属不符或下级路径不安全时会阻止启动。即使登录 shell 配置改变环境，壳与 Host 仍使用同一个已选 home。仅选择 `DSH_VOICE_HOME` 不会改变 `DSH_HOME`，也不会迁移模型；便携存储则可按上文单独选择缺省 `DSH_HOME`。
 
-解压后的 AppImage 在真实可执行文件旁保留包内可执行的 `AppRun` 和 `deepseek-harness.desktop` 时，即使没有 `APPIMAGE`，仍使用 AppImage 语音目录。请保持解压文件在同一目录结构内，并保留执行权限。已有模型目录的处理方式见[语音存储升级指南](https://github.com/BlazingSsY/deepseek-harness-kylin/blob/v0.2.2-rc.1-kylin.1/docs/upgrade-guide/v0.2.1-rc.3/linux-voice-storage-home/guide.md)。
+解压后的 AppImage 在真实可执行文件旁保留包内可执行的 `AppRun` 和 `jz-harness.desktop` 时，即使没有 `APPIMAGE`，仍使用 AppImage 语音目录。请保持解压文件在同一目录结构内，并保留执行权限。已有模型目录的处理方式见[语音存储升级指南](https://github.com/BlazingSsY/deepseek-harness-kylin/blob/v0.2.2-rc.1-kylin.1/docs/upgrade-guide/v0.2.1-rc.3/linux-voice-storage-home/guide.md)。
 
 应用已包含 SenseVoice 组合包及原生运行时。启用**插件 → 语音输入**；联网时可在详情页选择**下载并准备**。参见[语音输入说明](../../packages/experimental/voice-input-bundle/README.zh.md#use-this-package)。自定义离线插件 ZIP 安装器已不再提供。
 
@@ -299,9 +299,9 @@ pnpm --dir apps/desktop run package:kylin:x64
 
 此本地流程准备完整运行时，并在 `apps/desktop/.desktop-build/targets/linux-x64/artifacts/` 下生成 DEB 和 AppImage 软件包，不签名或上传发布，也不配置自动更新。`package:kylin:arm64` 要求架构匹配的 arm64 Linux 构建环境；架构检查会拒绝不匹配的宿主。以普通桌面登录用户运行已安装的应用或 AppImage，不使用 `sudo`。
 
-Linux DEB 软件包将 `desktopName` 设为 `deepseek-harness.desktop` 并启用 `linux.syncDesktopName`，使桌面入口文件名、Electron 窗口标识和 `StartupWMClass` 保持一致。桌面入口使用安装的 `deepseek-harness` 图标。打包时将官方白底蓝鲸图案生成为 16、24、32、48、64、128、256 和 512 像素图标，供标准 hicolor 主题查找；原生窗口使用 256 像素图标。图标暂存目录使用 `0755` 权限，PNG 文件使用 `0644` 权限；图片解码或权限校验失败时停止打包。
+Linux DEB 软件包将 `desktopName` 设为 `jz-harness.desktop` 并启用 `linux.syncDesktopName`，使桌面入口文件名、Electron 窗口标识和 `StartupWMClass` 保持一致。桌面入口使用安装的 `jz-harness` 图标。打包时将官方白底蓝鲸图案生成为 16、24、32、48、64、128、256 和 512 像素图标，供标准 hicolor 主题查找；原生窗口使用 256 像素图标。图标暂存目录使用 `0755` 权限，PNG 文件使用 `0644` 权限；图片解码或权限校验失败时停止打包。
 
-麒麟安装器在安装前可能显示通用图标，因为预览读取当前图标主题和软件中心缓存，不读取尚未安装的 DEB 内部图标。[离线修复工具](scripts/repair-kylin-installer-icon.sh) 将配套且通过 SHA-256 校验的蓝鲸 PNG 注册到 `~/.cache/uksc/icons/deepseek-harness.png`。完整解压修复 ZIP，在该目录以桌面用户运行 `sh repair-kylin-installer-icon.sh`，不要使用 `sudo`；随后关闭安装器，再打开原 DEB。工具适用于 AMD64 和 ARM64 安装包，无需联网，不安装应用，也不修改系统安装器自身的标志。
+麒麟安装器在安装前可能显示通用图标，因为预览读取当前图标主题和软件中心缓存，不读取尚未安装的 DEB 内部图标。[离线修复工具](scripts/repair-kylin-installer-icon.sh) 将配套且通过 SHA-256 校验的蓝鲸 PNG 注册到 `~/.cache/uksc/icons/jz-harness.png`。完整解压修复 ZIP，在该目录以桌面用户运行 `sh repair-kylin-installer-icon.sh`，不要使用 `sudo`；随后关闭安装器，再打开原 DEB。工具适用于 AMD64 和 ARM64 安装包，无需联网，不安装应用，也不修改系统安装器自身的标志。
 
 修复工具通过临时文件和原子重命名，仅替换该用户的预览 PNG。它拒绝 root 运行、PNG 内容校验不符和符号链接缓存目录；替换前的校验或写入失败会保留原图标。可以重复执行；若软件中心清理了缓存，重新运行即可。图标查找已通过未修改的上游 Qt 预览组件验证，并与发行版安装器二进制交叉核对；完整安装器在麒麟真机上的效果仍需人工确认。
 

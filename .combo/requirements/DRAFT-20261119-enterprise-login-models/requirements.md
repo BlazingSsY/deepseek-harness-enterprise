@@ -134,6 +134,9 @@
 | R122 | `enterprise-server` 提供容器化离线运行镜像：基于 `node:24-slim`，内置预构建的服务端程序与 Ant Design 管理后台 `static/` 资源，容器内不做任何在线 `npm install`；入口脚本解析本容器非通配 IPv4 注入 `DSH_ENTERPRISE_HOST`，满足 `WebServer.Config` 拒绝通配监听地址的约束 | 变更请求 2026-12-12 | 给定该离线镜像在无外网目标机上启动，当容器就绪，那么认证、网关与管理后台接口全部可用，容器日志与抓包中没有任何外网下载记录 | 必须 | `enterprise-server` |
 | R123 | 部署包提供 `docker-compose.yml`：nginx 容器监听 443 终结 TLS 并按无缓冲方式转发流式推理（`proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`、读写超时不低于 600 秒），`enterprise-server` 的 SQLite 数据挂持久卷；配套一键离线部署脚本 `load-and-deploy.sh` 与全包校验文件 `SHA256SUMS.txt` | 变更请求 2026-12-12 | 给定校验通过的部署包，当在无外网目标机上运行 `load-and-deploy.sh`，那么两个容器全部启动且 `https://harness.jz/healthz` 返回 200；流式请求逐段到达客户端；重启宿主机后容器与数据库数据自动恢复 | 必须 | `enterprise-server` |
 | R124 | 提供纯中文离线部署指南：复用既有 `harness.jz` 证书、环境变量与 DNS 资产，不重新签发证书；离线包导出完成后，构建机上不残留任何运行中的服务端相关容器 | 变更请求 2026-12-12 | 给定按指南在构建机执行导出流程，当导出完成，那么部署包内镜像与配置文件齐全且校验和一致，构建机上 `docker ps` 查不到任何服务端相关容器；目标机按指南部署的全过程不访问任何公网地址 | 必须 | `enterprise-server` |
+| R126 | 用户可见的客户端包文件名与二进制由 `deepseek-harness` 更名为 `jz-harness`：AppImage 产物 `jz-harness-<版本>-<架构>.AppImage`、便携压缩包 `jz-harness-<版本>-<架构>.AppImage.tar.gz`、DEB 产物 `jz-harness_<版本>_<架构>.deb`（DEB 包名 `jz-harness`、安装目录 `/opt/jz-harness`）、包内启动器 `jz-harness` 与主可执行文件 `jz-harness.bin` | 变更请求 2026-12-12 | 给定本次打包产出，当逐个检查产物文件名、`dpkg -I jz-harness_*.deb` 的 `Package` 字段与安装后的 `/opt` 目录，那么全部是 `jz-harness` 系命名，系统内找不到任何 `deepseek-harness` 命名的新产物 | 必须 | `desktop-app` |
+| R127 | 桌面入口（`.desktop`）、启动器、窗口标题与"关于"面板统一显示 `JZ Harness`（中文显示名 `机载Harness办公助手`）；内部技术标识一律不改：`deepseek-harness-enterprise` 仓库名、`@deepseek-ai/*` npm 作用域、`DSH_*` 环境变量与 secrets、`dsh` CLI、`dsh-enterprise-server:0.1.1-offline` 服务端镜像标签、`enterprise.json` 与 `systemPolicy` 字段、`dsh://` 协议 | 变更请求 2026-12-12 | 给定安装新包并启动，当查看开始菜单项、窗口标题与"关于"面板，那么显示的都是 `JZ Harness`（中文环境为 `机载Harness办公助手`）且无旧品牌字样；当检查上述内部标识对应的仓库、npm 包、环境变量、命令与协议，那么全部照旧可用 | 必须 | `desktop-app` |
+| R128 | 提供旧包 `deepseek-harness`（revision 6）升级到新包 `jz-harness`（revision 7+）的迁移指引：DEB 包名与安装路径改变使 `apt`/`dpkg` 视为不同包，指引要求安装新包前后卸载旧 DEB（`sudo apt remove deepseek-harness`）以避免重复桌面菜单项，并说明 `/opt/DeepSeek Harness` 与 `/opt/jz-harness` 的共存与清理；AppImage 用户直接替换 `.AppImage` 文件并重新执行"添加到应用菜单"；说明核心 `dsh` profile/会话/凭证与 Electron `userData` 窗口状态的兼容性 | 变更请求 2026-12-12 | 给定装有 revision 6 DEB 的终端按指引升级到 `jz-harness_*.deb` 并卸载旧包，那么开始菜单只有一个客户端入口，原有登录状态与会话完整保留且可直接继续对话 | 必须 | `desktop-app` |
 
 - 一行只写一个能观察到的行为。出现"并且还要"，就拆成两行。
 - 验收标准写成能检查的例子（给定……当……那么……，或者输入→输出），不是把需求再说一遍。
@@ -235,3 +238,12 @@
 - 编排与一键部署：`docker-compose.yml` 由 nginx 监听 443 终结 TLS，流式（SSE）转发不缓冲（`proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`、读写超时不低于 600 秒），SQLite 数据挂持久卷；`load-and-deploy.sh` 在目标机上完成校验、镜像载入与容器启动（R123）。
 - 部署指南：纯中文离线部署指南复用既有 `harness.jz` 证书、环境变量与 DNS 资产，不重新签发证书；导出完成后构建机上不残留任何运行中的服务端容器（R124）。
 - 明确不做：可选的 caddy 备份反向代理（原拟 R125）：需求方决定仅用 nginx 即可覆盖 443 TLS 与 SSE 无缓冲的全部要求，离线包不含 `caddy:2-alpine` 镜像、`Caddyfile` 与 `docker-compose.caddy.yml`。
+
+## 变更请求（2026-12-12 追加）——产品文件与标识更名（deepseek-harness → jz-harness）
+
+> 本节为追加记录，只新增 R126–R128；历史编号一律不重排、不回收、不改写（R125 为已取消的 caddy 备份反向代理，编号不复用）。变更详见 `README.md` 的"需求变更记录"。
+
+- 背景：客户端包的文件名、DEB 包名、安装目录与启动器仍沿用上游 `deepseek-harness` 命名，用户在软件中心、开始菜单与文件管理器中看到的都是 DeepSeek 品牌字样；需求方要求把用户可见的产品文件与标识统一更名为 `jz-harness` / `JZ Harness`，同时不动任何内部技术标识。
+- 包文件名与安装路径（R126）：AppImage 产物、便携压缩包（`*.AppImage.tar.gz`）、DEB 产物与 DEB 包名统一改为 `jz-harness` 系命名，安装目录改为 `/opt/jz-harness`，包内启动器为 `jz-harness`、主可执行文件为 `jz-harness.bin`。
+- 展示名与内部标识（R127）：`.desktop` 桌面入口、启动器、窗口标题与"关于"面板统一显示 `JZ Harness`（中文显示名 `机载Harness办公助手`）；`deepseek-harness-enterprise` 仓库、`@deepseek-ai/*` npm 作用域、`DSH_*` 环境变量与 secrets、`dsh` CLI、`dsh-enterprise-server:0.1.1-offline` 服务端镜像标签、`enterprise.json`/`systemPolicy` 字段、`dsh://` 协议以及 `StartupWMClass` 等兼容性标识全部保留不改。
+- 升级与迁移（R128）：旧包（revision 6）与新包（revision 7+）之间给出明确升级指引，覆盖 DEB 先/后卸载避免重复菜单项、`/opt/DeepSeek Harness` 与 `/opt/jz-harness` 双目录共存与清理、AppImage 文件替换与"添加到应用菜单"重跑、用户数据兼容（核心 `dsh` profile/会话/凭证位于 `~/.dsh`，与包名无关；Electron `userData` 跟随产品名、仅影响窗口状态等本地界面偏好）；详见 `docs/kylin/enterprise-gateway-harness-jz.md` 的升级说明章节。

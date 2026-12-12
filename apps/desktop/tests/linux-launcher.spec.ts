@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../scripts/linux-launcher.sh', import.meta.
 function launch(environment: NodeJS.ProcessEnv = {}, arguments_: string[] = [], osRelease = 'ID=kylin\nVERSION_ID=V10\n') {
   const root = mkdtempSync(join(tmpdir(), 'dsh launcher '))
   onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
-  const executable = join(root, 'deepseek-harness')
+  const executable = join(root, 'jz-harness')
   const osFile = join(root, 'os-release')
   writeFileSync(osFile, osRelease)
   writeFileSync(executable, source.replaceAll('/etc/os-release', osFile), { mode: 0o755 })
@@ -81,7 +81,7 @@ it.skipIf(process.platform === 'win32')('does not select X11 without a display',
 it.skipIf(process.platform === 'win32')('the unmodified installed entry forwards the native exit status', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-launch-exit-'))
   onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
-  const executable = join(root, 'deepseek-harness')
+  const executable = join(root, 'jz-harness')
   copyFileSync(new URL('../scripts/linux-launcher.sh', import.meta.url), executable)
   chmodSync(executable, 0o755)
   writeFileSync(`${executable}.bin`, '#!/bin/sh\nexit 37\n', { mode: 0o755 })

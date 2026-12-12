@@ -1,5 +1,5 @@
 {
-  "message": "Close JZ_Harness_Assistant?",
+  "message": "Close JZ Harness?",
   "detail": "Minimize to keep tasks running and restore the window from the taskbar. Exit to stop the application.",
   "buttons": [
     "Minimize",
