@@ -27,6 +27,17 @@ const DEMO_EMPLOYEE_NO = '009527'
 const DEMO_DEPARTMENT = '研发部'
 const DEMO_INITIAL_PASS = 'InitDemoPass#2026a'
 const DEMO_NEW_PASS = 'NewDemoPass#2026b'
+const DEMO_COMPANY_ID = 'co-e2e-test'
+const OTHER_COMPANY_ID = 'co-e2e-avionics'
+const OTHER_COMPANY = '航电系统公司'
+const LOGIN_COMPANIES = [
+  { id: OTHER_COMPANY_ID, name: OTHER_COMPANY },
+  { id: DEMO_COMPANY_ID, name: DEMO_COMPANY },
+] as const
+const ADMIN_USERNAME = 'admin'
+const ADMIN_USER_ID = 'usr_e2e_admin'
+const ADMIN_PASS = '{{SECRET_4rgflqdi}}'
+const BRAND_NAME_ZH = '机载Harness办公助手'
 
 const PIN_BROWSE_PATCH_PATH = fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url))
 
@@ -164,15 +175,50 @@ async function startEnterpriseAuthAndGatewayStub(
       const authorization = headerString(req.headers.authorization)
       const clientKey = headerString(req.headers['x-dsh-client-key'])
 
+      if (req.method === 'GET' && path === '/auth/companies') {
+        sendJson(res, 200, { companies: [...LOGIN_COMPANIES] })
+        return
+      }
+
       if (req.method === 'POST' && path === '/auth/login') {
         const body = await readJsonBody(req)
         loginRequests.push({ path, authorization, clientKey, body })
+        // LGN-02: administrators are exempt from the company check.
+        if (body.username === ADMIN_USERNAME && body.password === ADMIN_PASS) {
+          phase = 'active-1'
+          refreshSequence += 1
+          activeAccessToken = `at-admin-${String(refreshSequence)}`
+          activeRefreshToken = `rt-admin-${String(refreshSequence)}`
+          sendJson(res, 200, {
+            userId: ADMIN_USER_ID,
+            username: ADMIN_USERNAME,
+            displayName: '系统管理员',
+            company: '',
+            department: '',
+            employeeNo: '',
+            accessToken: activeAccessToken,
+            accessExpiresAt: expiresAtMsAfterSeconds(3600),
+            refreshToken: activeRefreshToken,
+            refreshExpiresAt: expiresAtMsAfterSeconds(7 * 24 * 3600),
+            mustChangePassword: false,
+          })
+          return
+        }
         if (phase === 'disabled') {
           sendJson(res, 403, { error: { code: 'account_disabled' } })
           return
         }
         if (body.username !== DEMO_USERNAME || body.password !== DEMO_INITIAL_PASS) {
           sendJson(res, 401, { error: { code: 'invalid_credentials' } })
+          return
+        }
+        // Regular users must pick their own company; mismatches never count as password failures.
+        if (typeof body.companyId !== 'string' || body.companyId === '') {
+          sendJson(res, 400, { error: { code: 'company_required' } })
+          return
+        }
+        if (body.companyId !== DEMO_COMPANY_ID) {
+          sendJson(res, 403, { error: { code: 'company_mismatch' } })
           return
         }
         activeAccessToken = 'at-limited-1'
@@ -553,7 +599,8 @@ async function expectAviationLoginCard(page: Page, dialogName: string): Promise<
   await dialog.waitFor({ state: 'visible', timeout: 20_000 })
   expect(await dialog.innerText()).toContain('机载Harness办公助手')
   expect(await dialog.getByText('受控', { exact: true }).isVisible()).toBe(true)
-  expect(await dialog.getByText('企业内网智能研发与办公辅助平台', { exact: true }).isVisible()).toBe(true)
+  expect(await dialog.getByText('智能研发与办公辅助平台', { exact: true }).isVisible()).toBe(true)
+  expect(await dialog.innerText()).not.toContain('企业内网')
   expect(await dialog.getByText('如有疑问请联系系统管理员', { exact: true }).isVisible()).toBe(true)
   expect(await dialog.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 255, 255)')
   const logoLoaded = await dialog.locator('img').first().evaluate(async (img) => {
@@ -574,6 +621,129 @@ async function expectAviationLoginCard(page: Page, dialogName: string): Promise<
   }, backgroundUrl)
   expect(backgroundLoaded).toBeGreaterThan(1000)
   expect(await page.locator('body').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
+}
+
+/** LGN-02: pick a company through the searchable combobox by typing part of its name. */
+async function chooseLoginCompany(page: Page, keyword: string, name: string): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: '账号登录' })
+  const company = dialog.getByRole('combobox', { name: '单位' })
+  await company.click()
+  await company.fill(keyword)
+  const option = page.getByRole('option', { name, exact: true })
+  await option.waitFor({ state: 'visible', timeout: 10_000 })
+  expect(await page.getByRole('option').allInnerTexts()).toEqual([name])
+  await option.click()
+  await expect.poll(() => company.inputValue()).toBe(name)
+  expect(await company.getAttribute('aria-expanded')).toBe('false')
+}
+
+interface BrandFit {
+  text: string
+  textOverflow: string
+  fontSize: number
+  nameScroll: number
+  nameClient: number
+  nameRight: number
+  brandScroll: number
+  brandClient: number
+  brandRight: number
+  sidebarWidth: number
+}
+
+/** LGO-06: measure the top-left product title and its clipping container in the live sidebar. */
+async function measureSidebarBrand(page: Page): Promise<BrandFit> {
+  const name = page.locator('#root span[title]').filter({ hasText: new RegExp(`^${BRAND_NAME_ZH}$`, 'u') }).first()
+  await name.waitFor({ state: 'visible', timeout: 15_000 })
+  return await name.evaluate((el) => {
+    let brand: HTMLElement | null = el.parentElement
+    while (brand && getComputedStyle(brand).containerType !== 'inline-size') brand = brand.parentElement
+    if (!brand) throw new Error('sidebar brand container not found')
+    const sidebar = el.closest<HTMLElement>('[style*="width"]')
+    const nameBox = el.getBoundingClientRect()
+    const brandBox = brand.getBoundingClientRect()
+    return {
+      text: (el as HTMLElement).innerText,
+      textOverflow: getComputedStyle(el).textOverflow,
+      fontSize: Number.parseFloat(getComputedStyle(el).fontSize),
+      nameScroll: el.scrollWidth,
+      nameClient: el.clientWidth,
+      nameRight: nameBox.right,
+      brandScroll: brand.scrollWidth,
+      brandClient: brand.clientWidth,
+      brandRight: brandBox.right,
+      sidebarWidth: sidebar?.getBoundingClientRect().width ?? 0,
+    }
+  })
+}
+
+/** LGO-06: all nine characters stay visible with no ellipsis and no clipping by the brand row. */
+function expectBrandFits(fit: BrandFit, label: string): void {
+  expect(fit.text, label).toBe(BRAND_NAME_ZH)
+  expect(fit.textOverflow, label).not.toBe('ellipsis')
+  expect(fit.nameScroll, label).toBeLessThanOrEqual(fit.nameClient)
+  expect(fit.brandScroll, label).toBeLessThanOrEqual(fit.brandClient)
+  expect(fit.nameRight, label).toBeLessThanOrEqual(fit.brandRight + 0.5)
+  expect(fit.fontSize, label).toBeGreaterThanOrEqual(11)
+  expect(fit.fontSize, label).toBeLessThanOrEqual(12.5)
+}
+
+/** Drag the sidebar resize handle so the expanded sidebar settles at the requested width. */
+async function dragSidebarTo(page: Page, from: number, to: number): Promise<void> {
+  const y = Math.round((page.viewportSize()?.height ?? 720) / 2)
+  await page.mouse.move(from, y)
+  await page.mouse.down()
+  await page.mouse.move(Math.round((from + to) / 2), y, { steps: 4 })
+  await page.mouse.move(to, y, { steps: 4 })
+  await page.mouse.up()
+}
+
+async function verifySidebarBrandAcrossWidthsAndScales(page: Page): Promise<void> {
+  // Default 280px sidebar.
+  const initial = await measureSidebarBrand(page)
+  expect(initial.sidebarWidth).toBe(280)
+  expectBrandFits(initial, 'default 280px sidebar')
+
+  // Minimum 264px sidebar: drag well past the clamp floor.
+  await dragSidebarTo(page, initial.sidebarWidth, 120)
+  await expect.poll(async () => (await measureSidebarBrand(page)).sidebarWidth, { timeout: 5_000 }).toBe(264)
+  expectBrandFits(await measureSidebarBrand(page), 'minimum 264px sidebar')
+
+  // Root font-size scaling (client font tiers) must not inflate the px-bounded title.
+  await page.evaluate(() => { document.documentElement.style.fontSize = '24px' })
+  expectBrandFits(await measureSidebarBrand(page), 'root font-size 24px at 264px')
+  await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
+
+  // System/browser DPI scaling 125%–200% at the minimum width.
+  const viewport = page.viewportSize() ?? { width: 1280, height: 720 }
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    for (const deviceScaleFactor of [1.25, 1.5, 2]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: viewport.width, height: viewport.height, deviceScaleFactor, mobile: false,
+      })
+      await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBe(deviceScaleFactor)
+      expectBrandFits(await measureSidebarBrand(page), `DPR ${String(deviceScaleFactor)} at 264px`)
+    }
+  } finally {
+    await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {})
+    await cdp.detach().catch(() => {})
+  }
+
+  // CSS zoom 200% on a wide window keeps the 264px sidebar expanded and the title whole.
+  await page.setViewportSize({ width: viewport.width * 2, height: viewport.height * 2 })
+  await page.evaluate(() => { document.documentElement.style.setProperty('zoom', '2') })
+  try {
+    expectBrandFits(await measureSidebarBrand(page), 'CSS zoom 200% at 264px')
+  } finally {
+    await page.evaluate(() => { document.documentElement.style.removeProperty('zoom') })
+    await page.setViewportSize(viewport)
+  }
+
+  // Restore the default width for the rest of the flow.
+  const current = await measureSidebarBrand(page)
+  await dragSidebarTo(page, current.sidebarWidth, 280)
+  await expect.poll(async () => (await measureSidebarBrand(page)).sidebarWidth, { timeout: 5_000 }).toBe(280)
+  expectBrandFits(await measureSidebarBrand(page), 'restored 280px sidebar')
 }
 
 async function readCredentialsFileIfPresent(credentialsPath: string): Promise<string | undefined> {
@@ -670,19 +840,71 @@ describe('enterprise web login, force password change, model discovery & session
       expect(await page.getByRole('button', { name: /DeepSeek|API Key|API 密钥/i }).count()).toBe(0)
       expect(stub.getChatRequests()).toHaveLength(0)
 
-      // 2. account-T47: mustChangePassword=true 强制改密，改密完成前不写入 refreshToken 且日志/磁盘无明文密码
+      // LGN-02: the company selector sits between the password and the submit button and starts empty.
+      const companyBox = loginDialog.getByRole('combobox', { name: '单位' })
+      await companyBox.waitFor({ state: 'visible', timeout: 10_000 })
+      expect(await companyBox.inputValue()).toBe('')
+      expect(await companyBox.getAttribute('placeholder')).toBe('请选择单位')
+      expect(await companyBox.isEnabled()).toBe(true)
+      const companyBoxStyle = await companyBox.evaluate((el) => {
+        const computed = getComputedStyle(el)
+        return { height: computed.height, radius: computed.borderTopLeftRadius }
+      })
+      expect(companyBoxStyle).toEqual({ height: '40px', radius: '6px' })
+      const passwordBox = await loginDialog.getByLabel('密码', { exact: true }).boundingBox()
+      const companyBounds = await companyBox.boundingBox()
+      const submitBounds = await loginDialog.getByRole('button', { name: '登录', exact: true }).boundingBox()
+      expect(passwordBox).not.toBeNull()
+      expect(companyBounds).not.toBeNull()
+      expect(submitBounds).not.toBeNull()
+      expect(companyBounds?.y ?? 0).toBeGreaterThan(passwordBox?.y ?? 0)
+      expect(submitBounds?.y ?? 0).toBeGreaterThan(companyBounds?.y ?? 0)
+      await companyBox.click()
+      await expect.poll(() => page.getByRole('option').allInnerTexts()).toEqual(LOGIN_COMPANIES.map(item => item.name))
+      expect(await page.getByRole('listbox').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
+      await companyBox.fill('不存在的单位')
+      await page.getByText('未找到匹配单位', { exact: true }).waitFor({ state: 'visible', timeout: 5_000 })
+      await companyBox.press('Escape')
+      await loginDialog.getByLabel('账号名').click()
+      expect(await companyBox.inputValue()).toBe('')
+
+      // 2a. A regular user submitting without a company is told to choose one.
       await loginDialog.getByLabel('账号名').fill(DEMO_USERNAME)
       await loginDialog.getByLabel('密码', { exact: true }).fill(DEMO_INITIAL_PASS)
+      await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
+      await expect
+        .poll(async () => (await loginDialog.getByRole('alert').textContent()) ?? '', { timeout: 10_000 })
+        .toBe('请选择单位')
+      expect(stub.getLoginRequests()).toHaveLength(1)
+      expect(stub.getLoginRequests()[0]?.body?.companyId).toBeUndefined()
+
+      // 2b. The wrong company is rejected with the mismatch message.
+      await loginDialog.getByLabel('密码', { exact: true }).fill(DEMO_INITIAL_PASS)
+      await chooseLoginCompany(page, '航电', OTHER_COMPANY)
+      await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
+      await expect
+        .poll(async () => (await loginDialog.getByRole('alert').textContent()) ?? '', { timeout: 10_000 })
+        .toBe('所选单位与账号所属单位不匹配')
+      expect(stub.getLoginRequests()).toHaveLength(2)
+      expect(stub.getLoginRequests()[1]?.body?.companyId).toBe(OTHER_COMPANY_ID)
+
+      // 2. account-T47: the matching company signs in; mustChangePassword=true forces a password change
+      // and no refreshToken or plaintext password is persisted before it completes.
+      await loginDialog.getByLabel('密码', { exact: true }).fill(DEMO_INITIAL_PASS)
+      await chooseLoginCompany(page, '测试', DEMO_COMPANY)
       await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
 
       const changePasswordDialog = page.getByRole('dialog', { name: '修改密码' })
       await changePasswordDialog.waitFor({ state: 'visible', timeout: 15_000 })
       await expectAviationLoginCard(page, '修改密码')
       await expectNoLoginBanner(page)
+      // The forced password change never shows the company selector.
+      expect(await changePasswordDialog.getByRole('combobox').count()).toBe(0)
       await expect
         .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
-      expect(stub.getLoginRequests()).toHaveLength(1)
+      expect(stub.getLoginRequests()).toHaveLength(3)
+      expect(stub.getLoginRequests()[2]?.body?.companyId).toBe(DEMO_COMPANY_ID)
       const preChangeCreds = await readCredentialsFileIfPresent(credentialsPath)
       expect(preChangeCreds ?? '').not.toContain('identity-enterprise/default')
 
@@ -722,6 +944,9 @@ describe('enterprise web login, force password change, model discovery & session
       expect(mainBannerDark.color).toBe('rgb(255, 77, 79)')
       await page.emulateMedia({ colorScheme: 'light' })
       expect(await page.locator('body').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
+
+      // LGO-06: the top-left product title stays whole at 280px/264px and under font/DPI/zoom scaling.
+      await verifySidebarBrandAcrossWidthsAndScales(page)
 
       // 3. account-T1 + model-access-T1 + model-access-T6:
       // 首次登录模型留空 -> 未选模型拦截发送 -> 仅显示网关授权模型 -> 选模型后对话成功
@@ -901,8 +1126,32 @@ describe('enterprise web login, force password change, model discovery & session
         })
         .toBe(true)
 
+      // 6. LGN-02 admin exemption: typing `admin` clears and disables the company selector,
+      // and the administrator signs in without choosing a company.
+      const loginCountBeforeAdmin = stub.getLoginRequests().length
+      const adminCompanyBox = reAuthDialog.getByRole('combobox', { name: '单位' })
+      await reAuthDialog.getByLabel('账号名').fill(DEMO_USERNAME)
+      await chooseLoginCompany(pageAfterRestart, '测试', DEMO_COMPANY)
+      await reAuthDialog.getByLabel('账号名').fill(ADMIN_USERNAME)
+      await expect.poll(() => adminCompanyBox.isDisabled()).toBe(true)
+      expect(await adminCompanyBox.inputValue()).toBe('')
+      expect(await adminCompanyBox.getAttribute('placeholder')).toBe('管理员无需选择单位')
+      await reAuthDialog.getByLabel('密码', { exact: true }).fill(ADMIN_PASS)
+      await reAuthDialog.getByRole('button', { name: '登录', exact: true }).click()
+      await reAuthDialog.waitFor({ state: 'hidden', timeout: 15_000 })
+      await expect
+        .poll(() => pageAfterRestart.locator('#root').evaluate(el => (el as HTMLElement).inert))
+        .toBe(false)
+      const adminLogin = stub.getLoginRequests().slice(loginCountBeforeAdmin)
+      expect(adminLogin).toHaveLength(1)
+      expect(adminLogin[0]?.body?.username).toBe(ADMIN_USERNAME)
+      expect(adminLogin[0]?.body).not.toHaveProperty('companyId')
+      await expectClassifiedBanner(pageAfterRestart)
+      expectBrandFits(await measureSidebarBrand(pageAfterRestart), 'admin session default sidebar')
+
       expect(webServer.logs()).not.toContain(DEMO_INITIAL_PASS)
       expect(webServer.logs()).not.toContain(DEMO_NEW_PASS)
+      expect(webServer.logs()).not.toContain(ADMIN_PASS)
       expect(externalRequests).toEqual([])
       expect(pageErrors).toEqual([])
     } catch (error) {

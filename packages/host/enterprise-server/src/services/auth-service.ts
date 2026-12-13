@@ -39,6 +39,7 @@ export type LoginResult =
     body: AccessOnly | TokenSet
   }
   | { kind: 'invalid_credentials' | 'account_disabled' | 'admin_required' }
+  | { kind: 'company_required' | 'company_mismatch' }
   | { kind: 'account_locked'; retryAfterSeconds: number }
   | { kind: 'unavailable' }
 
@@ -87,11 +88,12 @@ export class AuthService {
    * @param username - The submitted username.
    * @param password - The submitted credential.
    * @param audience - Management login requires an administrator and issues access only. Client login is the default.
+   * @param companyId - Optional sign-in company selection, enforced only for client-scope regular users.
    * @returns The login response or a public authentication rejection.
    */
-  async login(username: string, password: string, audience: AuthAudience = 'client'): Promise<LoginResult> {
+  async login(username: string, password: string, audience: AuthAudience = 'client', companyId?: string): Promise<LoginResult> {
     if (this.closing) return { kind: 'unavailable' }
-    return this.trackAttempt(this.authenticate(username, password, audience))
+    return this.trackAttempt(this.authenticate(username, password, audience, companyId))
   }
 
   private async trackAttempt<Result>(attempt: Promise<Result>): Promise<Result> {
@@ -237,7 +239,9 @@ export class AuthService {
     return { kind: 'success', body }
   }
 
-  private async authenticate(username: string, password: string, audience: AuthAudience): Promise<LoginResult> {
+  private async authenticate(
+    username: string, password: string, audience: AuthAudience, companyId: string | undefined,
+  ): Promise<LoginResult> {
     const user = findLoginUser(this.db, username)
     if (user === undefined) {
       await verifyPassword(password)
@@ -248,7 +252,7 @@ export class AuthService {
 
     // Requests admitted before a lock can verify concurrently. Each failed verification counts.
     const matches = await verifyPassword(password, user.passwordHash)
-    return this.transaction(() => this.completeLogin(user, matches, audience))
+    return this.transaction(() => this.completeLogin(user, matches, audience, companyId))
   }
 
   private transaction<Result>(run: () => Result): Result {
@@ -263,7 +267,9 @@ export class AuthService {
     }
   }
 
-  private completeLogin(verified: LoginUser, matches: boolean, audience: AuthAudience): LoginResult {
+  private completeLogin(
+    verified: LoginUser, matches: boolean, audience: AuthAudience, companyId: string | undefined,
+  ): LoginResult {
     const user = findLoginUser(this.db, verified.username)
     if (user?.id !== verified.id || user.passwordHash !== verified.passwordHash) return { kind: 'invalid_credentials' }
     const now = this.now()
@@ -277,6 +283,15 @@ export class AuthService {
     if (user.status === 'disabled') return { kind: 'account_disabled' }
 
     if (audience === 'admin' && user.role !== 'admin') return { kind: 'admin_required' }
+    // Company selection is enforced only after every credential check succeeded, so a wrong
+    // company can never reveal whether an account exists, is locked, or is an administrator.
+    // Administrators sign in without selecting a company; company refusals never count as
+    // credential failures, so they cannot advance the lockout counter.
+    if (audience === 'client' && user.role !== 'admin') {
+      const submitted = companyId?.trim() ?? ''
+      if (submitted === '') return { kind: 'company_required' }
+      if (submitted !== user.companyId) return { kind: 'company_mismatch' }
+    }
     clearLoginFailures(this.db, user.id)
     const mustChangePassword = user.mustChangePassword === 1
     if (mustChangePassword || audience === 'admin') {

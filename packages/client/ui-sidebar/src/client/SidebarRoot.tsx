@@ -32,7 +32,7 @@ import avicAirborneLogo from './assets/avic-airborne-logo.png'
 import avicLogo from './assets/avic-logo.png'
 
 /** Height of the horizontal brand mark in the expanded row, in pixels. */
-const WIDE_BRAND_MARK_HEIGHT = 23
+const WIDE_BRAND_MARK_HEIGHT = 20
 
 /** Width/height ratio of the horizontal brand mark artwork. */
 const HORIZONTAL_MARK_ASPECT = 310 / 96

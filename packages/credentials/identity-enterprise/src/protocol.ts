@@ -1,7 +1,7 @@
 /** HTTPS transport and wire validation for the enterprise authentication API. */
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { z } from 'zod'
-import type { EnterpriseSignInErrorCode, EnterpriseUserId } from './types.ts'
+import type { EnterpriseCompanyOption, EnterpriseSignInErrorCode, EnterpriseUserId } from './types.ts'
 
 /** Authentication failure safe to expose through the account view. */
 export class EnterpriseAuthError extends Error {
@@ -94,12 +94,48 @@ function responseError(value: unknown): EnterpriseAuthError {
     case 'invalid_credentials': return new EnterpriseAuthError('invalid-credentials')
     case 'account_locked': return new EnterpriseAuthError('account-locked', retryAfterSeconds)
     case 'account_disabled': return new EnterpriseAuthError('account-disabled')
+    case 'company_required': return new EnterpriseAuthError('company-required')
+    case 'company_mismatch': return new EnterpriseAuthError('company-mismatch')
     case 'refresh_token_invalid': return new EnterpriseAuthError('session-expired')
     case 'token_expired':
     case 'unauthorized': return new EnterpriseAuthError('session-expired')
     case 'password_unchanged': return new EnterpriseAuthError('password-unchanged')
     default: return new EnterpriseAuthError('protocol')
   }
+}
+
+/** Validated public company options from the authentication server. */
+const companiesEnvelope = z.object({
+  companies: z.array(z.object({ id: z.string().min(1), name: z.string() })),
+})
+
+/**
+ * Fetch the public company options for the sign-in selector. The request uses the
+ * same HTTPS base validation and transport error mapping as the credential endpoints.
+ * @param authBase - configured authentication base including its path.
+ * @param signal - lifetime of the operation, including its timeout.
+ * @returns the validated company options; transport, TLS, and validation failures throw
+ *   `EnterpriseAuthError` so the caller can keep the last published list.
+ */
+export async function fetchEnterpriseCompanies(
+  authBase: string, signal: AbortSignal,
+): Promise<readonly EnterpriseCompanyOption[]> {
+  const base = assertHttpsAuthBase(authBase)
+  let response: Response
+  try {
+    response = await fetch(base + '/companies', {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal,
+    })
+  } catch (error) {
+    throw transportError(error)
+  }
+  if (!response.ok) throw responseError(await response.json().catch(() => undefined))
+  const parsed = companiesEnvelope.safeParse(await response.json().catch(() => undefined))
+  if (!parsed.success) throw new EnterpriseAuthError('protocol')
+  return parsed.data.companies
 }
 
 /**

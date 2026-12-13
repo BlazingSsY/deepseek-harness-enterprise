@@ -159,13 +159,13 @@ async function operationsFixture() {
       })
     },
     async memberLogin() {
-      return json('/auth/login', 'POST', { username: 'u1001', password: memberPassword })
+      return json('/auth/login', 'POST', { username: 'u1001', password: memberPassword, companyId: 'cmp_operations_c2' })
     },
   }
 
   async function memberAccessToken(): Promise<string> {
     return (await tokenBody(await json('/auth/login', 'POST', {
-      username: 'u1001', password: memberPassword,
+      username: 'u1001', password: memberPassword, companyId: 'cmp_operations_c2',
     }))).accessToken
   }
 }

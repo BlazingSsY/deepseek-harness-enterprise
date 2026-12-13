@@ -32,7 +32,7 @@ async function adminFixture(firstChange = false) {
   const initial = randomBytes(24).toString('base64url')
   const memberPassword = randomBytes(24).toString('base64url')
   const dbConfig = { dbPath: join(root, 'enterprise.sqlite'), bootstrapAdminUsername: 'admin', bootstrapAdminPassword: initial }
-  {
+  const companyId = await (async () => {
     using db = await openEnterpriseDb(dbConfig)
     if (!firstChange) db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
     const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
@@ -43,7 +43,8 @@ async function adminFixture(firstChange = false) {
       + "must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 'active', 0, ?, ?)",
     ).run('usr_0123456789abcdef0123456789abcdef', 'member', '普通用户', 'member', companyId, '默认单位', departmentId, '默认部门',
       hashPassword(memberPassword), START, START)
-  }
+    return companyId
+  })()
   let now = START
   await ctx.plugin(Timer)
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
@@ -66,6 +67,7 @@ async function adminFixture(firstChange = false) {
   return {
     initial,
     memberPassword,
+    companyId,
     origin,
     post,
     advance(ms: number) { now += ms },
@@ -152,7 +154,7 @@ describe('enterprise administrator authentication', () => {
     const fixture = await adminFixture()
     await expectError(await fixture.adminLogin(fixture.memberPassword, 'member'), 403, ADMIN_REQUIRED)
     expect(fixture.readRows('SELECT id FROM refresh_tokens')).toEqual([])
-    const member = await accessBody(await fixture.post('/auth/login', { username: 'member', password: fixture.memberPassword }))
+    const member = await accessBody(await fixture.post('/auth/login', { username: 'member', password: fixture.memberPassword, companyId: fixture.companyId }))
     const rows = fixture.readRows('SELECT id, revoked_at FROM refresh_tokens')
     await expectError(await fixture.users(member.accessToken), 403, ADMIN_REQUIRED)
     await expectError(await fixture.models(member.accessToken), 403, ADMIN_REQUIRED)

@@ -34,6 +34,8 @@ const OTHER = {
   refreshToken: 'fixture-other-refresh',
 }
 const INPUT = { username: PROFILE.username, password: 'fixture-login-password' }
+const COMPANY_OPTIONS = [{ id: 'cmp_fixture', name: '示例公司' }]
+const companiesResponse = (): Response => Response.json({ companies: COMPANY_OPTIONS })
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -84,13 +86,15 @@ function refreshRejected(code: 'refresh_token_invalid' | 'account_disabled'): Re
 }
 
 it('account-T13 a disabled gateway reply deletes the grant before emitting expiry notifications', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(FIRST))
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
   const { ctx, path, notifications } = await boot()
   const token = await ctx.enterpriseIdentity.accessToken()
 
   await ctx.enterpriseIdentity.invalidateAccessToken(token, 'account_disabled')
 
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenCalledTimes(2)
   expect(await readView(ctx)).toMatchObject({
     status: 'signed-out', profile: null, attempt: { phase: 'failed', errorCode: 'account-disabled' },
   })
@@ -109,6 +113,7 @@ it.each(['token_expired', 'unauthorized', undefined] as const)(
   'account-T14 refreshes once for a gateway refusal (%s) before the caller retries',
   async (serverCode) => {
     const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(companiesResponse())
       .mockResolvedValueOnce(Response.json(FIRST))
       .mockResolvedValueOnce(Response.json(ROTATED))
     const { ctx, notifications } = await boot()
@@ -116,8 +121,8 @@ it.each(['token_expired', 'unauthorized', undefined] as const)(
 
     await ctx.enterpriseIdentity.invalidateAccessToken(token, serverCode)
 
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/refresh', expect.objectContaining({
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
       method: 'POST', body: '{"refreshToken":"fixture-first-refresh"}',
     }))
     await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-rotated-access')
@@ -132,6 +137,7 @@ it.each([
   ['account_disabled', 'disabled', 'account-disabled'],
 ] as const)('account-T15 parallel 401 replies share the refresh rejected as %s and one expiry', async (code, reason, errorCode) => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockResolvedValueOnce(refreshRejected(code))
   const { ctx, notifications } = await boot()
@@ -144,7 +150,7 @@ it.each([
     ctx.enterpriseIdentity.invalidateAccessToken(token),
   ])
 
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   expect(remove).toHaveBeenCalledExactlyOnceWith(KEY)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   expect(await readView(ctx)).toMatchObject({ status: 'signed-out', attempt: { phase: 'failed', errorCode } })
@@ -152,7 +158,9 @@ it.each([
 })
 
 it('account-T16 three parallel disabled replies share one cleanup and skip refresh', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(FIRST))
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
   const { ctx, notifications } = await boot()
   const token = await ctx.enterpriseIdentity.accessToken()
   const remove = vi.spyOn(LocalCredentialProvider.prototype, 'deleteRecord')
@@ -163,7 +171,7 @@ it('account-T16 three parallel disabled replies share one cleanup and skip refre
     ctx.enterpriseIdentity.invalidateAccessToken(token, 'account_disabled'),
   ])
 
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenCalledTimes(2)
   expect(remove).toHaveBeenCalledExactlyOnceWith(KEY)
   expect(notifications).toEqual([['stored'], ['signed-out', 'disabled', PROFILE.username], ['session-expired']])
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
@@ -173,6 +181,7 @@ it.each(['unauthorized', 'account_disabled'] as const)(
   'account-T17 a late %s reply for the previous login leaves the new account signed in',
   async (serverCode) => {
     const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(companiesResponse())
       .mockResolvedValueOnce(Response.json(FIRST))
       .mockResolvedValueOnce(Response.json(OTHER))
     const { ctx, notifications } = await boot()
@@ -181,7 +190,7 @@ it.each(['unauthorized', 'account_disabled'] as const)(
 
     await ctx.enterpriseIdentity.invalidateAccessToken(oldToken, serverCode)
 
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
     await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-other-access')
     expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-other-refresh' } })
     expect(notifications).toEqual([['stored']])
@@ -190,6 +199,7 @@ it.each(['unauthorized', 'account_disabled'] as const)(
 
 it('account-T14 keeps the saved refresh token when a gateway 401 refresh hits a transient outage', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
     .mockResolvedValueOnce(Response.json(ROTATED))
@@ -205,7 +215,7 @@ it('account-T14 keeps the saved refresh token when a gateway 401 refresh hits a 
 
   // Once the network recovers, accessToken() retries with the retained refresh token.
   await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-rotated-access')
-  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
+  expect(fetcher).toHaveBeenNthCalledWith(4, AUTH_BASE + '/refresh', expect.objectContaining({
     method: 'POST', body: '{"refreshToken":"fixture-first-refresh"}',
   }))
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-rotated-refresh' } })
@@ -216,6 +226,7 @@ it('account-T17 a failed refresh started by an old 401 cannot expire a newer log
   const started = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
     .mockResolvedValueOnce(Response.json(OTHER))
@@ -228,7 +239,7 @@ it('account-T17 a failed refresh started by an old 401 cannot expire a newer log
   response.resolve(refreshRejected('refresh_token_invalid'))
   await old
 
-  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenCalledTimes(4)
   await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-other-access')
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-other-refresh' } })
   expect(notifications).toEqual([['stored']])

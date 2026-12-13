@@ -10,6 +10,8 @@ import EnterpriseIdentity from '../src/index.ts'
 const AUTH_BASE = 'https://auth.intra.test/auth'
 const LOGIN = { username: 'E10001', password: ' fixture-login-password ' }
 const CHANGE = { oldPassword: 'fixture-initial-password', newPassword: 'fixture-new-password' }
+const COMPANY_OPTIONS = [{ id: 'cmp_fixture', name: '示例公司' }] as const
+const companiesResponse = (): Response => Response.json({ companies: COMPANY_OPTIONS })
 const PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: LOGIN.username,
@@ -55,7 +57,9 @@ async function boot(authBase = AUTH_BASE, directory?: string): Promise<Context> 
 }
 
 it('account-T1 submits the original password and publishes the signed-in profile', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FULL))
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValue(Response.json(FULL))
   const ctx = await boot()
   const signedIn = vi.fn()
   ctx.on('enterprise-identity/signed-in', signedIn)
@@ -63,7 +67,7 @@ it('account-T1 submits the original password and publishes the signed-in profile
   await expect(ctx.enterpriseIdentity.startSignIn({ ...LOGIN, username: ' E10001 ' })).resolves.toMatchObject({
     status: 'signed-in', profile: PROFILE, attempt: { phase: 'succeeded' },
   })
-  expect(fetcher).toHaveBeenCalledExactlyOnceWith(AUTH_BASE + '/login', expect.objectContaining({
+  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/login', expect.objectContaining({
     method: 'POST', body: JSON.stringify(LOGIN), redirect: 'error',
   }))
   expect(signedIn).toHaveBeenCalledExactlyOnceWith(PROFILE)
@@ -71,6 +75,7 @@ it('account-T1 submits the original password and publishes the signed-in profile
 
 it('account-T3 reports retryable sign-in failures through credential-free views', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({ error: { code: 'invalid_credentials' } }, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ error: { code: 'account_locked', retryAfterSeconds: 900 } }, { status: 423 }))
     .mockResolvedValueOnce(Response.json({ error: { code: 'account_disabled' } }, { status: 403 }))
@@ -90,7 +95,7 @@ it('account-T3 reports retryable sign-in failures through credential-free views'
     expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   }
   await expect(ctx.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({ status: 'signed-in' })
-  expect(fetcher).toHaveBeenCalledTimes(5)
+  expect(fetcher).toHaveBeenCalledTimes(6)
 })
 
 it.each([
@@ -126,7 +131,8 @@ it.each([
   await expect(ctx.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
     status: 'signed-out', profile: null, attempt: { phase: 'failed', errorCode: 'tls-cert-error' },
   })
-  expect(fetcher).toHaveBeenCalledOnce()
+  // Startup options, the login attempt, and the failure-triggered options reload.
+  expect(fetcher).toHaveBeenCalledTimes(3)
   await expect(stat(join(home, '.credentials.yaml'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   expect(signedIn).not.toHaveBeenCalled()
@@ -136,6 +142,7 @@ it('account-T7 ignores a cancelled login response that arrives after a new login
   const started = Promise.withResolvers<AbortSignal | null | undefined>()
   const response = Promise.withResolvers<Response>()
   vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockImplementationOnce((_url, init) => { started.resolve(init?.signal); return response.promise })
     .mockResolvedValueOnce(Response.json(FULL))
   const ctx = await boot()
@@ -170,6 +177,7 @@ it('account-T7 ignores a cancelled login response that arrives after a new login
 
 it('account-T47 publishes the first-login challenge, then signs in with the changed password', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(LIMITED))
     .mockResolvedValueOnce(Response.json(FULL))
   const ctx = await boot()
@@ -188,10 +196,10 @@ it('account-T47 publishes the first-login challenge, then signs in with the chan
     const changed = await ctx.enterpriseIdentity.changePassword(CHANGE)
     expect(changed).toMatchObject({ status: 'signed-in', profile: PROFILE, attempt: { phase: 'succeeded' } })
     expect((await changes.next()).value).toEqual(changed)
-    expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/change-password', expect.objectContaining({
+    expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/change-password', expect.objectContaining({
       method: 'POST', body: JSON.stringify(CHANGE), redirect: 'error',
     }))
-    expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-limited')
+    expect(new Headers(fetcher.mock.calls[2]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-limited')
     expect(signedIn).toHaveBeenCalledExactlyOnceWith(PROFILE)
   } finally {
     await changes.return?.()
@@ -200,6 +208,7 @@ it('account-T47 publishes the first-login challenge, then signs in with the chan
 
 it('account-T49 keeps the first-login challenge on rejected password changes', async () => {
   vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(LIMITED))
     .mockResolvedValueOnce(Response.json({ error: { code: 'password_unchanged' } }, { status: 400 }))
     .mockResolvedValueOnce(Response.json({ error: { code: 'invalid_credentials' } }, { status: 401 }))
@@ -222,6 +231,7 @@ it('account-T49 keeps the first-login challenge on rejected password changes', a
 it('account-T50 sends one request for overlapping password change submissions', async () => {
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(LIMITED))
     .mockReturnValue(response.promise)
   const ctx = await boot()
@@ -232,13 +242,14 @@ it('account-T50 sends one request for overlapping password change submissions', 
   response.resolve(Response.json(FULL))
   await expect(first).resolves.toMatchObject({ status: 'signed-in' })
   await duplicate
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
 it.each(['cancel', 'new login'])('account-T51 ignores an old password change response after %s', async (action) => {
   const started = Promise.withResolvers<AbortSignal | null | undefined>()
   const response = Promise.withResolvers<Response>()
   vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(LIMITED))
     .mockImplementationOnce((_url, init) => { started.resolve(init?.signal); return response.promise })
     .mockResolvedValueOnce(Response.json(FULL))
@@ -281,6 +292,7 @@ it.each(['cancel', 'new login'])('account-T51 ignores an old password change res
 
 it('account-T52 refreshes a stale access token before submitting a signed-in password change', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({ ...FULL, accessExpiresAt: Date.now() - 1 }))
     .mockResolvedValueOnce(Response.json({
       ...FULL, accessToken: 'fixture-rotated-access', refreshToken: 'fixture-rotated-refresh',
@@ -293,19 +305,20 @@ it('account-T52 refreshes a stale access token before submitting a signed-in pas
     status: 'signed-in', attempt: { phase: 'succeeded' },
   })
 
-  expect(fetcher).toHaveBeenCalledTimes(3)
-  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/refresh', expect.objectContaining({
+  expect(fetcher).toHaveBeenCalledTimes(4)
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ refreshToken: 'fixture-refresh' }),
   }))
-  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/change-password', expect.objectContaining({
+  expect(fetcher).toHaveBeenNthCalledWith(4, AUTH_BASE + '/change-password', expect.objectContaining({
     method: 'POST', body: JSON.stringify(CHANGE),
   }))
-  expect(new Headers(fetcher.mock.calls[2]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-rotated-access')
+  expect(new Headers(fetcher.mock.calls[3]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-rotated-access')
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-next-refresh' } })
 })
 
 it('account-T52 clears an expired first-login challenge instead of reporting a protocol error', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({ ...LIMITED, accessExpiresAt: Date.now() - 1 }))
     .mockResolvedValueOnce(Response.json({ error: { code: 'token_expired' } }, { status: 401 }))
   const ctx = await boot()
@@ -319,17 +332,19 @@ it('account-T52 clears an expired first-login challenge instead of reporting a p
   expect(ctx.enterpriseIdentity.profile).toBeUndefined()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
 it('account-T54 falls back to an empty employee number when the server omits or mistypes it', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: undefined }))
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: undefined }))
   const omitted = await boot()
   await expect(omitted.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
     status: 'signed-in', profile: { ...PROFILE, employeeNo: '' }, attempt: { phase: 'succeeded' },
   })
 
-  vi.spyOn(globalThis, 'fetch').mockClear().mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: 9527 }))
+  vi.spyOn(globalThis, 'fetch').mockClear().mockResolvedValueOnce(companiesResponse()).mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: 9527 }))
   const mistyped = await boot()
   await expect(mistyped.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
     status: 'signed-in', profile: { ...PROFILE, employeeNo: '' }, attempt: { phase: 'succeeded' },
@@ -337,7 +352,7 @@ it('account-T54 falls back to an empty employee number when the server omits or 
 })
 
 it('account-T36 ignores legacy DeepSeek credentials and leaves them intact', async () => {
-  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FULL))
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FULL))
   const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-legacy-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const path = join(home, '.credentials.yaml')
@@ -351,7 +366,9 @@ it('account-T36 ignores legacy DeepSeek credentials and leaves them intact', asy
   await seededStore.dispose()
 
   const ctx = await boot(AUTH_BASE, home)
-  expect(fetcher).not.toHaveBeenCalled()
+  // The only startup traffic is the credential-free public company options request.
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenNthCalledWith(1, AUTH_BASE + '/companies', expect.objectContaining({ method: 'GET' }))
   expect(ctx.enterpriseIdentity.profile).toBeUndefined()
   expect(ctx.enterpriseIdentity.getState()).toEqual({ status: 'signed-out', profile: null, attempt: null })
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
@@ -366,6 +383,7 @@ it('account-T53 a concurrent sign-out during the pre-change refresh cannot reviv
   const started = Promise.withResolvers<undefined>()
   const refreshResponse = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({ ...FULL, accessExpiresAt: Date.now() - 1 }))
     .mockImplementationOnce(() => { started.resolve(undefined); return refreshResponse.promise })
   const ctx = await boot()
@@ -380,10 +398,82 @@ it('account-T53 a concurrent sign-out during the pre-change refresh cannot reviv
   await expect(changed).resolves.toMatchObject({ status: 'signed-out', profile: null })
 
   // The change request never left, and the signed-out state stays authoritative on disk and wire.
-  // (The third call is sign-out's background revocation of the removed refresh token.)
-  expect(fetcher).toHaveBeenCalledTimes(3)
+  // (The fourth call is sign-out's background revocation of the removed refresh token.)
+  expect(fetcher).toHaveBeenCalledTimes(4)
   expect(fetcher.mock.calls.some(call => typeof call[0] === 'string' && call[0].includes('change-password'))).toBe(false)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   expect(signedOut).toHaveBeenCalledOnce()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
+})
+
+it('LGN-02 publishes the public company options on signed-out startup', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(companiesResponse())
+  const ctx = await boot()
+
+  expect(ctx.enterpriseIdentity.getState()).toMatchObject({ status: 'signed-out', companies: COMPANY_OPTIONS })
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(AUTH_BASE + '/companies', expect.objectContaining({
+    method: 'GET', redirect: 'error',
+  }))
+})
+
+it('LGN-02 forwards the selected company with the sign-in credentials', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FULL))
+  const ctx = await boot()
+
+  await expect(ctx.enterpriseIdentity.startSignIn({ ...LOGIN, companyId: ' ' + COMPANY_OPTIONS[0].id + ' ' }))
+    .resolves.toMatchObject({ status: 'signed-in' })
+  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/login', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ ...LOGIN, companyId: COMPANY_OPTIONS[0].id }), redirect: 'error',
+  }))
+
+  // A missing or blank selection keeps the historical wire body unchanged.
+  const second = vi.spyOn(globalThis, 'fetch').mockClear().mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FULL))
+  const fresh = await boot()
+  await expect(fresh.enterpriseIdentity.startSignIn({ ...LOGIN, companyId: '   ' })).resolves
+    .toMatchObject({ status: 'signed-in' })
+  expect(second).toHaveBeenNthCalledWith(2, AUTH_BASE + '/login', expect.objectContaining({
+    method: 'POST', body: JSON.stringify(LOGIN), redirect: 'error',
+  }))
+})
+
+it('LGN-02 maps company selection rejections and reloads the options that were never published', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'company_required' } }, { status: 400 }))
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json({ error: { code: 'company_mismatch' } }, { status: 403 }))
+  const ctx = await boot()
+  expect(ctx.enterpriseIdentity.getState()).not.toHaveProperty('companies')
+
+  await expect(ctx.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
+    status: 'signed-out', attempt: { phase: 'failed', errorCode: 'company-required' },
+  })
+  await expect(ctx.enterpriseIdentity.startSignIn({ ...LOGIN, companyId: 'cmp_other' })).resolves.toMatchObject({
+    status: 'signed-out', attempt: { phase: 'failed', errorCode: 'company-mismatch' },
+  })
+  expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
+  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/login', expect.objectContaining({
+    method: 'POST', body: JSON.stringify(LOGIN), redirect: 'error',
+  }))
+  expect(fetcher).toHaveBeenNthCalledWith(4, AUTH_BASE + '/login', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ ...LOGIN, companyId: 'cmp_other' }), redirect: 'error',
+  }))
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/companies', expect.objectContaining({ method: 'GET' }))
+  expect(ctx.enterpriseIdentity.getState()).toMatchObject({ companies: COMPANY_OPTIONS })
+})
+
+it('LGN-02 reloads the company options on request', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(companiesResponse())
+  const ctx = await boot()
+
+  await expect(ctx.enterpriseIdentity.refreshCompanies()).resolves.toMatchObject({
+    status: 'signed-out', companies: COMPANY_OPTIONS,
+  })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/companies', expect.objectContaining({ method: 'GET' }))
 })

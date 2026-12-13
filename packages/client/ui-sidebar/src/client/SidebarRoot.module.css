@@ -228,9 +228,11 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  /* LGO-06: a 4px leading inset and a 4px gap to the 28px collapse toggle
+     leave the product title its full width at the 264px minimum sidebar. */
+  gap: 4px;
   height: 60px;
-  padding: 8px 0 8px 8px;
+  padding: 8px 0 8px 4px;
   margin-bottom: 0;
   box-sizing: border-box;
   overflow: hidden;
@@ -249,10 +251,15 @@
 /* Brand group: a single row, [horizontal logo] | [product title], vertically
    centered. A button only in behavior (New Session shortcut): the pointer
    cursor is the sole affordance — no hover chrome on the mark. The title
-   inherits the client's sans-serif UI stack. */
+   inherits the client's sans-serif UI stack. The brand is an inline-size
+   container so the title scales with the space the row actually leaves it;
+   inline-size containment leaves the block axis natural, and the explicit
+   28px floor keeps the row from collapsing vertically. */
 .brand {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
+  min-height: 28px;
   display: inline-flex;
   align-items: center;
   overflow: hidden;
@@ -289,7 +296,7 @@
   justify-content: center;
 }
 
-/* Brand mark artwork: the shipped horizontal logo (23px tall, width
+/* Brand mark artwork: the shipped horizontal logo (20px tall, 65px wide —
    proportional to its ~3.23:1 artwork) or the square emblem. Blue artwork on
    a transparent canvas reads in both light and dark themes. */
 .markImage {
@@ -298,28 +305,30 @@
   user-select: none;
 }
 
-/* 1px x 14px hairline between the parent 机载 logo and the app title. */
+/* 1px x 13px hairline between the parent 机载 logo and the app title. */
 .brandDivider {
   flex-shrink: 0;
   width: 1px;
-  height: 14px;
-  margin: 0 8px;
+  height: 13px;
+  margin: 0 6px;
   background: var(--dsw-alias-border-l2);
 }
 
 /* Single-line product title in the sidebar nav weight, in an aviation
    navy-slate tuned to the #0080cc 机载 emblem; dark theme uses the
-   luminous bluish label ink for contrast on the dark sidebar. */
+   luminous bluish label ink for contrast on the dark sidebar. LGO-06: the
+   title is never ellipsized. Its size tracks the .brand container width
+   within absolute px bounds (root rem scaling cannot inflate it), and at
+   the 264px minimum sidebar the ~134px left after mark and divider still
+   holds all nine characters at the 12.5px ceiling. */
 .brandName {
   display: block;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 14px;
+  flex: none;
+  font-size: clamp(11px, 5.2cqi, 12.5px);
   font-weight: 500;
-  line-height: 20px;
-  letter-spacing: 0.01em;
+  line-height: 18px;
+  letter-spacing: 0;
   white-space: nowrap;
-  text-overflow: ellipsis;
   color: #14447a;
   color: color-mix(in srgb, #0080cc 35%, var(--dsw-alias-label-primary-bluish));
 }

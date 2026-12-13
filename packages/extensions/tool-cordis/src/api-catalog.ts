@@ -1218,6 +1218,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'current account state after any startup refresh settles.',
       },
       {
+        signature: 'abstract refreshCompanies(): Promise<EnterpriseAccountView>',
+        description: 'Reload the public company options for the sign-in selector.',
+        parameters: [],
+        returns: 'current account state after the company options settle.',
+      },
+      {
         signature: 'abstract accessToken(signal?: AbortSignal): Promise<string>',
         description: 'Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.',
         parameters: [{ name: 'signal', description: 'optional cancellation signal for the caller\'s wait.' }],
@@ -6530,15 +6536,19 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'EnterpriseAccountView',
-    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly canRetryStartupRefresh?: boolean;\n}',
+    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly companies?: readonly EnterpriseCompanyOption[];\n    readonly canRetryStartupRefresh?: boolean;\n}',
   },
   {
     name: 'EnterpriseChangePasswordInput',
     declaration: 'export interface EnterpriseChangePasswordInput {\n    readonly oldPassword: string;\n    readonly newPassword: string;\n}',
   },
   {
+    name: 'EnterpriseCompanyOption',
+    declaration: 'export interface EnterpriseCompanyOption {\n    readonly id: string;\n    readonly name: string;\n}',
+  },
+  {
     name: 'EnterpriseProfile',
-    declaration: 'export interface EnterpriseProfile {\n    readonly userId: EnterpriseUserId;\n    readonly username: string;\n    readonly displayName: string;\n    readonly company: string;\n    readonly department: string;\n}',
+    declaration: 'export interface EnterpriseProfile {\n    readonly userId: EnterpriseUserId;\n    readonly username: string;\n    readonly displayName: string;\n    readonly employeeNo: string;\n    readonly company: string;\n    readonly department: string;\n}',
   },
   {
     name: 'EnterpriseSignInAttemptId',
@@ -6550,11 +6560,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'EnterpriseSignInErrorCode',
-    declaration: 'export type EnterpriseSignInErrorCode = \'invalid-credentials\' | \'account-locked\' | \'account-disabled\' | \'password-unchanged\' | \'session-expired\' | \'session-revoked\' | \'insecure-auth-url\' | \'tls-cert-error\' | \'auth-unreachable\' | \'protocol\';',
+    declaration: 'export type EnterpriseSignInErrorCode = \'invalid-credentials\' | \'account-locked\' | \'account-disabled\' | \'company-required\' | \'company-mismatch\' | \'password-unchanged\' | \'session-expired\' | \'session-revoked\' | \'insecure-auth-url\' | \'tls-cert-error\' | \'auth-unreachable\' | \'protocol\';',
   },
   {
     name: 'EnterpriseSignInInput',
-    declaration: 'export interface EnterpriseSignInInput {\n    readonly username: string;\n    readonly password: string;\n}',
+    declaration: 'export interface EnterpriseSignInInput {\n    readonly username: string;\n    readonly password: string;\n    readonly companyId?: string;\n}',
   },
   {
     name: 'EnterpriseSignInPhase',

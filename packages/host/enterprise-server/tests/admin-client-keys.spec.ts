@@ -38,10 +38,12 @@ async function fixture() {
   const memberHash = hashPassword(memberPassword)
   const dbPath = join(root, 'enterprise.sqlite')
   const dbConfig = { dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: initial }
+  let companyId: string | undefined
   {
     using db = await openEnterpriseDb(dbConfig)
     db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
-    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const rawCompanyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    companyId = typeof rawCompanyId === 'string' ? rawCompanyId : undefined
     const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
     assert(typeof companyId === 'string' && typeof departmentId === 'string')
     const insert = db.prepare(`
@@ -79,7 +81,7 @@ async function fixture() {
     request,
     login(username: string, audience: 'admin' | 'client', credential = username === 'admin' ? initial : memberPassword) {
       return request(audience === 'admin' ? '/admin/api/login' : '/auth/login', 'POST', undefined,
-        { username, password: credential })
+        { username, password: credential, ...(audience === 'client' && companyId !== undefined ? { companyId } : {}) })
     },
     advance(ms: number) { now += ms },
     models(token: string, clientKey: string) {

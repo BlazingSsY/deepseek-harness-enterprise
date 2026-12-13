@@ -33,6 +33,8 @@ async function refreshFixture() {
   db.exec("UPDATE users SET role = 'user', display_name = '张三', company = 'C1', department = 'D1', must_change_password = 0")
   const userId = db.prepare('SELECT id FROM users').get()?.['id']
   assert(typeof userId === 'string')
+  const companyId = db.prepare("SELECT company_id FROM users WHERE username = 'u1001'").get()?.['company_id']
+  assert(typeof companyId === 'string')
 
   const logs: string[] = []
   ctx.logger.exporter({
@@ -63,10 +65,11 @@ async function refreshFixture() {
   return {
     db,
     userId,
+    companyId,
     logs,
     advance(ms: number) { now += ms },
     async login() {
-      const response = await post('login', { username: 'u1001', password: bootstrapAdminPassword })
+      const response = await post('login', { username: 'u1001', password: bootstrapAdminPassword, companyId })
       return (await readTokenSet(response)).refreshToken
     },
     refresh(body: { refreshToken?: string }) {

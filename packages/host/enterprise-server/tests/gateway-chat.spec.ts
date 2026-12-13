@@ -184,7 +184,11 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
       const response = await fetch(origin + '/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ username, password: username === 'u1001' ? d1Passphrase : d2Passphrase }),
+        body: JSON.stringify({
+          username,
+          password: username === 'u1001' ? d1Passphrase : d2Passphrase,
+          companyId: username === 'u1001' ? 'cmp_chat_c1' : 'cmp_chat_c2',
+        }),
       })
       expect(response.status).toBe(200)
       const body: unknown = await response.json()
@@ -912,10 +916,12 @@ describe('POST /v1/chat/completions proxy', () => {
     )
 
     const origin = ctx.webServer.getOrigin()
+    const companyId = db.prepare("SELECT company_id FROM users WHERE username = 'u1001'").get()?.company_id
+    assert(typeof companyId === 'string')
     const loginResponse = await fetch(origin + '/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ username: 'u1001', password: passphrase }),
+      body: JSON.stringify({ username: 'u1001', password: passphrase, companyId }),
     })
     expect(loginResponse.status).toBe(200)
     const loginBody: unknown = await loginResponse.json()

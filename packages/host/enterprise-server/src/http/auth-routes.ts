@@ -1,7 +1,9 @@
 /** HTTP handlers for the enterprise authentication routes. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { DatabaseSync } from 'node:sqlite'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { AdminAuditRecorder } from '../services/audit-log-service.ts'
+import { listCompanyOptions, type CompanyOption } from '../db/org-repository.ts'
 import type { AuthAudience, AuthService, ChangePasswordResult, LoginResult } from '../services/auth-service.ts'
 import { serializeEnterpriseError } from './errors.ts'
 
@@ -182,14 +184,39 @@ export function createLoginHandler(
     if (!('password' in body) || typeof body.password !== 'string' || body.password.length === 0) {
       return serializeEnterpriseError('invalid_request', { field: 'password' })
     }
+    if ('companyId' in body && typeof body.companyId !== 'string') {
+      return serializeEnterpriseError('invalid_request', { field: 'companyId' })
+    }
+    const companyId = 'companyId' in body && typeof body.companyId === 'string' ? body.companyId : undefined
 
-    const result = await auth.login(body.username, body.password, audience)
+    const result = await auth.login(body.username, body.password, audience, companyId)
     if (audience === 'admin') auditAdminLogin(audit, body.username, result)
     if (result.kind === 'success') return Response.json(result.body)
     if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
     if (result.kind === 'account_locked') return serializeEnterpriseError(result.kind, result)
     return serializeEnterpriseError(result.kind)
   })
+}
+
+/**
+ * Create the handler for the exact public company options path.
+ * @param db - The enterprise service's open SQLite connection.
+ * @returns A handler that writes the sign-in company options without authentication.
+ */
+export function createCompaniesHandler(db: DatabaseSync): WebRoute['handler'] {
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    let response: Response
+    if (req.method !== 'GET') {
+      req.resume()
+      response = serializeEnterpriseError('method_not_allowed')
+      response.headers.set('allow', 'GET')
+    } else {
+      req.resume()
+      const companies: CompanyOption[] = listCompanyOptions(db)
+      response = Response.json({ companies })
+    }
+    await writeAuthResponse(res, response)
+  }
 }
 
 /**

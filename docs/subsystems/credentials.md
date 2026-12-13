@@ -429,6 +429,12 @@ abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>
 abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
 
 /**
+ * Reload the public company options for the sign-in selector.
+ * @returns current account state after the company options settle.
+ */
+abstract refreshCompanies(): Promise<EnterpriseAccountView>
+
+/**
  * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
  * @param signal - optional cancellation signal for the caller's wait.
  * @returns an access token for the Host request.

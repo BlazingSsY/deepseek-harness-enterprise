@@ -5,11 +5,14 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { credentialKey, type GrantRecord } from '@deepseek-ai/dsh-credentials'
 import { installEnterpriseTaskCancellation } from './account-tasks.ts'
 import { revokeInBackground } from './logout.ts'
-import { assertHttpsAuthBase, AUTH_TIMEOUT_MS, EnterpriseAuthError, requestTokenSet, type TokenSet } from './protocol.ts'
+import {
+  assertHttpsAuthBase, AUTH_TIMEOUT_MS, EnterpriseAuthError, fetchEnterpriseCompanies, requestTokenSet, type TokenSet,
+} from './protocol.ts'
 import { exchangeRefreshGrant, readRefreshGrant, waitForAccessToken, type FullTokenSet, type RefreshGrant } from './refresh.ts'
 import type {
-  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseProfile,
-  EnterpriseSignInAttemptId, EnterpriseSignInAttemptView, EnterpriseSignInInput, EnterpriseSignOutReason,
+  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseCompanyOption, EnterpriseProfile,
+  EnterpriseSignInAttemptId, EnterpriseSignInAttemptView, EnterpriseSignInErrorCode, EnterpriseSignInInput,
+  EnterpriseSignOutReason,
 } from './types.ts'
 
 export { isRunningEnterpriseTask } from './account-tasks.ts'
@@ -18,6 +21,7 @@ export type {
   EnterpriseAccountStatus,
   EnterpriseAccountView,
   EnterpriseChangePasswordInput,
+  EnterpriseCompanyOption,
   EnterpriseProfile,
   EnterpriseSignInAttemptId,
   EnterpriseSignInAttemptView,
@@ -98,6 +102,12 @@ export abstract class EnterpriseIdentity extends Service {
   abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
 
   /**
+   * Reload the public company options for the sign-in selector.
+   * @returns current account state after the company options settle.
+   */
+  abstract refreshCompanies(): Promise<EnterpriseAccountView>
+
+  /**
    * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
    * @param signal - optional cancellation signal for the caller's wait.
    * @returns an access token for the Host request.
@@ -125,6 +135,14 @@ const expiryErrorCodes = {
   expired: 'session-expired',
   revoked: 'session-revoked',
 } as const satisfies Record<Exclude<EnterpriseSignOutReason, 'user'>, string>
+
+/** Sign-in failures that make the company selector's data stale or unavailable. */
+const companyRefreshCodes = new Set<EnterpriseSignInErrorCode>([
+  'auth-unreachable',
+  'tls-cert-error',
+  'company-required',
+  'company-mismatch',
+])
 
 function profileFromTokens({ userId, username, displayName, employeeNo, company, department }: TokenSet): EnterpriseProfile {
   return { userId, username, displayName, employeeNo, company, department }
@@ -158,6 +176,8 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
   private removing: Promise<void> | undefined
   private refreshInFlight: { readonly controller: AbortController; readonly promise: Promise<string> } | undefined
   private sessionGeneration = 0
+  private companies: readonly EnterpriseCompanyOption[] | undefined
+  private companiesTask: Promise<void> | undefined
   private canRetryStartupRefresh = false
   private nextAttemptId = 0
   private closed = false
@@ -183,14 +203,19 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
   }
 
   /** Read the stored grant before admitting callers. The network request settles in the background.
+   * Signed-out startup also loads the public company options for the sign-in selector.
    * @returns completion of the local credential check.
    */
   async [Service.init](): Promise<void> {
     const generation = this.sessionGeneration
     const grant = readRefreshGrant(await this.ctx.credentials.readRecord(KEY))
-    if (this.closed || generation !== this.sessionGeneration || grant === undefined) return
+    if (this.closed || generation !== this.sessionGeneration || grant === undefined) {
+      void this.loadCompanies(false)
+      return
+    }
     if (grant.authBase !== this.authBase) {
       await this.settleCredentialChange(this.ctx.credentials.deleteRecord(KEY), () => undefined)
+      void this.loadCompanies(false)
       return
     }
     const attempt = this.begin('refresh')
@@ -214,7 +239,9 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     const username = input.username.trim()
     const { password } = input
     if (username === '' || password === '') return this.fail(attempt, new EnterpriseAuthError('protocol'))
-    return this.exchange(attempt, { username, password })
+    const companyId = input.companyId?.trim()
+    const body = companyId === undefined || companyId === '' ? { username, password } : { username, password, companyId }
+    return this.exchange(attempt, body)
   }
 
   override async changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView> {
@@ -287,6 +314,8 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       this.session = undefined
       this.lastAttempt = null
       this.changed()
+      // Signing out returns to the selector: load company options when they were never fetched.
+      void this.loadCompanies(false)
       const grant = readRefreshGrant(record)
       if (hadSession || record !== undefined) {
         this.notify('enterprise-identity/signed-out', 'user', previousUsername ?? grant?.profile.username)
@@ -337,6 +366,11 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       const attempt = this.begin('refresh')
       await this.refreshTokenSingleFlight(attempt).catch(() => undefined)
     }
+    return this.snapshot()
+  }
+
+  override async refreshCompanies(): Promise<EnterpriseAccountView> {
+    await this.loadCompanies(true)
     return this.snapshot()
   }
 
@@ -460,6 +494,32 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     return removal
   }
 
+  /**
+   * Load the public company options for the sign-in selector. A concurrent load is
+   * shared; a failure keeps the last successful list, and the first success is
+   * published to account watchers through the snapshot.
+   * @param force - reload even when options are already available.
+   * @returns completion of the company options request.
+   */
+  private loadCompanies(force: boolean): Promise<void> {
+    if (this.companiesTask !== undefined) return this.companiesTask
+    if (!force && this.companies !== undefined) return Promise.resolve()
+    const task = (async () => {
+      try {
+        const signal = AbortSignal.timeout(AUTH_TIMEOUT_MS)
+        this.companies = await fetchEnterpriseCompanies(this.authBase, signal)
+      } catch {
+        // Company options are auxiliary: transport, TLS, and validation failures keep
+        // the last successful list instead of surfacing an account-level error.
+      } finally {
+        this.companiesTask = undefined
+      }
+      this.changed()
+    })()
+    this.companiesTask = task
+    return task
+  }
+
   private begin(endpoint: Attempt['endpoint']): Attempt {
     const attempt: Attempt = {
       view: { attemptId: brandString<EnterpriseSignInAttemptId>(String(++this.nextAttemptId)), phase: 'initializing' },
@@ -555,6 +615,11 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
         ...attempt.view, phase: 'failed', errorCode: error.code,
         ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
       })
+      // A network or company rejection may leave the selector without options: reload
+      // them when no list has been published yet.
+      if (attempt.endpoint === 'login' && companyRefreshCodes.has(error.code) && this.companies === undefined) {
+        void this.loadCompanies(true)
+      }
     }
     return this.snapshot()
   }
@@ -573,6 +638,7 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       status: this.session?.status ?? 'signed-out',
       attempt: this.lastAttempt,
       profile: this.session?.profile ?? null,
+      ...(this.companies === undefined ? {} : { companies: this.companies }),
       ...(this.canRetryStartupRefresh ? { canRetryStartupRefresh: true } : {}),
     }
   }

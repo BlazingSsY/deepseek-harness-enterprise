@@ -69,6 +69,13 @@ export class AccountController extends TypertRemoteService {
   retryStartupRefresh(): Promise<EnterpriseAccountView> { return this.ctx.enterpriseIdentity.retryStartupRefresh() }
 
   /**
+   * Reload the public company options for the sign-in selector.
+   * @returns account state after the company options settle.
+   */
+  @Remote
+  refreshCompanies(): Promise<EnterpriseAccountView> { return this.ctx.enterpriseIdentity.refreshCompanies() }
+
+  /**
    * Check for active enterprise account tasks.
    * @returns whether signing out will interrupt running workspace work.
    */

@@ -67,9 +67,11 @@ it('T14 stores independently salted replacement hashes and keeps credentials out
     bootstrapAdminPassword: initial,
   }
 
+  let companyId: string | undefined
   {
     using db = await openEnterpriseDb(config)
-    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const rawCompanyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    companyId = typeof rawCompanyId === 'string' ? rawCompanyId : undefined
     const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
     assert(typeof companyId === 'string' && typeof departmentId === 'string')
     db.prepare(
@@ -108,7 +110,7 @@ it('T14 stores independently salted replacement hashes and keeps credentials out
   const sensitive = [initial, replacement, wrong]
   const renewedAccessTokens: string[] = []
   for (const username of [firstUser, secondUser]) {
-    const limited = await accessBody(await post('login', { username, password: initial }))
+    const limited = await accessBody(await post('login', { username, password: initial, companyId }))
     expect(limited).toHaveProperty('mustChangePassword', true)
     const changed = await accessBody(await post('change-password', {
       oldPassword: initial,

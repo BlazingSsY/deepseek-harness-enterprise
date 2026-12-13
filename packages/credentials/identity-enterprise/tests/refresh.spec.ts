@@ -51,6 +51,8 @@ const LEGACY_STORED = {
   },
 }
 const INPUT = { username: PROFILE.username, password: 'fixture-login-password' }
+const COMPANY_OPTIONS = [{ id: 'cmp_fixture', name: '示例公司' }]
+const companiesResponse = (): Response => Response.json({ companies: COMPANY_OPTIONS })
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -145,7 +147,9 @@ it('falls back to an empty employee number for legacy saved grants and older ser
 it('removes a grant issued for a different authentication base before making any request', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(ROTATED))
   const { ctx } = await boot({ ...STORED, authBase: 'https://other.intra.test/auth' })
-  expect(fetcher).not.toHaveBeenCalled()
+  // The only traffic is the credential-free public company options request for the new base.
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenNthCalledWith(1, AUTH_BASE + '/companies', expect.objectContaining({ method: 'GET' }))
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
 })
@@ -188,6 +192,7 @@ it.each(['success', 'rejection'])('account-T11 ignores an old refresh %s after a
   const started = Promise.withResolvers<AbortSignal | null | undefined>()
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({ ...ROTATED, accessExpiresAt: Date.now() - 1 }))
     .mockImplementationOnce((_url, init) => { started.resolve(init?.signal); return response.promise })
     .mockResolvedValueOnce(Response.json(OTHER_ACCOUNT))
@@ -206,13 +211,14 @@ it.each(['success', 'rejection'])('account-T11 ignores an old refresh %s after a
   await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-other-access')
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-other-refresh' } })
   expect(signedIn).toHaveBeenCalledTimes(2)
-  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenCalledTimes(4)
 })
 
 it('account-T12 parallel accessToken calls share one rotation and both receive the new token', async () => {
   const started = Promise.withResolvers<undefined>()
   const response = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json({
       ...ROTATED, accessExpiresAt: Date.now() - 1, refreshToken: 'fixture-refresh-1',
     }))
@@ -223,13 +229,13 @@ it('account-T12 parallel accessToken calls share one rotation and both receive t
   const first = ctx.enterpriseIdentity.accessToken()
   const second = ctx.enterpriseIdentity.accessToken()
   await started.promise
-  expect(fetcher).toHaveBeenCalledTimes(2)
-  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/refresh', expect.objectContaining({
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
     method: 'POST', body: '{"refreshToken":"fixture-refresh-1"}',
   }))
   response.resolve(Response.json(ROTATED))
 
   await expect(Promise.all([first, second])).resolves.toEqual(['fixture-access-2', 'fixture-access-2'])
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-refresh-2' } })
 })

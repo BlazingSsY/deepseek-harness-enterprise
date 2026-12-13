@@ -109,6 +109,11 @@ export function apply(ctx: Context): void {
       if (!result.ok) throw result.error
       return result.value
     },
+    async refreshCompanies() {
+      const result = await ctx.remote.account.refreshCompanies()
+      if (!result.ok) throw result.error
+      return result.value
+    },
   }
 
   ctx.remoteAccess.whenAccess('account/watch', function* () {

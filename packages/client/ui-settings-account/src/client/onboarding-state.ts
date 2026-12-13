@@ -260,6 +260,8 @@ const enterpriseFailureKey = {
   'invalid-credentials': 'enterpriseInvalidCredentials',
   'account-locked': 'enterpriseAccountLocked',
   'account-disabled': 'enterpriseAccountDisabled',
+  'company-required': 'enterpriseCompanyRequired',
+  'company-mismatch': 'enterpriseCompanyMismatch',
   'password-unchanged': 'enterprisePasswordUnchanged',
   'session-expired': 'enterpriseSessionExpired',
   'session-revoked': 'enterpriseSessionRevoked',

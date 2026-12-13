@@ -3,7 +3,10 @@ import css from './Brand.module.css'
 import avicAirborneLogo from './assets/avic-airborne-logo.png'
 import avicLogo from './assets/avic-logo.png'
 
-/** Width/height ratio of the horizontal brand mark artwork. */
+/**
+ * Width/height ratio of the horizontal brand mark artwork. The expanded
+ * sidebar requests the horizontal mark at 20px tall, which renders 65px wide.
+ */
 const HORIZONTAL_MARK_ASPECT = 310 / 96
 
 /** Presentation of the official brand mark, shared by every host surface. */

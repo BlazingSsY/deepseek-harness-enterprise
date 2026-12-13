@@ -109,7 +109,11 @@ async function modelFixture(companyOnly = false) {
       const response = await fetch(origin + '/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ username, password: username === 'u1001' ? d1Passphrase : d2Passphrase }),
+        body: JSON.stringify({
+          username,
+          password: username === 'u1001' ? d1Passphrase : d2Passphrase,
+          companyId: username === 'u1001' ? 'cmp_gateway_c1' : 'cmp_gateway_c2',
+        }),
       })
       expect(response.status).toBe(200)
       const body: unknown = await response.json()

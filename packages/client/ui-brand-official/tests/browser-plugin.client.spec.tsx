@@ -91,12 +91,12 @@ describe('official browser-brand plugin', () => {
     expect(rail.container.querySelector('img')?.getAttribute('width')).toBe('24')
     rail.unmount()
 
-    // The sidebar shell requests 23px, matching its own fallback logo.
-    const wide = render(<OfficialBrandMark size={23} variant="horizontal" />)
+    // The sidebar shell requests 20px (LGO-06), matching its own fallback logo.
+    const wide = render(<OfficialBrandMark size={20} variant="horizontal" />)
     const wideImg = wide.container.querySelector('img')
-    expect(wideImg?.getAttribute('height')).toBe('23')
-    // The horizontal artwork keeps its ~3.23:1 ratio: 23px tall ≈ 74px wide.
-    expect(wideImg?.getAttribute('width')).toBe('74')
+    expect(wideImg?.getAttribute('height')).toBe('20')
+    // The horizontal artwork keeps its ~3.23:1 ratio: 20px tall ≈ 65px wide.
+    expect(wideImg?.getAttribute('width')).toBe('65')
     expect(wideImg?.getAttribute('src')).not.toBe(squareImg?.getAttribute('src'))
   })
 })

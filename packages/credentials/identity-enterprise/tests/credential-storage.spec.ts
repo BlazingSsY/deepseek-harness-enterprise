@@ -40,6 +40,8 @@ it.each(['login', 'first password change'])('account-T5/T47/T49 keeps only the r
   const logs = (['debug', 'info', 'log', 'warn', 'error'] as const)
     .map(method => vi.spyOn(console, method).mockImplementation(() => undefined))
   const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+    companies: [{ id: 'cmp_fixture', name: '示例公司' }],
+  })).mockResolvedValueOnce(Response.json({
     error: { code: 'invalid_credentials', message: WRONG },
   }, { status: 401 }))
   if (flow === 'first password change') {

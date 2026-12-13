@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EnterpriseAccountView } from '@deepseek-ai/dsh-identity-enterprise/types'
 import { EnterpriseLoginOverlay } from '../src/client/EnterpriseLoginOverlay.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -20,8 +20,16 @@ const actions = () => ({
   changePassword: vi.fn().mockResolvedValue(signedOut),
   retryStartupRefresh: vi.fn().mockResolvedValue(signedOut),
   cancel: vi.fn().mockResolvedValue(signedOut),
+  refreshCompanies: vi.fn().mockResolvedValue(signedOut),
   t: (key: keyof typeof zh) => zh[key],
 })
+
+const companies = [
+  { id: 'c-flight', name: '飞行控制研究所' },
+  { id: 'c-avionics', name: '航电系统公司' },
+  { id: 'c-cabin', name: '客舱电子研究所' },
+] as const
+const withCompanies: EnterpriseAccountView = { ...signedOut, companies }
 
 it('blocks workspace interaction before the first frame and restores it at sign-in', () => {
   const props = actions()
@@ -46,7 +54,8 @@ it('renders the aviation controlled card with the brand and badge but no confide
   expect(dialog.querySelector('img')?.getAttribute('src')).toMatch(/enterprise-login-logo/)
   expect(dialog.textContent).toContain('机载Harness办公助手')
   expect(screen.getByText('受控')).toBeDefined()
-  expect(screen.getByText('企业内网智能研发与办公辅助平台')).toBeDefined()
+  expect(screen.getByText('智能研发与办公辅助平台')).toBeDefined()
+  expect(overlay!.textContent).not.toContain('企业内网')
   expect(screen.getByText('如有疑问请联系系统管理员')).toBeDefined()
   expect(screen.getByPlaceholderText('请输入账号名')).toBeDefined()
   expect(screen.getByPlaceholderText('请输入密码')).toBeDefined()
@@ -226,4 +235,127 @@ it('keeps the change screen blocked through policy failures and unlocks on the s
   stage.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
   expect(screen.queryByLabelText('新密码')).toBeNull()
   expect(root.inert).toBe(false)
+})
+
+describe('company selector (LGN-02)', () => {
+  const combobox = () => screen.getByRole<HTMLInputElement>('combobox', { name: '单位' })
+
+  it('sits between the password and submit button, starts empty and lists only plain company names', () => {
+    const props = actions()
+    const view = render(<EnterpriseLoginOverlay {...props} view={withCompanies} />, { container: root })
+    const input = combobox()
+    expect(input.value).toBe('')
+    expect(input.placeholder).toBe('请选择单位')
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    const form = input.closest('form')!
+    const fields = [...form.querySelectorAll('input')]
+    expect(fields.indexOf(screen.getByLabelText<HTMLInputElement>('密码'))).toBeLessThan(fields.indexOf(input))
+    const submit = screen.getByRole('button', { name: '登录' })
+    expect(input.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.focus(input)
+    const options = screen.getAllByRole('option')
+    expect(options.map(option => option.textContent)).toEqual(companies.map(company => company.name))
+    expect(options.every(option => option.getAttribute('aria-selected') === 'false')).toBe(true)
+    expect(screen.getByRole('listbox').textContent).not.toMatch(/一级单位|二级单位|三级单位/)
+    expect(props.refreshCompanies).not.toHaveBeenCalled()
+    view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...withCompanies, status: 'password-change-required' }} />)
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('filters by keyword, shows an empty state and selects with click or keyboard', () => {
+    const props = actions()
+    render(<EnterpriseLoginOverlay {...props} view={withCompanies} />, { container: root })
+    const input = combobox()
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '研究所' } })
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['飞行控制研究所', '客舱电子研究所'])
+    fireEvent.change(input, { target: { value: '不存在' } })
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    expect(screen.getByText('未找到匹配单位')).toBeDefined()
+    fireEvent.change(input, { target: { value: '航电' } })
+    fireEvent.click(screen.getByRole('option', { name: '航电系统公司' }))
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.value).toBe('航电系统公司')
+    fireEvent.click(screen.getByRole('button', { name: '清除所选单位' }))
+    expect(input.value).toBe('')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input.value).toBe('客舱电子研究所')
+    expect(props.start).not.toHaveBeenCalled()
+  })
+
+  it('forwards the selected company and omits it when none is chosen', () => {
+    const props = actions()
+    render(<EnterpriseLoginOverlay {...props} view={withCompanies} />, { container: root })
+    fireEvent.change(screen.getByLabelText('账号名'), { target: { value: ' fixture-user ' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
+    const submit = screen.getByRole('button', { name: '登录' })
+    expect(submit.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(submit)
+    expect(props.start).toHaveBeenLastCalledWith({ username: 'fixture-user', password: 'fixture-original' })
+    expect(props.start.mock.calls[0]![0]).not.toHaveProperty('companyId')
+  })
+
+  it('sends the chosen company id with a regular sign-in', async () => {
+    const props = actions()
+    render(<EnterpriseLoginOverlay {...props} view={withCompanies} />, { container: root })
+    fireEvent.change(screen.getByLabelText('账号名'), { target: { value: 'fixture-user' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
+    fireEvent.focus(combobox())
+    fireEvent.click(screen.getByRole('option', { name: '飞行控制研究所' }))
+    fireEvent.click(screen.getByRole('button', { name: '登录' }))
+    expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'fixture-user', password: 'fixture-original', companyId: 'c-flight' })
+    await act(async () => { await Promise.resolve() })
+  })
+
+  it('clears and disables the selector for the admin account name', async () => {
+    const props = actions()
+    render(<EnterpriseLoginOverlay {...props} view={withCompanies} />, { container: root })
+    fireEvent.focus(combobox())
+    fireEvent.click(screen.getByRole('option', { name: '航电系统公司' }))
+    fireEvent.change(screen.getByLabelText('账号名'), { target: { value: '  admin ' } })
+    const input = combobox()
+    expect(input.disabled).toBe(true)
+    expect(input.value).toBe('')
+    expect(input.placeholder).toBe('管理员无需选择单位')
+    expect(screen.queryByRole('button', { name: '清除所选单位' })).toBeNull()
+    const adminPassword = 'fixture-admin'
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: adminPassword } })
+    fireEvent.click(screen.getByRole('button', { name: '登录' }))
+    expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'admin', password: adminPassword })
+    await act(async () => { await Promise.resolve() })
+    fireEvent.change(screen.getByLabelText('账号名'), { target: { value: 'fixture-user' } })
+    expect(combobox().disabled).toBe(false)
+    expect(combobox().value).toBe('')
+    expect(combobox().placeholder).toBe('请选择单位')
+  })
+
+  it('reloads missing company options when the selector opens', async () => {
+    const props = actions()
+    const pending = Promise.withResolvers<EnterpriseAccountView>()
+    props.refreshCompanies.mockReturnValue(pending.promise)
+    const view = render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
+    fireEvent.focus(combobox())
+    expect(props.refreshCompanies).toHaveBeenCalledOnce()
+    expect(screen.getByText('正在加载单位…')).toBeDefined()
+    await act(async () => { pending.resolve(withCompanies) })
+    view.rerender(<EnterpriseLoginOverlay {...props} view={withCompanies} />)
+    expect(screen.getAllByRole('option')).toHaveLength(3)
+  })
+
+  it('shows the company rejection messages returned by the server', () => {
+    const props = actions()
+    const attemptId = '21' as NonNullable<EnterpriseAccountView['attempt']>['attemptId']
+    const view = render(<EnterpriseLoginOverlay {...props} view={{
+      ...withCompanies, attempt: { attemptId, phase: 'failed', errorCode: 'company-required' },
+    }} />, { container: root })
+    expect(screen.getByRole('alert').textContent).toBe('请选择单位')
+    view.rerender(<EnterpriseLoginOverlay {...props} view={{
+      ...withCompanies, attempt: { attemptId, phase: 'failed', errorCode: 'company-mismatch' },
+    }} />)
+    expect(screen.getByRole('alert').textContent).toBe('所选单位与账号所属单位不匹配')
+    expect(combobox()).toBeDefined()
+  })
 })

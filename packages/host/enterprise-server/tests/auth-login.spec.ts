@@ -17,6 +17,13 @@ const INVALID_CREDENTIALS = { error: { code: 'invalid_credentials', message: 'è´
 const JWT: unknown = expect.stringMatching(/^[\w-]+\.[\w-]+\.[\w-]+$/u)
 const REFRESH_TOKEN: unknown = expect.stringMatching(/^[\w-]{43}$/u)
 
+function fixtureCompanyId(dbPath: string): [string | undefined] {
+  using db = new DatabaseSync(dbPath, { readOnly: true })
+  const companyId = db.prepare("SELECT company_id AS companyId FROM users WHERE username = 'u1001'").get()?.['companyId']
+  assert(typeof companyId === 'string')
+  return [companyId]
+}
+
 async function loginFixture(status: 'active' | 'disabled' = 'active') {
   const root = await mkdtemp(join(tmpdir(), 'dsh-enterprise-login-'))
   const ctx = new Context()
@@ -59,17 +66,19 @@ async function loginFixture(status: 'active' | 'disabled' = 'active') {
     clock: () => now,
   }))
   const url = ctx.webServer.getOrigin() + '/auth/login'
+  const [companyId] = fixtureCompanyId(dbConfig.dbPath)
 
   return {
     password,
     wrongPassword,
     bootstrapAdminPassword,
+    companyId,
     advance(ms: number) { now += ms },
-    login(username: string, password: string) {
+    login(username: string, password: string, company?: string) {
       return fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(company === undefined ? { username, password } : { username, password, companyId: company }),
       })
     },
     readRows(sql: string) {
@@ -93,7 +102,7 @@ function jwtClaims(token: unknown): unknown {
 describe('POST /auth/login', () => {
   it('T6 returns the stored identity and full tokens for a user who has changed their password', async () => {
     const fixture = await loginFixture()
-    const response = await fixture.login('u1001', fixture.password)
+    const response = await fixture.login('u1001', fixture.password, fixture.companyId)
 
     expect(response.status).toBe(200)
     const body: unknown = await response.json()
@@ -184,7 +193,7 @@ describe('POST /auth/login', () => {
     expect(fixture.lockState()).toEqual({ failed_attempts: 5, locked_until: 1_763_600_900_000 })
 
     fixture.advance(2_000)
-    const unlocked = await fixture.login('u1001', fixture.password)
+    const unlocked = await fixture.login('u1001', fixture.password, fixture.companyId)
     expect(unlocked.status).toBe(200)
     const token: unknown = expect.any(String)
     expect(await unlocked.json()).toMatchObject({ accessToken: token, refreshToken: token })
@@ -200,7 +209,7 @@ describe('POST /auth/login', () => {
     }
     expect(fixture.lockState()).toEqual({ failed_attempts: 4, locked_until: null })
 
-    const success = await fixture.login('u1001', fixture.password)
+    const success = await fixture.login('u1001', fixture.password, fixture.companyId)
     expect(success.status).toBe(200)
     await success.json()
     expect(fixture.lockState()).toEqual({ failed_attempts: 0, locked_until: null })

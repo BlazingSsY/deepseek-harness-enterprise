@@ -105,6 +105,47 @@ export function listCompanies(db: DatabaseSync): CompanyRecord[] {
     .map(company)
 }
 
+/** Public sign-in company option carrying only the id and pure name. */
+export type CompanyOption = {
+  id: EnterpriseCompanyId
+  name: string
+}
+
+/**
+ * List every company as a public sign-in option in deterministic root-first tree order.
+ * Siblings and roots follow `sort_order ASC, name ASC`; each parent precedes its descendants.
+ * Rows unreachable from a root (referential anomalies) are appended in list order.
+ * @param db - Open enterprise database.
+ * @returns Company options with pure names only, without any tier or level labels.
+ */
+export function listCompanyOptions(db: DatabaseSync): CompanyOption[] {
+  const records = listCompanies(db)
+  const children = new Map<string, CompanyRecord[]>()
+  for (const record of records) {
+    const list = children.get(record.parentId ?? '') ?? []
+    list.push(record)
+    children.set(record.parentId ?? '', list)
+  }
+  const ordered: CompanyRecord[] = []
+  const seen = new Set<string>()
+  const visit = (parentId: string): void => {
+    for (const record of children.get(parentId) ?? []) {
+      if (seen.has(record.id)) continue
+      seen.add(record.id)
+      ordered.push(record)
+      visit(record.id)
+    }
+  }
+  visit('')
+  for (const record of records) {
+    if (!seen.has(record.id)) {
+      seen.add(record.id)
+      ordered.push(record)
+    }
+  }
+  return ordered.map(record => ({ id: record.id, name: record.name }))
+}
+
 /**
  * Insert a new company.
  * @param db - Open enterprise database in the caller's write transaction.

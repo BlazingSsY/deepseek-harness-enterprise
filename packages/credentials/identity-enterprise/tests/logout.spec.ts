@@ -34,6 +34,8 @@ const SECOND = {
   refreshToken: 'fixture-second-refresh',
 }
 const LOGIN = { username: FIRST.username, password: 'fixture-login-password' }
+const COMPANY_OPTIONS = [{ id: 'cmp_fixture', name: 'Test company' }]
+const companiesResponse = (): Response => Response.json({ companies: COMPANY_OPTIONS })
 const CANCELLATION = { kind: 'hook', reason: 'enterprise-identity/signed-out' }
 const FIRST_LOGOUT = {
   method: 'POST',
@@ -91,6 +93,7 @@ it('account-T23 signs out locally and account-T24 cancels running turns before r
   const reply = Promise.withResolvers<Response>()
   const requested = Promise.withResolvers<undefined>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockImplementationOnce((_url, init) => {
       const signal = init?.signal
@@ -113,8 +116,8 @@ it('account-T23 signs out locally and account-T24 cancels running turns before r
     expect(other.cancel).toHaveBeenCalledExactlyOnceWith(CANCELLATION, { keepInbox: true })
     expect(idle.cancel).not.toHaveBeenCalled()
     await requested.promise
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
 
     const reopened = new Context()
     const credentials = reopened.plugin(LocalCredentialProvider, { path, watch: false })
@@ -128,6 +131,7 @@ it('account-T23 signs out locally and account-T24 cancels running turns before r
 
 it('account-T25 leaves idle agents alone when there is no running work', async () => {
   vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
   const idle = task('idle', 'intranet')
@@ -141,6 +145,7 @@ it('account-T25 leaves idle agents alone when there is no running work', async (
 
 it('account-T26 retries network and HTTP 5xx failures with capped backoff and stops on 204', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
   for (let attempt = 0; attempt < 7; attempt += 1) {
@@ -153,25 +158,26 @@ it('account-T26 retries network and HTTP 5xx failures with capped backoff and st
   await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   await vi.advanceTimersByTimeAsync(0)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
 
   const delays = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]
   for (const [index, delay] of delays.entries()) {
     await vi.advanceTimersByTimeAsync(delay - 1)
-    expect(fetcher).toHaveBeenCalledTimes(2 + index)
-    await vi.advanceTimersByTimeAsync(1)
     expect(fetcher).toHaveBeenCalledTimes(3 + index)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetcher).toHaveBeenCalledTimes(4 + index)
     expect(fetcher).toHaveBeenLastCalledWith(AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
   }
 
   await vi.advanceTimersByTimeAsync(120_000)
-  expect(fetcher).toHaveBeenCalledTimes(10)
+  expect(fetcher).toHaveBeenCalledTimes(11)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   expect(notices).toEqual([['stored'], ['signed-out', 'user', FIRST_PROFILE.username]])
 })
 
 it('stops retrying a permanent HTTP failure', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockResolvedValueOnce(Response.json({ error: { code: 'invalid_request' } }, { status: 400 }))
   const { ctx } = await boot()
@@ -180,12 +186,13 @@ it('stops retrying a permanent HTTP failure', async () => {
   await ctx.enterpriseIdentity.signOut()
   await vi.advanceTimersByTimeAsync(120_000)
 
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
 })
 
 it('account-T27 concurrent and repeated sign-out calls share one deletion and one revocation', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
   const remove = vi.spyOn(LocalCredentialProvider.prototype, 'deleteRecord')
@@ -200,7 +207,7 @@ it('account-T27 concurrent and repeated sign-out calls share one deletion and on
   await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
 
   expect(remove).toHaveBeenCalledExactlyOnceWith(KEY)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   expect(fetcher).toHaveBeenLastCalledWith(AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
   expect(running.cancel).toHaveBeenCalledExactlyOnceWith(CANCELLATION, { keepInbox: true })
   expect(notices).toEqual([['stored'], ['signed-out', 'user', FIRST_PROFILE.username]])
@@ -208,6 +215,7 @@ it('account-T27 concurrent and repeated sign-out calls share one deletion and on
 
 it('account-T28 a retry for the old account never revokes or changes the new login', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
     .mockResolvedValueOnce(Response.json(SECOND))
@@ -217,15 +225,15 @@ it('account-T28 a retry for the old account never revokes or changes the new log
 
   await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
   await vi.advanceTimersByTimeAsync(0)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   await expect(ctx.enterpriseIdentity.startSignIn({ ...LOGIN, username: SECOND.username })).resolves.toMatchObject({
     status: 'signed-in', profile: { userId: SECOND.userId },
   })
   await vi.advanceTimersByTimeAsync(1_000)
 
-  expect(fetcher).toHaveBeenCalledTimes(4)
-  expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
-  expect(fetcher).toHaveBeenNthCalledWith(4, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
+  expect(fetcher).toHaveBeenCalledTimes(5)
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
+  expect(fetcher).toHaveBeenNthCalledWith(5, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
   await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-second-access')
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({
     payload: { refreshToken: 'fixture-second-refresh', profile: { userId: SECOND.userId } },
@@ -237,6 +245,7 @@ it('a late login response cannot restore credentials after sign-out', async () =
   const started = Promise.withResolvers<AbortSignal | null | undefined>()
   const reply = Promise.withResolvers<Response>()
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockImplementationOnce((_url, init) => { started.resolve(init?.signal); return reply.promise })
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -252,8 +261,8 @@ it('a late login response cannot restore credentials after sign-out', async () =
     await lateLogin
   }
 
-  expect(fetcher).toHaveBeenCalledTimes(3)
-  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
+  expect(fetcher).toHaveBeenCalledTimes(4)
+  expect(fetcher).toHaveBeenNthCalledWith(4, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
   expect(notices).toEqual([['stored'], ['signed-out', 'user', FIRST_PROFILE.username]])
@@ -261,6 +270,7 @@ it('a late login response cannot restore credentials after sign-out', async () =
 
 it('cancels a pending retry when the identity plugin unloads and never resumes it at startup', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
     .mockResolvedValueOnce(Response.json(FIRST))
     .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
   const { ctx, identity } = await boot()
@@ -268,7 +278,7 @@ it('cancels a pending retry when the identity plugin unloads and never resumes i
 
   await ctx.enterpriseIdentity.signOut()
   await vi.advanceTimersByTimeAsync(0)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
   await identity.dispose()
 
   const restarted = ctx.plugin(EnterpriseIdentity)
@@ -276,7 +286,8 @@ it('cancels a pending retry when the identity plugin unloads and never resumes i
   await restarted
   await vi.advanceTimersByTimeAsync(120_000)
 
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  // The revocation retry never resumes; the restarted provider only reloads company options.
+  expect(fetcher).toHaveBeenCalledTimes(4)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
 })

@@ -13,6 +13,8 @@ const ERRORS = {
   model_exists: { status: 409, message: '模型 ID 已存在' },
   model_not_allowed: { status: 403, message: '无法使用此模型' },
   company_exists: { status: 409, message: '单位名称已存在' },
+  company_required: { status: 400, message: '请选择单位' },
+  company_mismatch: { status: 403, message: '所选单位与账号所属单位不匹配' },
   company_cycle: { status: 409, message: '不能将该单位移动到自身或其下属单位之下' },
   company_in_use: { status: 409, message: '该单位仍关联下属单位或用户，无法删除' },
   department_exists: { status: 409, message: '该单位下已存在同名部门' },

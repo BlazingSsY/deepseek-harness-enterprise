@@ -11,6 +11,14 @@ export type EnterpriseSignInAttemptId = Branded<'EnterpriseSignInAttemptId'>
 export interface EnterpriseSignInInput {
   readonly username: string
   readonly password: string
+  /** Company selected on the sign-in form; omitted for administrator sign-ins. */
+  readonly companyId?: string
+}
+
+/** Public company option for the sign-in company selector. */
+export interface EnterpriseCompanyOption {
+  readonly id: string
+  readonly name: string
 }
 
 /** Credentials submitted for one enterprise password change request. */
@@ -33,6 +41,8 @@ export type EnterpriseSignInErrorCode =
   | 'invalid-credentials'
   | 'account-locked'
   | 'account-disabled'
+  | 'company-required'
+  | 'company-mismatch'
   | 'password-unchanged'
   | 'session-expired'
   | 'session-revoked'
@@ -73,6 +83,8 @@ export interface EnterpriseAccountView {
   readonly status: EnterpriseAccountStatus
   readonly attempt: EnterpriseSignInAttemptView | null
   readonly profile: EnterpriseProfile | null
+  /** Company options for the sign-in selector, once the authentication server has supplied them. */
+  readonly companies?: readonly EnterpriseCompanyOption[]
   /** Whether a startup refresh blocked by a network or TLS failure can be retried. */
   readonly canRetryStartupRefresh?: boolean
 }

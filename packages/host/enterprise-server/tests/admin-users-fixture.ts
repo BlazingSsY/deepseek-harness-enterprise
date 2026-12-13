@@ -23,6 +23,13 @@ export function credential(): string {
   return randomBytes(24).toString('base64url')
 }
 
+/** Resolve a user's current company id so client-scope logins can select it (LGN-02). */
+export function companyOf(dbPath: string, username: string): string | undefined {
+  using db = new DatabaseSync(dbPath, { readOnly: true })
+  const companyId = db.prepare('SELECT company_id AS companyId FROM users WHERE username = ?').get(username)?.['companyId']
+  return typeof companyId === 'string' ? companyId : undefined
+}
+
 export async function tokenBody(response: Response) {
   expect(response.status).toBe(200)
   const body: unknown = await response.json()
@@ -131,8 +138,9 @@ export async function userAdminFixture(maxCsvBodyBytes = 10_485_760) {
     companyDepartment(companyId: string, method: string, suffix = '', data?: object, token = adminToken) {
       return json('/admin/api/companies/' + companyId + '/departments' + suffix, method, data, token)
     },
-    login(username = 'u1001', password = memberPassword) {
-      return json('/auth/login', 'POST', { username, password })
+    login(username = 'u1001', password = memberPassword, companyId?: string) {
+      const company = companyId ?? companyOf(dbConfig.dbPath, username)
+      return json('/auth/login', 'POST', { username, password, ...(company === undefined ? {} : { companyId: company }) })
     },
     change(token: string, oldPassword: string, newPassword: string) {
       return json('/auth/change-password', 'POST', { oldPassword, newPassword }, token)

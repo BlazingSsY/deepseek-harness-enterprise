@@ -33,6 +33,7 @@ async function gatewayFixture(mustChangePassword = false, upstreamBase = 'https:
   const dbPath = join(root, 'enterprise.sqlite')
   const dbConfig = { dbPath, bootstrapAdminUsername: USERNAME, bootstrapAdminPassword: passphrase }
   let userId: string
+  let userCompanyId: string
   {
     using db = await openEnterpriseDb(dbConfig)
     db.prepare(`
@@ -42,6 +43,9 @@ async function gatewayFixture(mustChangePassword = false, upstreamBase = 'https:
     const id = db.prepare('SELECT id FROM users WHERE username = ?').get(USERNAME)?.id
     assert(typeof id === 'string')
     userId = id
+    const companyId = db.prepare('SELECT company_id FROM users WHERE username = ?').get(USERNAME)?.company_id
+    assert(typeof companyId === 'string')
+    userCompanyId = companyId
     const insertKey = db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)
     `)
@@ -82,10 +86,10 @@ async function gatewayFixture(mustChangePassword = false, upstreamBase = 'https:
   }
 
   return {
-    origin, clientKey, alternateClientKey, userId,
+    origin, clientKey, alternateClientKey, userId, userCompanyId,
     advance(ms: number) { now += ms },
-    login(credential = passphrase) {
-      return post('login', { username: USERNAME, password: credential })
+    login(credential = passphrase, companyId: string | undefined = userCompanyId) {
+      return post('login', { username: USERNAME, password: credential, ...(companyId === undefined ? {} : { companyId }) })
     },
     refresh(token: string) {
       return post('refresh', { refreshToken: token })

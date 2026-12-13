@@ -11,7 +11,7 @@ import {
   usersRoute,
 } from './http/admin-routes.ts'
 import { createAdminStatic } from './http/admin-static.ts'
-import { createChangePasswordHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
+import { createChangePasswordHandler, createCompaniesHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
 import { gatewayRoutes } from './http/gateway-routes.ts'
 import { AdminAuditRecorder, AuditLogService } from './services/audit-log-service.ts'
 import { AuthService } from './services/auth-service.ts'
@@ -99,6 +99,11 @@ export default class EnterpriseServer extends Service {
       const now = config.clock ?? Date.now
       const auth = new AuthService(db, now)
       yield () => auth.close()
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/companies',
+        handler: createCompaniesHandler(db),
+      })
       yield ctx.webServer.register({
         kind: 'exact',
         path: '/auth/login',

@@ -51,9 +51,13 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
   const passphrase = randomBytes(24).toString('base64url')
   const dbConfig = { dbPath: join(root, 'enterprise.sqlite'), bootstrapAdminUsername: 'u1001', bootstrapAdminPassword: passphrase }
   const now = 1_763_600_000_000
+  let companyId: string | undefined
   {
     using db = await openEnterpriseDb(dbConfig)
     db.exec("UPDATE users SET role = 'user', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    const rawCompanyId = db.prepare("SELECT company_id FROM users WHERE username = 'u1001'").get()?.company_id
+    companyId = typeof rawCompanyId === 'string' ? rawCompanyId : undefined
+    assert(companyId !== undefined)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
       VALUES ('ck_0000000000000001', 'Fixture', ?, ?, 'active', ?)
@@ -102,7 +106,7 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
     return JSON.parse(body)
   }
 
-  const login = await readSafeResponse(await post('/auth/login', { username: 'u1001', password: passphrase }), 'login', 200)
+  const login = await readSafeResponse(await post('/auth/login', { username: 'u1001', password: passphrase, companyId }), 'login', 200)
   assert(typeof login === 'object' && login !== null && 'refreshToken' in login && typeof login.refreshToken === 'string')
   assert('accessToken' in login && typeof login.accessToken === 'string')
   const refreshed = await readSafeResponse(
@@ -193,9 +197,13 @@ it('T35 excludes upstream credentials and prompt payloads from streaming, nonstr
   const passphrase = randomBytes(24).toString('base64url')
   const dbConfig = { dbPath: join(root, 'enterprise.sqlite'), bootstrapAdminUsername: 'u1001', bootstrapAdminPassword: passphrase }
   const now = 1_763_600_000_000
+  let companyId: string | undefined
   {
     using db = await openEnterpriseDb(dbConfig)
     db.exec("UPDATE users SET role = 'user', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    const rawCompanyId = db.prepare("SELECT company_id FROM users WHERE username = 'u1001'").get()?.company_id
+    companyId = typeof rawCompanyId === 'string' ? rawCompanyId : undefined
+    assert(companyId !== undefined)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
       VALUES ('ck_0000000000000001', 'Fixture', ?, ?, 'active', ?)
@@ -228,7 +236,7 @@ it('T35 excludes upstream credentials and prompt payloads from streaming, nonstr
   const loginResponse = await fetch(origin + '/auth/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ username: 'u1001', password: passphrase }),
+    body: JSON.stringify({ username: 'u1001', password: passphrase, companyId }),
   })
   expect(loginResponse.status).toBe(200)
   const loginBody: unknown = await loginResponse.json()

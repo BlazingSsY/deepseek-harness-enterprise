@@ -577,6 +577,8 @@ describe('enterprise attempt state', () => {
       'invalid-credentials': '账号名或密码错误',
       'account-locked': '账号已锁定，请 15 分钟后再试',
       'account-disabled': '账号已停用，请联系管理员',
+      'company-required': '请选择单位',
+      'company-mismatch': '所选单位与账号所属单位不匹配',
       'password-unchanged': '新密码不能与旧密码相同，请重新输入',
       'session-expired': '登录已过期，请重新登录',
       'session-revoked': '登录已失效，请重新登录',

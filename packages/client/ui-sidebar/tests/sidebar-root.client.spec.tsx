@@ -230,8 +230,8 @@ describe('SidebarRoot shell', () => {
     const identity = container.querySelector(`.${css.brandIdentity}`)!
     expect(Array.from(identity.children, child => child.className)).toEqual([css.brandMark, css.brandDivider, css.brandName])
     const mark = identity.querySelector('img[alt=""]')!
-    expect(mark.getAttribute('height')).toBe('23')
-    expect(mark.getAttribute('width')).toBe('74')
+    expect(mark.getAttribute('height')).toBe('20')
+    expect(mark.getAttribute('width')).toBe('65')
     expect(identity.querySelector(`.${css.brandName}`)?.textContent).toBe('JZ Harness')
     expect(screen.queryByText(/1\.2\.3/)).toBeNull()
     expect(container.querySelector('[data-copy-version]')).toBeNull()

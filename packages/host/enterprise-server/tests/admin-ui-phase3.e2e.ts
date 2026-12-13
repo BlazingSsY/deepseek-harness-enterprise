@@ -104,10 +104,17 @@ function client(origin: string) {
   }
   return {
     call,
+    /** Resolve a company id by its pure name from the admin organization tree. */
+    async companyIdByName(token: string, name: string): Promise<string> {
+      const tree = await call<{ companies: Array<{ id: string; name: string }> }>('/admin/api/org/tree', { token })
+      const company = tree.companies.find(row => row.name === name)
+      if (company === undefined) throw new Error(`company not found: ${name}`)
+      return company.id
+    },
     /** Sign a regular user in to the gateway, completing the mandatory first password change. */
-    async userToken(username: string, password: string): Promise<string> {
+    async userToken(username: string, password: string, companyId?: string): Promise<string> {
       const first = await call<{ accessToken: string; mustChangePassword: boolean }>('/auth/login', {
-        method: 'POST', body: { username, password },
+        method: 'POST', body: { username, password, ...(companyId === undefined ? {} : { companyId }) },
       })
       if (!first.mustChangePassword) return first.accessToken
       const changed = await call<{ accessToken: string }>('/auth/change-password', {
@@ -288,8 +295,8 @@ describe('enterprise admin UI phase 3 (offline browser)', () => {
         },
       })
       const clientKey = (await http.call<{ key: string }>('/admin/api/client-keys', { method: 'POST', token: admin.accessToken, body: { name: 'e2e' } })).key
-      const liMingToken = await http.userToken('li.ming', liMingPassword)
-      const wangToken = await http.userToken('wang.wu', wangPassword)
+      const liMingToken = await http.userToken('li.ming', liMingPassword, await http.companyIdByName(admin.accessToken, INSTITUTE_A1))
+      const wangToken = await http.userToken('wang.wu', wangPassword, await http.companyIdByName(admin.accessToken, FACTORY_A2))
       expect(await http.visibleModels(wangToken, clientKey)).toContain(MODEL_ID)
 
       // --- Model view: restrict the model to the institute only, using the branch helper first.
