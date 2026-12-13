@@ -1,7 +1,7 @@
 /**
  * Enterprise authentication screens mounted inside the shared workspace overlay:
- * the aviation controlled-style canvas (LGN-01) with a right-floating light card,
- * and the non-dismissible confidentiality banner (SEC-01) above it.
+ * the aviation controlled-style canvas (LGN-01) with a right-floating light card.
+ * The confidentiality banner (SEC-01) appears only on the main app after sign-in.
  */
 import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -151,17 +151,6 @@ function CredentialsForm({ view, t, start, changePassword, retryStartupRefresh, 
   </section>
 }
 
-/** Non-dismissible confidentiality warning shown before sign-in. */
-function ClassifiedBanner({ t }: { t: Translate }) {
-  return <div className={css.classifiedBanner} role="note" data-classified-banner>
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path d="M8 1.2 14.6 13.6a.6.6 0 0 1-.53.88H1.93a.6.6 0 0 1-.53-.88Z" fill="currentColor" />
-      <path d="M7.25 5.5h1.5v4.25h-1.5Zm0 5.5h1.5v1.5h-1.5Z" fill="#fff" />
-    </svg>
-    <span>{t('classifiedWarning')}</span>
-  </div>
-}
-
 /**
  * Block workspace interaction until the enterprise account finishes authentication.
  * @param props - authoritative view, credential operations and current locale.
@@ -170,7 +159,7 @@ function ClassifiedBanner({ t }: { t: Translate }) {
 export function EnterpriseLoginOverlay(props: EnterpriseLoginProps) {
   const { view, t } = props
   if (view?.status === 'signed-in') return null
-  return <OnboardingSurface variant="enterprise-login" banner={<ClassifiedBanner t={t} />}>
+  return <OnboardingSurface variant="enterprise-login">
     {view === undefined
       ? <div className={css.card}><BrandHeader t={t} /><p className={css.loading} role="status">{t('loading')}</p></div>
       : <CredentialsForm key={view.status} {...props} />}

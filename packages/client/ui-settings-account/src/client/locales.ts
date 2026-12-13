@@ -68,7 +68,6 @@ export const en = {
   enterpriseShowPassword: 'Show password',
   enterpriseHidePassword: 'Hide password',
   enterpriseContactAdmin: 'For help, contact your system administrator.',
-  classifiedWarning: 'Do not process, store, or transmit classified files',
 } as const
 /** Account locale keys. */
 export type AccountKey = keyof typeof en
@@ -139,7 +138,6 @@ export const zh: Record<AccountKey, string> = {
   enterpriseShowPassword: '显示密码',
   enterpriseHidePassword: '隐藏密码',
   enterpriseContactAdmin: '如有疑问请联系系统管理员',
-  classifiedWarning: '禁止处理、存储、传输涉密文件',
 }
 
 /** Japanese copy, checked against the English keys. */
@@ -234,7 +232,6 @@ export const ja = {
   enterpriseShowPassword: 'パスワードを表示',
   enterpriseHidePassword: 'パスワードを隠す',
   enterpriseContactAdmin: 'ご不明な点はシステム管理者にお問い合わせください。',
-  classifiedWarning: '機密ファイルの処理・保存・送信は禁止されています',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -304,7 +301,6 @@ export const es = {
   enterpriseShowPassword: 'Mostrar contraseña',
   enterpriseHidePassword: 'Ocultar contraseña',
   enterpriseContactAdmin: 'Si tienes dudas, contacta con el administrador del sistema.',
-  classifiedWarning: 'Prohibido procesar, almacenar o transmitir archivos clasificados',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -374,7 +370,6 @@ export const fr = {
   enterpriseShowPassword: 'Afficher le mot de passe',
   enterpriseHidePassword: 'Masquer le mot de passe',
   enterpriseContactAdmin: 'Pour toute question, contactez l’administrateur système.',
-  classifiedWarning: 'Interdiction de traiter, stocker ou transmettre des fichiers classifiés',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -444,7 +439,6 @@ export const de = {
   enterpriseShowPassword: 'Passwort anzeigen',
   enterpriseHidePassword: 'Passwort verbergen',
   enterpriseContactAdmin: 'Bei Fragen wenden Sie sich an die Systemadministration.',
-  classifiedWarning: 'Verarbeitung, Speicherung und Übertragung von Verschlusssachen verboten',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -514,7 +508,6 @@ export const ru = {
   enterpriseShowPassword: 'Показать пароль',
   enterpriseHidePassword: 'Скрыть пароль',
   enterpriseContactAdmin: 'По всем вопросам обращайтесь к системному администратору.',
-  classifiedWarning: 'Запрещено обрабатывать, хранить и передавать секретные файлы',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -584,5 +577,4 @@ export const pt = {
   enterpriseShowPassword: 'Mostrar senha',
   enterpriseHidePassword: 'Ocultar senha',
   enterpriseContactAdmin: 'Em caso de dúvidas, contate o administrador do sistema.',
-  classifiedWarning: 'Proibido processar, armazenar ou transmitir arquivos classificados',
 } satisfies Record<keyof typeof en, string>

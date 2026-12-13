@@ -198,6 +198,8 @@ describe('AppFrame', () => {
     const banner = getByRole('note')
     expect(banner.textContent).toBe('禁止处理、存储、传输涉密文件')
     expect(banner.querySelector('button')).toBeNull()
+    // PRD v3.2 §3.6.2: plain bold red text only, without the warning-triangle icon.
+    expect(banner.querySelector('svg')).toBeNull()
     const center = banner.parentElement!
     expect(center.firstElementChild).toBe(banner)
     expect(banner.nextElementSibling?.querySelector('[data-testid="main-content"]')).not.toBeNull()

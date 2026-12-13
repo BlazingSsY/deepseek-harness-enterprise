@@ -78,35 +78,30 @@
    above the main panel, so every main view (empty hero, long conversations,
    global panels) keeps it in sight. The inline start clears the shell.leading
    seat and macOS traffic lights whenever the frame publishes that clearance;
-   the seat stays above the banner (z-index 15) and keeps its own geometry. */
+   the seat stays above the banner (z-index 15) and keeps its own geometry.
+   PRD v3.2 §3.6.2: bold red text only, no fill, border or icon, so it sits
+   directly on the centre column's own surface. */
 .classifiedBanner {
   box-sizing: border-box;
   display: flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-width: 0;
-  height: 30px;
+  height: 38px;
   padding-inline: var(--dsh-frame-leading-clearance, 12px) 12px;
-  background: #fef2f2;
-  border-bottom: 1px solid #fecaca;
-  color: #d92d20;
-  font-size: 13px;
+  background: transparent;
+  border: none;
+  color: #dc2626;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  line-height: 18px;
+  line-height: 24px;
   user-select: none;
 }
 
 :global([data-ds-dark-theme]) .classifiedBanner {
-  background: rgba(220, 38, 38, 0.16);
-  border-bottom-color: rgba(248, 113, 113, 0.3);
-  color: #f87171;
-}
-
-.classifiedIcon {
-  flex: none;
+  color: #ff4d4f;
 }
 
 .classifiedText {

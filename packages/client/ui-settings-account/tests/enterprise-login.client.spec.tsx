@@ -37,7 +37,7 @@ it('blocks workspace interaction before the first frame and restores it at sign-
   expect(screen.queryByLabelText('账号名')).toBeNull()
 })
 
-it('renders the aviation controlled card with the brand, badge and confidentiality banner', () => {
+it('renders the aviation controlled card with the brand and badge but no confidentiality banner', () => {
   const props = actions()
   const view = render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
   const overlay = document.querySelector<HTMLElement>('[data-variant="enterprise-login"]')
@@ -50,15 +50,16 @@ it('renders the aviation controlled card with the brand, badge and confidentiali
   expect(screen.getByText('如有疑问请联系系统管理员')).toBeDefined()
   expect(screen.getByPlaceholderText('请输入账号名')).toBeDefined()
   expect(screen.getByPlaceholderText('请输入密码')).toBeDefined()
-  const banner = screen.getByRole('note')
-  expect(banner.textContent).toBe('禁止处理、存储、传输涉密文件')
-  expect(banner.querySelector('button')).toBeNull()
+  // PRD v3.2 §3.6.2: the login page carries no top warning bar; SEC-01 lives on the main app.
+  expect(screen.queryByRole('note')).toBeNull()
+  expect(document.querySelector('[data-classified-banner]')).toBeNull()
+  expect(overlay!.textContent).not.toContain('禁止处理、存储、传输涉密文件')
   expect(overlay!.textContent).not.toMatch(/航空RAG|演示公司|孙经理|一级单位|二级单位|三级单位/)
   view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'password-change-required' }} />)
   expect(screen.getByRole('dialog', { name: '修改密码' }).textContent).toContain('机载Harness办公助手')
-  expect(screen.getByRole('note').textContent).toBe('禁止处理、存储、传输涉密文件')
+  expect(document.querySelector('[data-classified-banner]')).toBeNull()
   view.rerender(<EnterpriseLoginOverlay {...props} view={undefined} />)
-  expect(screen.getByRole('note').textContent).toBe('禁止处理、存储、传输涉密文件')
+  expect(document.querySelector('[data-classified-banner]')).toBeNull()
 })
 
 it('toggles password visibility without submitting the form', () => {

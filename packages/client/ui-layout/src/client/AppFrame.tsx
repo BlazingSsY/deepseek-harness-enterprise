@@ -48,10 +48,6 @@ export type AppFrameProps =
 function ClassifiedBanner({ useClassifiedWarning }: Pick<AppFrameProps, 'useClassifiedWarning'>) {
   const warning = useClassifiedWarning(text => text)
   return <div className={css.classifiedBanner} role="note" data-classified-banner>
-    <svg className={css.classifiedIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path d="M8 1.2 14.6 13.6a.6.6 0 0 1-.53.88H1.93a.6.6 0 0 1-.53-.88Z" fill="currentColor" />
-      <path d="M7.25 5.5h1.5v4.25h-1.5Zm0 5.5h1.5v1.5h-1.5Z" fill="#fff" />
-    </svg>
     <span className={css.classifiedText}>{warning}</span>
   </div>
 }
