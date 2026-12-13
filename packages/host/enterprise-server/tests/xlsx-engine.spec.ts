@@ -113,6 +113,27 @@ describe('xlsx writer and reader round-trip', () => {
     expect(xml).toContain('numFmtId="49"')
   })
 
+  it('emits a column-level text style so empty rows of the employee number column stay text', () => {
+    const bytes = buildTable([['zhang.san', '张三', '00101', 'C', 'D', '{{SECRET_l8ogfl8n}}']])
+    const xml = bytes.toString('utf8')
+    // The <cols> block precedes <sheetData> and covers the whole column, so
+    // values an administrator types into later empty rows keep leading zeros.
+    expect(xml).toContain('<cols><col min="3" max="3" width="18" style="1" customWidth="1"/></cols><sheetData>')
+    // Without text columns nothing is emitted.
+    const plain = buildUserXlsx({ headers: HEADERS, rows: [['a', 'b', 'c', 'd', 'e', 'f']] })
+    expect(plain.toString('utf8')).not.toContain('<cols>')
+    // Several text columns are emitted in ascending, unique order.
+    const several = buildUserXlsx({
+      headers: HEADERS, rows: [['a', 'b', 'c', 'd', 'e', 'f']],
+      textColumns: [4, 2, 2, 0],
+    })
+    expect(several.toString('utf8')).toContain(
+      '<cols><col min="1" max="1" width="18" style="1" customWidth="1"/>'
+      + '<col min="3" max="3" width="18" style="1" customWidth="1"/>'
+      + '<col min="5" max="5" width="18" style="1" customWidth="1"/></cols><sheetData>',
+    )
+  })
+
   it('reads shared strings, inline strings, str results, booleans, and numeric cells', () => {
     const sharedStrings = '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
       + '<si><t>账号名</t></si>'
@@ -209,6 +230,55 @@ describe('xlsx safety limits', () => {
     } catch (error) {
       expect((error as UserXlsxError).code).toBe('too_large')
     }
+  })
+
+  it('rejects multi-entry deflate bombs that spoof a zero uncompressedSize', () => {
+    // Each entry inflates to 20 MB but declares uncompressedSize = 0 in the
+    // central directory and local header. The declared-size pre-check sees
+    // nothing, so the cumulative actual-byte budget must fail the second entry.
+    const entryCount = 4
+    const entries = [
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+    ]
+    for (let index = 0; index < entryCount; index += 1) {
+      const spoofed = zipEntry('xl/worksheets/sheet' + String(index + 1) + '.xml', Buffer.alloc(20 * 1024 * 1024, 0x41), 8)
+      spoofed.uncompressedSize = 0
+      entries.push(spoofed)
+    }
+    try {
+      parseUserXlsx(buildZip(entries))
+      expect.unreachable('spoofed-size bomb accepted')
+    } catch (error) {
+      expect((error as UserXlsxError).code).toBe('too_large')
+    }
+  })
+
+  it('resolves worksheet relationships whose r:id contains regex metacharacters', () => {
+    const sheetBytes = Buffer.from(sheetXml('<row r="1"><c r="A1" t="inlineStr"><is><t>账号名</t></is></c></row>'), 'utf8')
+    const metacharWorkbook = '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId[1](*)"/></sheets></workbook>'
+    const metacharRels = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId[1](*)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>'
+    // The attribute is compared for plain equality, so the metacharacters are
+    // data, never a RegExp, and the relationship still resolves.
+    const bytes = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/workbook.xml', Buffer.from(metacharWorkbook, 'utf8'), 0),
+      zipEntry('xl/_rels/workbook.xml.rels', Buffer.from(metacharRels, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet2.xml', sheetBytes, 0),
+    ])
+    expect(() => parseUserXlsx(bytes)).not.toThrow()
+    expect(parseUserXlsx(bytes).headers).toEqual(['账号名'])
+    // An unresolvable metacharacter id falls back to sheet1 instead of throwing.
+    const unmatchedRels = metacharRels.replaceAll('rId[1](*)', 'rId-other')
+    const fallback = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/workbook.xml', Buffer.from(metacharWorkbook, 'utf8'), 0),
+      zipEntry('xl/_rels/workbook.xml.rels', Buffer.from(unmatchedRels, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', sheetBytes, 0),
+    ])
+    expect(parseUserXlsx(fallback).headers).toEqual(['账号名'])
   })
 
   it('rejects worksheets with more than 5,000 data rows', () => {

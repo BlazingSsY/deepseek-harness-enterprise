@@ -198,6 +198,29 @@ describe('administrator user management', () => {
     expect(await moved.json()).toMatchObject({ companyId: COMPANY_C1_ID, company: 'C1', department: 'D1' })
   })
 
+  it('T56c rejects usernames containing internal whitespace and preserves credentials verbatim', async () => {
+    const fixture = await userAdminFixture()
+    for (const username of ['li ming', 'li\tming', 'li\nming']) {
+      await expectApiError(await fixture.user('POST', '', { ...createInput('u4101'), username }),
+        400, 'invalid_request', 'username')
+    }
+    expect(fixture.rows("SELECT count(*) AS count FROM users WHERE username LIKE 'u410%'")).toEqual([{ count: 0 }])
+
+    // Leading and trailing credential characters are significant: the stored
+    // hash is derived from the exact submitted bytes, never a trimmed copy.
+    const exact = ' Qwerty-9701 '
+    const created = await fixture.user('POST', '', { ...createInput('u4102'), password: exact })
+    expect(created.status).toBe(201)
+    const body = await tokenBody(await fixture.login('u4102', exact))
+    expect(body).toHaveProperty('mustChangePassword', true)
+    await expectApiError(await fixture.login('u4102', exact.trim()), 401, 'invalid_credentials')
+    // A whitespace-only or too-short credential is refused up front.
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4103'), password: '   ' }),
+      400, 'invalid_request', 'password')
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4104'), password: 'Ab1-9zz' }),
+      400, 'invalid_request', 'password')
+  })
+
   it('T61 prevents both disabling and demoting the last active administrator', async () => {
     const fixture = await userAdminFixture()
     const [admin] = fixture.rows("SELECT id FROM users WHERE role = 'admin'")

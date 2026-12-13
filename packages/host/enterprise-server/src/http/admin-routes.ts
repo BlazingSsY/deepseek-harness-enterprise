@@ -413,7 +413,10 @@ function rowsFromCells(rows: readonly XlsxRow[], mapping: Record<UserImportField
   return rows.map((row) => {
     const values = {} as Record<UserImportField, string>
     for (const field of USER_IMPORT_FIELDS) {
-      values[field] = (row.cells[mapping[field]] ?? '').trim()
+      // The credential cell is preserved verbatim; every other field is trimmed.
+      values[field] = field === 'password'
+        ? (row.cells[mapping[field]] ?? '')
+        : (row.cells[mapping[field]] ?? '').trim()
     }
     return { line: row.line, values }
   })
@@ -434,7 +437,9 @@ async function readImportFile(req: IncomingMessage, maxBytes: number): Promise<P
       if (record === undefined || record.length === 0) continue
       const values = {} as Record<UserImportField, string>
       for (const field of USER_IMPORT_FIELDS) {
-        values[field] = (record[mapped[field]] ?? '').trim()
+        values[field] = field === 'password'
+          ? (record[mapped[field]] ?? '')
+          : (record[mapped[field]] ?? '').trim()
       }
       rows.push({ line: index, values })
     }

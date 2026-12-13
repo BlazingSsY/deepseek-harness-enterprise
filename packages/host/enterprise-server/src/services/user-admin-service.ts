@@ -97,6 +97,12 @@ const CHECK_MESSAGES: Record<string, string> = {
   duplicate_username_in_file: '账号名在文件内重复',
   duplicate_employee_no_in_file: '工号在文件内重复',
   company_not_found: '单位不存在，请先在组织分级中创建该单位',
+  username_whitespace: '账号名不能包含空白字符',
+}
+
+/** Whether a trimmed account name still contains internal whitespace. */
+function hasInternalWhitespace(value: string): boolean {
+  return /\s/u.test(value)
 }
 
 /**
@@ -114,6 +120,15 @@ export function parseNewUser(values: Record<string, unknown>):
     const value = values[field]
     if (typeof value !== 'string' || value.trim().length === 0) return { kind: 'invalid_request', field }
     required[field] = value.trim()
+  }
+  // The account name is the login credential: it is trimmed and may never
+  // contain internal whitespace of any kind.
+  if (hasInternalWhitespace(required.username)) return { kind: 'invalid_request', field: 'username' }
+  // The credential itself is kept verbatim (leading and trailing characters
+  // included); only emptiness and the minimum length are validated.
+  const submittedPassword = values['password']
+  if (typeof submittedPassword !== 'string' || submittedPassword.trim().length === 0 || submittedPassword.length < 8) {
+    return { kind: 'invalid_request', field: 'password' }
   }
   const departmentId = values['departmentId']
   if (departmentId !== undefined && (typeof departmentId !== 'string' || departmentId.length === 0)) {
@@ -140,7 +155,7 @@ export function parseNewUser(values: Record<string, unknown>):
     companyId: required.companyId,
     ...(departmentId === undefined ? {} : { departmentId }),
     ...(departmentName === undefined ? {} : { departmentName: departmentName.trim() }),
-    password: required.password,
+    password: submittedPassword,
     role: role ?? 'user',
     mustChangePassword: mustChangePassword ?? true,
   }
@@ -160,7 +175,10 @@ function parseCsvRows(csv: string): { rows: UserImportRow[] } | { missing: UserI
     if (record === undefined || record.length === 0) continue
     const values = {} as Record<UserImportField, string>
     for (const field of USER_IMPORT_FIELDS) {
-      values[field] = (record[mapped[field]] ?? '').trim()
+      // The credential cell is preserved verbatim; every other field is trimmed.
+      values[field] = field === 'password'
+        ? (record[mapped[field]] ?? '')
+        : (record[mapped[field]] ?? '').trim()
     }
     rows.push({ line: index, values })
   }
@@ -240,6 +258,9 @@ export class UserAdminService {
         if (failed !== undefined) break
       }
       if (failed === undefined && values['password'].length < 8) failed = diagnostic('invalid_request', 'password')
+      if (failed === undefined && hasInternalWhitespace(values['username'].trim())) {
+        failed = diagnostic('invalid_request', 'username')
+      }
       if (failed === undefined && seenUsernames.has(values['username'])) failed = diagnostic('duplicate_username_in_file')
       if (failed === undefined && seenEmployeeNos.has(values['employeeNo'])) failed = diagnostic('duplicate_employee_no_in_file')
       if (failed !== undefined) {
@@ -301,6 +322,9 @@ export class UserAdminService {
         if (failure !== undefined) break
       }
       if (failure === undefined && values['password'].length < 8) failure = { code: 'invalid_request', field: 'password' }
+      if (failure === undefined && hasInternalWhitespace(values['username'].trim())) {
+        failure = { code: 'username_whitespace', field: 'username' }
+      }
       if (failure === undefined && seenUsernames.has(values['username'])) failure = { code: 'duplicate_username_in_file', field: 'username' }
       if (failure === undefined && seenEmployeeNos.has(values['employeeNo'])) failure = { code: 'duplicate_employee_no_in_file', field: 'employeeNo' }
       if (failure === undefined && findUserIdByUsername(this.db, values['username'].trim()) !== undefined) {

@@ -108,6 +108,10 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
   }
 
   let totalUncompressed = 0
+  // Cumulative ACTUAL extracted bytes. A spoofed zero "uncompressedSize" in the
+  // central directory or local header must never bypass the safety budget, so
+  // every stored and inflated entry is counted after extraction.
+  let totalActualBytes = 0
   const files = new Map<string, Buffer>()
   for (const entry of entries) {
     if (entry.name.endsWith('/')) continue
@@ -130,16 +134,27 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
     if (entry.method === 0) {
       data = raw
     } else if (entry.method === 8) {
+      // The deflate budget is whatever remains of the global cap after every
+      // earlier entry, so a multi-entry bomb fails closed instead of relying
+      // on the (spoofable) declared sizes.
+      const remaining = Math.max(0, XLSX_MAX_UNCOMPRESSED_BYTES - totalActualBytes)
+      if (entry.compressedSize > 0 && remaining === 0) {
+        throw new UserXlsxError('too_large', 'The .xlsx archive expands beyond the 32 MB safety limit.')
+      }
       try {
-        data = inflateRawSync(raw, { maxOutputLength: XLSX_MAX_UNCOMPRESSED_BYTES + 1 })
-      } catch {
+        data = inflateRawSync(raw, { maxOutputLength: remaining })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ERR_BUFFER_TOO_LARGE' || code === 'ERR_OUT_OF_RANGE') {
+          throw new UserXlsxError('too_large', 'The .xlsx archive expands beyond the 32 MB safety limit.')
+        }
         throw new UserXlsxError('invalid_archive', 'The uploaded file is not a valid .xlsx archive.')
       }
     } else {
       throw new UserXlsxError('invalid_archive', 'The uploaded file is not a valid .xlsx archive.')
     }
-    if (data.length > XLSX_MAX_UNCOMPRESSED_BYTES || data.length !== entry.uncompressedSize
-      && entry.uncompressedSize !== 0) {
+    totalActualBytes += data.length
+    if (totalActualBytes > XLSX_MAX_UNCOMPRESSED_BYTES) {
       throw new UserXlsxError('too_large', 'The .xlsx archive expands beyond the 32 MB safety limit.')
     }
     files.set(entry.name, data)
@@ -268,14 +283,16 @@ function parseWorksheet(xml: string, sharedStrings: string[], maxDataRows: numbe
       if (columnIndex === cells.length) cells.push(value)
       else if (value !== '') cells[columnIndex] = value
     }
-    const trimmed = cells.map(cell => cell.trim())
-    if (trimmed.every(cell => cell === '')) continue
+    // Header labels are matched case- and whitespace-insensitively, but data
+    // row cells are preserved verbatim so credential characters (including
+    // leading and trailing spaces) survive the round trip.
+    if (cells.every(cell => cell.trim() === '')) continue
     if (!sawHeader) {
-      headerCells = trimmed
+      headerCells = cells.map(cell => cell.trim())
       sawHeader = true
       continue
     }
-    rows.push({ line, cells: trimmed })
+    rows.push({ line, cells })
     if (rows.length > maxDataRows) {
       throw new UserXlsxError('too_many_rows', 'The worksheet exceeds the 5,000 data row limit.')
     }
@@ -291,9 +308,20 @@ function firstSheetPath(workbook: string | undefined, rels: string | undefined):
     const sheetMatch = /<sheet[\s/][^>]*>/u.exec(workbook)
     const relationshipId = sheetMatch === null ? undefined : /\br:id="([^"]*)"/u.exec(sheetMatch[0])?.[1]
     if (relationshipId !== undefined) {
-      const relPattern = new RegExp(`<Relationship[^>]*\\bId="${relationshipId}"[^>]*\\bTarget="([^"]*)"[^>]*/>`, 'u')
-      const relMatch = relPattern.exec(rels) ?? new RegExp(`<Relationship[^>]*\\bTarget="([^"]*)"[^>]*\\bId="${relationshipId}"[^>]*/>`, 'u').exec(rels)
-      const target = relMatch?.[1]
+      // Match relationships by plain attribute comparison only: an untrusted
+      // r:id value must never reach a dynamic RegExp where metacharacters
+      // could raise SyntaxError or steer the pattern.
+      let target: string | undefined
+      for (const element of rels.matchAll(/<Relationship\b[^>]*>/gu)) {
+        const attributes = element[0]
+        const id = /\bId="([^"]*)"/u.exec(attributes)?.[1]
+        if (id !== relationshipId) continue
+        const candidate = /\bTarget="([^"]*)"/u.exec(attributes)?.[1]
+        if (candidate !== undefined) {
+          target = candidate
+          break
+        }
+      }
       if (target !== undefined) {
         const normalized = target.replace(/^\//u, '')
         return normalized.startsWith('xl/') ? normalized : 'xl/' + normalized
@@ -474,7 +502,17 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 function sheetXml(table: XlsxTable): string {
   const textColumns = new Set(table.textColumns ?? [])
   const parts: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>']
-  parts.push('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>')
+  parts.push('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">')
+  // Column-level `@` text style: values admins type into empty rows of the text
+  // columns (employee numbers with leading zeros) keep their format too, not
+  // just the populated cells written below.
+  if (textColumns.size > 0) {
+    const columnDefinitions = [...textColumns].sort((one, two) => one - two)
+      .map(index => `<col min="${index + 1}" max="${index + 1}" width="18" style="1" customWidth="1"/>`)
+      .join('')
+    parts.push(`<cols>${columnDefinitions}</cols>`)
+  }
+  parts.push('<sheetData>')
   const writeRow = (cells: string[], line: number): void => {
     const cellXml: string[] = []
     for (let index = 0; index < cells.length; index += 1) {

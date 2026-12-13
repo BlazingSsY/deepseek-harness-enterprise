@@ -175,6 +175,41 @@ describe('xlsx user bulk import', () => {
     expect(idsSheet.rows[0]?.['cells'][2]).toBe('1001')
   })
 
+  it('rejects usernames with internal whitespace and keeps credentials verbatim on import', async () => {
+    const fixture = await userAdminFixture()
+    const secret = credential()
+    const spaced = ' Qwerty-8801 '
+    const bytes = importFile([
+      ['li ming', '李明', '00201', 'C1', '综合部', secret],
+      ['li\tming', '李明', '00202', 'C1', '综合部', secret],
+      ['wang.wu', '王五', '00203', 'C1', '综合部', spaced],
+    ])
+    expect(await responseBody(await upload(fixture, bytes))).toEqual({
+      created: 1,
+      failed: 2,
+      errors: [
+        { line: 2, username: 'li ming', employeeNo: '00201', code: 'invalid_request', field: 'username' },
+        { line: 3, username: 'li\tming', employeeNo: '00202', code: 'invalid_request', field: 'username' },
+      ],
+    })
+    // The imported account's credential is hashed from the exact cell bytes
+    // (spaces included), not a trimmed copy.
+    const signedIn = await tokenBody(await fixture.login('wang.wu', spaced))
+    expect(signedIn).toHaveProperty('mustChangePassword', true)
+    await expectApiError(await fixture.login('wang.wu', spaced.trim()), 401, 'invalid_credentials')
+
+    // The preview flags the same rows with the dedicated message.
+    const preview = await responseBody(await upload(fixture, importFile([
+      ['li ming', '李明', '00201', 'C1', '综合部', secret],
+      ['ok.user', '李明', '00204', 'C1', '新部门', secret],
+    ]), '/admin/api/users/import/preview'))
+    expect(preview['errorCount']).toBe(1)
+    expect((preview['rows'] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      line: 2, username: 'li ming', status: 'error', code: 'username_whitespace', field: 'username',
+      message: '账号名不能包含空白字符',
+    })
+  })
+
   it('requires an administrator for template, preview, import, and export', async () => {
     const fixture = await userAdminFixture()
     const member = (await tokenBody(await fixture.login())).accessToken
