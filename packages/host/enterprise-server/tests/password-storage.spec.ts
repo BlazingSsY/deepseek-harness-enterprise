@@ -69,10 +69,14 @@ it('T14 stores independently salted replacement hashes and keeps credentials out
 
   {
     using db = await openEnterpriseDb(config)
+    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
+    assert(typeof companyId === 'string' && typeof departmentId === 'string')
     db.prepare(
-      'INSERT INTO users (id, username, display_name, company, department, password_hash, role, status, must_change_password,'
-      + " created_at, updated_at) VALUES (?, ?, ?, '', '', ?, 'user', 'active', 1, ?, ?)",
-    ).run('usr_0123456789abcdef0123456789abcdef', secondUser, secondUser, hashPassword(initial), time, time)
+      'INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash, role, status, must_change_password,'
+      + " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 'active', 1, ?, ?)",
+    ).run('usr_0123456789abcdef0123456789abcdef', secondUser, secondUser, secondUser, companyId, '默认单位',
+      departmentId, '默认部门', hashPassword(initial), time, time)
   }
 
   const logPath = join(root, 'enterprise.log')
@@ -120,7 +124,7 @@ it('T14 stores independently salted replacement hashes and keeps credentials out
   assert(accessToken !== undefined)
   const rejected = await post('change-password', { oldPassword: wrong, newPassword: initial }, accessToken)
   expect(rejected.status).toBe(401)
-  expect(await rejected.json()).toEqual({ error: { code: 'invalid_credentials', message: '用户名或密码错误' } })
+  expect(await rejected.json()).toEqual({ error: { code: 'invalid_credentials', message: '账号名或密码错误' } })
 
   {
     using db = new DatabaseSync(config.dbPath, { readOnly: true })

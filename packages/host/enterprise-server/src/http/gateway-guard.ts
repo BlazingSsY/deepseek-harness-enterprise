@@ -4,12 +4,12 @@ import type { IncomingHttpHeaders } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import { verifyJwt } from '../crypto/jwt.ts'
 import { findActiveClientKeyId, findGatewayAccount, readAuthSetting, recordClientKeyUsage } from '../db/repository.ts'
-import type { ClientKeyId, EnterpriseUserId } from '../types.ts'
+import type { ClientKeyId, EnterpriseCompanyId, EnterpriseUserId } from '../types.ts'
 import { readBearerToken } from './auth-routes.ts'
 
 /** Outcome of authenticating a gateway HTTP request. */
 export type GatewayAuthentication =
-  | { kind: 'authorized'; userId: EnterpriseUserId; department: string; clientKeyId: ClientKeyId }
+  | { kind: 'authorized'; userId: EnterpriseUserId; companyId: EnterpriseCompanyId; clientKeyId: ClientKeyId }
   | { kind: 'client_key_invalid' | 'unauthorized' | 'token_expired' | 'account_disabled' | 'password_change_required' }
 
 /**
@@ -39,5 +39,5 @@ export function authenticateGatewayRequest(db: DatabaseSync, headers: IncomingHt
   if (claims.scope !== 'full') return { kind: 'password_change_required' }
 
   recordClientKeyUsage(db, keyId, now)
-  return { kind: 'authorized', userId: claims.sub, department: account.department, clientKeyId: keyId }
+  return { kind: 'authorized', userId: claims.sub, companyId: account.companyId, clientKeyId: keyId }
 }

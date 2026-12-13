@@ -36,6 +36,7 @@ let animationFrames: Map<number, FrameRequestCallback>
 let nextFrame: number
 let originalTitle: string
 let foldedLandscape: SnapshotStore<boolean>
+let classifiedWarning: SnapshotStore<string>
 const restoreProperties: (() => void)[] = []
 
 function replaceProperty<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
@@ -99,6 +100,7 @@ function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlo
       useSessions={useSessions}
       usePanelInfo={usePanelInfo}
       useFoldedLandscape={bindSnapshotSelector(foldedLandscape)}
+      useClassifiedWarning={bindSnapshotSelector(classifiedWarning)}
       useSessionStatus={useSessionStatus}
       useSessionRetainInfo={() => undefined}
       useContextMenu={contextMenuHook()} useResource={useResource}
@@ -157,6 +159,7 @@ beforeEach(() => {
   vi.stubEnv('DSH_CLIENT_TITLE', undefined)
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   foldedLandscape = createSnapshotStore(false)
+  classifiedWarning = createSnapshotStore('禁止处理、存储、传输涉密文件')
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrame++
@@ -190,6 +193,28 @@ afterEach(() => {
 })
 
 describe('AppFrame', () => {
+  it('pins the non-dismissible confidentiality banner directly above the main panel', () => {
+    const { frame, getByRole } = mountFrame()
+    const banner = getByRole('note')
+    expect(banner.textContent).toBe('禁止处理、存储、传输涉密文件')
+    expect(banner.querySelector('button')).toBeNull()
+    const center = banner.parentElement!
+    expect(center.firstElementChild).toBe(banner)
+    expect(banner.nextElementSibling?.querySelector('[data-testid="main-content"]')).not.toBeNull()
+    expect(frame.querySelectorAll('[data-classified-banner]')).toHaveLength(1)
+  })
+
+  it('keeps the banner across main panels, collapsed and drawer layouts, and locale switches', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.selectPanel('settings' as MainPanelId) })
+    expect(frame.querySelector('[data-classified-banner]')).not.toBeNull()
+    resize(600)
+    expect(frame.dataset.sidebarDrawer).toBe('true')
+    expect(frame.querySelector('[data-classified-banner]')?.textContent).toBe('禁止处理、存储、传输涉密文件')
+    act(() => { classifiedWarning.set('Do not process, store, or transmit classified files') })
+    expect(frame.querySelector('[data-classified-banner]')?.textContent).toBe('Do not process, store, or transmit classified files')
+  })
+
   it('localizes the product title without a configured build title', () => {
     mountFrame()
     expect(document.title).toBe('DSH Local Build')

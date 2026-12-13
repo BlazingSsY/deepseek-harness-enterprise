@@ -14,7 +14,7 @@ import { openEnterpriseDb } from '../src/db/schema.ts'
 import EnterpriseServer from '../src/index.ts'
 
 const START = 1_763_600_000_000
-const INVALID = { error: { code: 'invalid_credentials', message: '用户名或密码错误' } }
+const INVALID = { error: { code: 'invalid_credentials', message: '账号名或密码错误' } }
 const ADMIN_REQUIRED = { error: { code: 'admin_required', message: '需要管理员权限' } }
 const UNAUTHORIZED = { error: { code: 'unauthorized', message: '缺少有效的访问令牌' } }
 const TOKEN_EXPIRED = { error: { code: 'token_expired', message: '访问令牌已过期' } }
@@ -35,10 +35,14 @@ async function adminFixture(firstChange = false) {
   {
     using db = await openEnterpriseDb(dbConfig)
     if (!firstChange) db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
+    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
+    assert(typeof companyId === 'string' && typeof departmentId === 'string')
     db.prepare(
-      'INSERT INTO users (id, username, display_name, company, department, password_hash, role, status, '
-      + "must_change_password, created_at, updated_at) VALUES (?, ?, ?, '', '', ?, 'user', 'active', 0, ?, ?)",
-    ).run('usr_0123456789abcdef0123456789abcdef', 'member', '普通用户', hashPassword(memberPassword), START, START)
+      'INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash, role, status, '
+      + "must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 'active', 0, ?, ?)",
+    ).run('usr_0123456789abcdef0123456789abcdef', 'member', '普通用户', 'member', companyId, '默认单位', departmentId, '默认部门',
+      hashPassword(memberPassword), START, START)
   }
   let now = START
   await ctx.plugin(Timer)

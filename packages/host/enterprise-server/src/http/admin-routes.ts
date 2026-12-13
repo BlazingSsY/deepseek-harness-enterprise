@@ -1,25 +1,34 @@
 /** Same-listener routes for administrator authentication and management authorization. */
+import { randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import type { UserProfilePatch } from '../db/repository.ts'
+import { mapUserImportHeaders, parseUserCsv, USER_IMPORT_FIELDS, type UserImportField } from '../csv/user-csv.ts'
+import type { AdminUserQuery } from '../db/repository.ts'
 import type { AuditLogService } from '../services/audit-log-service.ts'
 import { AdminAuditRecorder } from '../services/audit-log-service.ts'
 import type { AuthService } from '../services/auth-service.ts'
 import type { ClientKeyService } from '../services/client-key-service.ts'
 import type { ModelAdminService, ModelWriteResult } from '../services/model-admin-service.ts'
+import type { OrgAdminService } from '../services/org-admin-service.ts'
 import type { OverviewService } from '../services/overview-service.ts'
 import type { SessionService } from '../services/session-service.ts'
 import type { SettingsService } from '../services/settings-service.ts'
 import type { UpstreamProbeService } from '../services/upstream-probe-service.ts'
 import { parseUpstreamBaseUrl, sameUpstreamBaseUrl } from '../services/upstream-probe-service.ts'
-import { parseNewUser, type UserAdminResult, type UserAdminService } from '../services/user-admin-service.ts'
+import {
+  parseNewUser, type UserAdminResult, type UserAdminService, type UserEditInput, type UserImportRow,
+} from '../services/user-admin-service.ts'
 import type { EnterpriseUserId } from '../types.ts'
+import { buildUserXlsx, parseUserXlsx, type XlsxRow, type XlsxSheet } from '../xlsx/user-xlsx.ts'
 import { authenticateAdminRequest } from './admin-guard.ts'
 import {
-  createChangePasswordHandler, createLoginHandler, readJsonObject, readJsonRequest, readRequestText, writeAuthResponse,
+  createChangePasswordHandler, createLoginHandler, readJsonObject, readJsonRequest, readRequestBytes, readRequestText,
+  writeAuthResponse,
 } from './auth-routes.ts'
 import { serializeEnterpriseError } from './errors.ts'
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 /** Structured logger interface for administrative audit events. */
 export interface AdminAuditLogger {
@@ -318,13 +327,21 @@ export function auditLogsRoute(auth: AuthService, logs: AuditLogService): WebRou
 }
 
 const USERS_PATH = '/admin/api/users'
+const USERS_IMPORT_PATH = USERS_PATH + '/import'
+const USERS_IMPORT_PREVIEW_PATH = USERS_PATH + '/import/preview'
+const USERS_IMPORT_TEMPLATE_PATH = USERS_PATH + '/import-template'
+const USERS_EXPORT_PATH = USERS_PATH + '/export'
+
+const IMPORT_TEMPLATE_HEADERS = ['账号名', '用户名', '工号', '公司', '部门', '初始密码']
+const EXPORT_HEADERS = ['账号名', '用户名', '工号', '公司', '部门', '角色', '状态', '锁定至', '待改密', '创建时间', '更新时间']
 
 /**
- * Route user management and CSV bulk import on the same listener as administrator login.
+ * Route user management, bulk import, preview, template download, and export on
+ * the same listener as administrator login.
  * @param auth - The service that verifies administrator tokens.
- * @param users - The user management and CSV import service.
+ * @param users - The user management and bulk import service.
  * @param maxBytes - Maximum JSON request body size in bytes.
- * @param maxCsvBytes - Maximum CSV import request body size in bytes.
+ * @param maxCsvBytes - Maximum CSV or XLSX upload body size in bytes.
  * @param audit - Optional recorder for structured and persisted audit records.
  * @returns The protected user management API route.
  */
@@ -368,7 +385,72 @@ function auditedUserMutation(
     result: 'rejected',
     errorCode: result.kind,
   })
+  if (result.kind === 'company_not_found') return serializeEnterpriseError('invalid_request', { field: 'companyId' })
+  if (result.kind === 'invalid_department') return serializeEnterpriseError('invalid_request', { field: 'departmentId' })
   return serializeEnterpriseError(result.kind)
+}
+
+function contentDisposition(filename: string): string {
+  const encoded = encodeURIComponent(filename)
+  return `attachment; filename="${encoded}"; filename*=UTF-8''${encoded}`
+}
+
+function xlsxResponse(bytes: Buffer, filename: string): Response {
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': XLSX_MIME,
+      'content-disposition': contentDisposition(filename),
+      'cache-control': 'no-store',
+    },
+  })
+}
+
+/** Rows parsed from an uploaded `.xlsx` or CSV import file. */
+type ParsedImportFile = { rows: UserImportRow[] } | { invalid: 'invalid_request' | 'file' | 'csv' | UserImportField }
+
+function rowsFromCells(rows: readonly XlsxRow[], mapping: Record<UserImportField, number>): UserImportRow[] {
+  return rows.map((row) => {
+    const values = {} as Record<UserImportField, string>
+    for (const field of USER_IMPORT_FIELDS) {
+      values[field] = (row.cells[mapping[field]] ?? '').trim()
+    }
+    return { line: row.line, values }
+  })
+}
+
+async function readImportFile(req: IncomingMessage, maxBytes: number): Promise<ParsedImportFile> {
+  const media = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase()
+  if (media === 'text/csv') {
+    const text = await readRequestText(req, maxBytes).catch(() => undefined)
+    if (text === undefined) return { invalid: 'invalid_request' }
+    const records = parseUserCsv(text)
+    if (records === undefined) return { invalid: 'csv' }
+    const mapped = mapUserImportHeaders((records[0] ?? []).map(header => header.trim()))
+    if ('missing' in mapped) return { invalid: mapped.missing }
+    const rows: UserImportRow[] = []
+    for (let index = 1; index < records.length; index += 1) {
+      const record = records[index]
+      if (record === undefined || record.length === 0) continue
+      const values = {} as Record<UserImportField, string>
+      for (const field of USER_IMPORT_FIELDS) {
+        values[field] = (record[mapped[field]] ?? '').trim()
+      }
+      rows.push({ line: index, values })
+    }
+    return { rows }
+  }
+  const bytes = await readRequestBytes(req, maxBytes).catch(() => undefined)
+  if (bytes === undefined) return { invalid: 'invalid_request' }
+  let sheet: XlsxSheet
+  try {
+    sheet = parseUserXlsx(bytes, maxBytes)
+  } catch {
+    return { invalid: 'file' }
+  }
+  const mapped = mapUserImportHeaders(sheet.headers)
+  if ('missing' in mapped) return { invalid: mapped.missing }
+  return { rows: rowsFromCells(sheet.rows, mapped) }
 }
 
 async function importResponse(
@@ -380,26 +462,37 @@ async function importResponse(
 ): Promise<Response> {
   if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
   const media = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase()
-  let csv: unknown
-  if (media === 'text/csv') {
-    csv = await readRequestText(req, maxBytes).catch(() => undefined)
-    if (csv === undefined) {
+  let rows: UserImportRow[] | undefined
+  if (media === XLSX_MIME || media === 'text/csv') {
+    const parsed = await readImportFile(req, maxBytes)
+    if (!('rows' in parsed)) {
       logAdminAudit(audit, { adminUserId, action: 'user.import', result: 'rejected', errorCode: 'invalid_request' })
-      return serializeEnterpriseError('invalid_request')
+      return serializeEnterpriseError('invalid_request', { field: parsed.invalid === 'file' ? 'file' : parsed.invalid })
     }
+    rows = parsed.rows
   } else {
     const body = await readJsonRequest(req, maxBytes)
     if (body === undefined) {
       logAdminAudit(audit, { adminUserId, action: 'user.import', result: 'rejected', errorCode: 'invalid_request' })
       return serializeEnterpriseError('invalid_request')
     }
-    csv = body['csv']
+    const csv = body['csv']
+    if (typeof csv !== 'string') {
+      logAdminAudit(audit, { adminUserId, action: 'user.import', result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'csv' })
+    }
+    const parsed = await users.importCsv(csv)
+    return importResultResponse(parsed, adminUserId, audit)
   }
-  if (typeof csv !== 'string') {
-    logAdminAudit(audit, { adminUserId, action: 'user.import', result: 'rejected', errorCode: 'invalid_request' })
-    return serializeEnterpriseError('invalid_request', { field: 'csv' })
-  }
-  const result = await users.importCsv(csv)
+  const result = await users.importRows(rows)
+  return importResultResponse(result, adminUserId, audit)
+}
+
+function importResultResponse(
+  result: Awaited<ReturnType<UserAdminService['importRows']>>,
+  adminUserId: EnterpriseUserId,
+  audit: AdminAuditRecorder | undefined,
+): Response {
   if (result.kind === 'invalid_request') {
     logAdminAudit(audit, { adminUserId, action: 'user.import', result: 'rejected', errorCode: result.kind })
     return serializeEnterpriseError(result.kind, { field: result.field })
@@ -417,6 +510,91 @@ async function importResponse(
   return Response.json({ created: result.created, failed: result.errors.length, errors: result.errors })
 }
 
+async function importPreviewResponse(
+  req: IncomingMessage,
+  users: UserAdminService,
+  maxBytes: number,
+  adminUserId: EnterpriseUserId,
+  audit: AdminAuditRecorder | undefined,
+): Promise<Response> {
+  if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
+  const parsed = await readImportFile(req, maxBytes)
+  if (!('rows' in parsed)) {
+    logAdminAudit(audit, { adminUserId, action: 'user.import.preview', result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request', { field: parsed.invalid === 'file' ? 'file' : parsed.invalid })
+  }
+  const result = users.previewRows(parsed.rows)
+  if (result.kind === 'invalid_request') {
+    logAdminAudit(audit, { adminUserId, action: 'user.import.preview', result: 'rejected', errorCode: result.kind })
+    return serializeEnterpriseError(result.kind, { field: result.field })
+  }
+  if (result.kind === 'service_unavailable') return serializeEnterpriseError(result.kind)
+  logAdminAudit(audit, {
+    adminUserId,
+    action: 'user.import.preview',
+    summary: `total=${result.total}, errors=${result.errorCount}`,
+    result: 'ok',
+  })
+  return Response.json({ total: result.total, validCount: result.validCount, errorCount: result.errorCount, rows: result.rows })
+}
+
+function importTemplateResponse(
+  req: IncomingMessage,
+  users: UserAdminService,
+): Response {
+  if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
+  const company = users.firstCompanyName() ?? '某单位'
+  const bytes = buildUserXlsx({
+    headers: IMPORT_TEMPLATE_HEADERS,
+    rows: [[
+      'zhang.san', '张三', '00101', company, '综合部', randomBytes(9).toString('base64url'),
+    ]],
+    textColumns: [2],
+  })
+  return xlsxResponse(bytes, '用户批量导入模板.xlsx')
+}
+
+function formatExportTime(value: number | null): string {
+  return value === null ? '' : new Date(value).toISOString()
+}
+
+function usersExportResponse(
+  req: IncomingMessage,
+  users: UserAdminService,
+): Response {
+  if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
+  const params = new URL(req.url ?? '/', 'http://x').searchParams
+  const ids = params.get('ids')?.split(',').map(id => id.trim()).filter(id => id !== '')
+  const companyId = params.get('companyId')
+  const departmentId = params.get('departmentId')
+  const listed = users.list({
+    search: params.get('search') ?? params.get('q') ?? '',
+    ...(companyId === null || companyId === '' ? {} : { companyId }),
+    ...(departmentId === null || departmentId === '' ? {} : { departmentId }),
+  })
+  const selected = ids === undefined ? listed : listed.filter(user => ids.includes(user.id))
+  const bytes = buildUserXlsx({
+    headers: EXPORT_HEADERS,
+    rows: selected.map(user => [
+      user.username, user.displayName, user.employeeNo, user.company, user.department,
+      user.role, user.status, formatExportTime(user.lockedUntil), user.mustChangePassword ? '是' : '否',
+      formatExportTime(user.createdAt), formatExportTime(user.updatedAt),
+    ]),
+    textColumns: [2],
+  })
+  return xlsxResponse(bytes, '用户名单.xlsx')
+}
+
+function usersListQuery(url: URL): AdminUserQuery {
+  const search = url.searchParams.get('search') ?? url.searchParams.get('q') ?? ''
+  const companyId = url.searchParams.get('companyId')
+  const departmentId = url.searchParams.get('departmentId')
+  return {
+    search,
+    ...(companyId === null || companyId === '' ? {} : { companyId }),
+    ...(departmentId === null || departmentId === '' ? {} : { departmentId }),
+  }
+}
 async function usersResponse(
   req: IncomingMessage,
   users: UserAdminService,
@@ -426,9 +604,14 @@ async function usersResponse(
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
   const url = new URL(req.url ?? '/', 'http://x')
-  if (url.pathname === USERS_PATH + '/import') return importResponse(req, users, maxCsvBytes, adminUserId, audit)
+  if (url.pathname === USERS_IMPORT_PATH) return importResponse(req, users, maxCsvBytes, adminUserId, audit)
+  if (url.pathname === USERS_IMPORT_PREVIEW_PATH) {
+    return importPreviewResponse(req, users, maxCsvBytes, adminUserId, audit)
+  }
+  if (url.pathname === USERS_IMPORT_TEMPLATE_PATH) return importTemplateResponse(req, users)
+  if (url.pathname === USERS_EXPORT_PATH) return usersExportResponse(req, users)
   if (url.pathname === USERS_PATH) {
-    if (req.method === 'GET') return Response.json(users.list(url.searchParams.get('q') ?? ''))
+    if (req.method === 'GET') return Response.json(users.list(usersListQuery(url)))
     if (req.method !== 'POST') return methodNotAllowed(req, 'GET, POST')
     const body = await readJsonRequest(req, maxBytes)
     if (body === undefined) {
@@ -451,7 +634,9 @@ async function usersResponse(
   } catch {
     return serializeEnterpriseError('not_found')
   }
-  if (idText === '' || idText === 'import') return serializeEnterpriseError('not_found')
+  if (idText === '' || idText === 'import' || idText === 'import-template' || idText === 'export') {
+    return serializeEnterpriseError('not_found')
+  }
   const action = match[2]
   const id = brandString<EnterpriseUserId>(idText)
 
@@ -460,7 +645,9 @@ async function usersResponse(
     req.resume()
     return auditedUserMutation(audit, adminUserId, 'user.unlock', users.unlock(id), id)
   }
-  if (action !== undefined && action !== 'status' && action !== 'reset-password') return serializeEnterpriseError('not_found')
+  if (action !== undefined && action !== 'status' && action !== 'reset-password') {
+    return serializeEnterpriseError('not_found')
+  }
   const method = action === undefined ? 'PATCH' : 'POST'
   if (req.method !== method) return methodNotAllowed(req, method)
   const auditAction = action === 'status' ? 'user.status' : action === 'reset-password' ? 'user.reset_password' : 'user.edit'
@@ -493,6 +680,8 @@ async function usersResponse(
   return editResponse(users, id, body, adminUserId, audit)
 }
 
+const EDIT_TEXT_FIELDS = ['displayName', 'employeeNo', 'companyId', 'departmentId', 'departmentName'] as const
+
 function editResponse(
   users: UserAdminService,
   id: EnterpriseUserId,
@@ -500,15 +689,15 @@ function editResponse(
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Response {
-  const patch: UserProfilePatch = {}
-  for (const field of ['displayName', 'company', 'department'] as const) {
+  const patch: Record<string, string> = {}
+  for (const field of EDIT_TEXT_FIELDS) {
     const value = body[field]
     if (value === undefined) continue
-    if (typeof value !== 'string' || value.length === 0) {
+    if (typeof value !== 'string' || value.trim().length === 0) {
       logAdminAudit(audit, { adminUserId, action: 'user.edit', targetId: id, result: 'rejected', errorCode: 'invalid_request' })
       return serializeEnterpriseError('invalid_request', { field })
     }
-    patch[field] = value
+    patch[field] = value.trim()
   }
   const role = body['role']
   if (role !== undefined) {
@@ -518,7 +707,23 @@ function editResponse(
     }
     patch.role = role
   }
-  return auditedUserMutation(audit, adminUserId, 'user.edit', users.edit(id, patch), id)
+  const status = body['status']
+  if (status !== undefined) {
+    if (status !== 'active' && status !== 'disabled') {
+      logAdminAudit(audit, { adminUserId, action: 'user.edit', targetId: id, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'status' })
+    }
+    patch.status = status
+  }
+  const mustChangePassword = body['mustChangePassword']
+  if (mustChangePassword !== undefined) {
+    if (typeof mustChangePassword !== 'boolean') {
+      logAdminAudit(audit, { adminUserId, action: 'user.edit', targetId: id, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'mustChangePassword' })
+    }
+  }
+  const editInput: UserEditInput = { ...patch, ...(mustChangePassword === undefined ? {} : { mustChangePassword }) }
+  return auditedUserMutation(audit, adminUserId, 'user.edit', users.edit(id, editInput), id)
 }
 
 const MODELS_PATH = '/admin/api/models'
@@ -542,7 +747,9 @@ export function modelsRoute(
     path: MODELS_PATH,
     handler: guardedAdminRoute(auth, (req, userId) => modelsResponse(req, models, probe, maxBytes, userId, audit)),
   }
-}function modelId(path: string): string | undefined {
+}
+
+function modelId(path: string): string | undefined {
   const segment = path.slice(MODELS_PATH.length + 1)
   if (segment === '' || segment.includes('/')) return undefined
   try {
@@ -785,4 +992,318 @@ async function modelsResponse(
     return serializeEnterpriseError('invalid_request')
   }
   return auditedModelMutation(audit, adminUserId, 'model.edit', models.edit(id, body), id, 200)
+}
+
+// ---------------------------------------------------------------------------
+// Organization tree, departments, and company model grants
+// ---------------------------------------------------------------------------
+
+const ORG_TREE_PATH = '/admin/api/org/tree'
+const COMPANIES_PATH = '/admin/api/companies'
+const DEPARTMENTS_PATH = '/admin/api/departments'
+
+function serializeOrgCompany(company: ReturnType<OrgAdminService['tree']>[number]): object {
+  return {
+    id: company.id,
+    name: company.name,
+    parentId: company.parentId,
+    sortOrder: company.sortOrder,
+    userCount: company.userCount,
+    departments: company.departments.map(department => ({
+      id: department.id,
+      companyId: department.companyId,
+      name: department.name,
+      sortOrder: department.sortOrder,
+      userCount: department.userCount,
+    })),
+    grantedModelIds: company.grantedModelIds,
+    createdAt: company.createdAt,
+    updatedAt: company.updatedAt,
+  }
+}
+
+const INVALID_FIELD = Symbol('invalid-field')
+
+/** A parsed optional text patch: a trimmed value, absence, or a type rejection. */
+type TextPatch = string | undefined | typeof INVALID_FIELD
+
+function optionalTextPatch(body: Record<string, unknown>, field: string): TextPatch {
+  const value = body[field]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim().length === 0) return INVALID_FIELD
+  return value.trim()
+}
+
+/** A parsed optional parent patch: an ID, null for detach, absence, or a type rejection. */
+type ParentPatch = string | null | undefined | typeof INVALID_FIELD
+
+function optionalParentPatch(body: Record<string, unknown>): ParentPatch {
+  const value = body['parentId']
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'string' || value.trim().length === 0) return INVALID_FIELD
+  return value.trim()
+}
+
+function optionalSortPatch(body: Record<string, unknown>): number | undefined | typeof INVALID_FIELD {
+  const value = body['sortOrder']
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return INVALID_FIELD
+  return value
+}
+
+/**
+ * Route the organization tree, company CRUD, company model grants, and
+ * department management.
+ * @param auth - The service that verifies administrator tokens.
+ * @param org - The organization management service.
+ * @param maxBytes - Maximum JSON request body size in bytes.
+ * @param audit - Optional recorder for structured and persisted audit records.
+ * @returns The protected organization API routes.
+ */
+export function orgRoutes(
+  auth: AuthService, org: OrgAdminService, maxBytes: number, audit?: AdminAuditRecorder,
+): WebRoute[] {
+  return [
+    {
+      kind: 'exact',
+      path: ORG_TREE_PATH,
+      handler: guardedAdminRoute(auth, (req) => {
+        if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
+        return Response.json({ companies: org.tree().map(serializeOrgCompany) })
+      }),
+    },
+    {
+      kind: 'prefix',
+      path: COMPANIES_PATH,
+      handler: guardedAdminRoute(auth, (req, userId) => companiesResponse(req, org, maxBytes, userId, audit)),
+    },
+    {
+      kind: 'prefix',
+      path: DEPARTMENTS_PATH,
+      handler: guardedAdminRoute(auth, (req, userId) => departmentsResponse(req, org, maxBytes, userId, audit)),
+    },
+  ]
+}
+
+function companyBodyError(field: string): Response {
+  return serializeEnterpriseError('invalid_request', { field })
+}
+
+async function companiesResponse(
+  req: IncomingMessage,
+  org: OrgAdminService,
+  maxBytes: number,
+  adminUserId: EnterpriseUserId,
+  audit: AdminAuditRecorder | undefined,
+): Promise<Response> {
+  const { pathname } = new URL(req.url ?? '/', 'http://x')
+  const suffix = pathname.slice(COMPANIES_PATH.length)
+
+  if (suffix === '') {
+    if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
+    const body = await readJsonRequest(req, maxBytes)
+    if (body === undefined) {
+      logAdminAudit(audit, { adminUserId, action: 'company.create', result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request')
+    }
+    const name = optionalTextPatch(body, 'name')
+    if (name === undefined || name === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'company.create', result: 'rejected', errorCode: 'invalid_request' })
+      return companyBodyError('name')
+    }
+    const parentId = optionalParentPatch(body)
+    if (parentId === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'company.create', result: 'rejected', errorCode: 'invalid_request' })
+      return companyBodyError('parentId')
+    }
+    const sortOrder = optionalSortPatch(body)
+    if (sortOrder === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'company.create', result: 'rejected', errorCode: 'invalid_request' })
+      return companyBodyError('sortOrder')
+    }
+    const result = org.createCompany({ name, parentId: parentId ?? null, sortOrder: sortOrder ?? 0 })
+    if (result.kind === 'success') {
+      logAdminAudit(audit, { adminUserId, action: 'company.create', targetId: result.company.id, result: 'ok' })
+      return Response.json(result.company, { status: 201 })
+    }
+    logAdminAudit(audit, { adminUserId, action: 'company.create', result: 'rejected', errorCode: result.kind })
+    return serializeEnterpriseError(result.kind)
+  }
+
+  const modelsMatch = /^\/([^/]+)\/models$/u.exec(suffix)
+  if (modelsMatch !== null) {
+    if (req.method !== 'PUT') return methodNotAllowed(req, 'PUT')
+    let companyId: string
+    try {
+      companyId = decodeURIComponent(modelsMatch[1] ?? '')
+    } catch {
+      return serializeEnterpriseError('not_found')
+    }
+    const body = await readJsonRequest(req, maxBytes)
+    if (body === undefined) {
+      logAdminAudit(audit, { adminUserId, action: 'company.models.update', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request')
+    }
+    const modelIds = body['modelIds']
+    if (!Array.isArray(modelIds) || !modelIds.every(id => typeof id === 'string' && id.length > 0)) {
+      logAdminAudit(audit, { adminUserId, action: 'company.models.update', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'modelIds' })
+    }
+    const result = org.setCompanyModels(companyId, modelIds as string[])
+    if (result.kind !== 'success') {
+      logAdminAudit(audit, { adminUserId, action: 'company.models.update', targetId: companyId, result: 'rejected', errorCode: result.kind })
+      // A supplied model ID that does not exist is a request validation failure;
+      // an unknown company is a plain lookup miss.
+      if (result.kind === 'model_not_found') return serializeEnterpriseError('invalid_request', { field: 'modelIds' })
+      return serializeEnterpriseError(result.kind)
+    }
+    logAdminAudit(audit, {
+      adminUserId, action: 'company.models.update', targetId: companyId,
+      summary: `granted=${result.grantedModelIds.length}`, result: 'ok',
+    })
+    return Response.json({ companyId: result.companyId, grantedModelIds: result.grantedModelIds })
+  }
+
+  const departmentsMatch = /^\/([^/]+)\/departments$/u.exec(suffix)
+  if (departmentsMatch !== null) {
+    if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
+    let companyId: string
+    try {
+      companyId = decodeURIComponent(departmentsMatch[1] ?? '')
+    } catch {
+      return serializeEnterpriseError('not_found')
+    }
+    const body = await readJsonRequest(req, maxBytes)
+    if (body === undefined) {
+      logAdminAudit(audit, { adminUserId, action: 'department.create', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request')
+    }
+    const name = optionalTextPatch(body, 'name')
+    if (name === undefined || name === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'department.create', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'name' })
+    }
+    const sortOrder = optionalSortPatch(body)
+    if (sortOrder === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'department.create', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request', { field: 'sortOrder' })
+    }
+    const result = org.createDepartment(companyId, { name, sortOrder: sortOrder ?? 0 })
+    if (result.kind === 'success') {
+      logAdminAudit(audit, { adminUserId, action: 'department.create', targetId: result.department.id, result: 'ok' })
+      return Response.json(result.department, { status: 201 })
+    }
+    logAdminAudit(audit, { adminUserId, action: 'department.create', targetId: companyId, result: 'rejected', errorCode: result.kind })
+    return serializeEnterpriseError(result.kind)
+  }
+
+  const companyMatch = /^\/([^/]+)$/u.exec(suffix)
+  if (companyMatch === null) return serializeEnterpriseError('not_found')
+  let companyId: string
+  try {
+    companyId = decodeURIComponent(companyMatch[1] ?? '')
+  } catch {
+    return serializeEnterpriseError('not_found')
+  }
+
+  if (req.method === 'DELETE') {
+    const result = org.deleteCompany(companyId)
+    if (result.kind === 'success') {
+      logAdminAudit(audit, { adminUserId, action: 'company.delete', targetId: companyId, result: 'ok' })
+      return new Response(null, { status: 204 })
+    }
+    logAdminAudit(audit, { adminUserId, action: 'company.delete', targetId: companyId, result: 'rejected', errorCode: result.kind })
+    return serializeEnterpriseError(result.kind)
+  }
+  if (req.method !== 'PATCH') return methodNotAllowed(req, 'PATCH, DELETE')
+  const body = await readJsonRequest(req, maxBytes)
+  if (body === undefined) {
+    logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request')
+  }
+  const patch: { name?: string; parentId?: string | null; sortOrder?: number } = {}
+  const name = optionalTextPatch(body, 'name')
+  if (name === INVALID_FIELD) {
+    logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+    return companyBodyError('name')
+  }
+  if (name !== undefined) patch.name = name
+  if ('parentId' in body) {
+    const parentId = optionalParentPatch(body)
+    if (parentId === INVALID_FIELD) {
+      logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+      return companyBodyError('parentId')
+    }
+    patch.parentId = parentId ?? null
+  }
+  const sortOrder = optionalSortPatch(body)
+  if (sortOrder === INVALID_FIELD) {
+    logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'rejected', errorCode: 'invalid_request' })
+    return companyBodyError('sortOrder')
+  }
+  if (sortOrder !== undefined) patch.sortOrder = sortOrder
+
+  const result = org.updateCompany(companyId, patch)
+  if (result.kind === 'success') {
+    logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'ok' })
+    return Response.json(result.company)
+  }
+  logAdminAudit(audit, { adminUserId, action: 'company.edit', targetId: companyId, result: 'rejected', errorCode: result.kind })
+  return serializeEnterpriseError(result.kind)
+}
+
+async function departmentsResponse(
+  req: IncomingMessage,
+  org: OrgAdminService,
+  maxBytes: number,
+  adminUserId: EnterpriseUserId,
+  audit: AdminAuditRecorder | undefined,
+): Promise<Response> {
+  const { pathname } = new URL(req.url ?? '/', 'http://x')
+  const match = /^\/([^/]+)$/u.exec(pathname.slice(DEPARTMENTS_PATH.length))
+  if (match === null) return serializeEnterpriseError('not_found')
+  let departmentId: string
+  try {
+    departmentId = decodeURIComponent(match[1] ?? '')
+  } catch {
+    return serializeEnterpriseError('not_found')
+  }
+
+  if (req.method === 'DELETE') {
+    const result = org.deleteDepartment(departmentId)
+    if (result.kind === 'success') {
+      logAdminAudit(audit, { adminUserId, action: 'department.delete', targetId: departmentId, result: 'ok' })
+      return new Response(null, { status: 204 })
+    }
+    logAdminAudit(audit, { adminUserId, action: 'department.delete', targetId: departmentId, result: 'rejected', errorCode: result.kind })
+    return serializeEnterpriseError(result.kind)
+  }
+  if (req.method !== 'PATCH') return methodNotAllowed(req, 'PATCH, DELETE')
+  const body = await readJsonRequest(req, maxBytes)
+  if (body === undefined) {
+    logAdminAudit(audit, { adminUserId, action: 'department.edit', targetId: departmentId, result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request')
+  }
+  const patch: { name?: string; sortOrder?: number } = {}
+  const name = optionalTextPatch(body, 'name')
+  if (name === INVALID_FIELD) {
+    logAdminAudit(audit, { adminUserId, action: 'department.edit', targetId: departmentId, result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request', { field: 'name' })
+  }
+  if (name !== undefined) patch.name = name
+  const sortOrder = optionalSortPatch(body)
+  if (sortOrder === INVALID_FIELD) {
+    logAdminAudit(audit, { adminUserId, action: 'department.edit', targetId: departmentId, result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request', { field: 'sortOrder' })
+  }
+  if (sortOrder !== undefined) patch.sortOrder = sortOrder
+
+  const result = org.updateDepartment(departmentId, patch)
+  if (result.kind === 'success') {
+    logAdminAudit(audit, { adminUserId, action: 'department.edit', targetId: departmentId, result: 'ok' })
+    return Response.json(result.department)
+  }
+  logAdminAudit(audit, { adminUserId, action: 'department.edit', targetId: departmentId, result: 'rejected', errorCode: result.kind })
+  return serializeEnterpriseError(result.kind)
 }

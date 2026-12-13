@@ -33,7 +33,7 @@ const MODEL_M = {
   capabilities: { tools: false, image: false, reasoning: true },
 }
 
-async function modelFixture(departmentOnly = false) {
+async function modelFixture(companyOnly = false) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-enterprise-gateway-models-'))
   const ctx = new Context()
   onTestFinished(async () => {
@@ -53,11 +53,22 @@ async function modelFixture(departmentOnly = false) {
   const dbConfig = { dbPath, bootstrapAdminUsername: 'u1001', bootstrapAdminPassword: d1Passphrase }
   {
     using db = await openEnterpriseDb(dbConfig)
-    db.exec("UPDATE users SET role = 'user', company = 'C1', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    db.exec("UPDATE users SET role = 'user', must_change_password = 0 WHERE username = 'u1001'")
+    db.exec(`
+      INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) VALUES
+        ('cmp_gateway_c1', 'C1', NULL, 0, ${START}, ${START}),
+        ('cmp_gateway_c2', 'C2', NULL, 0, ${START}, ${START})
+    `)
+    db.exec(`
+      INSERT INTO departments (id, company_id, name, sort_order, created_at, updated_at) VALUES
+        ('dept_gateway_d1', 'cmp_gateway_c1', 'D1', 0, ${START}, ${START}),
+        ('dept_gateway_d2', 'cmp_gateway_c2', 'D2', 0, ${START}, ${START})
+    `)
+    db.exec("UPDATE users SET company_id = 'cmp_gateway_c1', company = 'C1', department_id = 'dept_gateway_d1', department = 'D1' WHERE username = 'u1001'")
     db.prepare(`
-      INSERT INTO users (id, username, display_name, company, department, password_hash,
+      INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
         role, status, must_change_password, created_at, updated_at)
-      VALUES (?, 'u2001', 'D2 fixture user', 'C1', 'D2', ?, 'user', 'active', 0, ?, ?)
+      VALUES (?, 'u2001', 'C2 fixture user', '2001', 'cmp_gateway_c2', 'C2', 'dept_gateway_d2', 'D2', ?, 'user', 'active', 0, ?, ?)
     `).run(D2_USER_ID, hashPassword(d2Passphrase), START, START)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
@@ -69,13 +80,13 @@ async function modelFixture(departmentOnly = false) {
         supports_tools, supports_image, supports_reasoning, status, visibility, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)
     `)
-    if (!departmentOnly) {
-      insert.run('C', '模型 C', upstreamBase, upstreamKey, 'fixture-c', 96000, null, 1, 1, 0, 'users', START)
-      db.prepare("INSERT INTO model_grants (model_id, kind, value) VALUES ('C', 'user', ?)").run(D2_USER_ID)
+    if (!companyOnly) {
+      insert.run('C', '模型 C', upstreamBase, upstreamKey, 'fixture-c', 96000, null, 1, 1, 0, 'companies', START)
+      db.prepare("INSERT INTO model_grants (model_id, company_id) VALUES ('C', 'cmp_gateway_c2')").run()
     }
-    insert.run('B', null, upstreamBase, upstreamKey, 'fixture-b', 32000, null, 0, 1, 0, 'departments', START)
-    db.exec("INSERT INTO model_grants (model_id, kind, value) VALUES ('B', 'department', 'D1')")
-    if (!departmentOnly) {
+    insert.run('B', null, upstreamBase, upstreamKey, 'fixture-b', 32000, null, 0, 1, 0, 'companies', START)
+    db.exec("INSERT INTO model_grants (model_id, company_id) VALUES ('B', 'cmp_gateway_c1')")
+    if (!companyOnly) {
       insert.run('A', '模型 A', upstreamBase, upstreamKey, 'fixture-a', 64000, 8192, 1, 0, 1, 'all', START)
     }
   }
@@ -129,7 +140,7 @@ async function modelFixture(departmentOnly = false) {
       using db = new DatabaseSync(dbPath, { readOnly: true })
       return {
         models: db.prepare('SELECT * FROM models ORDER BY id').all(),
-        grants: db.prepare('SELECT * FROM model_grants ORDER BY model_id, kind, value').all(),
+        grants: db.prepare('SELECT * FROM model_grants ORDER BY model_id, company_id').all(),
       }
     },
   }
@@ -142,7 +153,7 @@ describe('GET /v1/models visibility', () => {
     expect(await fixture.models(accessToken)).toEqual({ object: 'list', data: [MODEL_A, MODEL_B] })
   })
 
-  it('T34 evaluates department and explicit user grants for each account', async () => {
+  it('T34 evaluates company grants for each account', async () => {
     const fixture = await modelFixture()
     const d1 = await fixture.login('u1001')
     const d2 = await fixture.login('u2001')

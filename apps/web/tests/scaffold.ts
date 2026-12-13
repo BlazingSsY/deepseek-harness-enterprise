@@ -483,6 +483,7 @@ function provideEnterpriseAccountFixture(ctx: Context): void {
       userId: 'usr_0123456789abcdef0123456789abcdef' as EnterpriseUserId,
       username: 'web-fixture',
       displayName: 'Web fixture',
+      employeeNo: '10001',
       company: 'Example Company',
       department: 'Testing',
     },

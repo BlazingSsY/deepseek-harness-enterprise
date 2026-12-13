@@ -200,6 +200,25 @@ describe('ui-layout client apply', () => {
     expect(listener).toHaveBeenCalledOnce()
   })
 
+  it('injects the localized confidentiality warning and follows locale switches', async () => {
+    const { ctx, slots } = await bench()
+    const fiber = ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    const entry = slots.entries('root')[0]
+    if (entry?.inject === undefined) throw new Error('the root entry must inject its warning source')
+    const source = (entry.inject() as { hooks: { classifiedWarning: HostObservable<string> } }).hooks.classifiedWarning
+    const locale = ctx.get('locale') as LocaleRuntime
+    locale.setLocale('zh')
+    expect(source.getSnapshot()).toBe('禁止处理、存储、传输涉密文件')
+    const listener = vi.fn()
+    const unsubscribe = source.subscribe(listener)
+    try {
+      locale.setLocale('en')
+      expect(listener).toHaveBeenCalled()
+      expect(source.getSnapshot()).toBe('Do not process, store, or transmit classified files')
+    } finally { unsubscribe() }
+  })
+
   it('provides ordinary layout when the client tree starts without browser media queries', async () => {
     vi.stubGlobal('matchMedia', undefined)
     const { ctx, slots } = await bench()

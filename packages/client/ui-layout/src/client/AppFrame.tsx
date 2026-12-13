@@ -24,9 +24,13 @@ import { DocumentTitle } from './DocumentTitle.tsx'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
-/** Browser posture supplied by the root registration. */
+/** Browser posture and locale-owned frame copy supplied by the root registration. */
 export interface AppFrameInjected {
-  hooks: { foldedLandscape: HostObservable<boolean> }
+  hooks: {
+    foldedLandscape: HostObservable<boolean>
+    /** Localized mandatory confidentiality warning; follows locale switches. */
+    classifiedWarning: HostObservable<string>
+  }
 }
 
 /** Full composed props: runtime, child slots, store, locale, and injected posture. */
@@ -36,6 +40,21 @@ export type AppFrameProps =
   & PropsStore<ReturnType<typeof createLayoutStore>>
   & PropsLocale<'common'>
   & InjectFace<AppFrameInjected>
+
+/**
+ * Non-dismissible confidentiality banner pinned above the main panel. It has no
+ * close control: the rule must stay visible on every main view.
+ */
+function ClassifiedBanner({ useClassifiedWarning }: Pick<AppFrameProps, 'useClassifiedWarning'>) {
+  const warning = useClassifiedWarning(text => text)
+  return <div className={css.classifiedBanner} role="note" data-classified-banner>
+    <svg className={css.classifiedIcon} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <path d="M8 1.2 14.6 13.6a.6.6 0 0 1-.53.88H1.93a.6.6 0 0 1-.53-.88Z" fill="currentColor" />
+      <path d="M7.25 5.5h1.5v4.25h-1.5Zm0 5.5h1.5v1.5h-1.5Z" fill="#fff" />
+    </svg>
+    <span className={css.classifiedText}>{warning}</span>
+  </div>
+}
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode; inert: boolean }) {
@@ -131,6 +150,7 @@ export function AppFrame({
   useSessions,
   usePanelInfo,
   useFoldedLandscape,
+  useClassifiedWarning,
   actions,
   renderSlot,
   t,
@@ -275,9 +295,10 @@ export function AppFrame({
     width: sidebarWidth,
     drawer,
   }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer])
-  const main = useMemo(() => (
+  const main = useMemo(() => <>
+    <ClassifiedBanner useClassifiedWarning={useClassifiedWarning} />
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
-  ), [usePanelInfo, renderSlot])
+  </>, [useClassifiedWarning, usePanelInfo, renderSlot])
   const overlays = useMemo(() => renderSlot('shell.overlay', {}), [renderSlot])
   // The leading seat serves drawers and fully hidden macOS sidebars.
   // Windows native captions keep their controls in the caption row instead.

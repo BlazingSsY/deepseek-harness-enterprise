@@ -32,7 +32,7 @@ const COMPLETION = {
   usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 },
 }
 const UPSTREAM_ERROR = { error: { code: 'upstream_error', message: '上游模型服务异常' } }
-const NOT_PERMITTED = { error: { code: 'model_not_permitted', message: '无法使用此模型' } }
+const NOT_PERMITTED = { error: { code: 'model_not_allowed', message: '无法使用此模型' } }
 
 interface UpstreamCall {
   method?: string | undefined
@@ -131,11 +131,22 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
   }
   {
     using db = await openEnterpriseDb(dbConfig)
-    db.exec("UPDATE users SET role = 'user', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    db.exec("UPDATE users SET role = 'user', must_change_password = 0 WHERE username = 'u1001'")
+    db.exec(`
+      INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) VALUES
+        ('cmp_chat_c1', 'C1', NULL, 0, ${START}, ${START}),
+        ('cmp_chat_c2', 'C2', NULL, 0, ${START}, ${START})
+    `)
+    db.exec(`
+      INSERT INTO departments (id, company_id, name, sort_order, created_at, updated_at) VALUES
+        ('dept_chat_d1', 'cmp_chat_c1', 'D1', 0, ${START}, ${START}),
+        ('dept_chat_d2', 'cmp_chat_c2', 'D2', 0, ${START}, ${START})
+    `)
+    db.exec("UPDATE users SET company_id = 'cmp_chat_c1', company = 'C1', department_id = 'dept_chat_d1', department = 'D1' WHERE username = 'u1001'")
     db.prepare(`
-      INSERT INTO users (id, username, display_name, company, department, password_hash,
+      INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
         role, status, must_change_password, created_at, updated_at)
-      VALUES ('usr_22222222222222222222222222222222', 'u2001', 'Fixture D2', 'C1', 'D2', ?, 'user', 'active', 0, ?, ?)
+      VALUES ('usr_22222222222222222222222222222222', 'u2001', 'Fixture C2', '2001', 'cmp_chat_c2', 'C2', 'dept_chat_d2', 'D2', ?, 'user', 'active', 0, ?, ?)
     `).run(hashPassword(d2Passphrase), START, START)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
@@ -148,11 +159,11 @@ async function chatFixture(options: { reply?: Reply; upstreamTimeoutMs?: number;
       ) VALUES (?, ?, ?, ?, 64000, 1, 1, 0, ?, ?, ?)
     `)
     insert.run('A', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-a', 'online', 'all', START)
-    insert.run('B', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-b', 'online', 'departments', START)
+    insert.run('B', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-b', 'online', 'companies', START)
     insert.run('C', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-c', 'offline', 'all', START)
-    insert.run('D', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-d', 'online', 'users', START)
-    db.exec("INSERT INTO model_grants (model_id, kind, value) VALUES ('B', 'department', 'D1')")
-    db.exec("INSERT INTO model_grants (model_id, kind, value) VALUES ('D', 'user', 'usr_22222222222222222222222222222222')")
+    insert.run('D', upstreamOrigin + '/v1/', upstreamKey, 'fixture-provider-d', 'online', 'companies', START)
+    db.exec("INSERT INTO model_grants (model_id, company_id) VALUES ('B', 'cmp_chat_c1')")
+    db.exec("INSERT INTO model_grants (model_id, company_id) VALUES ('D', 'cmp_chat_c2')")
   }
 
   await ctx.plugin(Timer)
@@ -356,30 +367,30 @@ describe('POST /v1/chat/completions proxy', () => {
     expectedCall(fixture, body, token)
   })
 
-  it('T42 forwards department and user-granted models only for matching accounts', async () => {
+  it('T42 forwards company-granted models only for matching accounts', async () => {
     const fixture = await chatFixture()
     const d2 = await fixture.login('u2001')
     const d1 = await fixture.login('u1001')
 
-    const deptBody = { ...TEXT_REQUEST, model: 'B' }
-    const rejectedDept = await fixture.chat(d2, deptBody)
-    expect(rejectedDept.status).toBe(403)
-    expect(await rejectedDept.json()).toEqual(NOT_PERMITTED)
+    const c1Body = { ...TEXT_REQUEST, model: 'B' }
+    const rejectedC1 = await fixture.chat(d2, c1Body)
+    expect(rejectedC1.status).toBe(403)
+    expect(await rejectedC1.json()).toEqual(NOT_PERMITTED)
     expect(fixture.calls).toHaveLength(0)
 
-    const admittedDept = await fixture.chat(d1, deptBody)
-    expect(admittedDept.status).toBe(200)
-    expect(await admittedDept.json()).toEqual(COMPLETION)
-    expect(fixture.calls[0]?.body).toEqual({ ...deptBody, model: 'fixture-provider-b' })
+    const admittedC1 = await fixture.chat(d1, c1Body)
+    expect(admittedC1.status).toBe(200)
+    expect(await admittedC1.json()).toEqual(COMPLETION)
+    expect(fixture.calls[0]?.body).toEqual({ ...c1Body, model: 'fixture-provider-b' })
 
-    const userBody = { ...TEXT_REQUEST, model: 'D' }
-    const rejectedUser = await fixture.chat(d1, userBody)
-    expect(rejectedUser.status).toBe(403)
-    expect(await rejectedUser.json()).toEqual(NOT_PERMITTED)
+    const c2Body = { ...TEXT_REQUEST, model: 'D' }
+    const rejectedC2 = await fixture.chat(d1, c2Body)
+    expect(rejectedC2.status).toBe(403)
+    expect(await rejectedC2.json()).toEqual(NOT_PERMITTED)
 
-    const admittedUser = await fixture.chat(d2, userBody)
-    expect(admittedUser.status).toBe(200)
-    expect(fixture.calls[1]?.body).toEqual({ ...userBody, model: 'fixture-provider-d' })
+    const admittedC2 = await fixture.chat(d2, c2Body)
+    expect(admittedC2.status).toBe(200)
+    expect(fixture.calls[1]?.body).toEqual({ ...c2Body, model: 'fixture-provider-d' })
   })
 
   it.each([500, 200])('T44 maps an upstream error body at status %s to a safe 502', async (status) => {

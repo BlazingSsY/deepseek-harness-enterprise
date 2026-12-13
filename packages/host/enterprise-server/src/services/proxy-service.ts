@@ -2,7 +2,7 @@
 import type { ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import { findVisibleUpstreamModel, type UpstreamModelTarget } from '../db/repository.ts'
-import type { ClientKeyId, EnterpriseUserId } from '../types.ts'
+import type { ClientKeyId, EnterpriseCompanyId, EnterpriseUserId } from '../types.ts'
 import { isJsonObject, writeAuthResponse } from '../http/auth-routes.ts'
 import { serializeEnterpriseError, type EnterpriseErrorCode } from '../http/errors.ts'
 
@@ -42,8 +42,8 @@ export interface GatewayRequestLog {
 export interface GatewayCaller {
   /** Authenticated user ID. */
   userId: EnterpriseUserId
-  /** Current user department for grant checks. */
-  department: string
+  /** Current user company for grant checks. */
+  companyId: EnterpriseCompanyId
   /** Authenticated installation key ID. */
   clientKeyId: ClientKeyId
 }
@@ -193,9 +193,9 @@ export class ProxyService {
 
     const modelId = body.model
     const stream = 'stream' in body && body.stream === true
-    const target = findVisibleUpstreamModel(this.db, modelId, caller.userId, caller.department)
+    const target = findVisibleUpstreamModel(this.db, modelId, caller.companyId)
     if (target === undefined) {
-      await this.writeError(res, 'model_not_permitted', {
+      await this.writeError(res, 'model_not_allowed', {
         modelId,
         userId: caller.userId,
         clientKeyId: caller.clientKeyId,

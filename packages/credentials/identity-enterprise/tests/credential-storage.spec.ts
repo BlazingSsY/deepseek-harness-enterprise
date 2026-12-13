@@ -12,6 +12,7 @@ const AUTH_BASE = 'https://auth.intra.test/auth'
 const PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: 'E10002',
+  employeeNo: '009527',
   displayName: '张三',
   company: '示例公司',
   department: '研发部',

@@ -13,6 +13,8 @@ interface TokenIdentity {
   userId: AuthUser['id']
   username: string
   displayName: string
+  employeeNo: string
+  companyId: string
   company: string
   department: string
   accessToken: string
@@ -307,6 +309,8 @@ export class AuthService {
       userId: user.id,
       username: user.username,
       displayName: user.displayName,
+      employeeNo: user.employeeNo,
+      companyId: user.companyId,
       company: user.company,
       department: user.department,
       accessToken,

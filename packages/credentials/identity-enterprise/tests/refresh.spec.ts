@@ -12,6 +12,7 @@ const KEY = credentialKey('identity-enterprise', 'default')
 const PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: 'E10001',
+  employeeNo: '009527',
   displayName: '张三',
   company: '示例公司',
   department: '研发部',
@@ -38,6 +39,16 @@ const OTHER_ACCOUNT = {
   username: 'E10002',
   accessToken: 'fixture-other-access',
   refreshToken: 'fixture-other-refresh',
+}
+const LEGACY_STORED = {
+  ...STORED,
+  profile: {
+    userId: PROFILE.userId,
+    username: PROFILE.username,
+    displayName: PROFILE.displayName,
+    company: PROFILE.company,
+    department: PROFILE.department,
+  },
 }
 const INPUT = { username: PROFILE.username, password: 'fixture-login-password' }
 
@@ -120,6 +131,15 @@ it('account-T8 starts the Host before the request settles and rotates the saved 
   } finally {
     await updates.return?.()
   }
+})
+
+it('falls back to an empty employee number for legacy saved grants and older servers', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...ROTATED, employeeNo: 9527 }))
+  const { ctx, signedIn } = await boot(LEGACY_STORED as typeof STORED)
+  expect(await settled(ctx)).toMatchObject({
+    status: 'signed-in', profile: { displayName: '更新后的账户名', employeeNo: '' }, attempt: { phase: 'succeeded' },
+  })
+  expect(signedIn).toHaveBeenCalledExactlyOnceWith({ ...PROFILE, displayName: '更新后的账户名', employeeNo: '' })
 })
 
 it('removes a grant issued for a different authentication base before making any request', async () => {

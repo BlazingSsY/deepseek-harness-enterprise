@@ -19,12 +19,12 @@ function props(snapshot: EnterpriseAccountSnapshot) {
   return { operations, input: operations as EnterpriseAccountSectionProps }
 }
 
-it('shows the four enterprise profile fields in order without billing links and replaces an empty department', () => {
+it('shows the five enterprise profile fields in order without billing links and replaces empty fields', () => {
   const full = props({ view: signedIn, profile: { status: 'ready', value: profile } })
   const page = render(<EnterpriseAccountSection {...full.input} />)
   const labels = Array.from(document.querySelectorAll('dt')).map(node => node.textContent)
-  expect(labels).toEqual(['用户名', '账户名', '公司', '部门'])
-  for (const value of [profile.username, profile.displayName, profile.company, profile.department]) {
+  expect(labels).toEqual(['用户名', '账号名', '工号', '公司', '部门'])
+  for (const value of [profile.username, profile.displayName, profile.employeeNo, profile.company, profile.department]) {
     expect(screen.getByText(value)).toBeDefined()
   }
   expect(screen.queryByText('充值余额')).toBeNull()
@@ -32,9 +32,9 @@ it('shows the four enterprise profile fields in order without billing links and 
   expect(screen.queryByText('赠送余额')).toBeNull()
   expect(screen.getByRole('button', { name: '退出登录' })).toBeDefined()
 
-  const emptyDepartment = props({ view: signedIn, profile: { status: 'ready', value: { ...profile, department: '' } } })
-  page.rerender(<EnterpriseAccountSection {...emptyDepartment.input} />)
-  expect(screen.getByText('—')).toBeDefined()
+  const emptyOptional = props({ view: signedIn, profile: { status: 'ready', value: { ...profile, department: '', employeeNo: '' } } })
+  page.rerender(<EnterpriseAccountSection {...emptyOptional.input} />)
+  expect(screen.getAllByText('—')).toHaveLength(2)
 })
 
 it('keeps sign-out available when the profile read failed, lets the user retry and confirms sign-out', async () => {

@@ -81,9 +81,19 @@ async function operationsFixture() {
   {
     using db = await openEnterpriseDb(dbConfig)
     db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
+    db.prepare(`
+      INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) VALUES
+        ('cmp_operations_c1', 'C1', NULL, 0, ?, ?),
+        ('cmp_operations_c2', 'C2', NULL, 0, ?, ?)
+    `).run(START, START, START, START)
+    db.prepare(`
+      INSERT INTO departments (id, company_id, name, sort_order, created_at, updated_at) VALUES
+        ('dept_operations_d1', 'cmp_operations_c1', 'D1', 0, ?, ?),
+        ('dept_operations_d2', 'cmp_operations_c2', 'D2', 0, ?, ?)
+    `).run(START, START, START, START)
     db.prepare(
-      'INSERT INTO users (id, username, display_name, company, department, password_hash, role, status, '
-      + "must_change_password, created_at, updated_at) VALUES (?, 'u1001', '成员一', 'C2', 'D2', ?, 'user', 'active', 0, ?, ?)",
+      'INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash, role, status, '
+      + "must_change_password, created_at, updated_at) VALUES (?, 'u1001', '成员一', '1001', 'cmp_operations_c2', 'C2', 'dept_operations_d2', 'D2', ?, 'user', 'active', 0, ?, ?)",
     ).run(MEMBER_ID, hashPassword(memberPassword), START, START)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
@@ -184,7 +194,7 @@ test('T90 overview returns counts, service queue, runtime summary, and recent au
   expect(queue['activeAdminCount']).toBe(1)
   expect(queue['staleClientKeys']).toEqual([])
   const runtime = overview['runtime'] as Record<string, unknown>
-  expect(runtime['schemaVersion']).toBe(2)
+  expect(runtime['schemaVersion']).toBe(3)
   expect(runtime['healthy']).toBe(true)
   expect(runtime['settings']).toEqual({
     lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000, upstreamTimeoutMs: 30_000,

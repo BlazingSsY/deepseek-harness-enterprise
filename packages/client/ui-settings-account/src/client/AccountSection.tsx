@@ -284,8 +284,9 @@ export function EnterpriseAccountSection(
   }
   return <section className={css.section} aria-label={t('nav')}>
     {profile?.status === 'ready' ? <dl className={css.profileCard}>
-      <div className={css.row}><dt>{t('enterpriseUsername')}</dt><dd>{profile.value.username}</dd></div>
       <div className={css.row}><dt>{t('enterpriseDisplayName')}</dt><dd>{profile.value.displayName}</dd></div>
+      <div className={css.row}><dt>{t('enterpriseUsername')}</dt><dd>{profile.value.username}</dd></div>
+      <div className={css.row}><dt>{t('enterpriseEmployeeNo')}</dt><dd>{profile.value.employeeNo || '—'}</dd></div>
       <div className={css.row}><dt>{t('enterpriseCompany')}</dt><dd>{profile.value.company}</dd></div>
       <div className={css.row}><dt>{t('enterpriseDepartment')}</dt><dd>{profile.value.department || '—'}</dd></div>
     </dl> : profile?.status === 'failed' ? <div>

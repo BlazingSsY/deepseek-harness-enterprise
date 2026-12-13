@@ -71,7 +71,7 @@ export function gatewayRoutes(
         const startedPerf = performance.now()
         const access = await authorizeGatewayCall(req, res, 'GET', '/v1/models', db, clock, logger, startedPerf)
         if (access === undefined) return
-        const response = Response.json({ object: 'list', data: listVisibleForUser(db, access.userId, access.department) })
+        const response = Response.json({ object: 'list', data: listVisibleForUser(db, access.companyId) })
         await writeAuthResponse(res, response)
         logGatewayRequest(logger, {
           route: '/v1/models',

@@ -35,15 +35,18 @@ async function fixture() {
   {
     using db = await openEnterpriseDb(dbConfig)
     db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
+    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
+    assert(typeof companyId === 'string' && typeof departmentId === 'string')
     const insert = db.prepare(`
-      INSERT INTO users (id, username, display_name, company, department, password_hash,
+      INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
         role, status, must_change_password, created_at, updated_at)
-      VALUES (?, ?, ?, 'C1', 'D1', ?, ?, 'active', ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, 'C1', ?, 'D1', ?, ?, 'active', ?, ?, ?)
     `)
-    insert.run('usr_11111111111111111111111111111111', 'u1001', '张三', memberHash, 'user', 0, START, START)
-    insert.run('usr_22222222222222222222222222222222', 'limited', '首次登录', memberHash, 'admin', 1, START, START)
-    insert.run('usr_33333333333333333333333333333333', 'admin2', '第二管理员', memberHash, 'admin', 0, START, START)
-    insert.run('usr_44444444444444444444444444444444', 'u2001', '李四', memberHash, 'user', 0, START, START)
+    insert.run('usr_11111111111111111111111111111111', 'u1001', '张三', 'u1001', companyId, departmentId, memberHash, 'user', 0, START, START)
+    insert.run('usr_22222222222222222222222222222222', 'limited', '首次登录', 'limited', companyId, departmentId, memberHash, 'admin', 1, START, START)
+    insert.run('usr_33333333333333333333333333333333', 'admin2', '第二管理员', 'admin2', companyId, departmentId, memberHash, 'admin', 0, START, START)
+    insert.run('usr_44444444444444444444444444444444', 'u2001', '李四', 'u2001', companyId, departmentId, memberHash, 'user', 0, START, START)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
       VALUES ('ck_0000000000000001', 'Fixture', ?, ?, 'active', ?)

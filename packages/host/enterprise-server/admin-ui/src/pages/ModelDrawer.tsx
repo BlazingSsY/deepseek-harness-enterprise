@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Alert, App as AntApp, Button, Checkbox, Drawer, Form, Input, InputNumber, Radio, Select, Space, Switch } from 'antd'
-import { ApiOutlined } from '@ant-design/icons'
-import { api, errorText, type Capabilities, type Model, type ProbeOutcome, type User, type Visibility } from '../api.ts'
+import { Alert, App as AntApp, Button, Checkbox, Drawer, Empty, Form, Input, InputNumber, Radio, Space, Switch, Tag, Tree } from 'antd'
+import { ApiOutlined, SearchOutlined } from '@ant-design/icons'
+import { api, errorText, type Capabilities, type Model, type OrgCompany, type ProbeOutcome, type Visibility } from '../api.ts'
+import { allKeys, buildCompanyTree, filterTree, loadOrgTree, withDescendants, type CompanyNode } from '../org.ts'
 
 const CONTEXT_PRESETS = [32, 64, 128, 200].map(size => ({ label: `${String(size)}K`, value: size * 1000 }))
 
@@ -16,8 +17,74 @@ interface ModelValues {
   capabilities: Capabilities
   online: boolean
   visibility: Visibility
-  departments?: string[]
-  users?: string[]
+  companies?: string[]
+}
+
+/**
+ * Company multi-select: parents and children are checked independently (`checkStrictly`), and
+ * the per-node “含下属单位” helper only expands the explicit selection in the browser.
+ */
+export function CompanyPicker({ companies, value = [], onChange, id }: {
+  companies: OrgCompany[]
+  value?: string[]
+  onChange?: (value: string[]) => void
+  id?: string
+}): ReactNode {
+  const [search, setSearch] = useState('')
+  const chosen = useMemo(() => new Set(value), [value])
+  const names = useMemo(() => new Map(companies.map(company => [company.id, company.name])), [companies])
+
+  const toggleBranch = (companyId: string): void => {
+    const branch = withDescendants(companies, companyId)
+    const every = branch.every(entry => chosen.has(entry))
+    const next = new Set(chosen)
+    for (const entry of branch) {
+      if (every) next.delete(entry)
+      else next.add(entry)
+    }
+    onChange?.([...next])
+  }
+
+  const tree = buildCompanyTree(companies, company => (
+    <span className="org-node">
+      <span className="org-node-name">{company.name}</span>
+      {withDescendants(companies, company.id).length > 1 && (
+        <Button
+          type="link" size="small" className="org-node-extra" aria-label={`${company.name} 含下属单位`}
+          onClick={(event) => { event.stopPropagation(); toggleBranch(company.id) }}
+        >
+          含下属单位
+        </Button>
+      )}
+    </span>
+  ))
+  const visible = filterTree(tree, search)
+  const selectedNames = value.map(entry => names.get(entry)).filter(name => name !== undefined)
+
+  return (
+    <div className="company-picker" id={id}>
+      <div className="company-picker-bar">
+        <Input allowClear size="small" prefix={<SearchOutlined />} placeholder="搜索单位名称" value={search} onChange={(event) => { setSearch(event.target.value) }} />
+        <Button size="small" onClick={() => { onChange?.(companies.map(company => company.id)) }}>全选</Button>
+        <Button size="small" onClick={() => { onChange?.([]) }}>清空</Button>
+      </div>
+      <div className="company-picker-tree">
+        {visible.length === 0
+          ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={companies.length === 0 ? '尚未创建单位' : '没有匹配的单位'} />
+          : (
+            <Tree<CompanyNode>
+              checkable checkStrictly selectable={false} blockNode treeData={visible} expandedKeys={allKeys(visible)}
+              checkedKeys={{ checked: value, halfChecked: [] }}
+              onCheck={(keys) => { onChange?.((Array.isArray(keys) ? keys : keys.checked).map(String)) }}
+            />
+          )}
+      </div>
+      <div className="company-picker-summary">
+        已选 {value.length} 个单位
+        {selectedNames.length > 0 && <span className="muted">：{selectedNames.slice(0, 8).join('、')}{selectedNames.length > 8 ? ' 等' : ''}</span>}
+      </div>
+    </div>
+  )
 }
 
 /** The gateway address rules the server applies to probes and key rotation. */
@@ -46,8 +113,7 @@ function initialValues(target: Model | 'new'): Partial<ModelValues> {
     capabilities: target.capabilities,
     online: target.status === 'online',
     visibility: target.visibility,
-    departments: target.visibility === 'departments' ? target.grants : [],
-    users: target.visibility === 'users' ? target.grants : [],
+    companies: target.visibility === 'companies' ? target.grants : [],
   }
 }
 
@@ -62,7 +128,7 @@ function requestBody(values: ModelValues): Record<string, unknown> {
     capabilities: values.capabilities,
     status: values.online ? 'online' : 'offline',
     visibility: values.visibility,
-    grants: values.visibility === 'departments' ? values.departments ?? [] : values.visibility === 'users' ? values.users ?? [] : [],
+    grants: values.visibility === 'companies' ? values.companies ?? [] : [],
   }
   const key = values.upstreamApiKey?.trim() ?? ''
   if (key !== '') body['upstreamApiKey'] = key
@@ -76,8 +142,8 @@ export function ModelDrawer({ target, onClose, onSaved }: {
 }): ReactNode {
   const { message } = AntApp.useApp()
   const [form] = Form.useForm<ModelValues>()
-  const [users, setUsers] = useState<User[]>([])
-  const [usersError, setUsersError] = useState<string>()
+  const [companies, setCompanies] = useState<OrgCompany[]>([])
+  const [companiesError, setCompaniesError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [probing, setProbing] = useState(false)
   const [outcome, setOutcome] = useState<ProbeOutcome>()
@@ -94,27 +160,17 @@ export function ModelDrawer({ target, onClose, onSaved }: {
     form.resetFields()
     form.setFieldsValue(initialValues(target))
     const controller = new AbortController()
-    api<User[]>('/users', { signal: controller.signal }).then(
+    loadOrgTree(controller.signal).then(
       (list) => {
-        setUsers(list)
-        setUsersError(undefined)
+        setCompanies(list)
+        setCompaniesError(undefined)
       },
       (cause: unknown) => {
-        if (!controller.signal.aborted) setUsersError(errorText(cause))
+        if (!controller.signal.aborted) setCompaniesError(errorText(cause))
       },
     )
     return () => { controller.abort() }
   }, [target, form])
-
-  const departmentOptions = useMemo(
-    () => [...new Set(users.map(user => user.department).filter(value => value !== ''))].sort((a, b) => a.localeCompare(b, 'zh-CN')).map(value => ({ value, label: value })),
-    [users],
-  )
-  // Grants store the account ID, so a renamed user keeps access.
-  const userOptions = useMemo(
-    () => users.map(user => ({ value: user.id, label: `${user.displayName}（${user.username}）` })),
-    [users],
-  )
 
   const probe = async (): Promise<void> => {
     try {
@@ -155,7 +211,7 @@ export function ModelDrawer({ target, onClose, onSaved }: {
 
   return (
     <Drawer
-      title={model === undefined ? '新建模型' : '编辑模型'} width={500} open={open} onClose={onClose}
+      title={model === undefined ? '新建模型' : '编辑模型'} width={560} open={open} onClose={onClose}
       footer={(
         <div className="drawer-foot">
           <Button onClick={onClose}>取消</Button>
@@ -230,18 +286,20 @@ export function ModelDrawer({ target, onClose, onSaved }: {
         <Form.Item name="visibility">
           <Radio.Group
             optionType="button" buttonStyle="solid"
-            options={[{ value: 'all', label: '全员可见' }, { value: 'departments', label: '指定部门' }, { value: 'users', label: '指定人员' }]}
+            options={[{ value: 'all', label: '全部单位可用' }, { value: 'companies', label: '指定单位可用' }]}
           />
         </Form.Item>
-        {visibility !== 'all' && usersError !== undefined && <Alert type="warning" showIcon message={'用户列表加载失败：' + usersError} style={{ marginBottom: 16 }} />}
-        {visibility === 'departments' && (
-          <Form.Item name="departments" label="授权部门" extra="可选择已有部门，也可输入新部门名后按回车。" rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个部门' }]}>
-            <Select mode="tags" options={departmentOptions} placeholder="选择或输入部门" />
-          </Form.Item>
+        {visibility === 'all' && <p className="muted">所有单位的已登录用户均可发现并使用该模型。</p>}
+        {visibility === 'companies' && companiesError !== undefined && (
+          <Alert type="warning" showIcon message={'组织架构加载失败：' + companiesError} style={{ marginBottom: 16 }} />
         )}
-        {visibility === 'users' && (
-          <Form.Item name="users" label="授权人员" rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一名用户' }]}>
-            <Select mode="multiple" options={userOptions} optionFilterProp="label" placeholder="按工号或姓名搜索" />
+        {visibility === 'companies' && (
+          <Form.Item
+            name="companies" label={<>可用单位 <Tag className="label-tag">上下级单位独立勾选</Tag></>}
+            extra="仅勾选的单位可用；上级单位不会自动包含下属单位，可用“含下属单位”一键勾选整支。"
+            rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个单位' }]}
+          >
+            <CompanyPicker companies={companies} />
           </Form.Item>
         )}
       </Form>

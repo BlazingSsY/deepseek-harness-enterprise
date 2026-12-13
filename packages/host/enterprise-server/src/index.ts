@@ -7,7 +7,8 @@ import z from '@deepseek-ai/schemastery'
 import { readUpstreamTimeoutMs } from './db/repository.ts'
 import { ENTERPRISE_SERVER_SCHEMA_VERSION, openEnterpriseDb } from './db/schema.ts'
 import {
-  adminRoutes, auditLogsRoute, clientKeysRoute, modelsRoute, overviewRoute, sessionsRoute, settingsRoute, usersRoute,
+  adminRoutes, auditLogsRoute, clientKeysRoute, modelsRoute, orgRoutes, overviewRoute, sessionsRoute, settingsRoute,
+  usersRoute,
 } from './http/admin-routes.ts'
 import { createAdminStatic } from './http/admin-static.ts'
 import { createChangePasswordHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
@@ -16,6 +17,7 @@ import { AdminAuditRecorder, AuditLogService } from './services/audit-log-servic
 import { AuthService } from './services/auth-service.ts'
 import { ClientKeyService } from './services/client-key-service.ts'
 import { ModelAdminService } from './services/model-admin-service.ts'
+import { OrgAdminService } from './services/org-admin-service.ts'
 import { OverviewService } from './services/overview-service.ts'
 import { ProxyService } from './services/proxy-service.ts'
 import { SessionService } from './services/session-service.ts'
@@ -129,6 +131,9 @@ export default class EnterpriseServer extends Service {
       const users = new UserAdminService(db, now)
       yield () => users.close()
       for (const route of adminRoutes(auth, config.maxJsonBodyBytes, audit)) yield ctx.webServer.register(route)
+      for (const route of orgRoutes(auth, new OrgAdminService(db, now), config.maxJsonBodyBytes, audit)) {
+        yield ctx.webServer.register(route)
+      }
       yield ctx.webServer.register(usersRoute(auth, users, config.maxJsonBodyBytes, config.maxCsvBodyBytes, audit))
       yield ctx.webServer.register(modelsRoute(
         auth, new ModelAdminService(db, now, upstreamProbe), upstreamProbe, config.maxJsonBodyBytes, audit,

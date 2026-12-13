@@ -5,7 +5,10 @@ import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, onTestFinished, test } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
-import { credential, expectApiError, MEMBER_ID, START, tokenBody, userAdminFixture } from './admin-users-fixture.ts'
+import {
+  COMPANY_C1_ID, COMPANY_C2_ID, credential, DEPARTMENT_D1_ID, DEPARTMENT_D2_ID, expectApiError, START, tokenBody,
+  userAdminFixture,
+} from './admin-users-fixture.ts'
 
 const MODELS = '/admin/api/models'
 
@@ -15,12 +18,14 @@ async function modelsFixture() {
   const secondPassword = credential()
   {
     using db = new DatabaseSync(fixture.dbPath)
-    db.exec("DELETE FROM model_grants; DELETE FROM models; DELETE FROM client_keys; UPDATE users SET department = 'D1' WHERE username = 'u1001'")
+    db.exec('DELETE FROM model_grants; DELETE FROM models; DELETE FROM client_keys')
+    db.prepare("UPDATE users SET company_id = ?, company = 'C1', department_id = ?, department = 'D1' WHERE username = 'u1001'")
+      .run(COMPANY_C1_ID, DEPARTMENT_D1_ID)
     db.prepare(`
-      INSERT INTO users (id, username, display_name, company, department, password_hash, role, status,
+      INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash, role, status,
         must_change_password, created_at, updated_at)
-      VALUES ('usr_22222222222222222222222222222222', 'u2001', 'Fixture D2', 'C1', 'D2', ?, 'user', 'active', 0, ?, ?)
-    `).run(hashPassword(secondPassword), START, START)
+      VALUES ('usr_22222222222222222222222222222222', 'u2001', 'Fixture C2', '2001', ?, 'C2', ?, 'D2', ?, 'user', 'active', 0, ?, ?)
+    `).run(COMPANY_C2_ID, DEPARTMENT_D2_ID, hashPassword(secondPassword), START, START)
     db.prepare(`
       INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
       VALUES ('ck_0000000000000001', 'Fixture', ?, ?, 'active', ?)
@@ -99,8 +104,8 @@ async function modelsFixture() {
       expect(accessToken).not.toBe(fixture.adminToken)
       return accessToken
     },
-    async member(otherDepartment = false) {
-      const response = otherDepartment ? await fixture.login('u2001', secondPassword) : await fixture.login()
+    async member(otherCompany = false) {
+      const response = otherCompany ? await fixture.login('u2001', secondPassword) : await fixture.login()
       return (await tokenBody(response)).accessToken
     },
   }
@@ -111,11 +116,14 @@ async function json(response: Response, status: number): Promise<unknown> {
   return response.json()
 }
 
-test('T68 creates a model with department visibility and lists its capabilities', async () => {
+test('T68 creates a model with company visibility and lists its capabilities', async () => {
   const fixture = await modelsFixture()
   const model = fixture.model('M')
-  const created = await fixture.manage('POST', '', { ...model, visibility: 'departments', grants: ['D1'] })
-  expect(await json(created, 201)).toMatchObject({ id: 'M', status: 'online', upstreamModel: 'M', grants: ['D1'] })
+  const created = await fixture.manage('POST', '', { ...model, visibility: 'companies', grants: [COMPANY_C1_ID] })
+  expect(await json(created, 201)).toMatchObject({
+    id: 'M', status: 'online', upstreamModel: 'M', visibility: 'companies', grants: [COMPANY_C1_ID],
+    grantedCompanies: [{ id: COMPANY_C1_ID, name: 'C1' }],
+  })
   const expected = {
     id: 'M', contextLength: 128_000, maxOutputTokens: 8192,
     capabilities: { tools: true, image: false, reasoning: true },
@@ -175,11 +183,17 @@ test('T70 a context-only edit keeps the upstream key used by inference', async (
   expect(fixture.upstreamCalls).toEqual(['Bearer ' + initial])
 })
 
-test('T71 rejects empty department grants and invalid URLs without writing rows', async () => {
+test('T71 rejects empty or unknown company grants and invalid URLs without writing rows', async () => {
   const fixture = await modelsFixture()
   const model = fixture.model('M')
-  await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'departments', grants: [] }),
+  await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'companies', grants: [] }),
     400, 'invalid_request', 'grants')
+  await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'companies', grants: ['cmp_missing'] }),
+    400, 'invalid_request', 'grants')
+  await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'departments' }),
+    400, 'invalid_request', 'visibility')
+  await expectApiError(await fixture.manage('POST', '', { ...model, visibility: 'users', grants: [COMPANY_C1_ID] }),
+    400, 'invalid_request', 'visibility')
   for (const upstreamBaseUrl of [
     'not-a-url', '', 'ftp://upstream.test/v1', 'https://user:pass@upstream.test/v1',
     'https://upstream.test/v1?x=1', 'https://upstream.test/v1#frag',
@@ -235,16 +249,21 @@ test('T74 concurrent changes commit one complete key and subsequent inference us
   expect(fixture.upstreamCalls[1]).toBe(fixture.upstreamCalls[0])
 })
 
-test('updates user and department grants, switches visibility, and deletes the model and its grants', async () => {
+test('updates company grants, switches visibility, and deletes the model and its grants', async () => {
   const fixture = await modelsFixture()
-  await json(await fixture.manage('POST', '', { ...fixture.model('A'), visibility: 'departments', grants: ['D1'] }), 201)
-  expect(await json(await fixture.manage('PATCH', '/A', { grants: ['D2'] }), 200)).toMatchObject({ grants: ['D2'] })
+  await json(await fixture.manage('POST', '', { ...fixture.model('A'), visibility: 'companies', grants: [COMPANY_C1_ID] }), 201)
+  expect(await json(await fixture.manage('PATCH', '/A', { grants: [COMPANY_C2_ID] }), 200)).toMatchObject({ grants: [COMPANY_C2_ID] })
   expect(await fixture.catalog(await fixture.member())).toEqual([])
   expect(await fixture.catalog(await fixture.member(true))).toMatchObject([{ id: 'A' }])
 
-  await expectApiError(await fixture.manage('PATCH', '/A', { visibility: 'users' }), 400, 'invalid_request', 'grants')
-  expect(await json(await fixture.manage('PATCH', '/A', { visibility: 'users', grants: [MEMBER_ID] }), 200))
-    .toMatchObject({ visibility: 'users', grants: [MEMBER_ID] })
+  // Legacy department and user scopes are gone: only company grants validate.
+  await expectApiError(await fixture.manage('PATCH', '/A', { visibility: 'departments' }), 400, 'invalid_request', 'visibility')
+  await expectApiError(await fixture.manage('PATCH', '/A', { visibility: 'users', grants: [COMPANY_C1_ID] }),
+    400, 'invalid_request', 'visibility')
+  await expectApiError(await fixture.manage('PATCH', '/A', { visibility: 'companies', grants: ['cmp_missing'] }),
+    400, 'invalid_request', 'grants')
+  expect(await json(await fixture.manage('PATCH', '/A', { visibility: 'companies', grants: [COMPANY_C1_ID] }), 200))
+    .toMatchObject({ visibility: 'companies', grants: [COMPANY_C1_ID] })
   expect(await fixture.catalog(await fixture.member())).toMatchObject([{ id: 'A' }])
   expect(await fixture.catalog(await fixture.member(true))).toEqual([])
 
@@ -283,7 +302,7 @@ test('validates fields, rejects malformed requests and wrong methods, and serves
     [{ capabilities: { tools: 'yes', image: false, reasoning: true } }, 'capabilities'],
     [{ status: 'archived' }, 'status'],
     [{ visibility: 'team' }, 'visibility'],
-    [{ grants: 'D1' }, 'grants'],
+    [{ grants: COMPANY_C1_ID }, 'grants'],
     [{ grants: [''] }, 'grants'],
     [{ extra: true }, 'body'],
   ] as const) {

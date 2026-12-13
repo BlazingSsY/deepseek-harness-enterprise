@@ -12,6 +12,7 @@ const KEY = credentialKey('identity-enterprise', 'default')
 const PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: 'E10001',
+  employeeNo: '009527',
   displayName: '张三',
   company: '示例公司',
   department: '研发部',

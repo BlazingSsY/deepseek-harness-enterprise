@@ -23,7 +23,7 @@ const NAV = [
     { path: '/admin/queue', label: '运维总览', icon: <DashboardOutlined />, page: QueuePage },
   ] },
   { group: '资源', items: [
-    { path: '/admin/users', label: '用户与组织', icon: <TeamOutlined />, page: UsersPage },
+    { path: '/admin/users', label: '组织与用户', icon: <TeamOutlined />, page: UsersPage },
     { path: '/admin/models', label: '模型目录', icon: <AppstoreOutlined />, page: ModelsPage },
     { path: '/admin/api-keys', label: 'API Key 中心', icon: <KeyOutlined />, page: ApiKeysPage },
   ] },

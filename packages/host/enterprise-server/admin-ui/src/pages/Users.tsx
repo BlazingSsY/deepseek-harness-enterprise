@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Alert, App as AntApp, AutoComplete, Button, Checkbox, Drawer, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag,
+  Alert, App as AntApp, AutoComplete, Button, Checkbox, Drawer, Dropdown, Form, Input, Modal, Select, Space, Table, Tabs, Tag,
+  Tooltip, TreeSelect,
 } from 'antd'
-import { DownloadOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { api, errorText, type Role, type User } from '../api.ts'
-import { LoadError, Mono, PageHead, Panel, PasswordInput, runBatch, StatStrip, useLoad } from '../components.tsx'
-import { downloadCsv, formatTime } from '../format.ts'
+import {
+  AppstoreOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined,
+  SearchOutlined, TeamOutlined,
+} from '@ant-design/icons'
+import { api, download, errorText, type Model, type OrgCompany, type Role, type User } from '../api.ts'
+import { LoadError, Mono, PageHead, Panel, PasswordInput, runBatch, useLoad } from '../components.tsx'
+import { formatTime } from '../format.ts'
+import { buildCompanyTree, loadOrgTree, withDescendants } from '../org.ts'
 import { getSession } from '../session.ts'
+import { availableModels, CompanyModelsDrawer } from './CompanyModels.tsx'
+import { CompanyModal, companyPath, DepartmentsModal, OrgPanel, type CompanyEdit } from './OrgPanel.tsx'
 import { ImportModal } from './UserImport.tsx'
 
 type StatusFilter = 'all' | 'active' | 'disabled' | 'locked' | 'mustChange'
@@ -34,17 +41,6 @@ function matchesStatus(user: User, status: StatusFilter): boolean {
   }
 }
 
-/** Distinct nonempty values as select options in Chinese order. */
-function distinct(values: string[]): { value: string; label: string }[] {
-  return [...new Set(values.filter(value => value !== ''))]
-    .sort((a, b) => a.localeCompare(b, 'zh-CN'))
-    .map(value => ({ value, label: value }))
-}
-
-function optionContains(text: string, option?: { value: string }): boolean {
-  return option?.value.includes(text) === true
-}
-
 function userPath(user: User, action = ''): string {
   return `/users/${encodeURIComponent(user.id)}${action}`
 }
@@ -53,38 +49,62 @@ export function UsersPage(): ReactNode {
   const { message, modal } = AntApp.useApp()
   const query = useMemo(() => new URLSearchParams(location.search), [])
   const users = useLoad(signal => api<User[]>('/users', { signal }))
+  const org = useLoad(signal => loadOrgTree(signal))
+  const models = useLoad(signal => api<Model[]>('/models', { signal }))
+  const [companyId, setCompanyId] = useState<string | undefined>(query.get('company') ?? undefined)
+  const [includeChildren, setIncludeChildren] = useState(false)
+  const [departmentId, setDepartmentId] = useState<string>()
   const [status, setStatus] = useState<StatusFilter>(STATUS_TABS.find(tab => tab.key === query.get('status'))?.key ?? 'all')
   const [role, setRole] = useState<Role | undefined>(ROLE_OPTIONS.find(option => option.value === query.get('role'))?.value)
-  const [company, setCompany] = useState<string>()
-  const [department, setDepartment] = useState<string>()
   const [search, setSearch] = useState('')
   const [page, setPage] = useState({ current: 1, pageSize: 20 })
   const [selected, setSelected] = useState<string[]>([])
   const [editing, setEditing] = useState<User | 'new'>()
   const [resetting, setResetting] = useState<User>()
   const [importing, setImporting] = useState(false)
+  const [companyEdit, setCompanyEdit] = useState<CompanyEdit>()
+  const [managingDepartments, setManagingDepartments] = useState(false)
+  const [adjustingModels, setAdjustingModels] = useState(false)
   const [busy, setBusy] = useState<string>()
 
+  const companies = useMemo(() => org.data ?? [], [org.data])
+  const allModels = useMemo(() => models.data ?? [], [models.data])
+  const company = companies.find(entry => entry.id === companyId)
   const all = useMemo(() => users.data ?? [], [users.data])
+  const scopeIds = useMemo(() => {
+    if (companyId === undefined) return undefined
+    return new Set(includeChildren ? withDescendants(companies, companyId) : [companyId])
+  }, [companies, companyId, includeChildren])
   const scoped = useMemo(() => {
     const text = search.trim().toLowerCase()
-    return all.filter(user => (role === undefined || user.role === role)
-      && (company === undefined || user.company === company)
-      && (department === undefined || user.department === department)
-      && (text === '' || user.username.toLowerCase().includes(text) || user.displayName.toLowerCase().includes(text)))
-  }, [all, role, company, department, search])
+    return all.filter(user => (scopeIds === undefined || scopeIds.has(user.companyId))
+      && (departmentId === undefined || user.departmentId === departmentId)
+      && (role === undefined || user.role === role)
+      && (text === '' || [user.username, user.displayName, user.employeeNo].some(value => value.toLowerCase().includes(text))))
+  }, [all, scopeIds, departmentId, role, search])
   const rows = scoped.filter(user => matchesStatus(user, status))
   const picked = all.filter(user => selected.includes(user.id))
-  const count = (key: StatusFilter, source = scoped): number => source.filter(user => matchesStatus(user, key)).length
+  const count = (key: StatusFilter): number => scoped.filter(user => matchesStatus(user, key)).length
+  const usable = company === undefined ? [] : availableModels(allModels, company.id)
 
-  useEffect(() => { setPage(previous => ({ ...previous, current: 1 })) }, [status, role, company, department, search])
+  useEffect(() => { setPage(previous => ({ ...previous, current: 1 })) }, [status, role, companyId, includeChildren, departmentId, search])
+  // A company that disappears from freshly loaded data falls back to the full list. Selection changes alone
+  // must not trigger this: a company created a moment ago is absent until the tree reload lands.
+  useEffect(() => {
+    const loaded = org.data
+    if (loaded === undefined) return
+    setCompanyId(previous => previous !== undefined && !loaded.some(entry => entry.id === previous) ? undefined : previous)
+  }, [org.data])
 
-  const filterBy = (next: StatusFilter): void => {
-    setStatus(next)
-    setRole(undefined)
-    setCompany(undefined)
-    setDepartment(undefined)
-    setSearch('')
+  const reloadAll = (): void => {
+    users.reload()
+    org.reload()
+    models.reload()
+  }
+
+  const selectCompany = (id: string | undefined): void => {
+    setCompanyId(id)
+    setDepartmentId(undefined)
   }
 
   const run = async (key: string, task: () => Promise<unknown>, done: string): Promise<void> => {
@@ -145,124 +165,227 @@ export function UsersPage(): ReactNode {
     })
   }
 
-  const exportRows = (source: User[]): void => {
-    const day = formatTime(Date.now()).slice(0, 10)
-    downloadCsv(`企业用户-${day}.csv`, [
-      ['工号', '姓名', '公司', '部门', '角色', '状态', '锁定至', '待改密', '创建时间', '更新时间'],
-      ...source.map(user => [
-        user.username, user.displayName, user.company, user.department,
-        user.role === 'admin' ? '管理员' : '普通用户', user.status === 'active' ? '启用' : '停用',
-        isLocked(user) ? formatTime(user.lockedUntil) : '', user.mustChangePassword ? '是' : '否',
-        formatTime(user.createdAt), formatTime(user.updatedAt),
-      ]),
-    ])
+  /** Export through the server so employee numbers keep their leading zeros as spreadsheet text. */
+  const exportRows = async (ids?: string[]): Promise<void> => {
+    const params = new URLSearchParams()
+    const clientOnly = status !== 'all' || role !== undefined || includeChildren
+    if (ids !== undefined || clientOnly) {
+      params.set('ids', (ids ?? rows.map(user => user.id)).join(','))
+    } else {
+      if (companyId !== undefined) params.set('companyId', companyId)
+      if (departmentId !== undefined) params.set('departmentId', departmentId)
+      if (search.trim() !== '') params.set('search', search.trim())
+    }
+    setBusy('export')
+    try {
+      const name = await download('/users/export?' + params.toString(), '用户名单.xlsx')
+      void message.success(`已导出 ${name}`)
+    } catch (error) {
+      void message.error(errorText(error))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const removeCompany = (target: OrgCompany): void => {
+    modal.confirm({
+      title: `删除单位 ${target.name}？`,
+      content: '仅可删除没有下属单位且没有关联用户的单位，删除后不可恢复。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api(companyPath(target.id), { method: 'DELETE' })
+          void message.success(`已删除单位 ${target.name}`)
+          if (companyId === target.id) selectCompany(target.parentId ?? undefined)
+        } catch (error) {
+          void message.error(errorText(error))
+        }
+        org.reload()
+      },
+    })
   }
 
   return (
-    <div className="page">
+    <div className="page page-wide">
       <PageHead
-        title="用户与组织"
+        title="组织与用户"
         actions={(
           <>
+            <Button icon={<DownloadOutlined />} loading={busy === 'export'} disabled={rows.length === 0} onClick={() => { void exportRows() }}>导出 Excel</Button>
             <Button icon={<ImportOutlined />} onClick={() => { setImporting(true) }}>批量导入</Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing('new') }}>新建用户</Button>
           </>
         )}
       />
       <LoadError loaded={users} />
-      <StatStrip
-        stats={[
-          { label: '全部用户', value: all.length, badge: `管理员 ${String(all.filter(user => user.role === 'admin').length)} 名`, active: status === 'all', onClick: () => { filterBy('all') } },
-          { label: '正常启用', value: count('active', all), badge: '可登录', tone: 'success', active: status === 'active', onClick: () => { filterBy('active') } },
-          { label: '当前已锁定', value: count('locked', all), badge: count('locked', all) > 0 ? '需处理' : '正常', tone: count('locked', all) > 0 ? 'error' : 'success', active: status === 'locked', onClick: () => { filterBy('locked') } },
-          { label: '待首次改密', value: count('mustChange', all), badge: '等待用户登录', tone: 'warning', active: status === 'mustChange', onClick: () => { filterBy('mustChange') } },
-        ]}
-      />
-      <Panel
-        flush title="用户列表"
-        extra={(
-          <>
-            <Button icon={<DownloadOutlined />} disabled={rows.length === 0} onClick={() => { exportRows(rows) }}>导出当前结果</Button>
-            <Button icon={<ReloadOutlined />} aria-label="刷新" onClick={users.reload} />
-          </>
-        )}
-        batch={picked.length > 0 && (
-          <>
-            <span>已选 {picked.length} 项</span>
-            <Space>
-              <Button size="small" onClick={() => { batch('启用', picked.filter(user => user.status === 'disabled'), user => setUserStatus(user, 'active')) }}>批量启用</Button>
-              <Button size="small" danger onClick={() => { batch('停用', picked.filter(user => user.status === 'active'), user => setUserStatus(user, 'disabled'), true) }}>批量停用</Button>
-              <Button size="small" onClick={() => { batch('解锁', picked.filter(isLocked), unlockUser) }}>批量解锁</Button>
-              <Button size="small" onClick={() => { exportRows(picked) }}>导出所选</Button>
-              <Button size="small" type="text" onClick={() => { setSelected([]) }}>取消选择</Button>
-            </Space>
-          </>
-        )}
-        filters={(
-          <>
-            <Tabs
-              className="filter-tabs" size="small" activeKey={status} onChange={(key) => { setStatus(key as StatusFilter) }}
-              items={STATUS_TABS.map(tab => ({ key: tab.key, label: <>{tab.label} <span className="tab-count">{count(tab.key)}</span></> }))}
-            />
-            <div className="filter-fields">
-              <Select allowClear showSearch placeholder="公司" value={company} onChange={setCompany} options={distinct(all.map(user => user.company))} style={{ width: 150 }} />
-              <Select allowClear showSearch placeholder="部门" value={department} onChange={setDepartment} options={distinct(all.map(user => user.department))} style={{ width: 150 }} />
-              <Select<Role> allowClear placeholder="角色" value={role} onChange={setRole} options={ROLE_OPTIONS} style={{ width: 110 }} />
-              <Input allowClear prefix={<SearchOutlined />} placeholder="搜索工号或姓名" value={search} onChange={(event) => { setSearch(event.target.value) }} style={{ width: 200 }} />
-            </div>
-          </>
-        )}
-      >
-        <Table<User>
-          rowKey="id" dataSource={rows} loading={users.loading && users.data === undefined} scroll={{ x: 1080 }}
-          rowSelection={{ selectedRowKeys: selected, preserveSelectedRowKeys: true, onChange: (keys) => { setSelected(keys.map(String)) } }}
-          pagination={{ ...page, showSizeChanger: true, showTotal: total => `共 ${String(total)} 名用户`, onChange: (current, pageSize) => { setPage({ current, pageSize }) } }}
-          columns={[
-            { title: '工号', dataIndex: 'username', sorter: (a, b) => a.username.localeCompare(b.username), render: (_, user) => <button type="button" className="cell-link mono" onClick={() => { setEditing(user) }}>{user.username}</button> },
-            { title: '姓名', dataIndex: 'displayName' },
-            { title: '公司', dataIndex: 'company', ellipsis: true, render: (value: string) => value || '—' },
-            { title: '部门', dataIndex: 'department', ellipsis: true, render: (value: string) => value || '—' },
-            { title: '角色', dataIndex: 'role', width: 92, render: (value: Role) => value === 'admin' ? <Tag color="blue">管理员</Tag> : '普通用户' },
-            {
-              title: '状态', width: 180, render: (_, user) => (
-                <Space size={4}>
-                  <Tag color={user.status === 'active' ? 'success' : 'default'}>{user.status === 'active' ? '启用' : '停用'}</Tag>
-                  {isLocked(user) && <Tag color="error" title={'锁定至 ' + formatTime(user.lockedUntil)}>锁定</Tag>}
-                  {user.mustChangePassword && <Tag color="warning">待改密</Tag>}
-                </Space>
-              ),
-            },
-            { title: '更新时间', dataIndex: 'updatedAt', width: 150, sorter: (a, b) => a.updatedAt - b.updatedAt, render: (value: number) => <Mono>{formatTime(value)}</Mono> },
-            {
-              title: '启用', width: 66, render: (_, user) => (
-                <Switch
-                  size="small" checked={user.status === 'active'} loading={busy === 'status:' + user.id}
-                  aria-label={`${user.username} 启用状态`} onChange={() => { toggle(user) }}
-                />
-              ),
-            },
-            {
-              title: '操作', width: 190, fixed: 'right', render: (_, user) => (
-                <div className="row-actions">
-                  <Button type="link" size="small" onClick={() => { setEditing(user) }}>编辑</Button>
-                  <Button type="link" size="small" onClick={() => { setResetting(user) }}>重置密码</Button>
-                  {isLocked(user) && (
-                    <Button type="link" size="small" loading={busy === 'unlock:' + user.id} onClick={() => { void run('unlock:' + user.id, () => unlockUser(user), `已解锁 ${user.displayName}`) }}>
-                      解锁
-                    </Button>
-                  )}
-                </div>
-              ),
-            },
-          ]}
+      <LoadError loaded={org} />
+      <div className="workbench">
+        <OrgPanel
+          companies={companies} loading={org.loading} selected={companyId} onSelect={selectCompany}
+          onEdit={setCompanyEdit} onDelete={removeCompany} onReload={org.reload} onMoved={org.reload}
         />
-      </Panel>
+        <div className="workbench-main">
+          <section className="company-summary" aria-label="当前单位">
+            <div className="company-summary-head">
+              <div className="company-summary-title">
+                <h2>{company?.name ?? '全部单位'}</h2>
+                <span className="company-summary-meta">
+                  <TeamOutlined /> 用户 {company === undefined ? all.length : company.userCount} 名
+                  {company !== undefined && <>，部门 {company.departments.length} 个</>}
+                </span>
+                {company !== undefined && (
+                  <Tooltip title={usable.length === 0 ? '暂无可用的在线模型' : usable.map(model => model.displayName ?? model.id).join('、')}>
+                    <Tag color="blue" className="company-model-count">可用模型 {usable.length} 个</Tag>
+                  </Tooltip>
+                )}
+              </div>
+              {company !== undefined && (
+                <Space wrap>
+                  <Button type="primary" icon={<AppstoreOutlined />} onClick={() => { setAdjustingModels(true) }}>调整可用模型</Button>
+                  <Button onClick={() => { setManagingDepartments(true) }}>管理部门</Button>
+                  <Button icon={<PlusOutlined />} onClick={() => { setCompanyEdit({ kind: 'create', parentId: company.id }) }}>新建下属单位</Button>
+                  <Dropdown
+                    trigger={['click']}
+                    menu={{
+                      items: [
+                        { key: 'edit', icon: <EditOutlined />, label: '编辑单位' },
+                        { key: 'delete', icon: <DeleteOutlined />, label: '删除单位', danger: true },
+                      ],
+                      onClick: ({ key }) => {
+                        if (key === 'edit') setCompanyEdit({ kind: 'edit', company })
+                        else removeCompany(company)
+                      },
+                    }}
+                  >
+                    <Button icon={<MoreOutlined />} aria-label="更多单位操作" />
+                  </Dropdown>
+                </Space>
+              )}
+            </div>
+            {company !== undefined && (
+              <div className="dept-pills" role="group" aria-label="按部门筛选">
+                <Tag.CheckableTag checked={departmentId === undefined} onChange={() => { setDepartmentId(undefined) }}>
+                  全部部门
+                </Tag.CheckableTag>
+                {company.departments.map(department => (
+                  <Tag.CheckableTag
+                    key={department.id} checked={departmentId === department.id}
+                    onChange={(on) => { setDepartmentId(on ? department.id : undefined) }}
+                  >
+                    {department.name}<span className="org-count">{department.userCount}</span>
+                  </Tag.CheckableTag>
+                ))}
+                <Checkbox checked={includeChildren} onChange={(event) => { setIncludeChildren(event.target.checked) }}>含下属单位用户</Checkbox>
+              </div>
+            )}
+          </section>
+          <Panel
+            flush title="用户列表"
+            extra={<Button icon={<ReloadOutlined />} aria-label="刷新" onClick={reloadAll} />}
+            batch={picked.length > 0 && (
+              <>
+                <span>已选 {picked.length} 项</span>
+                <Space>
+                  <Button size="small" onClick={() => { batch('启用', picked.filter(user => user.status === 'disabled'), user => setUserStatus(user, 'active')) }}>批量启用</Button>
+                  <Button size="small" danger onClick={() => { batch('停用', picked.filter(user => user.status === 'active'), user => setUserStatus(user, 'disabled'), true) }}>批量停用</Button>
+                  <Button size="small" onClick={() => { batch('解锁', picked.filter(isLocked), unlockUser) }}>批量解锁</Button>
+                  <Button size="small" onClick={() => { void exportRows(picked.map(user => user.id)) }}>导出所选</Button>
+                  <Button size="small" type="text" onClick={() => { setSelected([]) }}>取消选择</Button>
+                </Space>
+              </>
+            )}
+            filters={(
+              <>
+                <Tabs
+                  className="filter-tabs" size="small" activeKey={status} onChange={(key) => { setStatus(key as StatusFilter) }}
+                  items={STATUS_TABS.map(tab => ({ key: tab.key, label: <>{tab.label} <span className="tab-count">{count(tab.key)}</span></> }))}
+                />
+                <div className="filter-fields">
+                  <Select<Role> allowClear placeholder="角色" value={role} onChange={setRole} options={ROLE_OPTIONS} style={{ width: 110 }} />
+                  <Input
+                    allowClear prefix={<SearchOutlined />} placeholder="搜索账号名 / 用户名 / 工号" value={search}
+                    onChange={(event) => { setSearch(event.target.value) }} style={{ width: 240 }}
+                  />
+                </div>
+              </>
+            )}
+          >
+            <Table<User>
+              rowKey="id" dataSource={rows} loading={users.loading && users.data === undefined} scroll={{ x: 1160 }}
+              rowSelection={{
+                selectedRowKeys: selected, preserveSelectedRowKeys: true, onChange: (keys) => { setSelected(keys.map(String)) },
+              }}
+              pagination={{ ...page, showSizeChanger: true, showTotal: total => `共 ${String(total)} 名用户`, onChange: (current, pageSize) => { setPage({ current, pageSize }) } }}
+              columns={[
+                {
+                  title: '账号名', dataIndex: 'username', width: 140, sorter: (a, b) => a.username.localeCompare(b.username),
+                  render: (_, user) => <button type="button" className="cell-link mono" onClick={() => { setEditing(user) }}>{user.username}</button>,
+                },
+                { title: '用户名', dataIndex: 'displayName', width: 120, ellipsis: true },
+                {
+                  title: '工号', dataIndex: 'employeeNo', width: 110, sorter: (a, b) => a.employeeNo.localeCompare(b.employeeNo),
+                  render: (value: string) => <Mono>{value}</Mono>,
+                },
+                { title: '公司', dataIndex: 'company', ellipsis: true, render: (value: string) => value || '—' },
+                { title: '部门', dataIndex: 'department', width: 120, ellipsis: true, render: (value: string) => value || '—' },
+                { title: '角色', dataIndex: 'role', width: 92, render: (value: Role) => value === 'admin' ? <Tag color="blue">管理员</Tag> : '普通用户' },
+                {
+                  title: '状态', width: 160, render: (_, user) => (
+                    <Space size={4}>
+                      <Tag color={user.status === 'active' ? 'success' : 'default'}>{user.status === 'active' ? '启用' : '停用'}</Tag>
+                      {isLocked(user) && <Tag color="error" title={'锁定至 ' + formatTime(user.lockedUntil)}>锁定</Tag>}
+                      {user.mustChangePassword && <Tag color="warning">待改密</Tag>}
+                    </Space>
+                  ),
+                },
+                { title: '创建时间', dataIndex: 'createdAt', width: 146, sorter: (a, b) => a.createdAt - b.createdAt, render: (value: number) => <Mono>{formatTime(value)}</Mono> },
+                {
+                  title: '操作', width: 220, fixed: 'right', render: (_, user) => (
+                    <div className="row-actions">
+                      <Button type="link" size="small" onClick={() => { setEditing(user) }}>编辑</Button>
+                      <Button type="link" size="small" onClick={() => { setResetting(user) }}>重置密码</Button>
+                      <Button type="link" size="small" danger={user.status === 'active'} loading={busy === 'status:' + user.id} onClick={() => { toggle(user) }}>
+                        {user.status === 'active' ? '停用' : '启用'}
+                      </Button>
+                      {isLocked(user) && (
+                        <Button type="link" size="small" loading={busy === 'unlock:' + user.id} onClick={() => { void run('unlock:' + user.id, () => unlockUser(user), `已解锁 ${user.displayName}`) }}>
+                          解锁
+                        </Button>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </Panel>
+        </div>
+      </div>
       <UserDrawer
-        target={editing} users={all} onClose={() => { setEditing(undefined) }}
-        onSaved={() => { setEditing(undefined); users.reload() }}
+        target={editing} companies={companies} defaultCompanyId={companyId} defaultDepartmentId={departmentId}
+        onClose={() => { setEditing(undefined) }}
+        onSaved={() => { setEditing(undefined); users.reload(); org.reload() }}
       />
       <ResetPasswordModal user={resetting} onClose={() => { setResetting(undefined) }} onSaved={users.reload} />
-      <ImportModal open={importing} users={all} onClose={() => { setImporting(false) }} onImported={users.reload} />
+      <ImportModal open={importing} onClose={() => { setImporting(false) }} onImported={() => { users.reload(); org.reload() }} />
+      <CompanyModal
+        target={companyEdit} companies={companies} onClose={() => { setCompanyEdit(undefined) }}
+        onSaved={(saved) => {
+          const creating = companyEdit?.kind === 'create'
+          setCompanyEdit(undefined)
+          org.reload()
+          users.reload()
+          if (creating) selectCompany(saved.id)
+        }}
+      />
+      <DepartmentsModal
+        company={managingDepartments ? company : undefined} onClose={() => { setManagingDepartments(false) }}
+        onChanged={() => { org.reload(); users.reload() }}
+      />
+      <CompanyModelsDrawer
+        company={adjustingModels ? company : undefined} models={allModels} onClose={() => { setAdjustingModels(false) }}
+        onSaved={() => { setAdjustingModels(false); models.reload(); org.reload() }}
+      />
     </div>
   )
 }
@@ -270,17 +393,24 @@ export function UsersPage(): ReactNode {
 interface UserValues {
   username: string
   displayName: string
-  company: string
+  employeeNo: string
+  companyId?: string
   department: string
   role: Role
   password: string
 }
 
-const PROFILE_FIELDS = ['displayName', 'company', 'department', 'role'] as const
+/** The department reference sent to the server: an existing ID, or a new name to create under the company. */
+function departmentRef(company: OrgCompany | undefined, name: string): { departmentId: string } | { departmentName: string } {
+  const existing = company?.departments.find(entry => entry.name === name.trim())
+  return existing === undefined ? { departmentName: name.trim() } : { departmentId: existing.id }
+}
 
-function UserDrawer({ target, users, onClose, onSaved }: {
+function UserDrawer({ target, companies, defaultCompanyId, defaultDepartmentId, onClose, onSaved }: {
   target: User | 'new' | undefined
-  users: User[]
+  companies: OrgCompany[]
+  defaultCompanyId: string | undefined
+  defaultDepartmentId: string | undefined
   onClose: () => void
   onSaved: () => void
 }): ReactNode {
@@ -289,20 +419,50 @@ function UserDrawer({ target, users, onClose, onSaved }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const user = target === 'new' ? undefined : target
+  const chosenCompanyId = Form.useWatch('companyId', form)
+  const chosenCompany = companies.find(entry => entry.id === chosenCompanyId)
+  const typedDepartment = Form.useWatch('department', form) ?? ''
+  const treeData = useMemo(() => buildCompanyTree(companies), [companies])
+  const departmentOptions = (chosenCompany?.departments ?? []).map(entry => ({ value: entry.name, label: entry.name }))
+  const isNewDepartment = chosenCompany !== undefined && typedDepartment.trim() !== ''
+    && !chosenCompany.departments.some(entry => entry.name === typedDepartment.trim())
 
   useEffect(() => {
     if (target === undefined) return
     setError(undefined)
     form.resetFields()
-    form.setFieldsValue(target === 'new' ? { role: 'user' } : target)
+    if (target === 'new') {
+      const start = companies.find(entry => entry.id === defaultCompanyId)
+      form.setFieldsValue({
+        role: 'user',
+        ...(start === undefined ? {} : { companyId: start.id }),
+        department: start?.departments.find(entry => entry.id === defaultDepartmentId)?.name ?? '',
+      })
+    } else {
+      form.setFieldsValue({ ...target, companyId: target.companyId, department: target.department })
+    }
+    // Defaults apply when the drawer opens; tree reloads must not reset the form.
   }, [target, form])
 
   const submit = async (values: UserValues): Promise<void> => {
     setBusy(true)
     setError(undefined)
+    const owner = companies.find(entry => entry.id === values.companyId)
     try {
       if (user === undefined) {
-        const created = await api<User>('/users', { method: 'POST', body: { ...values, username: values.username.trim() } })
+        const created = await api<User>('/users', {
+          method: 'POST',
+          body: {
+            username: values.username.trim(),
+            displayName: values.displayName.trim(),
+            employeeNo: values.employeeNo.trim(),
+            companyId: values.companyId,
+            ...departmentRef(owner, values.department),
+            password: values.password,
+            role: values.role,
+            mustChangePassword: true,
+          },
+        })
         onSaved()
         modal.success({
           title: `已创建 ${created.displayName}（${created.username}）`,
@@ -310,8 +470,13 @@ function UserDrawer({ target, users, onClose, onSaved }: {
         })
         return
       }
-      // Accounts seeded without a company or department keep them empty unless edited.
-      const patch = Object.fromEntries(PROFILE_FIELDS.filter(field => values[field] !== user[field]).map(field => [field, values[field]]))
+      const patch: Record<string, unknown> = {}
+      if (values.displayName.trim() !== user.displayName) patch['displayName'] = values.displayName.trim()
+      if (values.employeeNo.trim() !== user.employeeNo) patch['employeeNo'] = values.employeeNo.trim()
+      if (values.role !== user.role) patch['role'] = values.role
+      if (values.companyId !== user.companyId || values.department.trim() !== user.department) {
+        Object.assign(patch, { companyId: values.companyId }, departmentRef(owner, values.department))
+      }
       if (Object.keys(patch).length > 0) await api(userPath(user), { method: 'PATCH', body: patch })
       void message.success('用户资料已保存')
       onSaved()
@@ -322,12 +487,9 @@ function UserDrawer({ target, users, onClose, onSaved }: {
     }
   }
 
-  const required = (field: 'company' | 'department', label: string) =>
-    ({ required: user === undefined || user[field] !== '', whitespace: true, message: `请输入${label}` })
-
   return (
     <Drawer
-      title={user === undefined ? '新建用户' : '编辑用户'} width={500} open={target !== undefined} onClose={onClose}
+      title={user === undefined ? '新建用户' : '编辑用户'} width={520} open={target !== undefined} onClose={onClose}
       footer={(
         <div className="drawer-foot">
           <Button onClick={onClose}>取消</Button>
@@ -337,20 +499,46 @@ function UserDrawer({ target, users, onClose, onSaved }: {
     >
       {error !== undefined && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" onFinish={(values) => { void submit(values) }}>
-        <Form.Item name="username" label="工号" extra={user === undefined ? '登录用户名，创建后不可修改。' : undefined} rules={[{ required: true, whitespace: true, message: '请输入工号' }]}>
-          <Input className="mono" disabled={user !== undefined} autoComplete="off" />
+        <h3 className="form-section">基本信息</h3>
+        <Form.Item
+          name="username" label="账号名" extra={user === undefined ? '登录账号，全局唯一，创建后不可修改。' : undefined}
+          rules={[
+            { required: true, whitespace: true, message: '请输入账号名' },
+            { pattern: /^\S+$/u, message: '账号名不能包含空白字符' },
+          ]}
+        >
+          <Input className="mono" disabled={user !== undefined} autoComplete="off" placeholder="如 zhangsan" />
         </Form.Item>
-        <Form.Item name="displayName" label="姓名" rules={[{ required: true, whitespace: true, message: '请输入姓名' }]}><Input /></Form.Item>
-        <Form.Item name="company" label="公司" rules={[required('company', '公司')]}>
-          <AutoComplete options={distinct(users.map(entry => entry.company))} filterOption={optionContains} />
+        <Form.Item name="displayName" label="用户名" rules={[{ required: true, whitespace: true, message: '请输入用户名' }]}>
+          <Input placeholder="真实姓名或展示名称" autoComplete="off" />
         </Form.Item>
-        <Form.Item name="department" label="部门" extra="用于模型的部门可见范围。" rules={[required('department', '部门')]}>
-          <AutoComplete options={distinct(users.map(entry => entry.department))} filterOption={optionContains} />
+        <Form.Item name="employeeNo" label="工号" extra="全局唯一，按原样保存（保留前导零）。" rules={[{ required: true, whitespace: true, message: '请输入工号' }]}>
+          <Input className="mono" placeholder="如 003821" autoComplete="off" />
+        </Form.Item>
+        <h3 className="form-section">所属组织</h3>
+        <Form.Item name="companyId" label="公司" rules={[{ required: true, message: '请选择公司' }]}>
+          <TreeSelect
+            showSearch treeDefaultExpandAll treeData={treeData} treeNodeFilterProp="name" placeholder="选择所属单位"
+            notFoundContent="没有匹配的单位" onChange={() => { form.setFieldValue('department', '') }}
+          />
+        </Form.Item>
+        <Form.Item
+          name="department" label="部门"
+          extra={isNewDepartment ? `将在“${chosenCompany.name}”下新建部门“${typedDepartment.trim()}”。` : '可选择已有部门，或直接输入新部门名称。'}
+          rules={[{ required: true, whitespace: true, message: '请选择或输入部门' }]}
+        >
+          <AutoComplete
+            options={departmentOptions} disabled={chosenCompany === undefined}
+            placeholder={chosenCompany === undefined ? '请先选择公司' : '选择或输入部门'}
+            filterOption={(text, option) => option?.value.includes(text) === true}
+          />
         </Form.Item>
         <Form.Item name="role" label="角色" rules={[{ required: true }]}><Select options={ROLE_OPTIONS} /></Form.Item>
         {user === undefined && (
           <>
-            <Form.Item name="password" label="初始密码" rules={[{ required: true, message: '请输入或生成初始密码' }]}><PasswordInput /></Form.Item>
+            <Form.Item name="password" label="初始密码" rules={[{ required: true, message: '请输入或生成初始密码' }, { min: 8, message: '初始密码至少 8 位' }]}>
+              <PasswordInput />
+            </Form.Item>
             <Checkbox checked disabled>首次登录强制修改密码</Checkbox>
           </>
         )}

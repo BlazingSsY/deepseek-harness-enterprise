@@ -1,37 +1,27 @@
 import { useState, type ReactNode } from 'react'
-import { Alert, Button, Modal, Table, Tag, Upload } from 'antd'
-import { DownloadOutlined, InboxOutlined } from '@ant-design/icons'
-import { api, errorText, fieldLabel, type ImportResult, type User } from '../api.ts'
+import { Alert, App as AntApp, Button, Modal, Space, Table, Tag, Upload } from 'antd'
+import { DownloadOutlined, FileExcelOutlined, InboxOutlined } from '@ant-design/icons'
+import {
+  api, ApiError, download, errorText, fieldLabel, IMPORT_ROW_MESSAGES, type ImportPreview, type ImportPreviewRow, type ImportResult,
+} from '../api.ts'
 import { Mono } from '../components.tsx'
-import { downloadCsv, generatePassword } from '../format.ts'
-// The server's own parser, so the preview accepts exactly what the import accepts.
-import { parseUserCsv } from '../../../src/csv/user-csv.ts'
 
-const FIELDS = ['username', 'displayName', 'company', 'department', 'password'] as const
-type Field = typeof FIELDS[number]
-
-/** The shared labels name a generic display name; here it is a person's. */
-function label(field: string): string {
-  return field === 'displayName' ? '姓名' : fieldLabel(field)
-}
-
-// The server rejects larger CSV bodies.
+// The server rejects larger upload bodies.
 const MAX_BYTES = 10_485_760
-const PREVIEW_ROWS = 200
+const PREVIEW_ROWS = 500
+const TEMPLATE_NAME = '用户批量导入模板.xlsx'
+const IMPORT_HEADERS = ['账号名', '用户名', '工号', '公司', '部门', '初始密码']
 
-interface PreviewRow {
-  line: number
-  values: Record<Field, string>
-  problem: string | undefined
-}
+/** The upload as sent to both the preview and the import endpoint. */
+type Payload = { xlsx: ArrayBuffer } | { csv: string }
 
-interface Preview {
+interface Loaded {
   name: string
-  csv: string
-  rows: PreviewRow[]
+  payload: Payload
+  preview: ImportPreview
 }
 
-/** Decode UTF-8, or the GB18030 encoding that Chinese spreadsheet programs save by default. */
+/** Decode UTF-8, or the GB18030 encoding that Chinese spreadsheet programs save CSV in by default. */
 function decode(bytes: ArrayBuffer): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
@@ -40,68 +30,81 @@ function decode(bytes: ArrayBuffer): string {
   }
 }
 
-function preview(name: string, csv: string, users: User[]): Preview {
-  const records = parseUserCsv(csv)
-  if (records === undefined) throw new Error('CSV 格式有误，请检查引号与换行')
-  const headers = (records[0] ?? []).map(header => header.trim())
-  const missing = FIELDS.filter(field => !headers.includes(field))
-  if (missing.length > 0) throw new Error('缺少表头：' + missing.join('、'))
-  const taken = new Set(users.map(user => user.username))
-  const rows: PreviewRow[] = []
-  records.forEach((record, line) => {
-    if (line === 0 || record.length === 0) return
-    const values = Object.fromEntries(FIELDS.map(field => [field, record[headers.indexOf(field)] ?? ''])) as Record<Field, string>
-    const empty = FIELDS.find(field => values[field] === '')
-    let problem: string | undefined
-    if (empty !== undefined) problem = label(empty) + '为空'
-    else if (taken.has(values.username)) problem = '工号已存在或重复'
-    taken.add(values.username)
-    rows.push({ line, values, problem })
-  })
-  if (rows.length === 0) throw new Error('文件中没有用户数据')
-  return { name, csv, rows }
+/** Reason text for one failed row, naming the field where the server reports one. */
+export function rowReason(code: string | undefined, field: string | undefined): string {
+  if (code === 'invalid_request') {
+    if (field === 'password') return '初始密码为空或少于 8 位'
+    return field === undefined ? '字段为空或格式无效' : `${fieldLabel(field)}为空或格式无效`
+  }
+  return code === undefined ? '数据无效' : IMPORT_ROW_MESSAGES[code] ?? code
 }
 
-function downloadTemplate(): void {
-  downloadCsv('用户导入模板.csv', [
-    [...FIELDS],
-    ['zhangsan', '张三', '示例公司', '示例部门', generatePassword()],
-  ], false)
+function uploadError(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'invalid_request') {
+    if (error.field === 'file') return '无法读取该文件，请使用下载的 Excel 模板（.xlsx）填写后上传'
+    if (error.field === 'csv') return 'CSV 格式有误，请检查引号与换行'
+    if (error.field !== undefined) return `文件缺少“${fieldLabel(error.field)}”列，请使用标准模板表头：${IMPORT_HEADERS.join('、')}`
+  }
+  return errorText(error)
 }
 
-export function ImportModal({ open, users, onClose, onImported }: {
+function lineText(line: number): string {
+  return `第 ${String(line)} 行`
+}
+
+export function ImportModal({ open, onClose, onImported }: {
   open: boolean
-  users: User[]
   onClose: () => void
   onImported: () => void
 }): ReactNode {
-  const [file, setFile] = useState<Preview>()
+  const { message } = AntApp.useApp()
+  const [file, setFile] = useState<Loaded>()
   const [result, setResult] = useState<ImportResult>()
   const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'template' | 'preview' | 'import'>()
 
   const read = async (source: File): Promise<void> => {
     setError(undefined)
     setFile(undefined)
+    if (source.size > MAX_BYTES) {
+      setError('文件超过 10 MB，请拆分后导入')
+      return
+    }
+    setBusy('preview')
     try {
-      if (source.size > MAX_BYTES) throw new Error('文件超过 10 MB，请拆分后导入')
-      const csv = decode(await source.arrayBuffer())
-      setFile(preview(source.name, csv, users))
+      const bytes = await source.arrayBuffer()
+      const payload: Payload = /\.csv$/iu.test(source.name) ? { csv: decode(bytes) } : { xlsx: bytes }
+      const preview = await api<ImportPreview>('/users/import/preview', { method: 'POST', ...payload })
+      if (preview.total === 0) throw new Error('文件中没有用户数据')
+      setFile({ name: source.name, payload, preview })
     } catch (cause) {
-      setError(errorText(cause))
+      setError(uploadError(cause))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const template = async (): Promise<void> => {
+    setBusy('template')
+    try {
+      await download('/users/import-template', TEMPLATE_NAME)
+    } catch (cause) {
+      void message.error(errorText(cause))
+    } finally {
+      setBusy(undefined)
     }
   }
 
   const submit = async (): Promise<void> => {
     if (file === undefined) return
-    setBusy(true)
+    setBusy('import')
     setError(undefined)
     try {
-      setResult(await api<ImportResult>('/users/import', { method: 'POST', csv: file.csv }))
+      setResult(await api<ImportResult>('/users/import', { method: 'POST', ...file.payload }))
     } catch (cause) {
-      setError(errorText(cause))
+      setError(uploadError(cause))
     } finally {
-      setBusy(false)
+      setBusy(undefined)
       // A dropped connection can still have committed rows.
       onImported()
     }
@@ -113,18 +116,29 @@ export function ImportModal({ open, users, onClose, onImported }: {
     setError(undefined)
   }
 
-  const problems = file?.rows.filter(row => row.problem !== undefined).length ?? 0
+  const preview = file?.preview
   const footer = result !== undefined
     ? [<Button key="again" onClick={reset}>继续导入</Button>, <Button key="done" type="primary" onClick={onClose}>完成</Button>]
     : [
-      <Button key="cancel" disabled={busy} onClick={onClose}>取消</Button>,
-      <Button key="import" type="primary" loading={busy} disabled={file === undefined || problems === file.rows.length} onClick={() => { void submit() }}>
-        {file === undefined ? '开始导入' : `导入 ${String(file.rows.length - problems)} 名用户`}
+      <Button key="cancel" disabled={busy === 'import'} onClick={onClose}>取消</Button>,
+      <Button
+        key="import" type="primary" loading={busy === 'import'}
+        disabled={preview === undefined || preview.validCount === 0 || busy === 'preview'} onClick={() => { void submit() }}
+      >
+        {preview === undefined ? '确认导入' : `确认导入 ${String(preview.validCount)} 名用户`}
       </Button>,
     ]
 
+  // Errors first so they survive the preview limit; then file order.
+  const rows = preview === undefined
+    ? []
+    : [...preview.rows].sort((a, b) => Number(a.status === 'ok') - Number(b.status === 'ok') || a.line - b.line).slice(0, PREVIEW_ROWS)
+
   return (
-    <Modal title="批量导入用户" open={open} width={760} footer={footer} onCancel={onClose} maskClosable={!busy} closable={!busy} afterClose={reset}>
+    <Modal
+      title="批量导入用户" open={open} width={940} footer={footer} onCancel={onClose}
+      maskClosable={busy !== 'import'} closable={busy !== 'import'} afterClose={reset}
+    >
       {error !== undefined && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       {result !== undefined
         ? (
@@ -132,18 +146,16 @@ export function ImportModal({ open, users, onClose, onImported }: {
             <Alert
               type={result.failed === 0 ? 'success' : 'warning'} showIcon style={{ marginBottom: 16 }}
               message={`成功创建 ${String(result.created)} 名用户${result.failed === 0 ? '' : `，${String(result.failed)} 行未导入`}`}
+              description={result.failed === 0 ? '新用户首次登录时需修改初始密码。' : '以下行未导入，请按行号修正 Excel 后重新导入这些行。'}
             />
             {result.errors.length > 0 && (
               <Table
                 size="small" rowKey="line" dataSource={result.errors} pagination={{ pageSize: 10, hideOnSinglePage: true }}
                 columns={[
-                  { title: '数据行', dataIndex: 'line', width: 90, render: (line: number) => `第 ${String(line)} 行` },
-                  { title: '工号', dataIndex: 'username', render: (value: string) => <Mono>{value || '—'}</Mono> },
-                  {
-                    title: '原因', render: (_, row) => row.code === 'username_taken'
-                      ? '工号已存在'
-                      : row.field === undefined ? '数据无效' : `${label(row.field)}为空或无效`,
-                  },
+                  { title: 'Excel 行号', dataIndex: 'line', width: 110, render: (line: number) => lineText(line) },
+                  { title: '账号名', dataIndex: 'username', render: (value: string) => <Mono>{value || '—'}</Mono> },
+                  { title: '工号', dataIndex: 'employeeNo', render: (value: string) => <Mono>{value || '—'}</Mono> },
+                  { title: '原因', render: (_, row) => <Tag color="error">{rowReason(row.code, row.field)}</Tag> },
                 ]}
               />
             )}
@@ -152,35 +164,62 @@ export function ImportModal({ open, users, onClose, onImported }: {
         : (
           <>
             <div className="import-help">
-              <span>首行表头为 <Mono>{FIELDS.join(', ')}</Mono>，所有列必填。导入的用户均为普通用户，首次登录需修改密码。</span>
-              <Button icon={<DownloadOutlined />} onClick={downloadTemplate}>下载模板</Button>
+              <div>
+                <p>请使用标准 Excel 模板填写，首行表头为 <Mono>{IMPORT_HEADERS.join('、')}</Mono>，所有列必填。</p>
+                <p className="muted">“公司”填写组织架构中已创建的单位名称；“部门”不存在时将自动在该单位下归档。工号按文本保存，保留前导零。</p>
+              </div>
+              <Button icon={<DownloadOutlined />} loading={busy === 'template'} onClick={() => { void template() }}>下载 Excel 模板</Button>
             </div>
             <Upload.Dragger
-              accept=".csv,text/csv" showUploadList={false} disabled={busy}
+              accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+              showUploadList={false} disabled={busy !== undefined}
               beforeUpload={(source) => { void read(source); return Upload.LIST_IGNORE }}
             >
-              <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-              <p>{file === undefined ? '将 CSV 文件拖到此处，或点击选择' : `${file.name}：共 ${String(file.rows.length)} 行，点击可更换`}</p>
+              <p className="ant-upload-drag-icon">{file === undefined ? <InboxOutlined /> : <FileExcelOutlined />}</p>
+              <p>
+                {busy === 'preview'
+                  ? '正在预检…'
+                  : file === undefined
+                    ? '将 Excel（.xlsx）文件拖到此处，或点击选择；也兼容 .csv，最大 10 MB'
+                    : `${file.name}：共 ${String(file.preview.total)} 行，点击可更换`}
+              </p>
             </Upload.Dragger>
-            {file !== undefined && (
+            {preview !== undefined && (
               <>
-                {problems > 0 && <Alert type="warning" showIcon style={{ marginTop: 16 }} message={`${String(problems)} 行存在问题，导入时将跳过`} />}
-                <Table
-                  size="small" rowKey="line" style={{ marginTop: 16 }} scroll={{ y: 260 }} pagination={false}
-                  // Rows with problems come first so they survive the preview limit.
-                  dataSource={[...file.rows]
-                    .sort((a, b) => Number(a.problem === undefined) - Number(b.problem === undefined))
-                    .slice(0, PREVIEW_ROWS)}
+                <Alert
+                  type={preview.errorCount === 0 ? 'success' : 'warning'} showIcon style={{ marginTop: 16 }}
+                  message={(
+                    <Space size={16} wrap>
+                      <span>共 {preview.total} 行</span>
+                      <span>可导入 {preview.validCount} 行</span>
+                      <span>异常 {preview.errorCount} 行{preview.errorCount > 0 ? '（导入时将跳过）' : ''}</span>
+                    </Space>
+                  )}
+                />
+                <Table<ImportPreviewRow>
+                  size="small" rowKey="line" style={{ marginTop: 12 }} scroll={{ x: 860, y: 300 }} pagination={false}
+                  rowClassName={row => row.status === 'error' ? 'is-error-row' : ''}
+                  dataSource={rows}
                   columns={[
-                    { title: '行', dataIndex: 'line', width: 54 },
-                    { title: '工号', render: (_, row) => <Mono>{row.values.username}</Mono> },
-                    { title: '姓名', render: (_, row) => row.values.displayName },
-                    { title: '公司', render: (_, row) => row.values.company },
-                    { title: '部门', render: (_, row) => row.values.department },
-                    { title: '预检', width: 150, render: (_, row) => row.problem === undefined ? <Tag color="success">通过</Tag> : <Tag color="error">{row.problem}</Tag> },
+                    { title: 'Excel 行号', dataIndex: 'line', width: 100, render: (line: number) => lineText(line) },
+                    { title: '账号名', dataIndex: 'username', width: 120, ellipsis: true, render: (value: string) => <Mono>{value}</Mono> },
+                    { title: '用户名', dataIndex: 'displayName', width: 100, ellipsis: true },
+                    { title: '工号', dataIndex: 'employeeNo', width: 100, render: (value: string) => <Mono>{value}</Mono> },
+                    { title: '公司', dataIndex: 'company', ellipsis: true },
+                    { title: '部门', dataIndex: 'department', width: 110, ellipsis: true },
+                    {
+                      title: '预检结果', width: 200, render: (_, row) => row.status === 'error'
+                        ? <Tag color="error">{rowReason(row.code, row.field)}</Tag>
+                        : (
+                          <Space size={4} wrap>
+                            <Tag color="success">通过</Tag>
+                            {row.willCreateDepartment === true && <Tag color="processing">将自动归档新部门</Tag>}
+                          </Space>
+                        ),
+                    },
                   ]}
                 />
-                {file.rows.length > PREVIEW_ROWS && <p className="muted">仅预览 {PREVIEW_ROWS} 行，导入时处理全部数据。</p>}
+                {preview.rows.length > PREVIEW_ROWS && <p className="muted">仅预览 {PREVIEW_ROWS} 行，导入时处理全部数据。</p>}
               </>
             )}
           </>

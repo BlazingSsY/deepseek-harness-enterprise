@@ -35,6 +35,9 @@ export const profileSchema = z.object({
   userId: z.string().regex(/^usr_.+$/u).transform(brandString<EnterpriseUserId>),
   username: z.string().min(1),
   displayName: z.string(),
+  // Older servers omit the employee number entirely; any non-string value falls back to
+  // an empty string so protocol compatibility never breaks.
+  employeeNo: z.unknown().optional().transform(value => (typeof value === 'string' ? value : '')),
   company: z.string(),
   department: z.string(),
 })

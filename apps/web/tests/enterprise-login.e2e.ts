@@ -23,6 +23,7 @@ const DEMO_USERNAME = 'alice.dev'
 const DEMO_USER_ID = 'usr_e2e_alice'
 const DEMO_DISPLAY_NAME = '张敏'
 const DEMO_COMPANY = '测试企业'
+const DEMO_EMPLOYEE_NO = '009527'
 const DEMO_DEPARTMENT = '研发部'
 const DEMO_INITIAL_PASS = 'InitDemoPass#2026a'
 const DEMO_NEW_PASS = 'NewDemoPass#2026b'
@@ -181,6 +182,7 @@ async function startEnterpriseAuthAndGatewayStub(
           displayName: DEMO_DISPLAY_NAME,
           company: DEMO_COMPANY,
           department: DEMO_DEPARTMENT,
+          employeeNo: DEMO_EMPLOYEE_NO,
           accessToken: activeAccessToken,
           accessExpiresAt: expiresAtMsAfterSeconds(1800),
           mustChangePassword: true,
@@ -208,6 +210,7 @@ async function startEnterpriseAuthAndGatewayStub(
           displayName: DEMO_DISPLAY_NAME,
           company: DEMO_COMPANY,
           department: DEMO_DEPARTMENT,
+          employeeNo: DEMO_EMPLOYEE_NO,
           accessToken: activeAccessToken,
           accessExpiresAt: expiresAtMsAfterSeconds(3600),
           refreshToken: activeRefreshToken,
@@ -237,6 +240,7 @@ async function startEnterpriseAuthAndGatewayStub(
           displayName: DEMO_DISPLAY_NAME,
           company: DEMO_COMPANY,
           department: DEMO_DEPARTMENT,
+          employeeNo: DEMO_EMPLOYEE_NO,
           accessToken: activeAccessToken,
           accessExpiresAt: expiresAtMsAfterSeconds(3600),
           refreshToken: activeRefreshToken,
@@ -497,6 +501,57 @@ async function attachPageObservers(
   })
 }
 
+const CLASSIFIED_WARNING_ZH = '禁止处理、存储、传输涉密文件'
+const FORBIDDEN_REFERENCE_TEXT = /航空RAG工作助手|演示公司|孙经理|一级单位|二级单位|三级单位/u
+
+/**
+ * SEC-01: exactly one non-dismissible red banner carrying the exact Chinese copy on the given surface.
+ * The login overlay keeps #root mounted at opacity 0, so each surface is addressed by its own scope.
+ */
+async function expectClassifiedBanner(page: Page, surface: 'login' | 'main'): Promise<{ color: string; background: string }> {
+  const scope = surface === 'login' ? '[data-variant="enterprise-login"]' : '#root'
+  const banner = page.locator(`${scope} [data-classified-banner]`)
+  await banner.waitFor({ state: 'visible', timeout: 15_000 })
+  expect(await banner.count()).toBe(1)
+  expect((await banner.innerText()).trim()).toBe(CLASSIFIED_WARNING_ZH)
+  expect(await banner.locator('button').count()).toBe(0)
+  const box = await banner.boundingBox()
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(24)
+  return banner.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return { color: style.color, background: style.backgroundColor }
+  })
+}
+
+/** LGN-01: offline aviation canvas, light card, brand header and controlled badge in the given theme. */
+async function expectAviationLoginCard(page: Page, dialogName: string): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: dialogName })
+  await dialog.waitFor({ state: 'visible', timeout: 20_000 })
+  expect(await dialog.innerText()).toContain('机载Harness办公助手')
+  expect(await dialog.getByText('受控', { exact: true }).isVisible()).toBe(true)
+  expect(await dialog.getByText('企业内网智能研发与办公辅助平台', { exact: true }).isVisible()).toBe(true)
+  expect(await dialog.getByText('如有疑问请联系系统管理员', { exact: true }).isVisible()).toBe(true)
+  expect(await dialog.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 255, 255)')
+  const logoLoaded = await dialog.locator('img').first().evaluate(async (img) => {
+    const image = img as HTMLImageElement
+    if (!image.complete) await new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }) })
+    return image.naturalWidth > 0 && new URL(image.currentSrc).origin === location.origin
+  })
+  expect(logoLoaded).toBe(true)
+  const canvas = page.locator('[data-variant="enterprise-login"]')
+  const backgroundUrl = await canvas.evaluate(el => /url\("?([^")]+)"?\)/u.exec(getComputedStyle(el).backgroundImage)?.[1] ?? '')
+  expect(backgroundUrl).toMatch(/enterprise-login-bg[^/]*\.webp$/u)
+  expect(new URL(backgroundUrl).origin).toBe(new URL(page.url()).origin)
+  const backgroundLoaded = await page.evaluate(async (src) => {
+    const image = new Image()
+    image.src = src
+    await image.decode()
+    return image.naturalWidth
+  }, backgroundUrl)
+  expect(backgroundLoaded).toBeGreaterThan(1000)
+  expect(await page.locator('body').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
+}
+
 async function readCredentialsFileIfPresent(credentialsPath: string): Promise<string | undefined> {
   try {
     return await readFile(credentialsPath, 'utf8')
@@ -570,22 +625,37 @@ describe('enterprise web login, force password change, model discovery & session
 
       // 1. account-T18: 未登录前拦截所有业务操作，#root 为 inert，无 DeepSeek / API Key 向导
       await page.goto(webServer.url, { waitUntil: 'domcontentloaded' })
-      const loginDialog = page.getByRole('dialog', { name: '企业登录' })
+      const loginDialog = page.getByRole('dialog', { name: '账号登录' })
       await loginDialog.waitFor({ state: 'visible', timeout: 20_000 })
       await expect
         .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
 
+      // LGN-01 + SEC-01: aviation controlled card and confidentiality banner, light and dark themes.
+      await page.emulateMedia({ colorScheme: 'light' })
+      await expectAviationLoginCard(page, '账号登录')
+      const loginBannerLight = await expectClassifiedBanner(page, 'login')
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
+      await expectAviationLoginCard(page, '账号登录')
+      const loginBannerDark = await expectClassifiedBanner(page, 'login')
+      expect(loginBannerDark.color).not.toBe(loginBannerLight.color)
+      await page.emulateMedia({ colorScheme: 'light' })
+      expect(await loginDialog.getByPlaceholder('请输入账号名').isVisible()).toBe(true)
+      expect(await loginDialog.getByRole('button', { name: '显示密码' }).isVisible()).toBe(true)
+
       expect(await page.getByRole('button', { name: /DeepSeek|API Key|API 密钥/i }).count()).toBe(0)
       expect(stub.getChatRequests()).toHaveLength(0)
 
       // 2. account-T47: mustChangePassword=true 强制改密，改密完成前不写入 refreshToken 且日志/磁盘无明文密码
-      await loginDialog.getByLabel('用户名').fill(DEMO_USERNAME)
+      await loginDialog.getByLabel('账号名').fill(DEMO_USERNAME)
       await loginDialog.getByLabel('密码', { exact: true }).fill(DEMO_INITIAL_PASS)
       await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
 
       const changePasswordDialog = page.getByRole('dialog', { name: '修改密码' })
       await changePasswordDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await expectAviationLoginCard(page, '修改密码')
+      await expectClassifiedBanner(page, 'login')
       await expect
         .poll(() => page.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(true)
@@ -619,9 +689,21 @@ describe('enterprise web login, force password change, model discovery & session
         expect(credsStat.mode & 0o777).toBe(0o600)
       }
 
+      // SEC-01: the main page keeps the banner after sign-in, in light and dark themes.
+      expect(await page.locator('[data-variant="enterprise-login"]').count()).toBe(0)
+      const mainBannerLight = await expectClassifiedBanner(page, 'main')
+      expect(mainBannerLight.color).toBe('rgb(217, 45, 32)')
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
+      const mainBannerDark = await expectClassifiedBanner(page, 'main')
+      expect(mainBannerDark.color).toBe('rgb(248, 113, 113)')
+      await page.emulateMedia({ colorScheme: 'light' })
+      expect(await page.locator('body').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
+
       // 3. account-T1 + model-access-T1 + model-access-T6:
       // 首次登录模型留空 -> 未选模型拦截发送 -> 仅显示网关授权模型 -> 选模型后对话成功
       await connectFreshWorkspaceZh(page, world, 'workspace')
+      await expectClassifiedBanner(page, 'main')
 
       const unselectedTrigger = page.getByRole('button', { name: '请选择模型', exact: true })
       await unselectedTrigger.waitFor({ state: 'visible', timeout: 15_000 })
@@ -726,7 +808,8 @@ describe('enterprise web login, force password change, model discovery & session
       await expect
         .poll(() => pageAfterRestart.locator('#root').evaluate(el => (el as HTMLElement).inert))
         .toBe(false)
-      expect(await pageAfterRestart.getByRole('dialog', { name: '企业登录' }).count()).toBe(0)
+      expect(await pageAfterRestart.getByRole('dialog', { name: '账号登录' }).count()).toBe(0)
+      await expectClassifiedBanner(pageAfterRestart, 'main')
 
       await expect
         .poll(() => stub.getRefreshRequests().some(item => item.body?.refreshToken === 'rt-1'))
@@ -778,7 +861,7 @@ describe('enterprise web login, force password change, model discovery & session
       await writeComposerDraft(pageAfterRestart, composerAfterRestart, '触发账号停用退回登录页')
       await pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').press('Enter')
 
-      const reAuthDialog = pageAfterRestart.getByRole('dialog', { name: '企业登录' })
+      const reAuthDialog = pageAfterRestart.getByRole('dialog', { name: '账号登录' })
       await reAuthDialog.waitFor({ state: 'visible', timeout: 15_000 })
       expect(stub.getChatRequests().slice(chatCountBeforeDisable).length).toBeGreaterThanOrEqual(1)
       await expect

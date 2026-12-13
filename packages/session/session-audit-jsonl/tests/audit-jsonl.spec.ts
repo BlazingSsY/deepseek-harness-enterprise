@@ -71,6 +71,7 @@ function makeProfile(username: string): EnterpriseProfile {
     userId: brandString<EnterpriseUserId>(`usr_${username}`),
     username,
     displayName: username.toUpperCase(),
+    employeeNo: username,
     company: 'DeepSeek',
     department: 'Engineering',
   }

@@ -13,6 +13,7 @@ const CHANGE = { oldPassword: 'fixture-initial-password', newPassword: 'fixture-
 const PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: LOGIN.username,
+  employeeNo: '009527',
   displayName: '张三',
   company: '示例公司',
   department: '研发部',
@@ -319,6 +320,20 @@ it('account-T52 clears an expired first-login challenge instead of reporting a p
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('account-T54 falls back to an empty employee number when the server omits or mistypes it', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: undefined }))
+  const omitted = await boot()
+  await expect(omitted.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
+    status: 'signed-in', profile: { ...PROFILE, employeeNo: '' }, attempt: { phase: 'succeeded' },
+  })
+
+  vi.spyOn(globalThis, 'fetch').mockClear().mockResolvedValueOnce(Response.json({ ...FULL, employeeNo: 9527 }))
+  const mistyped = await boot()
+  await expect(mistyped.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({
+    status: 'signed-in', profile: { ...PROFILE, employeeNo: '' }, attempt: { phase: 'succeeded' },
+  })
 })
 
 it('account-T36 ignores legacy DeepSeek credentials and leaves them intact', async () => {

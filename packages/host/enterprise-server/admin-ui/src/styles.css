@@ -180,6 +180,58 @@ tr.is-highlight > td { background: var(--primary-soft) !important; }
 .setting p:not(.field-error) { color: var(--text-2); font-size: 13px; }
 .save-bar { position: sticky; bottom: 16px; z-index: 5; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 16px; border: 1px solid #b9d0f5; border-radius: 10px; background: var(--primary-soft); font-weight: 500; }
 
+/* Organization workbench: left company tree, right summary and user table */
+.page-wide { max-width: 1680px; }
+.workbench { display: grid; grid-template-columns: 272px minmax(0, 1fr); align-items: start; gap: 18px; }
+.workbench-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.org-panel { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100vh - 140px); min-height: 360px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.org-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--divider); }
+.org-panel-head h2 { display: flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 600; }
+.org-panel-search { padding: 10px 10px 6px; }
+.org-all { display: flex; align-items: center; justify-content: space-between; margin: 0 10px 4px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.org-all:hover { background: var(--surface-3); }
+.org-all.is-active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
+.org-panel-tree { flex: 1 1 auto; min-height: 0; padding: 2px 6px 12px; overflow: auto; }
+.org-panel-tree .ant-tree .ant-tree-node-content-wrapper { min-width: 0; }
+.org-panel-tree .ant-tree .ant-tree-treenode-selected .ant-tree-node-content-wrapper { color: var(--primary); font-weight: 500; }
+.org-node { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.org-node-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-count { flex: none; margin-left: 6px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.org-node .org-count { margin-left: 0; }
+.org-node-more { flex: none; opacity: 0; }
+.org-node-extra { flex: none; height: 20px; padding: 0 4px; font-size: 12px; opacity: 0; }
+.ant-tree-treenode:hover .org-node-more, .ant-tree-treenode-selected .org-node-more, .org-node-more:focus-visible,
+.ant-tree-treenode:hover .org-node-extra, .org-node-extra:focus-visible { opacity: 1; }
+.company-summary { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.company-summary-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.company-summary-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
+.company-summary-title h2 { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.company-summary-meta { color: var(--text-2); }
+.company-model-count { margin: 0; font-weight: 500; }
+.dept-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 10px; border-top: 1px solid var(--divider); }
+.dept-pills .ant-tag-checkable { margin: 0; padding: 1px 10px; border: 1px solid var(--border); border-radius: 999px; }
+.dept-pills .ant-tag-checkable-checked { border-color: var(--primary); }
+.dept-pills .ant-tag-checkable-checked .org-count { color: inherit; }
+.dept-pills .ant-checkbox-wrapper { margin-left: auto; color: var(--text-2); }
+.dept-list { max-height: 360px; overflow: auto; border: 1px solid var(--divider); border-radius: 6px; }
+.dept-list > li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 4px 6px 4px 12px; border-top: 1px solid var(--divider); }
+.dept-list > li:first-child { border-top: 0; }
+.dept-name { display: flex; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+.drawer-foot-note { margin-right: auto; color: var(--text-3); font-size: 13px; align-self: center; }
+.drawer-intro { margin-bottom: 12px; }
+.drawer-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.model-grant-list > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-top: 1px solid var(--divider); }
+.model-grant-list > li:first-child { border-top: 0; }
+.model-grant-tags { display: flex; align-items: center; flex: none; gap: 6px; }
+.model-grant-tags .ant-tag { margin: 0; }
+.company-picker { overflow: hidden; border: 1px solid var(--border); border-radius: 6px; }
+.company-picker-bar { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--divider); background: var(--surface-2); }
+.company-picker-tree { max-height: 320px; padding: 6px 4px; overflow: auto; }
+.company-picker-summary { padding: 6px 10px; border-top: 1px solid var(--divider); color: var(--text-2); font-size: 13px; }
+.label-tag { margin-left: 6px; font-weight: 400; }
+.import-help p + p { margin-top: 4px; font-size: 13px; }
+tr.is-error-row > td { background: #fdf5f4; }
+
 /* Login */
 .login { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); min-height: 100%; background: var(--surface); }
 .login-brand { display: flex; flex-direction: column; justify-content: center; gap: 28px; padding: 48px clamp(24px, 6vw, 88px); border-right: 1px solid var(--border); background: var(--surface-2); }
@@ -196,6 +248,8 @@ tr.is-highlight > td { background: var(--primary-soft) !important; }
 
 @media (max-width: 1100px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
+  .workbench { grid-template-columns: minmax(0, 1fr); }
+  .org-panel { position: static; min-height: 0; max-height: 320px; }
   .stat-strip { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat { border-top: 1px solid var(--divider); }
   .stat:nth-child(-n + 2) { border-top: 0; }

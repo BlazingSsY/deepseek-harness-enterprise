@@ -574,7 +574,7 @@ describe('enterprise attempt state', () => {
   it('localizes each enterprise failure code and rounds lock durations to whole minutes', () => {
     const t = (key: keyof typeof zh) => zh[key]
     const expected: Record<EnterpriseSignInErrorCode, string> = {
-      'invalid-credentials': '用户名或密码错误',
+      'invalid-credentials': '账号名或密码错误',
       'account-locked': '账号已锁定，请 15 分钟后再试',
       'account-disabled': '账号已停用，请联系管理员',
       'password-unchanged': '新密码不能与旧密码相同，请重新输入',

@@ -13,7 +13,7 @@ import EnterpriseServer from '../src/index.ts'
 
 const USER_ID = 'usr_0123456789abcdef0123456789abcdef'
 const START = 1_763_600_000_000
-const INVALID_CREDENTIALS = { error: { code: 'invalid_credentials', message: '用户名或密码错误' } }
+const INVALID_CREDENTIALS = { error: { code: 'invalid_credentials', message: '账号名或密码错误' } }
 const JWT: unknown = expect.stringMatching(/^[\w-]+\.[\w-]+\.[\w-]+$/u)
 const REFRESH_TOKEN: unknown = expect.stringMatching(/^[\w-]{43}$/u)
 
@@ -35,9 +35,16 @@ async function loginFixture(status: 'active' | 'disabled' = 'active') {
   const digest = scryptSync(password, salt, 64, { N: 16_384, r: 8, p: 1 })
   {
     using db = await openEnterpriseDb(dbConfig)
-    db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, 0, ?, ?)')
-      .run(USER_ID, 'u1001', '张三', 'C1', 'D1', ['scrypt', 16_384, 8, 1, salt.toString('hex'), digest.toString('hex')].join('$'),
-        'user', status, START, START)
+    const companyId = db.prepare('SELECT id FROM companies LIMIT 1').get()?.['id']
+    const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
+    assert(typeof companyId === 'string' && typeof departmentId === 'string')
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department,
+        password_hash, role, status, must_change_password, failed_attempts, locked_until,
+        token_version, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'C1', ?, 'D1', ?, 'user', ?, 0, 0, NULL, 0, ?, ?)
+    `).run(USER_ID, 'u1001', '张三', '1001', companyId, departmentId,
+      ['scrypt', 16_384, 8, 1, salt.toString('hex'), digest.toString('hex')].join('$'), status, START, START)
   }
 
   let now = START
@@ -90,6 +97,7 @@ describe('POST /auth/login', () => {
 
     expect(response.status).toBe(200)
     const body: unknown = await response.json()
+    const [companyId] = fixture.readRows('SELECT id FROM companies LIMIT 1').map(row => row['id'])
     expect(body).toEqual({
       userId: USER_ID,
       accessToken: JWT,
@@ -99,6 +107,8 @@ describe('POST /auth/login', () => {
       mustChangePassword: false,
       username: 'u1001',
       displayName: '张三',
+      employeeNo: '1001',
+      companyId,
       company: 'C1',
       department: 'D1',
     })
@@ -121,6 +131,7 @@ describe('POST /auth/login', () => {
 
     expect(response.status).toBe(200)
     const body: unknown = await response.json()
+    const [adminRow] = fixture.readRows("SELECT id, employee_no AS employeeNo, company_id AS companyId, company, department FROM users WHERE username = 'admin'")
     expect(body).toEqual({
       userId: admin?.['id'],
       accessToken: JWT,
@@ -128,8 +139,10 @@ describe('POST /auth/login', () => {
       mustChangePassword: true,
       username: 'admin',
       displayName: 'admin',
-      company: '',
-      department: '',
+      employeeNo: adminRow?.['employeeNo'],
+      companyId: adminRow?.['companyId'],
+      company: adminRow?.['company'],
+      department: adminRow?.['department'],
     })
     assert(typeof body === 'object' && body !== null && 'accessToken' in body)
     expect(jwtClaims(body.accessToken)).toMatchObject({ sub: admin?.['id'], scope: 'password-change' })

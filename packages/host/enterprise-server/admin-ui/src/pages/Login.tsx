@@ -116,8 +116,8 @@ function LoginForm(): ReactNode {
       <p className="muted">请使用管理员账号登录。</p>
       {alert}
       <Form form={form} layout="vertical" size="large" requiredMark={false} onFinish={(values) => { void submit(values) }}>
-        <Form.Item name="username" label="工号" rules={[{ required: true, message: '请输入工号' }]}>
-          <Input prefix={<UserOutlined />} autoComplete="username" autoFocus />
+        <Form.Item name="username" label="账号名" rules={[{ required: true, whitespace: true, message: '请输入管理员账号名' }]}>
+          <Input prefix={<UserOutlined />} placeholder="请输入管理员账号名" autoComplete="username" autoFocus />
         </Form.Item>
         <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
           <Input.Password prefix={<LockOutlined />} autoComplete="current-password" />

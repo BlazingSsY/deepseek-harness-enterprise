@@ -1,9 +1,15 @@
-/** Verify the user-management API through the same HTTP listener as authentication. */
+/** Verify the five-field user-management API through the same HTTP listener as authentication. */
 import { assert, describe, expect, it } from 'vitest'
-import { credential, expectApiError, MEMBER_ID, START, tokenBody, userAdminFixture } from './admin-users-fixture.ts'
+import {
+  COMPANY_C1_ID, COMPANY_C2_ID, credential, DEPARTMENT_D1_ID, expectApiError, MEMBER_ID, START, tokenBody,
+  userAdminFixture,
+} from './admin-users-fixture.ts'
 
 const MEMBER = '/' + MEMBER_ID
-const createInput = (username: string) => ({ username, displayName: '李四', company: 'C1', department: 'D2', password: credential() })
+const createInput = (username: string) => ({
+  username, displayName: '李四', employeeNo: 'emp-' + username, companyId: COMPANY_C1_ID,
+  departmentName: 'D2', password: credential(),
+})
 
 async function fullToken(response: Response) {
   const body = await tokenBody(response)
@@ -18,14 +24,16 @@ describe('administrator user management', () => {
     const created = await fixture.user('POST', '', input)
     expect(created.status).toBe(201)
     expect(await created.json()).toMatchObject({
-      username: 'u4001', displayName: '李四', company: 'C1', department: 'D2', role: 'user', mustChangePassword: true,
+      username: 'u4001', displayName: '李四', employeeNo: 'emp-u4001', companyId: COMPANY_C1_ID,
+      company: 'C1', department: 'D2', role: 'user', mustChangePassword: true,
     })
     const limited = await tokenBody(await fixture.login('u4001', input.password))
     expect(limited).toHaveProperty('mustChangePassword', true)
     const next = credential()
     await fullToken(await fixture.change(limited.accessToken, input.password, next))
     expect(await fullToken(await fixture.login('u4001', next))).toMatchObject({
-      username: 'u4001', displayName: '李四', company: 'C1', department: 'D2', mustChangePassword: false,
+      username: 'u4001', displayName: '李四', employeeNo: 'emp-u4001', companyId: COMPANY_C1_ID,
+      company: 'C1', department: 'D2', mustChangePassword: false,
     })
     const logDump = fixture.logs.join('\n')
     expect(logDump).toContain('enterprise.admin.audit')
@@ -43,12 +51,29 @@ describe('administrator user management', () => {
     expect(fixture.rows('SELECT count(*) AS count FROM users')).toEqual([{ count: 2 }])
   })
 
-  it('T56 rejects a duplicate username and preserves the original account', async () => {
+  it('T56 rejects a duplicate username and a duplicate employee number with distinct codes', async () => {
     const fixture = await userAdminFixture()
-    const input = createInput('u1001')
-    await expectApiError(await fixture.user('POST', '', input), 409, 'username_taken')
-    await expectApiError(await fixture.login('u1001', input.password), 401, 'invalid_credentials')
-    expect(await fullToken(await fixture.login())).toMatchObject({ displayName: '原账户名', company: 'C2', department: 'D2' })
+    const sameUsername = { ...createInput('u1001'), employeeNo: 'emp-other' }
+    await expectApiError(await fixture.user('POST', '', sameUsername), 409, 'username_taken')
+    await expectApiError(await fixture.login('u1001', sameUsername.password), 401, 'invalid_credentials')
+    const sameEmployeeNo = { ...createInput('u4001'), employeeNo: '1001' }
+    await expectApiError(await fixture.user('POST', '', sameEmployeeNo), 409, 'employee_no_taken')
+    expect(fixture.rows("SELECT count(*) AS count FROM users WHERE username = 'u4001'")).toEqual([{ count: 0 }])
+    expect(await fullToken(await fixture.login())).toMatchObject({
+      displayName: '原账户名', employeeNo: '1001', company: 'C2', department: 'D2',
+    })
+  })
+
+  it('T56b validates the company and department placement before creating a row', async () => {
+    const fixture = await userAdminFixture()
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4001'), companyId: 'cmp_missing' }),
+      400, 'invalid_request', 'companyId')
+    const { departmentName: _ignored, ...byDepartmentId } = createInput('u4001')
+    void _ignored
+    // D1 belongs to C1, so it cannot be assigned while the account stays in C2.
+    await expectApiError(await fixture.user('POST', '', { ...byDepartmentId, companyId: COMPANY_C2_ID, departmentId: DEPARTMENT_D1_ID }),
+      400, 'invalid_request', 'departmentId')
+    expect(fixture.rows("SELECT count(*) AS count FROM users WHERE username = 'u4001'")).toEqual([{ count: 0 }])
   })
 
   it('T57 resets the credential, flags first change, and revokes the old session', async () => {
@@ -118,17 +143,17 @@ describe('administrator user management', () => {
     await fullToken(await fixture.login())
   })
 
-  it('T60 immediately exposes edited profile and department grants on existing sessions and in search', async () => {
+  it('T60 immediately exposes an edited profile and company grants on existing sessions and in search', async () => {
     const fixture = await userAdminFixture()
     const previous = await fullToken(await fixture.login())
     const beforeModels = await fixture.models(previous.accessToken)
     expect(beforeModels.status).toBe(200)
     expect(await beforeModels.json()).toEqual({ object: 'list', data: [] })
 
-    const edited = { displayName: '李四（新）', company: 'C1', department: 'D1' }
+    const edited = { displayName: '李四（新）', companyId: COMPANY_C1_ID, departmentName: 'D1' }
     const update = await fixture.user('PATCH', MEMBER, edited)
     expect(update.status).toBe(200)
-    expect(await update.json()).toMatchObject(edited)
+    expect(await update.json()).toMatchObject({ displayName: '李四（新）', company: 'C1', department: 'D1' })
 
     const afterModels = await fixture.models(previous.accessToken)
     expect(afterModels.status).toBe(200)
@@ -139,12 +164,38 @@ describe('administrator user management', () => {
 
     await expectApiError(await fixture.change(previous.accessToken, fixture.memberPassword, fixture.memberPassword),
       400, 'password_unchanged')
-    expect(await fullToken(await fixture.refresh(previous.refreshToken))).toMatchObject(edited)
+    expect(await fullToken(await fixture.refresh(previous.refreshToken))).toMatchObject({ company: 'C1', department: 'D1' })
     const list = await fixture.user('GET', '?q=' + encodeURIComponent('李四（新）'))
     expect(list.status).toBe(200)
     const body: unknown = await list.json()
-    expect(body).toMatchObject([{ id: MEMBER_ID, ...edited, role: 'user', status: 'active' }])
+    expect(body).toMatchObject([{ id: MEMBER_ID, displayName: '李四（新）', company: 'C1', department: 'D1', role: 'user', status: 'active' }])
     expect(JSON.stringify(body)).not.toMatch(/password_hash|"password"/iu)
+  })
+
+  it('T60b searches by employee number, company, and department and filters by organization', async () => {
+    const fixture = await userAdminFixture()
+    const byEmployeeNo = await fixture.user('GET', '?search=' + encodeURIComponent('1001'))
+    expect(byEmployeeNo.status).toBe(200)
+    expect(await byEmployeeNo.json()).toMatchObject([{ id: MEMBER_ID, employeeNo: '1001' }])
+    const byCompany = await fixture.user('GET', '?search=C2')
+    expect(await byCompany.json()).toMatchObject([{ id: MEMBER_ID }])
+    const byCompanyId = await fixture.user('GET', '?companyId=' + COMPANY_C2_ID)
+    expect(await byCompanyId.json()).toMatchObject([{ id: MEMBER_ID }])
+    const byOtherCompany = await fixture.user('GET', '?companyId=' + COMPANY_C1_ID)
+    expect(await byOtherCompany.json()).toEqual([])
+    const byDepartment = await fixture.user('GET', '?search=D2')
+    expect(await byDepartment.json()).toMatchObject([{ id: MEMBER_ID }])
+  })
+
+  it('T60c rejects employee number conflicts and cross-company department edits', async () => {
+    const fixture = await userAdminFixture()
+    await expectApiError(await fixture.user('PATCH', MEMBER, { employeeNo: 'admin' }), 409, 'employee_no_taken')
+    // D1 belongs to C1, so it cannot be assigned while the member stays in C2.
+    await expectApiError(await fixture.user('PATCH', MEMBER, { departmentId: DEPARTMENT_D1_ID }),
+      400, 'invalid_request', 'departmentId')
+    const moved = await fixture.user('PATCH', MEMBER, { companyId: COMPANY_C1_ID, departmentId: DEPARTMENT_D1_ID })
+    expect(moved.status).toBe(200)
+    expect(await moved.json()).toMatchObject({ companyId: COMPANY_C1_ID, company: 'C1', department: 'D1' })
   })
 
   it('T61 prevents both disabling and demoting the last active administrator', async () => {

@@ -52,8 +52,12 @@ export interface EnterpriseSignInAttemptView {
 /** Account profile supplied by the enterprise identity server. */
 export interface EnterpriseProfile {
   readonly userId: EnterpriseUserId
+  /** Login account name, distinct from the display name. */
   readonly username: string
+  /** Real or display name of the employee. */
   readonly displayName: string
+  /** Employee number with leading zeros preserved; empty when an older server omits it. */
+  readonly employeeNo: string
   readonly company: string
   readonly department: string
 }

@@ -1,21 +1,28 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { App as AntApp, Button, Input, Segmented, Space, Switch, Table, Tag, Tooltip } from 'antd'
 import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { api, errorText, type Model, type ProbeOutcome } from '../api.ts'
+import { api, errorText, type Model, type ProbeOutcome, type Visibility } from '../api.ts'
 import { LoadError, Mono, PageHead, Panel, runBatch, StatStrip, useLoad } from '../components.tsx'
 import { formatTime, formatTokens, gatewayOf } from '../format.ts'
 import { ModelDrawer } from './ModelDrawer.tsx'
 import { RotateKeyModal, type RotateTarget } from './RotateKey.tsx'
 
 type StatusFilter = 'all' | Model['status']
+type VisibilityFilter = 'any' | Visibility
 
 function modelPath(id: string, action = ''): string {
   return `/models/${encodeURIComponent(id)}${action}`
 }
 
-function visibilityText(model: Model): string {
-  if (model.visibility === 'all') return '全员'
-  return `${String(model.grants.length)} ${model.visibility === 'departments' ? '个部门' : '名用户'}`
+/** Visibility cell: every company, or the explicit companies listed by name on hover. */
+function VisibilityCell({ model }: { model: Model }): ReactNode {
+  if (model.visibility === 'all') return <Tag>全部单位</Tag>
+  const names = model.grantedCompanies.map(company => company.name)
+  return (
+    <Tooltip title={names.length === 0 ? '尚未指定任何单位' : names.join('、')}>
+      <Tag color="gold">指定单位（{model.grants.length} 个）</Tag>
+    </Tooltip>
+  )
 }
 
 export function ModelsPage(): ReactNode {
@@ -24,16 +31,27 @@ export function ModelsPage(): ReactNode {
   const models = useLoad(signal => api<Model[]>('/models', { signal }))
   const initial = query.get('status')
   const [status, setStatus] = useState<StatusFilter>(initial === 'online' || initial === 'offline' ? initial : 'all')
+  const [visibility, setVisibility] = useState<VisibilityFilter>('any')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [editing, setEditing] = useState<Model | 'new' | undefined>(query.get('create') === '1' ? 'new' : undefined)
+  const [pendingEdit, setPendingEdit] = useState(query.get('edit') ?? undefined)
   const [rotating, setRotating] = useState<RotateTarget>()
   const [busy, setBusy] = useState<string>()
   const [probes, setProbes] = useState<Record<string, ProbeOutcome>>({})
 
+  // Deep link from the company view's “去调整范围” opens the model once the list loads.
+  useEffect(() => {
+    if (pendingEdit === undefined || models.data === undefined) return
+    const target = models.data.find(model => model.id === pendingEdit)
+    if (target !== undefined) setEditing(target)
+    setPendingEdit(undefined)
+  }, [pendingEdit, models.data])
+
   const all = models.data ?? []
   const text = search.trim().toLowerCase()
   const rows = all.filter(model => (status === 'all' || model.status === status)
+    && (visibility === 'any' || model.visibility === visibility)
     && (text === '' || [model.id, model.displayName ?? '', model.upstreamBaseUrl, model.upstreamModel].some(value => value.toLowerCase().includes(text))))
   const picked = all.filter(model => selected.includes(model.id))
   const online = all.filter(model => model.status === 'online').length
@@ -143,7 +161,7 @@ export function ModelsPage(): ReactNode {
           { label: '全部模型', value: all.length, badge: '已接入', active: status === 'all', onClick: () => { setStatus('all'); setSearch('') } },
           { label: '在线模型', value: online, badge: online === 0 ? '无可用模型' : '可用', tone: online === 0 ? 'error' : 'success', active: status === 'online', onClick: () => { setStatus('online'); setSearch('') } },
           { label: '离线模型', value: all.length - online, badge: all.length === online ? '正常' : '需处理', tone: all.length === online ? 'success' : 'warning', active: status === 'offline', onClick: () => { setStatus('offline'); setSearch('') } },
-          { label: '上游网关', value: new Set(all.map(model => gatewayOf(model.upstreamBaseUrl))).size, badge: `受限可见模型 ${String(restricted)} 个`, onClick: () => { setStatus('all'); setSearch('') } },
+          { label: '上游网关', value: new Set(all.map(model => gatewayOf(model.upstreamBaseUrl))).size, badge: `指定单位可用 ${String(restricted)} 个`, onClick: () => { setStatus('all'); setSearch('') } },
         ]}
       />
       <Panel
@@ -162,10 +180,16 @@ export function ModelsPage(): ReactNode {
         )}
         filters={(
           <>
-            <Segmented
-              value={status} onChange={setStatus}
-              options={[{ value: 'all', label: '全部' }, { value: 'online', label: '在线' }, { value: 'offline', label: '离线' }]}
-            />
+            <Space wrap>
+              <Segmented
+                value={status} onChange={setStatus}
+                options={[{ value: 'all', label: '全部' }, { value: 'online', label: '在线' }, { value: 'offline', label: '离线' }]}
+              />
+              <Segmented<VisibilityFilter>
+                value={visibility} onChange={setVisibility} aria-label="可见范围筛选"
+                options={[{ value: 'any', label: '全部' }, { value: 'all', label: '全部单位可用' }, { value: 'companies', label: '指定单位可用' }]}
+              />
+            </Space>
             <Input
               allowClear prefix={<SearchOutlined />} placeholder="搜索模型 ID、名称或网关" value={search}
               onChange={(event) => { setSearch(event.target.value) }} style={{ width: 260 }}
@@ -205,7 +229,7 @@ export function ModelsPage(): ReactNode {
                 </span>
               ),
             },
-            { title: '可见范围', width: 92, render: (_, model) => <Tag color={model.visibility === 'all' ? 'default' : 'gold'}>{visibilityText(model)}</Tag> },
+            { title: '可见范围', width: 132, render: (_, model) => <VisibilityCell model={model} /> },
             {
               title: '在线', width: 108, render: (_, model) => {
                 const outcome = probes[model.id]

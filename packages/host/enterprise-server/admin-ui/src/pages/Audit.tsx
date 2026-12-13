@@ -54,7 +54,7 @@ export function AuditPage(): ReactNode {
               value={filters.action === '' ? undefined : filters.action} onChange={(action?: string) => { filter({ action: action ?? '' }) }}
             />
             <Input.Search
-              allowClear placeholder="操作人工号" style={{ width: 190 }}
+              allowClear placeholder="操作人账号名" style={{ width: 190 }}
               onSearch={(text) => { filter({ adminUsername: text.trim() }) }}
             />
             <Input.Search

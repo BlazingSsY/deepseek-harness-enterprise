@@ -35,6 +35,7 @@ function makeProfile(userId: string): EnterpriseProfile {
     userId: userId as EnterpriseUserId,
     username: userId,
     displayName: userId,
+    employeeNo: userId,
     company: 'DeepSeek',
     department: 'Engineering',
   }

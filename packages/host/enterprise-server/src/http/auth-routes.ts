@@ -6,6 +6,26 @@ import type { AuthAudience, AuthService, ChangePasswordResult, LoginResult } fro
 import { serializeEnterpriseError } from './errors.ts'
 
 /**
+ * Read at most maxBytes from the request body as raw bytes.
+ * @param req - Incoming HTTP request.
+ * @param maxBytes - Body size limit in bytes.
+ * @returns The raw body, or undefined when the limit was exceeded.
+ */
+export async function readRequestBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.byteLength
+    if (size > maxBytes) {
+      req.resume()
+      return undefined
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size)
+}
+
+/**
  * Read at most maxBytes from the request body.
  * @param req - Incoming HTTP request.
  * @param maxBytes - Body size limit in bytes.
@@ -92,12 +112,15 @@ function createAuthPostHandler(
 
 /**
  * Write an authentication response with the shared JSON and cache headers.
+ * Binary payloads (spreadsheet downloads) pass through byte for byte.
  * @param res - The outgoing HTTP response.
  * @param response - The selected public authentication response.
  */
 export async function writeAuthResponse(res: ServerResponse, response: Response): Promise<void> {
-  const body = await response.text()
   const headers = Object.fromEntries(response.headers)
+  const contentType = headers['content-type'] ?? ''
+  const isText = contentType.startsWith('application/json') || contentType.startsWith('text/')
+  const body = isText ? await response.text() : Buffer.from(await response.arrayBuffer())
   if (headers['content-type'] === 'application/json') headers['content-type'] = 'application/json; charset=utf-8'
   res.writeHead(response.status, { ...headers, 'cache-control': 'no-store' })
   res.end(body)

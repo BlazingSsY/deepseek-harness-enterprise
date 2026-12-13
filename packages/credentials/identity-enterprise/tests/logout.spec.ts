@@ -12,6 +12,7 @@ const KEY = credentialKey('identity-enterprise', 'default')
 const FIRST_PROFILE = {
   userId: 'usr_0123456789abcdef0123456789abcdef',
   username: 'fixture-first-user',
+  employeeNo: '009527',
   displayName: 'First test user',
   company: 'Test company',
   department: 'Test department',

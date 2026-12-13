@@ -30,11 +30,47 @@ it('blocks workspace interaction before the first frame and restores it at sign-
   expect(screen.getByRole('status').textContent).toBe('加载中…')
   expect(screen.queryByRole('textbox')).toBeNull()
   view.rerender(<EnterpriseLoginOverlay {...props} view={signedOut} />)
-  expect(screen.getByLabelText('用户名')).toBeDefined()
+  expect(screen.getByLabelText('账号名')).toBeDefined()
   expect(root.inert).toBe(true)
   view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'signed-in' }} />)
   expect(root.inert).toBe(false)
-  expect(screen.queryByLabelText('用户名')).toBeNull()
+  expect(screen.queryByLabelText('账号名')).toBeNull()
+})
+
+it('renders the aviation controlled card with the brand, badge and confidentiality banner', () => {
+  const props = actions()
+  const view = render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
+  const overlay = document.querySelector<HTMLElement>('[data-variant="enterprise-login"]')
+  expect(overlay).not.toBeNull()
+  const dialog = screen.getByRole('dialog', { name: '账号登录' })
+  expect(dialog.querySelector('img')?.getAttribute('src')).toMatch(/enterprise-login-logo/)
+  expect(dialog.textContent).toContain('机载Harness办公助手')
+  expect(screen.getByText('受控')).toBeDefined()
+  expect(screen.getByText('企业内网智能研发与办公辅助平台')).toBeDefined()
+  expect(screen.getByText('如有疑问请联系系统管理员')).toBeDefined()
+  expect(screen.getByPlaceholderText('请输入账号名')).toBeDefined()
+  expect(screen.getByPlaceholderText('请输入密码')).toBeDefined()
+  const banner = screen.getByRole('note')
+  expect(banner.textContent).toBe('禁止处理、存储、传输涉密文件')
+  expect(banner.querySelector('button')).toBeNull()
+  expect(overlay!.textContent).not.toMatch(/航空RAG|演示公司|孙经理|一级单位|二级单位|三级单位/)
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, status: 'password-change-required' }} />)
+  expect(screen.getByRole('dialog', { name: '修改密码' }).textContent).toContain('机载Harness办公助手')
+  expect(screen.getByRole('note').textContent).toBe('禁止处理、存储、传输涉密文件')
+  view.rerender(<EnterpriseLoginOverlay {...props} view={undefined} />)
+  expect(screen.getByRole('note').textContent).toBe('禁止处理、存储、传输涉密文件')
+})
+
+it('toggles password visibility without submitting the form', () => {
+  const props = actions()
+  render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
+  const input = screen.getByLabelText('密码') as HTMLInputElement
+  expect(input.type).toBe('password')
+  fireEvent.click(screen.getByRole('button', { name: '显示密码' }))
+  expect(input.type).toBe('text')
+  fireEvent.click(screen.getByRole('button', { name: '隐藏密码' }))
+  expect(input.type).toBe('password')
+  expect(props.start).not.toHaveBeenCalled()
 })
 
 it('trims the username, sends the exact password and suppresses duplicate submission', async () => {
@@ -44,12 +80,12 @@ it('trims the username, sends the exact password and suppresses duplicate submis
   const view = render(<EnterpriseLoginOverlay {...props} view={signedOut} />, { container: root })
   const button = screen.getByRole('button', { name: '登录' })
   expect(button.hasAttribute('disabled')).toBe(true)
-  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: '   ' } })
+  fireEvent.change(screen.getByLabelText('账号名'), { target: { value: '   ' } })
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
   expect(button.hasAttribute('disabled')).toBe(true)
   fireEvent.click(button)
   expect(props.start).not.toHaveBeenCalled()
-  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: '  fixture-user  ' } })
+  fireEvent.change(screen.getByLabelText('账号名'), { target: { value: '  fixture-user  ' } })
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: '' } })
   expect(button.hasAttribute('disabled')).toBe(true)
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: ' fixture-original ' } })
@@ -111,7 +147,7 @@ it('keeps the login screen available after invalid credentials, lockouts or unre
     ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'invalid-credentials' },
   }
   const view = render(<EnterpriseLoginOverlay {...props} view={invalid} />, { container: root })
-  expect(screen.getByRole('alert').textContent).toBe('用户名或密码错误')
+  expect(screen.getByRole('alert').textContent).toBe('账号名或密码错误')
   view.rerender(<EnterpriseLoginOverlay {...props} view={{
     ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'account-locked' },
   }} />)
@@ -124,9 +160,9 @@ it('keeps the login screen available after invalid credentials, lockouts or unre
     ...signedOut, attempt: { attemptId, phase: 'failed', errorCode: 'auth-unreachable' },
   }} />)
   expect(screen.getByRole('alert').textContent).toBe('无法连接认证服务，请检查网络后重试')
-  expect(screen.getByLabelText('用户名')).toBeDefined()
+  expect(screen.getByLabelText('账号名')).toBeDefined()
   expect(root.inert).toBe(true)
-  fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'fixture-user' } })
+  fireEvent.change(screen.getByLabelText('账号名'), { target: { value: 'fixture-user' } })
   fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-original' } })
   fireEvent.click(screen.getByRole('button', { name: '登录' }))
   expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'fixture-user', password: 'fixture-original' })
@@ -165,7 +201,7 @@ it('uses the current attempt when cancelling a change and ignores its late comma
   view.rerender(<EnterpriseLoginOverlay {...props} view={signedOut} />)
   await act(async () => { pending.resolve({ ...signedOut, status: 'signed-in' }) })
   expect(root.inert).toBe(true)
-  expect(screen.getByLabelText('用户名')).toBeDefined()
+  expect(screen.getByLabelText('账号名')).toBeDefined()
 })
 
 it('keeps the change screen blocked through policy failures and unlocks on the signed-in frame', () => {
@@ -175,7 +211,7 @@ it('keeps the change screen blocked through policy failures and unlocks on the s
   const stage = render(<EnterpriseLoginOverlay {...props} view={challenge} />, { container: root })
   const failures = [
     ['password-unchanged', '新密码不能与旧密码相同，请重新输入'],
-    ['invalid-credentials', '用户名或密码错误'],
+    ['invalid-credentials', '账号名或密码错误'],
     ['account-locked', '账号已锁定，请 2 分钟后再试'],
   ] as const
   for (const [errorCode, text] of failures) {

@@ -13,7 +13,7 @@ import EnterpriseServer from '../src/index.ts'
 
 const START = 1_763_600_000_000
 const USERNAME = 'u3001'
-const INVALID_CREDENTIALS = { error: { code: 'invalid_credentials', message: '用户名或密码错误' } }
+const INVALID_CREDENTIALS = { error: { code: 'invalid_credentials', message: '账号名或密码错误' } }
 const UNAUTHORIZED = { error: { code: 'unauthorized', message: '缺少有效的访问令牌' } }
 const REFRESH_INVALID = { error: { code: 'refresh_token_invalid', message: '刷新令牌无效' } }
 

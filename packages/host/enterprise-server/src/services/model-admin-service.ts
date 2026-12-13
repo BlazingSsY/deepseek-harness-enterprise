@@ -1,5 +1,6 @@
 /** Validate and persist the configuration used by the enterprise model gateway. */
 import type { DatabaseSync } from 'node:sqlite'
+import { readCompany } from '../db/org-repository.ts'
 import {
   deleteAdminModel, insertAdminModel, listAdminModels, listStoredUpstreamModels, readAdminModel, readStoredUpstreamModel,
   rotateUpstreamKeys, updateAdminModel, upstreamKeyLast4, type AdminModel, type ModelConfiguration, type StoredUpstreamModel,
@@ -88,7 +89,7 @@ function modelConfiguration(
   const status = values['status']
   if (status !== 'online' && status !== 'offline') return invalid('status')
   const visibility = values['visibility']
-  if (visibility !== 'all' && visibility !== 'departments' && visibility !== 'users') return invalid('visibility')
+  if (visibility !== 'all' && visibility !== 'companies') return invalid('visibility')
   const grants = body['grants'] !== undefined ? body['grants'] : current?.visibility === visibility ? current.grants : []
   if (!Array.isArray(grants) || !grants.every(nonblank) || (visibility !== 'all' && grants.length === 0)) return invalid('grants')
   return {
@@ -141,7 +142,7 @@ export class ModelAdminService {
   }
 
   /**
-   * Create a model and its grants.
+   * Create a model and its company grants.
    * @param body - The administrator's request fields.
    * @returns The masked model view or a public validation or conflict result.
    */
@@ -155,6 +156,8 @@ export class ModelAdminService {
     const model = modelConfiguration(id, body)
     if ('kind' in model) return model
     return this.transaction(() => {
+      const grantError = this.checkCompanyGrants(model)
+      if (grantError !== undefined) return grantError
       if (!insertAdminModel(this.db, model, key, this.now())) return { kind: 'model_exists' }
       return this.updated(id)
     })
@@ -176,6 +179,8 @@ export class ModelAdminService {
       if (current === undefined) return { kind: 'not_found' }
       const model = modelConfiguration(id, body, current)
       if ('kind' in model) return model
+      const grantError = this.checkCompanyGrants(model)
+      if (grantError !== undefined) return grantError
       updateAdminModel(this.db, model, key, this.now())
       return this.updated(id)
     })
@@ -252,6 +257,18 @@ export class ModelAdminService {
       })
       return { kind: 'success', updated, models }
     })
+  }
+
+  /**
+   * Verify that every granted company of a companies-scoped model exists.
+   * @param model - The validated model configuration.
+   * @returns The grants rejection, or undefined when every grant resolves.
+   */
+  private checkCompanyGrants(model: ModelConfiguration): InvalidModel | undefined {
+    if (model.visibility !== 'companies') return undefined
+    return model.grants.every(companyId => readCompany(this.db, companyId) !== undefined)
+      ? undefined
+      : invalid('grants')
   }
 
   private updated(id: string): ModelWriteResult {

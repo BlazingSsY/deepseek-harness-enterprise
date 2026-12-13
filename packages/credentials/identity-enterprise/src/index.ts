@@ -126,8 +126,8 @@ const expiryErrorCodes = {
   revoked: 'session-revoked',
 } as const satisfies Record<Exclude<EnterpriseSignOutReason, 'user'>, string>
 
-function profileFromTokens({ userId, username, displayName, company, department }: TokenSet): EnterpriseProfile {
-  return { userId, username, displayName, company, department }
+function profileFromTokens({ userId, username, displayName, employeeNo, company, department }: TokenSet): EnterpriseProfile {
+  return { userId, username, displayName, employeeNo, company, department }
 }
 
 interface Attempt {

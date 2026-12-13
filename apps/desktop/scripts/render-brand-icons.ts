@@ -62,7 +62,10 @@ export async function renderApplicationIconMaster(source: Buffer, edge = APPLICA
     .toBuffer()
 }
 
-async function main(squareSource = process.argv[2] ?? DEFAULT_SQUARE_SOURCE, _horizontalSource = process.argv[3] ?? DEFAULT_HORIZONTAL_SOURCE): Promise<void> {
+async function main(
+  squareSource = process.argv[2] ?? DEFAULT_SQUARE_SOURCE,
+  _horizontalSource = process.argv[3] ?? DEFAULT_HORIZONTAL_SOURCE,
+): Promise<void> {
   const master = await renderApplicationIconMaster(await readFile(squareSource))
   const resources = fileURLToPath(new URL('../resources', import.meta.url))
   for (const name of APPLICATION_ICON_OUTPUTS) {

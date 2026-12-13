@@ -79,7 +79,7 @@ describe('enterprise login transport', () => {
 
     expect(accepted.status).toBe(401)
     expect(await accepted.json()).toEqual({
-      error: { code: 'invalid_credentials', message: '用户名或密码错误' },
+      error: { code: 'invalid_credentials', message: '账号名或密码错误' },
     })
     expect(rejected.status).toBe(503)
     expect(rejected.headers.get('content-type')).toBe('application/json; charset=utf-8')

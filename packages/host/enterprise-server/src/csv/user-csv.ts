@@ -1,4 +1,40 @@
-/** Read RFC 4180 records while retaining blank records for import diagnostics. */
+/** RFC 4180 record reading and header mapping for user bulk imports. */
+
+/** The six importable user fields, in canonical template column order. */
+export const USER_IMPORT_FIELDS = ['username', 'displayName', 'employeeNo', 'company', 'department', 'password'] as const
+
+/** One canonical importable user field. */
+export type UserImportField = typeof USER_IMPORT_FIELDS[number]
+
+const HEADER_ALIASES: Record<UserImportField, readonly string[]> = {
+  username: ['username', '账号名'],
+  displayName: ['displayname', '姓名', '用户名'],
+  employeeNo: ['employeeno', '工号'],
+  company: ['company', '公司'],
+  department: ['department', '部门'],
+  password: ['password', '初始密码', '密码'],
+}
+
+function normalizeHeader(header: string): string {
+  return header.replace(/^\uFEFF/u, '').trim().toLowerCase()
+}
+
+/**
+ * Map a header row onto the six canonical import fields using their English and
+ * Chinese aliases.
+ * @param headers - The header row cells in column order.
+ * @returns Each field's zero-based column index, or the first missing field.
+ */
+export function mapUserImportHeaders(headers: readonly string[]): Record<UserImportField, number> | { missing: UserImportField } {
+  const normalized = headers.map(normalizeHeader)
+  const mapped = {} as Record<UserImportField, number>
+  for (const field of USER_IMPORT_FIELDS) {
+    const index = normalized.findIndex(header => HEADER_ALIASES[field].includes(header))
+    if (index === -1) return { missing: field }
+    mapped[field] = index
+  }
+  return mapped
+}
 
 function closingQuote(text: string, start: number): number {
   let quote = text.indexOf('"', start + 1)

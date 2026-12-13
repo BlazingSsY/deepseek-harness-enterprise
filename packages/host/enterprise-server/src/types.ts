@@ -17,5 +17,11 @@ export interface EnterpriseDbConfig {
 /** Internal identifier for an enterprise user. */
 export type EnterpriseUserId = Branded<'EnterpriseUserId'>
 
+/** Internal identifier for an enterprise company (organization unit). */
+export type EnterpriseCompanyId = Branded<'EnterpriseCompanyId'>
+
+/** Internal identifier for a department inside one company. */
+export type EnterpriseDepartmentId = Branded<'EnterpriseDepartmentId'>
+
 /** Internal identifier for a client key. */
 export type ClientKeyId = Branded<'ClientKeyId'>

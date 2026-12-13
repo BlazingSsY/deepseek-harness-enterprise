@@ -3,11 +3,23 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import { hashPassword } from '../crypto/password.ts'
-import type { ClientKeyId, EnterpriseUserId } from '../types.ts'
+import { DEFAULT_COMPANY_NAME, DEFAULT_DEPARTMENT_NAME } from './schema.ts'
+import type { ClientKeyId, EnterpriseCompanyId, EnterpriseDepartmentId, EnterpriseUserId } from '../types.ts'
+
+/** Create a new branded company identifier. */
+export function newCompanyId(): EnterpriseCompanyId {
+  return brandString<EnterpriseCompanyId>('cmp_' + randomBytes(16).toString('hex'))
+}
+
+/** Create a new branded department identifier. */
+export function newDepartmentId(): EnterpriseDepartmentId {
+  return brandString<EnterpriseDepartmentId>('dept_' + randomBytes(16).toString('hex'))
+}
 
 /**
- * Write the initial administrator and settings in the caller's transaction.
- * @param db - Open database with the v2 tables and an active bootstrap transaction.
+ * Write the initial administrator, default company and department, and settings
+ * in the caller's transaction.
+ * @param db - Open database with the v3 tables and an active bootstrap transaction.
  * @param username - Configured administrator username.
  * @param bootstrapPassword - Initial administrator credential.
  * @param upstreamTimeoutMs - Startup upstream timeout seeded into settings.
@@ -17,14 +29,26 @@ export function seedEnterpriseDb(
 ): void {
   const passwordHash = hashPassword(bootstrapPassword)
   const id = brandString<EnterpriseUserId>('usr_' + randomBytes(16).toString('hex'))
+  const companyId = newCompanyId()
+  const departmentId = newDepartmentId()
   const now = Date.now()
 
   db.prepare(`
+    INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at)
+    VALUES (?, ?, NULL, 0, ?, ?)
+  `).run(companyId, DEFAULT_COMPANY_NAME, now, now)
+  db.prepare(`
+    INSERT INTO departments (id, company_id, name, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, 0, ?, ?)
+  `).run(departmentId, companyId, DEFAULT_DEPARTMENT_NAME, now, now)
+
+  db.prepare(`
     INSERT INTO users (
-      id, username, display_name, company, department, password_hash,
+      id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
       role, status, must_change_password, created_at, updated_at
-    ) VALUES (?, ?, ?, '', '', ?, 'admin', 'active', 1, ?, ?)
-  `).run(id, username, username, passwordHash, now, now)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', 'active', 1, ?, ?)
+  `).run(id, username, username, username, companyId, DEFAULT_COMPANY_NAME, departmentId, DEFAULT_DEPARTMENT_NAME,
+    passwordHash, now, now)
 
   db.prepare(`
     INSERT INTO settings (key, value) VALUES
@@ -42,7 +66,10 @@ export type AuthUser = {
   id: EnterpriseUserId
   username: string
   displayName: string
+  employeeNo: string
+  companyId: EnterpriseCompanyId
   company: string
+  departmentId: EnterpriseDepartmentId
   department: string
   status: 'active' | 'disabled'
   role: 'admin' | 'user'
@@ -59,7 +86,8 @@ export type LoginUser = AuthUser & {
 /** Internal identifier of a stored refresh token. */
 export type RefreshTokenId = Branded<'RefreshTokenId'>
 
-const LOGIN_COLUMNS = 'id, username, display_name AS displayName, company, department, password_hash AS passwordHash, status, role, '
+const LOGIN_COLUMNS = 'id, username, display_name AS displayName, employee_no AS employeeNo, company_id AS companyId, company, '
+  + 'department_id AS departmentId, department, password_hash AS passwordHash, status, role, '
   + 'must_change_password AS mustChangePassword, locked_until AS lockedUntil, token_version AS tokenVersion'
 
 /**
@@ -141,11 +169,12 @@ type RefreshRecord = AuthUser & {
  * @returns The refresh record if the digest exists.
  */
 export function findRefreshToken(db: DatabaseSync, tokenHash: string): RefreshRecord | undefined {
-  return db.prepare(
-    'SELECT u.id, u.username, u.display_name AS displayName, u.company, u.department, u.status, u.role, '
-      + 'u.token_version AS tokenVersion, t.id AS refreshId, t.last_used_at AS lastUsedAt, t.revoked_at AS revokedAt '
-      + 'FROM refresh_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?',
-  ).get(tokenHash) as RefreshRecord | undefined
+  return db.prepare(`
+    SELECT u.id, u.username, u.display_name AS displayName, u.employee_no AS employeeNo, u.company_id AS companyId,
+      u.company, u.department_id AS departmentId, u.department, u.status, u.role, u.token_version AS tokenVersion,
+      t.id AS refreshId, t.last_used_at AS lastUsedAt, t.revoked_at AS revokedAt
+    FROM refresh_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?
+  `).get(tokenHash) as RefreshRecord | undefined
 }
 
 /**
@@ -222,13 +251,13 @@ export function findActiveClientKeyId(db: DatabaseSync, keyHash: string): Client
  * Read the account fields needed to authorize gateway access.
  * @param db - Open enterprise database.
  * @param userId - Account ID in the verified access token.
- * @returns The current department, status and token version, or undefined if the account is absent.
+ * @returns The current company, status and token version, or undefined if the account is absent.
  */
 export function findGatewayAccount(
   db: DatabaseSync, userId: EnterpriseUserId,
-): Pick<AuthUser, 'department' | 'status' | 'tokenVersion'> | undefined {
-  return db.prepare('SELECT department, status, token_version AS tokenVersion FROM users WHERE id = ?').get(userId) as
-    Pick<AuthUser, 'department' | 'status' | 'tokenVersion'> | undefined
+): Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'> | undefined {
+  return db.prepare('SELECT company_id AS companyId, status, token_version AS tokenVersion FROM users WHERE id = ?').get(userId) as
+    Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'> | undefined
 }
 
 /**
@@ -254,13 +283,9 @@ type VisibleModelRow = {
 const VISIBLE_MODEL_FILTER = `
   model.status = 'online' AND (
     model.visibility = 'all'
-    OR (model.visibility = 'departments' AND EXISTS (
+    OR (model.visibility = 'companies' AND EXISTS (
       SELECT 1 FROM model_grants AS grant_row
-      WHERE grant_row.model_id = model.id AND grant_row.kind = 'department' AND grant_row.value = ?
-    ))
-    OR (model.visibility = 'users' AND EXISTS (
-      SELECT 1 FROM model_grants AS grant_row
-      WHERE grant_row.model_id = model.id AND grant_row.kind = 'user' AND grant_row.value = ?
+      WHERE grant_row.model_id = model.id AND grant_row.company_id = ?
     ))
   )
 `
@@ -268,11 +293,10 @@ const VISIBLE_MODEL_FILTER = `
 /**
  * Read public metadata for visible online models from one SQLite snapshot.
  * @param db - Open enterprise database.
- * @param userId - Account eligible for user grants.
- * @param department - Current department eligible for department grants.
+ * @param companyId - Current company eligible for company grants.
  * @returns Rows in model ID order containing display, limit and capability fields.
  */
-export function listVisibleModels(db: DatabaseSync, userId: EnterpriseUserId, department: string): VisibleModelRow[] {
+export function listVisibleModels(db: DatabaseSync, companyId: EnterpriseCompanyId): VisibleModelRow[] {
   return db.prepare(`
     SELECT model.id, model.display_name AS displayName, model.context_length AS contextLength,
       model.max_output_tokens AS maxOutputTokens, model.supports_tools AS supportsTools,
@@ -280,7 +304,7 @@ export function listVisibleModels(db: DatabaseSync, userId: EnterpriseUserId, de
     FROM models AS model
     WHERE ${VISIBLE_MODEL_FILTER}
     ORDER BY model.id ASC
-  `).all(department, userId) as VisibleModelRow[]
+  `).all(companyId) as VisibleModelRow[]
 }
 
 /** Upstream endpoint and credentials resolved for an authorized chat model. */
@@ -299,19 +323,18 @@ export interface UpstreamModelTarget {
  * Read fresh upstream routing and credentials for a visible online model.
  * @param db - Open enterprise database.
  * @param modelId - Requested public model identifier.
- * @param userId - Account eligible for explicit user grants.
- * @param department - Current department eligible for department grants.
+ * @param companyId - Current company eligible for company grants.
  * @returns Upstream target details when the model is online and visible, or undefined otherwise.
  */
 export function findVisibleUpstreamModel(
-  db: DatabaseSync, modelId: string, userId: EnterpriseUserId, department: string,
+  db: DatabaseSync, modelId: string, companyId: EnterpriseCompanyId,
 ): UpstreamModelTarget | undefined {
   return db.prepare(`
     SELECT model.id, model.upstream_base_url AS upstreamBaseUrl,
       model.upstream_api_key AS upstreamApiKey, model.upstream_model AS upstreamModel
     FROM models AS model
     WHERE model.id = ? AND (${VISIBLE_MODEL_FILTER})
-  `).get(modelId, department, userId) as UpstreamModelTarget | undefined
+  `).get(modelId, companyId) as UpstreamModelTarget | undefined
 }
 
 /** Client key metadata safe to expose to the management UI. */
@@ -442,7 +465,10 @@ export type AdminUser = {
   id: EnterpriseUserId
   username: string
   displayName: string
+  employeeNo: string
+  companyId: EnterpriseCompanyId
   company: string
+  departmentId: EnterpriseDepartmentId
   department: string
   role: AuthUser['role']
   status: AuthUser['status']
@@ -455,10 +481,26 @@ export type AdminUser = {
 
 type AdminUserRow = Omit<AdminUser, 'mustChangePassword'> & { mustChangePassword: number }
 
-/** Profile fields editable through the administration API. */
-export type UserProfilePatch = Partial<Pick<AdminUser, 'displayName' | 'company' | 'department' | 'role'>>
+/** Resolved organization placement applied with a profile write. */
+export type UserOrgPlacement = {
+  companyId: EnterpriseCompanyId
+  company: string
+  departmentId: EnterpriseDepartmentId
+  department: string
+}
 
-const ADMIN_USER_COLUMNS = 'id, username, display_name AS displayName, company, department, role, status, '
+/** Profile fields editable through the administration API. */
+export type UserProfilePatch = Partial<Pick<AdminUser, 'displayName' | 'employeeNo' | 'role'>> & Partial<UserOrgPlacement>
+
+/** Filters accepted by the administration user list. */
+export type AdminUserQuery = {
+  search?: string
+  companyId?: string
+  departmentId?: string
+}
+
+const ADMIN_USER_COLUMNS = 'id, username, display_name AS displayName, employee_no AS employeeNo, company_id AS companyId, '
+  + 'company, department_id AS departmentId, department, role, status, '
   + 'must_change_password AS mustChangePassword, failed_attempts AS failedAttempts, '
   + 'locked_until AS lockedUntil, created_at AS createdAt, updated_at AS updatedAt'
 
@@ -467,19 +509,33 @@ function adminUser(row: AdminUserRow): AdminUser {
 }
 
 /**
- * List profiles with an optional literal substring filter.
+ * List profiles with optional literal substring and organization filters.
  * @param db - Open enterprise database.
- * @param search - Text to match against username, name, company, or department.
+ * @param query - Text matched against username, name, employee number, company, or
+ *   department plus optional company and department scoping.
  * @returns Matching account views in username order.
  */
-export function listAdminUsers(db: DatabaseSync, search: string): AdminUser[] {
-  const rows = (search === ''
-    ? db.prepare('SELECT ' + ADMIN_USER_COLUMNS + ' FROM users ORDER BY username').all()
-    : db.prepare(
-      'SELECT ' + ADMIN_USER_COLUMNS + ' FROM users '
-        + 'WHERE instr(lower(username), lower(:q)) > 0 OR instr(lower(display_name), lower(:q)) > 0 '
-        + 'OR instr(lower(company), lower(:q)) > 0 OR instr(lower(department), lower(:q)) > 0 ORDER BY username',
-    ).all({ q: search })) as AdminUserRow[]
+export function listAdminUsers(db: DatabaseSync, query: AdminUserQuery): AdminUser[] {
+  const conditions: string[] = []
+  const params: Record<string, string> = {}
+  const search = query.search ?? ''
+  if (search !== '') {
+    params.q = search
+    conditions.push('(instr(lower(username), lower(:q)) > 0 OR instr(lower(display_name), lower(:q)) > 0 '
+      + 'OR instr(lower(employee_no), lower(:q)) > 0 OR instr(lower(company), lower(:q)) > 0 '
+      + 'OR instr(lower(department), lower(:q)) > 0)')
+  }
+  if (query.companyId !== undefined && query.companyId !== '') {
+    params.companyId = query.companyId
+    conditions.push('company_id = :companyId')
+  }
+  if (query.departmentId !== undefined && query.departmentId !== '') {
+    params.departmentId = query.departmentId
+    conditions.push('department_id = :departmentId')
+  }
+  const where = conditions.length === 0 ? '' : ' WHERE ' + conditions.join(' AND ')
+  const rows = db.prepare('SELECT ' + ADMIN_USER_COLUMNS + ' FROM users' + where + ' ORDER BY username')
+    .all(params) as AdminUserRow[]
   return rows.map(adminUser)
 }
 
@@ -495,26 +551,57 @@ export function readAdminUser(db: DatabaseSync, id: EnterpriseUserId): AdminUser
 }
 
 /**
- * Insert a user requiring first change. An existing username keeps its row intact.
+ * Find the ID of the account holding a username.
  * @param db - Open enterprise database in the caller's write transaction.
- * @param profile - Username, role and display fields.
+ * @param username - The username to look up.
+ * @returns The owning account ID, or undefined when the username is free.
+ */
+export function findUserIdByUsername(db: DatabaseSync, username: string): EnterpriseUserId | undefined {
+  const id = db.prepare('SELECT id FROM users WHERE username = ?').get(username)?.['id']
+  return typeof id === 'string' ? brandString<EnterpriseUserId>(id) : undefined
+}
+
+/**
+ * Find the ID of the account holding an employee number.
+ * @param db - Open enterprise database in the caller's write transaction.
+ * @param employeeNo - The employee number to look up.
+ * @returns The owning account ID, or undefined when the employee number is free.
+ */
+export function findUserIdByEmployeeNo(db: DatabaseSync, employeeNo: string): EnterpriseUserId | undefined {
+  const id = db.prepare('SELECT id FROM users WHERE employee_no = ?').get(employeeNo)?.['id']
+  return typeof id === 'string' ? brandString<EnterpriseUserId>(id) : undefined
+}
+
+/** Input fields for inserting a five-field user. */
+export type NewAdminUser = {
+  username: string
+  displayName: string
+  employeeNo: string
+} & UserOrgPlacement & { role: AdminUser['role'] }
+
+/**
+ * Insert a user requiring first change. The caller has verified that neither the
+ * username nor the employee number is taken inside the same transaction.
+ * @param db - Open enterprise database in the caller's write transaction.
+ * @param profile - Username, employee number, organization, and role fields.
  * @param hash - Salted initial credential hash.
  * @param now - Creation time in Unix milliseconds.
- * @returns The inserted view, or undefined if the username is taken.
+ * @param mustChangePassword - Whether the initial credential requires a first change.
+ * @returns The inserted view.
  */
 export function insertAdminUser(
-  db: DatabaseSync, profile: Pick<AdminUser, 'username' | 'displayName' | 'company' | 'department' | 'role'>,
-  hash: string, now: number,
-): AdminUser | undefined {
+  db: DatabaseSync, profile: NewAdminUser, hash: string, now: number, mustChangePassword = true,
+): AdminUser {
   const id = brandString<EnterpriseUserId>('usr_' + randomBytes(16).toString('hex'))
   const row = db.prepare(
-    'INSERT INTO users (id, username, display_name, company, department, password_hash, role, status, '
-      + "must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?) "
-      + 'ON CONFLICT(username) DO NOTHING RETURNING ' + ADMIN_USER_COLUMNS,
+    'INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, '
+      + 'password_hash, role, status, must_change_password, created_at, updated_at) '
+      + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) RETURNING " + ADMIN_USER_COLUMNS,
   ).get(
-    id, profile.username, profile.displayName, profile.company, profile.department, hash, profile.role, now, now,
-  ) as AdminUserRow | undefined
-  return row === undefined ? undefined : adminUser(row)
+    id, profile.username, profile.displayName, profile.employeeNo, profile.companyId, profile.company,
+    profile.departmentId, profile.department, hash, profile.role, Number(mustChangePassword), now, now,
+  ) as AdminUserRow
+  return adminUser(row)
 }
 
 /**
@@ -528,19 +615,25 @@ export function hasOtherActiveAdmin(db: DatabaseSync, id: EnterpriseUserId): boo
 }
 
 /**
- * Replace selected profile fields and advance the access-token version on role changes.
+ * Replace selected profile fields, keeping the stored company and department name
+ * snapshots in sync with the organization tables, and advance the access-token
+ * version on role changes.
  * @param db - Open enterprise database in the caller's write transaction.
  * @param current - The current account view read in that transaction.
- * @param patch - The selected profile fields.
+ * @param patch - The selected profile fields with resolved organization placement.
  * @param now - Update time in Unix milliseconds.
  */
 export function updateAdminUserProfile(db: DatabaseSync, current: AdminUser, patch: UserProfilePatch, now: number): void {
   const role = patch.role ?? current.role
+  const companyId = patch.companyId ?? current.companyId
+  const company = patch.company ?? current.company
+  const departmentId = patch.departmentId ?? current.departmentId
+  const department = patch.department ?? current.department
   db.prepare(
-    'UPDATE users SET display_name = ?, company = ?, department = ?, role = ?, '
-      + 'token_version = token_version + ?, updated_at = ? WHERE id = ?',
-  ).run(patch.displayName ?? current.displayName, patch.company ?? current.company, patch.department ?? current.department,
-    role, Number(role !== current.role), now, current.id)
+    'UPDATE users SET display_name = ?, employee_no = ?, company_id = ?, company = ?, department_id = ?, '
+      + 'department = ?, role = ?, token_version = token_version + ?, updated_at = ? WHERE id = ?',
+  ).run(patch.displayName ?? current.displayName, patch.employeeNo ?? current.employeeNo, companyId, company,
+    departmentId, department, role, Number(role !== current.role), now, current.id)
 }
 
 /**
@@ -562,7 +655,7 @@ function revokeUserRefreshTokens(db: DatabaseSync, id: EnterpriseUserId, now: nu
   db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, id)
 }
 
-/** Model configuration and the grants applied by the gateway. */
+/** Model configuration and the company grants applied by the gateway. */
 export type ModelConfiguration = {
   id: string
   displayName: string | null
@@ -572,18 +665,22 @@ export type ModelConfiguration = {
   maxOutputTokens: number | null
   capabilities: { tools: boolean; image: boolean; reasoning: boolean }
   status: 'online' | 'offline'
-  visibility: 'all' | 'departments' | 'users'
+  visibility: 'all' | 'companies'
   grants: string[]
 }
+
+/** A company name resolved for one granted company ID. */
+export type GrantedCompany = { id: string; name: string }
 
 /** Model configuration safe to return through management endpoints. */
 export type AdminModel = ModelConfiguration & {
   hasUpstreamApiKey: boolean
   upstreamKeyLast4: string | null
   updatedAt: number
+  grantedCompanies: GrantedCompany[]
 }
 
-type AdminModelRow = Omit<AdminModel, 'capabilities' | 'grants' | 'hasUpstreamApiKey'> & {
+type AdminModelRow = Omit<AdminModel, 'capabilities' | 'grants' | 'grantedCompanies' | 'hasUpstreamApiKey'> & {
   grants: string
   tools: number
   image: number
@@ -596,17 +693,24 @@ const ADMIN_MODEL_COLUMNS = `
   context_length AS contextLength, max_output_tokens AS maxOutputTokens,
   supports_tools AS tools, supports_image AS image, supports_reasoning AS reasoning, status, visibility, updated_at AS updatedAt,
   upstream_key_last4 AS upstreamKeyLast4, upstream_api_key IS NOT NULL AND length(upstream_api_key) > 0 AS hasUpstreamApiKey,
-  (SELECT json_group_array(value ORDER BY value) FROM model_grants WHERE model_id = models.id) AS grants
+  (SELECT json_group_array(company_id ORDER BY company_id) FROM model_grants WHERE model_id = models.id) AS grants
 `
 
-function adminModel(row: AdminModelRow): AdminModel {
+function adminModel(row: AdminModelRow, companyNames: Map<string, string>): AdminModel {
   const { tools, image, reasoning, grants, hasUpstreamApiKey, ...model } = row
+  const grantIds = JSON.parse(grants) as string[]
   return {
     ...model,
     hasUpstreamApiKey: hasUpstreamApiKey === 1,
     capabilities: { tools: tools === 1, image: image === 1, reasoning: reasoning === 1 },
-    grants: JSON.parse(grants) as string[],
+    grants: grantIds,
+    grantedCompanies: grantIds.map(id => ({ id, name: companyNames.get(id) ?? id })),
   }
+}
+
+/** Company ID to display-name lookup shared by the model management reads. */
+function companyNameMap(db: DatabaseSync): Map<string, string> {
+  return new Map(db.prepare('SELECT id, name FROM companies').all().map(row => [row['id'] as string, row['name'] as string]))
 }
 
 /**
@@ -625,7 +729,8 @@ export function upstreamKeyLast4(key: string): string | null {
  */
 export function listAdminModels(db: DatabaseSync): AdminModel[] {
   const rows = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models ORDER BY id').all() as unknown as AdminModelRow[]
-  return rows.map(adminModel)
+  const names = companyNameMap(db)
+  return rows.map(row => adminModel(row, names))
 }
 
 /**
@@ -636,15 +741,14 @@ export function listAdminModels(db: DatabaseSync): AdminModel[] {
  */
 export function readAdminModel(db: DatabaseSync, id: string): AdminModel | undefined {
   const row = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models WHERE id = ?').get(id) as AdminModelRow | undefined
-  return row === undefined ? undefined : adminModel(row)
+  return row === undefined ? undefined : adminModel(row, companyNameMap(db))
 }
 
 function replaceModelGrants(db: DatabaseSync, model: ModelConfiguration): void {
   db.prepare('DELETE FROM model_grants WHERE model_id = ?').run(model.id)
   if (model.visibility === 'all') return
-  const kind = model.visibility === 'departments' ? 'department' : 'user'
-  const insert = db.prepare('INSERT INTO model_grants (model_id, kind, value) VALUES (?, ?, ?)')
-  for (const value of model.grants) insert.run(model.id, kind, value)
+  const insert = db.prepare('INSERT INTO model_grants (model_id, company_id) VALUES (?, ?)')
+  for (const companyId of model.grants) insert.run(model.id, companyId)
 }
 
 function modelValues(model: ModelConfiguration, now: number) {

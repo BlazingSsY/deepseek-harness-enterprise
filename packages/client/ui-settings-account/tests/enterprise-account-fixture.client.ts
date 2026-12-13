@@ -7,6 +7,7 @@ import type { AccountMenuInjected } from '../src/client/AccountMenu.tsx'
 export const profile = {
   userId: 'usr_0123456789abcdef0123456789abcdef' as EnterpriseUserId,
   username: 'gzealwrj',
+  employeeNo: '009527',
   displayName: 'Fixture User',
   company: 'Example Company',
   department: 'Engineering',
