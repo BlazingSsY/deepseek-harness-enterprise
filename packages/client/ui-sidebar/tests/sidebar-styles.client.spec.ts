@@ -84,13 +84,33 @@ describe('SidebarRoot.module.css', () => {
     expect(declarations('.collapsed .newSession')?.get('width')).toBe('36px')
   })
 
-  it('keeps full-size brand artwork with a compact mark-to-name gap', () => {
-    expect(declarations('.brandIdentity')?.get('gap')).toBe('8px')
-    // 28px fits the 26px horizontal wordmark with optical alignment.
-    expect(declarations('.brandIdentity')?.get('height')).toBe('28px')
-    expect(declarations('.brandName')?.get('height')).toBe('24px')
-    expect(declarations('.brandName')?.get('line-height')).toBe('24px')
-    expect(declarations('.brandName')?.get('font-size')).toBe('18px')
+  it('lays the brand out as one centered [logo] | [title] row', () => {
+    const identity = declarations('.brandIdentity')
+    expect(identity?.get('display')).toBe('inline-flex')
+    expect(identity?.get('align-items')).toBe('center')
+    // The divider's own margins carry the spacing.
+    expect(identity?.get('gap')).toBe('0')
+    expect(identity?.get('height')).toBe('28px')
+    const divider = declarations('.brandDivider')
+    expect(divider?.get('width')).toBe('1px')
+    expect(divider?.get('height')).toBe('14px')
+    expect(divider?.get('margin')).toBe('0 8px')
+    expect(divider?.get('flex-shrink')).toBe('0')
+    expect(divider?.get('background')).toBe('var(--dsw-alias-border-l2)')
+    const name = declarations('.brandName')
+    expect(name?.get('font-size')).toBe('14px')
+    expect(name?.get('font-weight')).toBe('500')
+    expect(name?.get('line-height')).toBe('20px')
+    expect(name?.get('letter-spacing')).toBe('0.01em')
+    expect(name?.get('white-space')).toBe('nowrap')
+    expect(name?.get('overflow')).toBe('hidden')
+    expect(name?.get('text-overflow')).toBe('ellipsis')
+    expect(name?.get('color')).toBe('color-mix(in srgb, #0080cc 35%, var(--dsw-alias-label-primary-bluish))')
+    expect(declarations(':global(body[data-ds-dark-theme]) .brandName')?.get('color')).toBe('var(--dsw-alias-label-primary-bluish)')
+    // The build-version pill and stacked local-build layout are gone.
+    for (const selector of ['.buildVersion', '.localBuildBrand', '.localBuildTitle', '.copyVersion']) {
+      expect(declarations(selector)).toBeUndefined()
+    }
     // The mark artwork keeps its aspect ratio inside its box.
     expect(declarations('.markImage')?.get('object-fit')).toBe('contain')
     expect(declarations('.markImage')?.get('display')).toBe('block')

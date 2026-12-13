@@ -73,10 +73,6 @@
   transform: translateX(1px);
 }
 
-:global([data-windows-titlebar]) .brandName {
-  font-weight: 400;
-}
-
 :global([data-windows-titlebar]) .root.collapsed {
   padding: 0;
 }
@@ -223,8 +219,7 @@
    single darwin rule carries the drag over its own box — below the top strip
    (40–100px: the strip's 52px foot with the row's -12px tuck). The brand rides
    that box (SidebarRoot renders the wordmark as a plain span there, so the
-   global interactive no-drag rule never subtracts it; only the local-build
-   fallbacks opt out through .copyVersion); the dedicated New
+   global interactive no-drag rule never subtracts it); the dedicated New
    Session button below keeps the pointer and keyboard paths. Safe as a drag
    source: it precedes the sidebar's overlay slots in document order, so their
    no-drag still wins. */
@@ -251,10 +246,10 @@
   overflow: visible;
 }
 
-/* Brand group (figma I133:7632): the full wordmark rides the text ink
-   (figma flows: the main-screen instance is black; blue is brand
-   emphasis only). A button only in behavior (New Session shortcut): the
-   pointer cursor is the sole affordance — no hover chrome on the mark. */
+/* Brand group: a single row, [horizontal logo] | [product title], vertically
+   centered. A button only in behavior (New Session shortcut): the pointer
+   cursor is the sole affordance — no hover chrome on the mark. The title
+   inherits the client's sans-serif UI stack. */
 .brand {
   flex: 1;
   min-width: 0;
@@ -265,6 +260,7 @@
   border: none;
   background: transparent;
   color: inherit;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -274,15 +270,16 @@
   cursor: default;
 }
 
-/* Mark and name are independent slots; the shell owns their shared baseline,
-   spacing, and height so either occupant can vary in width. The identity's 28px
-   height fits the 26px horizontal mark with its optical alignment. */
+/* Mark, divider and name share one centered line; the shell owns their
+   spacing and height so either slot occupant can vary in width. The
+   divider's own margins carry the spacing, so the row has no gap. */
 .brandIdentity {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   height: 28px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .brandMark {
@@ -292,50 +289,43 @@
   justify-content: center;
 }
 
-/* Brand mark artwork: the shipped horizontal combination wordmark (26px tall,
-   width proportional to its ~3.23:1 artwork) or the square emblem. Blue
-   artwork on a transparent canvas reads in both light and dark themes. */
+/* Brand mark artwork: the shipped horizontal logo (23px tall, width
+   proportional to its ~3.23:1 artwork) or the square emblem. Blue artwork on
+   a transparent canvas reads in both light and dark themes. */
 .markImage {
   display: block;
   object-fit: contain;
   user-select: none;
 }
 
+/* 1px x 14px hairline between the parent 机载 logo and the app title. */
+.brandDivider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 14px;
+  margin: 0 8px;
+  background: var(--dsw-alias-border-l2);
+}
+
+/* Single-line product title in the sidebar nav weight, in an aviation
+   navy-slate tuned to the #0080cc 机载 emblem; dark theme uses the
+   luminous bluish label ink for contrast on the dark sidebar. */
 .brandName {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: block;
   min-width: 0;
-  height: 24px;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 24px;
-  letter-spacing: 0.04em;
-}
-
-.localBuildBrand {
-  flex: none;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
-  height: 24px;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: 0.01em;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #14447a;
+  color: color-mix(in srgb, #0080cc 35%, var(--dsw-alias-label-primary-bluish));
 }
 
-/* Local-build fallbacks copy the version, also on macOS, where the
-   surrounding brand is a window-drag surface. */
-.copyVersion {
-  display: inline-flex;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-
-.localBuildTitle {
-  font-size: 12px;
-  line-height: 13px;
-  letter-spacing: 0;
+:global(body[data-ds-dark-theme]) .brandName {
+  color: var(--dsw-alias-label-primary-bluish);
 }
 
 .iconButton {
@@ -401,22 +391,6 @@
    secondary icon-button ink. */
 .collapsed .iconButton {
   color: var(--dsw-alias-label-primary);
-}
-
-.buildVersion {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 10px;
-  padding: 0 3px;
-  border-radius: 2px;
-  color: var(--dsw-alias-label-primary-inverted);
-  background: var(--dsw-alias-label-primary);
-  font-family: var(--ds-font-family-code);
-  font-size: 6px;
-  font-weight: 500;
-  line-height: 10px;
-  white-space: nowrap;
 }
 
 /* New Session: 38px bar, 12px radius (figma 133:7634 geometry, squared-off

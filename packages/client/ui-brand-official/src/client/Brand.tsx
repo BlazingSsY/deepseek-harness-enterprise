@@ -1,4 +1,4 @@
-import type { SidebarBrandMarkOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type { SidebarBrandMarkOwnerProps, SidebarBrandNameOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import css from './Brand.module.css'
 import avicAirborneLogo from './assets/avic-airborne-logo.png'
 import avicLogo from './assets/avic-logo.png'
@@ -14,9 +14,9 @@ interface OfficialBrandMarkProps extends SidebarBrandMarkOwnerProps {
 
 /**
  * Render the official 机载 mark with the presentation requested
- * by its host surface: the horizontal combination wordmark for the expanded
- * sidebar brand row, or the square emblem everywhere else (the collapsed rail
- * and the conversation hero).
+ * by its host surface: the horizontal logo left of the expanded sidebar
+ * row's divider and title, or the square emblem everywhere else (the
+ * collapsed rail and the conversation hero).
  * @param props - Host-supplied mark presentation.
  * @returns the official brand mark.
  */
@@ -38,13 +38,13 @@ export function OfficialBrandMark({ size, variant = 'square', className }: Offic
 }
 
 /**
- * Render the official brand name beside its independently slotted mark.
- * The horizontal mark artwork already carries the full brand wordmark, so the
- * expanded row renders no text beside it; the name stays available in the
- * accessible name of the product (window title, About panel) and for hosts
- * that request it separately.
- * @returns nothing — the mark carries the wordmark.
+ * Render the official brand name right of the sidebar's hairline divider, so
+ * official and local builds share one `[logo] | [title]` row. The sidebar
+ * shell owns the divider and the title typography; this occupant only
+ * supplies the localized product title as plain text.
+ * @param props - Host-supplied localized product title.
+ * @returns the product title text, or nothing when the host supplies none.
  */
-export function OfficialBrandName() {
-  return null
+export function OfficialBrandName({ title }: SidebarBrandNameOwnerProps) {
+  return title === undefined ? null : <>{title}</>
 }

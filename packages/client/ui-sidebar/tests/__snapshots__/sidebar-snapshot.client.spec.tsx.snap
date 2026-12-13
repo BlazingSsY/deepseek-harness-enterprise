@@ -115,43 +115,28 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <img
-                  alt=""
-                  class="markImage"
-                  draggable="false"
-                  height="26"
-                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                  width="84"
-                />
-              </span>
+              <img
+                alt=""
+                class="markImage"
+                draggable="false"
+                height="23"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                width="74"
+              />
             </div>
           </span>
           <span
+            class="brandDivider"
+          />
+          <span
             class="brandName"
+            title="JZ Harness"
           >
             <div
               data-slot="sidebar.brand.name"
               style="display: contents;"
             >
-              <span
-                class="localBuildBrand copyVersion"
-                data-copy-version="true"
-              >
-                <span
-                  class="localBuildTitle"
-                >
-                  JZ Harness
-                </span>
-                <span
-                  class="buildVersion"
-                >
-                  1.2.3-rc.4-abc1234-dirty
-                </span>
-              </span>
+              JZ Harness
             </div>
           </span>
         </span>
@@ -363,43 +348,28 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <img
-                  alt=""
-                  class="markImage"
-                  draggable="false"
-                  height="26"
-                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                  width="84"
-                />
-              </span>
+              <img
+                alt=""
+                class="markImage"
+                draggable="false"
+                height="23"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                width="74"
+              />
             </div>
           </span>
           <span
+            class="brandDivider"
+          />
+          <span
             class="brandName"
+            title="JZ Harness"
           >
             <div
               data-slot="sidebar.brand.name"
               style="display: contents;"
             >
-              <span
-                class="localBuildBrand copyVersion"
-                data-copy-version="true"
-              >
-                <span
-                  class="localBuildTitle"
-                >
-                  JZ Harness
-                </span>
-                <span
-                  class="buildVersion"
-                >
-                  1.2.3-rc.4-abc1234-dirty
-                </span>
-              </span>
+              JZ Harness
             </div>
           </span>
         </span>
@@ -507,43 +477,28 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
               data-slot="sidebar.brand.mark"
               style="display: contents;"
             >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <img
-                  alt=""
-                  class="markImage"
-                  draggable="false"
-                  height="26"
-                  src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                  width="84"
-                />
-              </span>
+              <img
+                alt=""
+                class="markImage"
+                draggable="false"
+                height="23"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
+                width="74"
+              />
             </div>
           </span>
           <span
+            class="brandDivider"
+          />
+          <span
             class="brandName"
+            title="机载Harness办公助手"
           >
             <div
               data-slot="sidebar.brand.name"
               style="display: contents;"
             >
-              <span
-                class="localBuildBrand copyVersion"
-                data-copy-version="true"
-              >
-                <span
-                  class="localBuildTitle"
-                >
-                  机载Harness办公助手
-                </span>
-                <span
-                  class="buildVersion"
-                >
-                  1.2.3-rc.4-abc1234-dirty
-                </span>
-              </span>
+              机载Harness办公助手
             </div>
           </span>
         </span>

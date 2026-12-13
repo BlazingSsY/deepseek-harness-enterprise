@@ -20,8 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast, Tooltip, useModalLayer,
-  writeClipboard,
+  IconPanelLeftOutlineRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Tooltip, useModalLayer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
@@ -33,7 +32,7 @@ import avicAirborneLogo from './assets/avic-airborne-logo.png'
 import avicLogo from './assets/avic-logo.png'
 
 /** Height of the horizontal brand mark in the expanded row, in pixels. */
-const WIDE_BRAND_MARK_HEIGHT = 26
+const WIDE_BRAND_MARK_HEIGHT = 23
 
 /** Width/height ratio of the horizontal brand mark artwork. */
 const HORIZONTAL_MARK_ASPECT = 310 / 96
@@ -49,9 +48,9 @@ function AvicSquareMark({ size }: { size: number }) {
 }
 
 /**
- * The horizontal 机载 combination wordmark fallback for the
- * expanded brand row: the artwork itself carries the brand name, so the row
- * shows no text beside it. Decorative — the host wrapper is aria-hidden.
+ * The horizontal 机载 logo fallback for the expanded brand row,
+ * shown left of the hairline divider and the localized product title.
+ * Decorative — the host wrapper is aria-hidden.
  * @returns the mark img element.
  */
 function AvicHorizontalMark() {
@@ -77,16 +76,6 @@ const COLLAPSE_SETTLE_MS = 150
  * edge — on the way to the conversation, or around a portalled menu.
  */
 const SCROLLBAR_LINGER_MS = 2000
-
-/** Format complete-build metadata for the local brand badge. */
-function localBuildVersion(): string | undefined {
-  const version = process.env.DSH_CLIENT_VERSION
-  if (version === undefined) return undefined
-  const commit = process.env.DSH_CLIENT_COMMIT_HASH
-  return version
-    + (commit === undefined ? '' : `-${commit}`)
-    + (process.env.DSH_CLIENT_GIT_DIRTY === 'true' ? '-dirty' : '')
-}
 
 type PanelRowProps =
   Pick<SidebarPanelMetadata, 'id' | 'label'>
@@ -277,17 +266,9 @@ export function SidebarRoot({
     }
   }, [pointerInside])
 
-  const buildVersion = localBuildVersion()
-  // The local-build fallbacks copy the badge text; the brand button below
-  // skips New Session for clicks inside them. The click still bubbles, so
-  // document-level outside-click listeners see it.
-  // Each successful copy bumps the key so a repeated copy replays the toast.
-  const [copiedToast, setCopiedToast] = useState<number | null>(null)
-  const copyVersion = (version: string) => (): void => {
-    void writeClipboard(version).then((ok) => {
-      if (ok) setCopiedToast(seq => (seq ?? 0) + 1)
-    })
-  }
+  // One product title for every build profile; build metadata stays in the
+  // About and Diagnostics panels, never in the brand row.
+  const brandTitle = t('brand.localBuild')
 
   const darwinDesktop = isDarwinDesktop()
   // Rail resting state is the square brand mark; hovering swaps in the panel icon
@@ -345,30 +326,20 @@ export function SidebarRoot({
             macOS, where it stays part of the logo row's window-drag surface
             (a button would subtract itself through the global no-drag rule);
             the collapsed rail's logo is the expand toggle below instead.
-            Mouse clicks on the local-build fallbacks copy the version instead. */}
+            The row is one line: [horizontal logo] | [product title]. The
+            shell owns the divider and title typography so every brand
+            occupant lines up identically. */}
         {wide && (() => {
           const identity = (
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
                 {renderSlot('sidebar.brand.mark', { size: WIDE_BRAND_MARK_HEIGHT, variant: 'horizontal' }, {
-                  fallback: buildVersion === undefined
-                    ? <AvicHorizontalMark />
-                    : <span className={css.copyVersion} data-copy-version onClick={copyVersion(buildVersion)}><AvicHorizontalMark /></span>,
+                  fallback: <AvicHorizontalMark />,
                 })}
               </span>
-              <span className={css.brandName}>
-                {renderSlot('sidebar.brand.name', {}, {
-                  // The horizontal mark artwork already carries the wordmark, so
-                  // only the local-build diagnostics keep a name beside it.
-                  fallback: buildVersion === undefined
-                    ? null
-                    : (
-                      <span className={clsx(css.localBuildBrand, css.copyVersion)} data-copy-version onClick={copyVersion(buildVersion)}>
-                        <span className={css.localBuildTitle}>{t('brand.localBuild')}</span>
-                        <span className={css.buildVersion}>{buildVersion}</span>
-                      </span>
-                    ),
-                })}
+              <span className={css.brandDivider} />
+              <span className={css.brandName} title={brandTitle}>
+                {renderSlot('sidebar.brand.name', { title: brandTitle }, { fallback: brandTitle })}
               </span>
             </span>
           )
@@ -380,10 +351,7 @@ export function SidebarRoot({
                 className={clsx(css.brand, css.wide)}
                 aria-label={t('session.new.label')}
                 aria-keyshortcuts={newShortcut?.aria}
-                onClick={(event) => {
-                  if ((event.target as Element).closest('[data-copy-version]') !== null) return
-                  openNewSession()
-                }}
+                onClick={openNewSession}
               >
                 {identity}
               </button>
@@ -457,10 +425,6 @@ export function SidebarRoot({
           expandSidebar: () => { if (collapsed) toggleSidebar() },
         })}
       </div>
-
-      {copiedToast !== null && (
-        <Toast key={copiedToast} tone="success" text={t('version.copied')} onDone={() => { setCopiedToast(null) }} />
-      )}
 
       {/* Footer actions stack above Settings in both sidebar widths. */}
       <div className={css.footArea}>

@@ -25,10 +25,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      */
     'sidebar.brand.mark': { kind: 'single'; scope: 'root'; owner: SidebarBrandMarkOwnerProps }
     /**
-     * Brand name rendered beside the expanded mark. Declared by this
-     * package's `sidebar` entry; the shell supplies a generic text fallback
-     * for local-build diagnostics, and the shipped horizontal mark carries
-     * the wordmark itself.
+     * Brand name rendered right of the expanded mark's hairline divider.
+     * Declared by this package's `sidebar` entry; the shell falls back to the
+     * localized product title it passes as `title`.
      */
     'sidebar.brand.name': { kind: 'single'; scope: 'root'; owner: SidebarBrandNameOwnerProps }
     /**
@@ -71,10 +70,14 @@ export interface SidebarBrandMarkOwnerProps {
   variant?: 'square' | 'horizontal'
 }
 
-/** Empty owner share for the sidebar brand-name occupant. */
+/** Title supplied to the sidebar brand-name occupant. */
 export interface SidebarBrandNameOwnerProps {
-  /** Marker field: the occupant owns its own content and width. */
-  children?: never
+  /**
+   * Localized product title (`brand.localBuild`). The shell owns the hairline
+   * divider and the single-line title typography around the occupant.
+   * Optional so occupants that own their own copy keep rendering standalone.
+   */
+  title?: string | undefined
 }
 
 /** Icon presentation supplied by the global panel row. */

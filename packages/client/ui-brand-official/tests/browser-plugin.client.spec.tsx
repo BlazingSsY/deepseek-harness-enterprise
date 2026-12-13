@@ -71,11 +71,15 @@ describe('official browser-brand plugin', () => {
   })
 
   it('renders the 机载 mark in every requested presentation', () => {
-    // The expanded row requests the horizontal combination wordmark; its
-    // artwork carries the brand name, so the name renders no text beside it.
-    const name = render(<OfficialBrandName />)
-    expect(name.container.textContent).toBe('')
+    // The name renders the shell-supplied product title as plain text; the
+    // shell owns the divider and typography, so the occupant adds no chrome.
+    const name = render(<OfficialBrandName title="机载Harness办公助手" />)
+    expect(name.container.textContent).toBe('机载Harness办公助手')
+    expect(name.container.children).toHaveLength(0)
     name.unmount()
+    const untitled = render(<OfficialBrandName />)
+    expect(untitled.container.textContent).toBe('')
+    untitled.unmount()
 
     const square = render(<OfficialBrandMark size={34} />)
     const squareImg = square.container.querySelector('img')
@@ -87,12 +91,12 @@ describe('official browser-brand plugin', () => {
     expect(rail.container.querySelector('img')?.getAttribute('width')).toBe('24')
     rail.unmount()
 
-    const wide = render(<OfficialBrandMark size={26} variant="horizontal" />)
+    // The sidebar shell requests 23px, matching its own fallback logo.
+    const wide = render(<OfficialBrandMark size={23} variant="horizontal" />)
     const wideImg = wide.container.querySelector('img')
-    expect(wideImg?.getAttribute('height')).toBe('26')
-    // The horizontal artwork keeps its ~3.23:1 ratio: 26px tall ≈ 84px wide.
-    expect(Number(wideImg?.getAttribute('width'))).toBeGreaterThan(78)
-    expect(Number(wideImg?.getAttribute('width'))).toBeLessThanOrEqual(90)
+    expect(wideImg?.getAttribute('height')).toBe('23')
+    // The horizontal artwork keeps its ~3.23:1 ratio: 23px tall ≈ 74px wide.
+    expect(wideImg?.getAttribute('width')).toBe('74')
     expect(wideImg?.getAttribute('src')).not.toBe(squareImg?.getAttribute('src'))
   })
 })
