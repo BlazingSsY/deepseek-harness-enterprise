@@ -89,6 +89,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/getProfile': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/getState': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/hasRunningAccountTasks': 'owner-only', // owner account and sign-in; the served page never reads it
+  'account/refreshCompanies': 'owner-only', // owner account and company catalog; the served page never reads it
   'account/retryStartupRefresh': 'owner-only',
   'account/signOut': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/startSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
