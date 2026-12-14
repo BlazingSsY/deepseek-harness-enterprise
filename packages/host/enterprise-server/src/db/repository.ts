@@ -6,12 +6,18 @@ import { hashPassword } from '../crypto/password.ts'
 import { DEFAULT_COMPANY_NAME, DEFAULT_DEPARTMENT_NAME } from './schema.ts'
 import type { ClientKeyId, EnterpriseCompanyId, EnterpriseDepartmentId, EnterpriseUserId } from '../types.ts'
 
-/** Create a new branded company identifier. */
+/**
+ * Create a new branded company identifier.
+ * @returns A freshly generated branded company identifier.
+ */
 export function newCompanyId(): EnterpriseCompanyId {
   return brandString<EnterpriseCompanyId>('cmp_' + randomBytes(16).toString('hex'))
 }
 
-/** Create a new branded department identifier. */
+/**
+ * Create a new branded department identifier.
+ * @returns A freshly generated branded department identifier.
+ */
 export function newDepartmentId(): EnterpriseDepartmentId {
   return brandString<EnterpriseDepartmentId>('dept_' + randomBytes(16).toString('hex'))
 }

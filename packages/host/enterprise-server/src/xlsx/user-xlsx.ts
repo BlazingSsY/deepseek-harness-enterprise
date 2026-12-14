@@ -166,7 +166,11 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
 // XML helpers
 // ---------------------------------------------------------------------------
 
-/** Decode XML entities including numeric character references. */
+/**
+ * Decode XML entities including numeric character references.
+ * @param text - Raw XML text that may contain entity references.
+ * @returns The decoded text with known entities and numeric references resolved.
+ */
 export function decodeXmlEntities(text: string): string {
   if (!text.includes('&')) return text
   return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/gu, (whole, entity: string) => {
@@ -187,7 +191,11 @@ export function decodeXmlEntities(text: string): string {
   })
 }
 
-/** Escape text for XML element content and attribute values. */
+/**
+ * Escape text for XML element content and attribute values.
+ * @param text - Plain text to escape.
+ * @returns The text with XML metacharacters replaced by entity references.
+ */
 export function escapeXmlText(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&apos;')

@@ -910,7 +910,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-enterprise-server`
 
 - `inject`: `webServer` · `timer`
-- `source`: [`packages/host/enterprise-server/src/index.ts:39`](../packages/host/enterprise-server/src/index.ts)
+- `source`: [`packages/host/enterprise-server/src/index.ts:41`](../packages/host/enterprise-server/src/index.ts)
 
 ```ts config-catalog
 /** Enterprise listener resources and the limits used by its HTTP handlers. */
