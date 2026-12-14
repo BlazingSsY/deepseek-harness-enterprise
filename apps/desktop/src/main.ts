@@ -326,11 +326,14 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     minHeight: 600,
     show,
     ...(process.platform === 'win32' || process.platform === 'linux' ? { icon: applicationIconPath() } : {}),
-    ...((process.platform === 'win32' || process.platform === 'linux') && primary ? {
+    ...(process.platform === 'win32' && primary ? {
       titleBarStyle: 'hidden' as const,
       titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT, color: chromeFallbackFill(),
         symbolColor: nativeTheme.shouldUseDarkColors ? '#f9fafb' : '#0f1115' },
     } : {}),
+    // Linux has no transparent native titleBarOverlay; a frameless window keeps
+    // the renderer-drawn caption with its own drag regions and window shadow.
+    ...(process.platform === 'linux' && primary ? { frame: false } : {}),
     // hiddenInset places traffic lights inside the sidebar; sidebar vibrancy
     // needs a transparent window background to show through the page.
     ...(process.platform === 'darwin' ? {
@@ -367,6 +370,15 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     // Reloads and navigations re-register the preload listener; resend the
     // current state so a fullscreen reload does not fall back to windowed CSS.
     window.webContents.on('did-finish-load', sendFullscreen)
+    if (primary) {
+      // Frameless captions draw their own maximize control and track the native state.
+      const sendMaximized = (): void => {
+        if (!window.isDestroyed()) window.webContents.send(DESKTOP_IPC.windowMaximized, window.isMaximized())
+      }
+      window.on('maximize', sendMaximized)
+      window.on('unmaximize', sendMaximized)
+      window.webContents.on('did-finish-load', sendMaximized)
+    }
   }
   if (process.platform === 'darwin') {
     // Deminiaturize reattaches the NSVisualEffectView material late
@@ -1258,6 +1270,20 @@ async function main(): Promise<void> {
         Menu.buildFromTemplate(items).popup({ window, x: Math.round(x * zoom), y: Math.round(y * zoom), callback: resolve })
       })
     })
+    const primaryWindowEvent = (event: IpcMainInvokeEvent): BrowserWindow => {
+      const window = mainWindow
+      if (window === undefined || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
+        || !event.senderFrame.url.startsWith(`${SCHEME}://app/`)) throw new Error('desktop window: rejected sender')
+      return window
+    }
+    ipcMain.handle(DESKTOP_IPC.windowMinimize, (event) => { primaryWindowEvent(event).minimize() })
+    ipcMain.handle(DESKTOP_IPC.windowToggleMaximize, (event) => {
+      const window = primaryWindowEvent(event)
+      if (window.isMaximized()) window.unmaximize()
+      else window.maximize()
+    })
+    // close() keeps task protection, the Linux close choice, and update dialog focus intact.
+    ipcMain.handle(DESKTOP_IPC.windowClose, (event) => { primaryWindowEvent(event).close() })
     ipcMain.on(DESKTOP_IPC.windowsAppearance, (event, _language: unknown, color: unknown, symbolColor: unknown) => {
       if (mainWindow === undefined || event.sender !== mainWindow.webContents
         || event.senderFrame !== mainWindow.webContents.mainFrame) return
@@ -1266,7 +1292,8 @@ async function main(): Promise<void> {
       // Empty colors precede client stylesheet installation; only CSS color values cross IPC.
       const validColor = (value: unknown): value is string => typeof value === 'string'
         && /^(?:#[\da-f]{3,8}|rgba?\([\d.,%\s]+\))$/iu.test(value)
-      if (validColor(color) && validColor(symbolColor)) mainWindow.setTitleBarOverlay({ color, symbolColor })
+      // Linux owns a frameless renderer caption without a native overlay to restyle.
+      if (process.platform === 'win32' && validColor(color) && validColor(symbolColor)) mainWindow.setTitleBarOverlay({ color, symbolColor })
     })
   }
 

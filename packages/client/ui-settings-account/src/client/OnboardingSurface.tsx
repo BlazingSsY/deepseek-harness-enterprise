@@ -7,8 +7,10 @@ import css from './OnboardingSurface.module.css'
 
 /**
  * Render a body-portaled onboarding stage and keep the application root inert
- * while mounted. Completion reveals the root beneath a fading stage;
- * native titlebar controls, dialogs, and account pages remain above the stage.
+ * while mounted. The stage root carries `data-onboarding-overlay` while active so
+ * desktop preloads can detect it and yield the main chrome; completion reveals
+ * the root beneath a fading stage; native titlebar controls, dialogs, and
+ * account pages remain above the stage.
  * @param props.children - the step's page content, centered on the stage.
  * @param props.exiting - reveal the application while the owner retains the stage for its 180ms exit.
  * @param props.variant - `enterprise-login` paints the offline aviation canvas behind a right-floating card.
@@ -39,7 +41,8 @@ export function OnboardingSurface({ children, exiting = false, variant }: {
   }, [exiting])
 
   return createPortal((
-    <div className={css.onboardingOverlay} data-exiting={exiting || undefined} data-variant={variant} role="presentation">
+    <div className={css.onboardingOverlay} data-onboarding-overlay={!exiting || undefined}
+      data-exiting={exiting || undefined} data-variant={variant} role="presentation">
       <div className={css.dragBand} data-window-drag aria-hidden="true" />
       <div className={css.onboardingStage}>{children}</div>
     </div>

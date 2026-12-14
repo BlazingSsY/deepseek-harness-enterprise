@@ -57,6 +57,16 @@ describe('OnboardingSurface', () => {
     view.unmount()
   })
 
+  it('marks the active overlay for desktop preloads and drops the marker when exit starts', () => {
+    const view = render(<OnboardingSurface variant="enterprise-login">x</OnboardingSurface>)
+    const overlay = document.body.querySelector('[class*="onboardingOverlay"]')!
+    expect(overlay.hasAttribute('data-onboarding-overlay')).toBe(true)
+    view.rerender(<OnboardingSurface variant="enterprise-login" exiting>x</OnboardingSurface>)
+    expect(overlay.hasAttribute('data-onboarding-overlay')).toBe(false)
+    view.unmount()
+    expect(document.body.querySelector('[data-onboarding-overlay]')).toBeNull()
+  })
+
   it('reveals the root during exit but keeps it inert until unmount', () => {
     appRoot.style.opacity = '0.8'
     const view = render(<OnboardingSurface>x</OnboardingSurface>)

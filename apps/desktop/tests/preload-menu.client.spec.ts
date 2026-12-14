@@ -51,7 +51,7 @@ afterEach(() => {
 
 it('localizes caption entries and removes the menu on disposal', () => {
   menu = installWindowsMenu()
-  const host = document.querySelector('[data-windows-menu]')!
+  const host = document.querySelector<HTMLElement>('[data-windows-menu]')!
   const bar = host.shadowRoot!.querySelector('[role=menubar]')!
   expect(bar.outerHTML).toMatchSnapshot('english')
   document.documentElement.lang = 'zh-CN'
@@ -60,6 +60,38 @@ it('localizes caption entries and removes the menu on disposal', () => {
   menu.dispose()
   menu = undefined
   expect(document.querySelector('[data-windows-menu]')).toBeNull()
+})
+
+it('hides the caption menubar while a full-screen onboarding overlay is active', async () => {
+  menu = installWindowsMenu()
+  const host = document.querySelector<HTMLElement>('[data-windows-menu]')!
+  expect(host.style.display).toBe('')
+  const login = document.createElement('div')
+  login.dataset.onboardingOverlay = ''
+  document.body.append(login)
+  await vi.waitFor(() => { expect(host.style.display).toBe('none') })
+  // The exit animation starts by dropping the active marker, not by unmounting.
+  login.removeAttribute('data-onboarding-overlay')
+  await vi.waitFor(() => { expect(host.style.display).toBe('') })
+  login.remove()
+  login.dataset.onboardingOverlay = ''
+  document.body.append(login)
+  await vi.waitFor(() => { expect(host.style.display).toBe('none') })
+  login.remove()
+  await vi.waitFor(() => { expect(host.style.display).toBe('') })
+  menu.dispose()
+})
+
+it('keeps the caption menubar visible over settings roots and modals', () => {
+  menu = installWindowsMenu()
+  const host = document.querySelector<HTMLElement>('[data-windows-menu]')!
+  const settings = document.createElement('div')
+  settings.dataset.settingsRoot = ''
+  const modal = document.createElement('div')
+  modal.setAttribute('role', 'dialog')
+  document.body.append(settings, modal)
+  expect(host.style.display).toBe('')
+  menu.dispose()
 })
 
 it('opens native menus without stealing pointer focus and resets popup state when closed', async () => {

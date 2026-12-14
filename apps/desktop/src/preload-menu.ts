@@ -95,6 +95,14 @@ export function installWindowsMenu(): { update(): void; dispose(): void } {
   const observer = new MutationObserver(mount)
   observer.observe(document.body, { childList: true, subtree: true })
   mount()
+  // Full-screen onboarding stages own the visual chrome; the caption menubar returns
+  // as soon as an exiting stage drops its active marker instead of after unmount.
+  const applyMenuVisibility = (): void => {
+    host.style.display = document.querySelector('[data-onboarding-overlay]') === null ? '' : 'none'
+  }
+  const visibility = new MutationObserver(applyMenuVisibility)
+  visibility.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-onboarding-overlay'] })
+  applyMenuVisibility()
   const update = (): void => {
     const { messages } = resolveDesktopLocale(document.documentElement.lang)
     bar.setAttribute('aria-label', messages.menuBar)
@@ -106,6 +114,7 @@ export function installWindowsMenu(): { update(): void; dispose(): void } {
     update,
     dispose: () => {
       observer.disconnect()
+      visibility.disconnect()
       document.removeEventListener('focusout', rememberEditor, true)
       host.remove()
     },

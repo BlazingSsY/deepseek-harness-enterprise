@@ -112,6 +112,10 @@ const harness = await vi.hoisted(async () => {
     readonly setAlwaysOnTop = vi.fn()
     readonly restore = vi.fn()
     readonly minimize = vi.fn(() => { this.minimized = true })
+    maximized = false
+    readonly maximize = vi.fn(() => { this.maximized = true })
+    readonly unmaximize = vi.fn(() => { this.maximized = false })
+    isMaximized() { return this.maximized }
     readonly setSize = vi.fn()
     readonly getBounds = vi.fn(() => ({ x: 0, y: 0, width: 800, height: 700 }))
     readonly setMinimumSize = vi.fn()
@@ -1072,7 +1076,7 @@ describe('desktop main startup', () => {
     }
   })
 
-  it.each(['darwin', 'win32', 'linux'] as const)('uses a compact integrated caption on Windows and Linux and inset macOS controls on %s', async (platform) => {
+  it.each(['darwin', 'win32', 'linux'] as const)('uses a Windows overlay caption, a frameless Linux caption, and inset macOS controls on %s', async (platform) => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
     await import('../src/main.ts')
     await harness.preparing.promise
@@ -1082,7 +1086,15 @@ describe('desktop main startup', () => {
       expect(window.options).toMatchObject({ titleBarStyle: 'hiddenInset', vibrancy: 'sidebar', backgroundColor: '#00000000' })
     } else {
       expect(window.options).toHaveProperty('icon', join(process.resourcesPath, 'icon.png'))
-      expect(window.options).toMatchObject({ titleBarStyle: 'hidden', titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT } })
+      if (platform === 'win32') {
+        expect(window.options).toMatchObject({ titleBarStyle: 'hidden', titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT } })
+        expect(window.options).not.toHaveProperty('frame', false)
+      } else {
+        // Linux cannot make the native overlay transparent, so the renderer draws the caption frameless.
+        expect(window.options).toHaveProperty('frame', false)
+        expect(window.options).not.toHaveProperty('titleBarStyle')
+        expect(window.options).not.toHaveProperty('titleBarOverlay')
+      }
       expect(window.options).not.toHaveProperty('vibrancy')
       expect(harness.menu.mock.calls[0]![0]).toEqual([
         { role: 'toggleDevTools', visible: false },
@@ -1135,6 +1147,69 @@ describe('desktop main startup', () => {
     window.emit('enter-full-screen')
     window.webContents.emit('did-finish-load')
     expect(window.webContents.send.mock.calls.filter(([channel]) => channel === DESKTOP_IPC.windowFullscreen)).toHaveLength(0)
+  })
+
+  it.each(['win32', 'linux'] as const)('relays the %s maximize state on transitions and after each load', async (platform) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const window = harness.windows[0]!
+    const sent = () => window.webContents.send.mock.calls.filter(([channel]) => channel === DESKTOP_IPC.windowMaximized)
+    expect(sent()).toHaveLength(0)
+    window.maximized = true
+    window.emit('maximize')
+    expect(sent().at(-1)).toEqual([DESKTOP_IPC.windowMaximized, true])
+    // A reload re-registers the preload listener; the finished load resends the current state.
+    window.webContents.emit('did-finish-load')
+    expect(sent().at(-1)).toEqual([DESKTOP_IPC.windowMaximized, true])
+    window.maximized = false
+    window.emit('unmaximize')
+    expect(sent().at(-1)).toEqual([DESKTOP_IPC.windowMaximized, false])
+    const relayed = sent().length
+    window.destroyed = true
+    window.emit('maximize')
+    expect(sent()).toHaveLength(relayed)
+  })
+
+  it.each(['freebsd'] as const)('registers no maximize relay on %s', async (platform) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const window = harness.windows[0]!
+    window.emit('maximize')
+    window.webContents.emit('did-finish-load')
+    expect(window.webContents.send.mock.calls.filter(([channel]) => channel === DESKTOP_IPC.windowMaximized)).toHaveLength(0)
+  })
+
+  it.each(['win32', 'linux'] as const)('drives %s window controls only from the owned primary frame', async (platform) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+    harness.dialog.showMessageBox.mockResolvedValue({ response: -1, checkboxChecked: false })
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const window = harness.windows[0]!
+    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
+    const foreignEvent = { ...event, sender: {} }
+    const minimize = harness.handlers.get(DESKTOP_IPC.windowMinimize)!
+    expect(() => minimize(foreignEvent)).toThrow('rejected sender')
+    minimize(event)
+    expect(window.minimize).toHaveBeenCalledOnce()
+    const toggle = harness.handlers.get(DESKTOP_IPC.windowToggleMaximize)!
+    expect(() => toggle(foreignEvent)).toThrow('rejected sender')
+    window.maximized = true
+    toggle(event)
+    expect(window.unmaximize).toHaveBeenCalledOnce()
+    expect(window.maximize).not.toHaveBeenCalled()
+    window.maximized = false
+    toggle(event)
+    expect(window.maximize).toHaveBeenCalledOnce()
+    // close() routes through task protection and the Linux close choice instead of destroying the window.
+    const close = vi.spyOn(window, 'close')
+    const closeHandler = harness.handlers.get(DESKTOP_IPC.windowClose)!
+    expect(() => closeHandler(foreignEvent)).toThrow('rejected sender')
+    closeHandler(event)
+    expect(close).toHaveBeenCalledOnce()
+    expect(window.isDestroyed()).toBe(false)
+    expect(harness.hosts).toHaveLength(0)
   })
 
   it('covers the macOS vibrancy reattach gap with an opaque base while minimized or hidden', async () => {
@@ -1190,7 +1265,8 @@ describe('desktop main startup', () => {
     expect(window.setTitleBarOverlay).not.toHaveBeenCalled()
     harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.localeChanged)![1](event, 'zh')
     listener(event, 'zh-CN', 'rgb(249, 250, 251)', '#0f1115')
-    expect(window.setTitleBarOverlay).toHaveBeenCalledWith({ color: 'rgb(249, 250, 251)', symbolColor: '#0f1115' })
+    // Linux owns a frameless renderer caption; the native overlay restyle stays Windows-only.
+    expect(window.setTitleBarOverlay).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0)
     window.webContents.emit('context-menu', {}, { isEditable: false, selectionText: 'text', editFlags: { canCopy: true } })
     expect(harness.menu.buildFromTemplate).toHaveBeenLastCalledWith([{ role: 'copy', enabled: true, label: '复制', accelerator: '' }])
     harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.localeChanged)![1](event, 'en')
@@ -1201,7 +1277,10 @@ describe('desktop main startup', () => {
     listener(event, 'en', 'url(file:///bad)', '#fff')
     expect(window.setTitleBarOverlay).not.toHaveBeenCalled()
     listener(event, {}, '#fff', '#000')
-    expect(window.setTitleBarOverlay).toHaveBeenLastCalledWith({ color: '#fff', symbolColor: '#000' })
+    expect(window.setTitleBarOverlay).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0)
+    if (platform === 'win32') {
+      expect(window.setTitleBarOverlay).toHaveBeenLastCalledWith({ color: '#fff', symbolColor: '#000' })
+    }
     window.setTitleBarOverlay.mockClear()
     window.webContents.mainFrame.url = 'dsh-app://unowned/index.html'
     listener(event, 'zh-CN', '#fff', '#000')
