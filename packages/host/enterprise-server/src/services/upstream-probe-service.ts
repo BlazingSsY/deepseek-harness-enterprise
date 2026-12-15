@@ -34,13 +34,19 @@ export type ProbeOutcome = {
  * @returns The trimmed URL text when it is a safe gateway origin, or undefined.
  */
 export function parseUpstreamBaseUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.trim().length === 0) return undefined
-  const url = URL.parse(value.trim())
-  if (url === null) return undefined
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return undefined
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return undefined
+  }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
   if (url.username !== '' || url.password !== '') return undefined
   if (url.search !== '' || url.hash !== '') return undefined
-  return value.trim()
+  return trimmed
 }
 
 /**

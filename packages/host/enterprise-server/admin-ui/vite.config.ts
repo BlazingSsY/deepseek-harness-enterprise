@@ -18,7 +18,8 @@ export default defineConfig({
   build: {
     outDir: here('../static'),
     emptyOutDir: true,
-    target: 'es2022',
+    target: 'chrome92',
+    cssTarget: 'chrome92',
     // Inlined data URLs would duplicate the logos inside the script.
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },

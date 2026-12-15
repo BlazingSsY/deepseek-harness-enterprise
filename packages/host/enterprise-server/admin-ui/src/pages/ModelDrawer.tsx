@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert, App as AntApp, Button, Checkbox, Drawer, Empty, Form, Input, InputNumber, Radio, Space, Switch, Tag, Tree } from 'antd'
 import { ApiOutlined, SearchOutlined } from '@ant-design/icons'
 import { api, errorText, type Capabilities, type Model, type OrgCompany, type ProbeOutcome, type Visibility } from '../api.ts'
+import { validateUrl } from '../gateway-url.ts'
 import { allKeys, buildCompanyTree, filterTree, loadOrgTree, withDescendants, type CompanyNode } from '../org.ts'
 
 const CONTEXT_PRESETS = [32, 64, 128, 200].map(size => ({ label: `${String(size)}K`, value: size * 1000 }))
@@ -85,18 +86,6 @@ export function CompanyPicker({ companies, value = [], onChange, id }: {
       </div>
     </div>
   )
-}
-
-/** The gateway address rules the server applies to probes and key rotation. */
-function validateUrl(_: unknown, value?: string): Promise<void> {
-  const url = URL.parse(value?.trim() ?? '')
-  if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
-    return Promise.reject(new Error('请输入以 http:// 或 https:// 开头的地址'))
-  }
-  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
-    return Promise.reject(new Error('地址不能包含账号、查询参数或片段'))
-  }
-  return Promise.resolve()
 }
 
 function initialValues(target: Model | 'new'): Partial<ModelValues> {

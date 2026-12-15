@@ -105,9 +105,8 @@ ol, ul { list-style: none; }
 .ant-app .ant-table-wrapper .ant-table-tbody > tr:not(.ant-table-measure-row) > td { height: 40px; }
 .panel.is-flush .ant-table-thead > tr > th:first-child,
 .panel.is-flush .ant-table-tbody > tr > td:first-child { padding-left: 16px; }
-.panel.is-flush .ant-table-pagination.ant-pagination { margin: 12px 16px; }
+.panel.is-flush .ant-table-pagination.ant-pagination { margin: 0; padding: 12px 16px; border-top: 1px solid var(--divider); }
 .panel.is-flush .ant-table-tbody > tr:last-child > td { border-bottom: 0; }
-.panel.is-flush .ant-table-wrapper:has(.ant-table-pagination) .ant-table { border-bottom: 1px solid var(--divider); }
 .ant-table-cell .ant-tag { margin-inline-end: 0; }
 .row-actions { display: flex; gap: 2px; margin-left: -8px; }
 .row-actions .ant-btn { padding: 0 8px; }

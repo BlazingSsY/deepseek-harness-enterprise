@@ -168,6 +168,26 @@ describe('enterprise admin UI phase 3 (offline browser)', () => {
     try {
       await waitHealthy(origin, server)
       const context = await browser.newContext({ acceptDownloads: true, locale: 'zh-CN', viewport: { width: 1440, height: 960 } })
+      // Simulate an intranet Chromium 92 kernel by removing APIs introduced in Chromium 93+.
+      await context.addInitScript(() => {
+        const drop = (target: object | undefined, key: string): void => {
+          if (target !== undefined) Reflect.deleteProperty(target, key)
+        }
+        drop(URL, 'parse')
+        drop(URL, 'canParse')
+        drop(Object, 'hasOwn')
+        drop(Object, 'groupBy')
+        drop(Map, 'groupBy')
+        drop(Promise, 'withResolvers')
+        drop(AbortSignal, 'timeout')
+        drop(AbortSignal, 'any')
+        drop(globalThis, 'structuredClone')
+        drop(Array.prototype, 'toSorted')
+        drop(Array.prototype, 'toReversed')
+        drop(Array.prototype, 'toSpliced')
+        drop(Array.prototype, 'findLast')
+        drop(Array.prototype, 'findLastIndex')
+      })
       // Air-gap guard: every request must stay on the loopback origin.
       await context.route('**/*', async (route) => {
         const url = new URL(route.request().url())
@@ -285,22 +305,29 @@ describe('enterprise admin UI phase 3 (offline browser)', () => {
       expect(wang?.cells.slice(0, 5)).toEqual(['wang.wu', '王五', '00102', FACTORY_A2, '质量部'])
       expect(roster.rows.find(row => row.cells[0] === 'li.ming')?.cells[2]).toBe('009527')
 
-      // --- Server-side fixtures for the gateway checks.
+      // --- Create the model through the Admin UI drawer (verifying upstream URL validation on Chromium 92).
       const admin = await http.call<{ accessToken: string }>('/admin/api/login', { method: 'POST', body: { username: 'admin', password: adminPassword } })
-      await http.call('/admin/api/models', {
-        method: 'POST', token: admin.accessToken,
-        body: {
-          id: MODEL_ID, upstreamBaseUrl: 'http://127.0.0.1:9/v1', upstreamModel: 'deepseek-r1', upstreamApiKey: 'sk-e2e-offline',
-          contextLength: 128_000, capabilities: { tools: true, image: false, reasoning: true }, visibility: 'all',
-        },
-      })
+      await page.getByRole('link', { name: '模型目录' }).click()
+      await button(page, '新建模型').click()
+      const createModelDrawer = page.locator('.ant-drawer-content').filter({ hasText: '新建模型' })
+      await createModelDrawer.getByLabel('模型 ID').fill(MODEL_ID)
+      await createModelDrawer.getByLabel('上游网关地址').fill('invalid-gateway-url')
+      await createModelDrawer.getByRole('button', { name: '创建模型' }).click()
+      await expect.poll(() => createModelDrawer.innerText()).toContain('请输入以 http:// 或 https:// 开头的地址')
+      expect(await createModelDrawer.innerText()).not.toContain('字段验证错误')
+      await createModelDrawer.getByLabel('上游网关地址').fill('http://127.0.0.1:9/v1')
+      await createModelDrawer.getByLabel('上游模型名').fill('deepseek-r1')
+      await createModelDrawer.getByLabel('上游 API Key').fill('sk-e2e-offline')
+      await createModelDrawer.getByText('深度推理', { exact: true }).click()
+      await createModelDrawer.getByRole('button', { name: '创建模型' }).click()
+      await expect.poll(() => page.locator('.ant-table-row').filter({ hasText: MODEL_ID }).count()).toBe(1)
+
       const clientKey = (await http.call<{ key: string }>('/admin/api/client-keys', { method: 'POST', token: admin.accessToken, body: { name: 'e2e' } })).key
       const liMingToken = await http.userToken('li.ming', liMingPassword, await http.companyIdByName(admin.accessToken, INSTITUTE_A1))
       const wangToken = await http.userToken('wang.wu', wangPassword, await http.companyIdByName(admin.accessToken, FACTORY_A2))
       expect(await http.visibleModels(wangToken, clientKey)).toContain(MODEL_ID)
 
       // --- Model view: restrict the model to the institute only, using the branch helper first.
-      await page.getByRole('link', { name: '模型目录' }).click()
       await page.getByRole('button', { name: MODEL_ID, exact: true }).click()
       const modelDrawer = page.locator('.ant-drawer-content').filter({ hasText: '编辑模型' })
       await modelDrawer.getByText('指定单位可用', { exact: true }).click()
