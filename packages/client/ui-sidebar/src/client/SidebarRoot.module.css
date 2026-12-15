@@ -282,6 +282,7 @@
    divider's own margins carry the spacing, so the row has no gap. */
 .brandIdentity {
   display: inline-flex;
+  flex: 1;
   align-items: center;
   gap: 0;
   height: 28px;
@@ -316,14 +317,19 @@
 
 /* Single-line product title in the sidebar nav weight, in an aviation
    navy-slate tuned to the #0080cc 机载 emblem; dark theme uses the
-   luminous bluish label ink for contrast on the dark sidebar. LGO-06: the
-   title is never ellipsized. Its size tracks the .brand container width
-   within absolute px bounds (root rem scaling cannot inflate it), and at
-   the 264px minimum sidebar the ~134px left after mark and divider still
-   holds all nine characters at the 12.5px ceiling. */
+   luminous bluish label ink for contrast on the dark sidebar. The title
+   fills the remaining width after the divider and centers horizontally
+   within it, scaling with the .brand container within absolute px bounds
+   (root rem scaling cannot inflate it) so the 264px minimum sidebar still
+   holds the full default title while overflowing/long locales fall back to
+   an ellipsis cleanly. */
 .brandName {
   display: block;
-  flex: none;
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: clamp(11px, 5.2cqi, 12.5px);
   font-weight: 500;
   line-height: 18px;

@@ -85,8 +85,9 @@ WORKDIR /app
 COPY --from=builder /out /app
 
 # Container launcher (resolves DSH_ENTERPRISE_HOST=auto to the container's
-# bridge IPv4) and the zero-dependency client-key registration helper, which
-# operators run once after the first database initialization:
+# default-route IPv4, falling back to the first non-loopback IPv4) and the
+# zero-dependency client-key registration helper, which operators run once
+# after the first database initialization:
 #   docker compose exec enterprise-server node /app/register-client-key.mjs
 COPY docker-entrypoint.mjs register-client-key.mjs /app/
 
@@ -94,17 +95,22 @@ COPY docker-entrypoint.mjs register-client-key.mjs /app/
 RUN mkdir -p /var/lib/dsh-enterprise && chmod 700 /var/lib/dsh-enterprise
 VOLUME /var/lib/dsh-enterprise
 
-# The listener binds the container's bridge IPv4 on the compose network with
-# native TLS (the server rejects plain HTTP off-loopback); it is NOT
-# published to the host directly (nginx terminates TLS on 443 in front).
+# The listener binds the container's default-route IPv4 on the compose network
+# with native TLS (the server rejects plain HTTP off-loopback); docker-compose
+# publishes it to the host via
+# ${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098}:18088 (defaults
+# to 0.0.0.0:30098; set DSH_PUBLISH_BIND_IP=10.128.4.9 on multi-NIC hosts).
+# server.crt SAN includes IP:10.128.4.9, so clients connect directly with no
+# reverse proxy.
 EXPOSE 18088
 
-# Healthcheck: same interface discovery as the entrypoint, hitting
-# https://<container-ipv4>:18088/healthz (native TLS; a liveness probe may
-# skip certificate-name verification because the certificate is issued for
-# harness.jz, not the dynamic container IP — nginx verifies the real hop
-# with ca.pem). Answers 200 {"ok":true}.
+# Healthcheck: delegates to docker-entrypoint.mjs --healthcheck so the probe
+# uses the exact same host resolution as the listener (default-route IPv4
+# first, or explicit DSH_ENTERPRISE_HOST) and hits
+# https://<resolved-host>:<port>/healthz (native TLS; skips hostname/IP SAN
+# matching because the certificate is issued for IP:10.128.4.9, not the
+# dynamic container IP — clients verify the published endpoint against ca.pem).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=5 \
-  CMD node -e "process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';const a=Object.values(require('os').networkInterfaces()).flat().find(i=>i&&i.family==='IPv4'&&!i.internal);if(!a)process.exit(1);fetch('https://'+a.address+':'+(process.env.DSH_ENTERPRISE_PORT||'18088')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node /app/docker-entrypoint.mjs --healthcheck
 
 ENTRYPOINT ["node", "/app/docker-entrypoint.mjs"]

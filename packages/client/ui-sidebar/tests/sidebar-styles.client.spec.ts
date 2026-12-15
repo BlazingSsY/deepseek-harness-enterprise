@@ -88,10 +88,12 @@ describe('SidebarRoot.module.css', () => {
   it('lays the brand out as one centered [logo] | [title] row', () => {
     const identity = declarations('.brandIdentity')
     expect(identity?.get('display')).toBe('inline-flex')
+    expect(identity?.get('flex')).toBe('1')
     expect(identity?.get('align-items')).toBe('center')
     // The divider's own margins carry the spacing.
     expect(identity?.get('gap')).toBe('0')
     expect(identity?.get('height')).toBe('28px')
+    expect(identity?.get('min-width')).toBe('0')
     const divider = declarations('.brandDivider')
     expect(divider?.get('width')).toBe('1px')
     expect(divider?.get('height')).toBe('13px')
@@ -111,10 +113,12 @@ describe('SidebarRoot.module.css', () => {
     expect(name?.get('line-height')).toBe('18px')
     expect(name?.get('letter-spacing')).toBe('0')
     expect(name?.get('white-space')).toBe('nowrap')
-    expect(name?.get('flex')).toBe('none')
-    // The title is never truncated: no ellipsis and no clipping box.
-    expect(name?.has('text-overflow')).toBe(false)
-    expect(name?.has('overflow')).toBe(false)
+    expect(name?.get('flex')).toBe('1')
+    expect(name?.get('min-width')).toBe('0')
+    expect(name?.get('text-align')).toBe('center')
+    // Long/localized titles fall back to an ellipsis without overflowing.
+    expect(name?.get('overflow')).toBe('hidden')
+    expect(name?.get('text-overflow')).toBe('ellipsis')
     expect(name?.get('color')).toBe('color-mix(in srgb, #0080cc 35%, var(--dsw-alias-label-primary-bluish))')
     expect(declarations(':global(body[data-ds-dark-theme]) .brandName')?.get('color')).toBe('var(--dsw-alias-label-primary-bluish)')
     // The build-version pill and stacked local-build layout are gone.

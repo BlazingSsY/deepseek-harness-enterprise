@@ -1,49 +1,69 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Alert, App as AntApp, Button, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Space, Spin, Tree, TreeSelect,
+  Alert, App as AntApp, Button, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Tooltip, Tree,
+  TreeSelect,
 } from 'antd'
 import {
-  ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined,
+  ApartmentOutlined, AppstoreOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined,
   ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
-import { api, errorText, type OrgCompany, type OrgDepartment } from '../api.ts'
-import { allKeys, buildCompanyTree, childrenIndex, filterTree, withDescendants, type CompanyNode } from '../org.ts'
+import { api, errorText, type Model, type OrgCompany, type OrgDepartment } from '../api.ts'
+import { allKeys, buildCompanyTree, childrenIndex, companyPath, filterTree, withDescendants, type CompanyNode } from '../org.ts'
+import { availableModels } from './CompanyModels.tsx'
 
-export function companyPath(id: string, action = ''): string {
-  return `/companies/${encodeURIComponent(id)}${action}`
-}
+export { companyPath }
 
 /** Create or edit target of the company modal. */
 export type CompanyEdit =
   | { kind: 'create'; parentId: string | null }
   | { kind: 'edit'; company: OrgCompany }
 
+export interface CompanySavedResult {
+  id: string
+  name: string
+  parentId: string | null
+  sortOrder: number
+  grantedModelIds: string[]
+}
+
 interface CompanyValues {
   name: string
   parentId?: string | null
   sortOrder?: number
+  modelIds?: string[]
 }
 
-/** Create, rename, reparent, or reorder one company. */
-export function CompanyModal({ target, companies, onClose, onSaved }: {
+/** Create, rename, reparent, or reorder one company, with inline initial model grants when creating. */
+export function CompanyModal({ target, companies, models = [], onClose, onSaved, onAdjustModels }: {
   target: CompanyEdit | undefined
   companies: OrgCompany[]
+  models?: Model[]
   onClose: () => void
-  onSaved: (company: { id: string }) => void
+  onSaved: (company: CompanySavedResult, options?: { openModels?: boolean }) => void
+  onAdjustModels?: (company: OrgCompany) => void
 }): ReactNode {
   const { message } = AntApp.useApp()
   const [form] = Form.useForm<CompanyValues>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const openModelsAfterSave = useRef(false)
   const editing = target?.kind === 'edit' ? target.company : undefined
+
+  const allVisModels = useMemo(() => models.filter(model => model.visibility === 'all'), [models])
+  const scopedModels = useMemo(() => models.filter(model => model.visibility === 'companies'), [models])
+  const scopedOptions = useMemo(() => scopedModels.map(model => ({
+    value: model.id,
+    label: model.displayName !== null && model.displayName !== '' ? `${model.id}（${model.displayName}）` : model.id,
+  })), [scopedModels])
 
   useEffect(() => {
     if (target === undefined) return
     setError(undefined)
+    openModelsAfterSave.current = false
     form.resetFields()
     form.setFieldsValue(target.kind === 'edit'
       ? { name: target.company.name, parentId: target.company.parentId, sortOrder: target.company.sortOrder }
-      : { name: '', parentId: target.parentId, sortOrder: 0 })
+      : { name: '', parentId: target.parentId, sortOrder: 0, modelIds: [] })
   }, [target, form])
 
   // A company can never move under itself or one of its descendants.
@@ -62,8 +82,24 @@ export function CompanyModal({ target, companies, onClose, onSaved }: {
       const saved = editing === undefined
         ? await api<{ id: string }>('/companies', { method: 'POST', body })
         : await api<{ id: string }>(companyPath(editing.id), { method: 'PATCH', body })
-      void message.success(editing === undefined ? `已新建单位 ${body.name}` : '单位信息已保存')
-      onSaved(saved)
+      const openModels = editing === undefined && openModelsAfterSave.current
+      const initialModels = editing === undefined ? [...(values.modelIds ?? [])].sort() : []
+      let grantedModelIds: string[] = []
+      if (editing === undefined && initialModels.length > 0) {
+        try {
+          await api(companyPath(saved.id, '/models'), { method: 'PUT', body: { modelIds: initialModels } })
+          grantedModelIds = initialModels
+        } catch (grantCause) {
+          // The company record already exists; close the create modal and refresh instead of re-POSTing into 409.
+          void message.warning(`单位“${body.name}”已创建，但初始模型授权失败（${errorText(grantCause)}），请在列表中打开模型配置重试`)
+          onSaved({ id: saved.id, name: body.name, parentId: body.parentId, sortOrder: body.sortOrder, grantedModelIds: [] }, { openModels })
+          return
+        }
+      }
+      void message.success(editing === undefined
+        ? (grantedModelIds.length > 0 ? `已新建单位 ${body.name}，并授权 ${String(grantedModelIds.length)} 个指定模型` : `已新建单位 ${body.name}`)
+        : '单位信息已保存')
+      onSaved({ id: saved.id, name: body.name, parentId: body.parentId, sortOrder: body.sortOrder, grantedModelIds }, { openModels })
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -71,11 +107,48 @@ export function CompanyModal({ target, companies, onClose, onSaved }: {
     }
   }
 
+  const triggerSubmit = (openModels: boolean): void => {
+    openModelsAfterSave.current = openModels
+    form.submit()
+  }
+
+  const footer = editing === undefined
+    ? (
+      <div className="modal-foot-split">
+        <Button onClick={onClose}>取消</Button>
+        <Space size={8}>
+          {models.length > 0 && (
+            <Button icon={<AppstoreOutlined />} loading={busy} onClick={() => { triggerSubmit(true) }}>
+              创建并配置模型
+            </Button>
+          )}
+          <Button type="primary" loading={busy} onClick={() => { triggerSubmit(false) }}>创建</Button>
+        </Space>
+      </div>
+    )
+    : (
+      <div className="modal-foot-split">
+        <div>
+          {onAdjustModels !== undefined && (
+            <Button
+              type="link" icon={<AppstoreOutlined />} style={{ paddingLeft: 0 }}
+              onClick={() => { onClose(); onAdjustModels(editing) }}
+            >
+              调整可用模型
+            </Button>
+          )}
+        </div>
+        <Space size={8}>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={busy} onClick={() => { triggerSubmit(false) }}>保存</Button>
+        </Space>
+      </div>
+    )
+
   return (
     <Modal
-      title={editing === undefined ? '新建单位' : `编辑单位：${editing.name}`} open={target !== undefined} width={480}
-      okText={editing === undefined ? '创建' : '保存'} confirmLoading={busy} destroyOnHidden
-      onCancel={onClose} onOk={() => { form.submit() }}
+      title={editing === undefined ? '新建单位' : `编辑单位：${editing.name}`} open={target !== undefined} width={500}
+      footer={footer} destroyOnHidden onCancel={onClose}
     >
       {error !== undefined && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" preserve={false} onFinish={(values) => { void submit(values) }}>
@@ -91,6 +164,38 @@ export function CompanyModal({ target, companies, onClose, onSaved }: {
         <Form.Item name="sortOrder" label="同级排序" extra="数值越小越靠前。">
           <InputNumber precision={0} style={{ width: 160 }} />
         </Form.Item>
+        {editing === undefined && models.length > 0 && (
+          <Form.Item
+            name="modelIds"
+            label={(
+              <span className="inline-label-action">
+                <span>初始指定模型授权（可选）</span>
+                {scopedModels.length > 0 && (
+                  <Button
+                    type="link" size="small"
+                    onClick={() => { form.setFieldValue('modelIds', scopedModels.map(model => model.id)) }}
+                  >
+                    全选指定模型
+                  </Button>
+                )}
+              </span>
+            )}
+            extra={
+              allVisModels.length > 0
+                ? `当前已有 ${String(allVisModels.length)} 个全员默认可用模型将自动对新单位生效；也可创建后点击“调整可用模型”细调。`
+                : '可在此直接勾选需要授权给新单位的模型，或在创建后调整。'
+            }
+          >
+            {scopedModels.length > 0
+              ? (
+                <Select
+                  mode="multiple" allowClear showSearch optionFilterProp="label"
+                  placeholder="选择要一并授权的指定单位模型" options={scopedOptions}
+                />
+              )
+              : <div className="muted">当前暂无“指定单位可用”的模型，所有模型均默认全员可用。</div>}
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   )
@@ -196,14 +301,16 @@ export function DepartmentsModal({ company, onClose, onChanged }: {
   )
 }
 
-/** Left organization tree: searchable company names with quick structure actions. */
-export function OrgPanel({ companies, loading, selected, onSelect, onEdit, onDelete, onReload, onMoved }: {
+/** Left organization tree: searchable company names with user/model indicators and quick structure actions. */
+export function OrgPanel({ companies, models = [], loading, selected, onSelect, onEdit, onDelete, onAdjustModels, onReload, onMoved }: {
   companies: OrgCompany[]
+  models?: Model[]
   loading: boolean
   selected: string | undefined
   onSelect: (id: string | undefined) => void
   onEdit: (target: CompanyEdit) => void
   onDelete: (company: OrgCompany) => void
+  onAdjustModels: (company: OrgCompany) => void
   onReload: () => void
   onMoved: () => void
 }): ReactNode {
@@ -212,6 +319,7 @@ export function OrgPanel({ companies, loading, selected, onSelect, onEdit, onDel
   const [expanded, setExpanded] = useState<string[]>()
   const byId = useMemo(() => new Map(companies.map(company => [company.id, company])), [companies])
   const index = useMemo(() => childrenIndex(companies), [companies])
+  const onlineModelCount = useMemo(() => models.filter(model => model.status === 'online').length, [models])
 
   const move = async (company: OrgCompany, offset: -1 | 1): Promise<void> => {
     const siblings = [...(index.get(company.parentId !== null && byId.has(company.parentId) ? company.parentId : '') ?? [])]
@@ -231,37 +339,59 @@ export function OrgPanel({ companies, loading, selected, onSelect, onEdit, onDel
     onMoved()
   }
 
-  const tree = buildCompanyTree(companies, company => (
-    <span className="org-node">
-      <span className="org-node-name">{company.name}</span>
-      <span className="org-count" title={`${String(company.userCount)} 名用户`}>{company.userCount}</span>
-      <Dropdown
-        trigger={['click']}
-        menu={{
-          items: [
-            { key: 'child', icon: <PlusOutlined />, label: '新建下属单位' },
-            { key: 'edit', icon: <EditOutlined />, label: '编辑单位' },
-            { key: 'up', icon: <ArrowUpOutlined />, label: '上移' },
-            { key: 'down', icon: <ArrowDownOutlined />, label: '下移' },
-            { type: 'divider' },
-            { key: 'delete', icon: <DeleteOutlined />, label: '删除单位', danger: true },
-          ],
-          onClick: ({ key, domEvent }) => {
-            domEvent.stopPropagation()
-            if (key === 'child') onEdit({ kind: 'create', parentId: company.id })
-            else if (key === 'edit') onEdit({ kind: 'edit', company })
-            else if (key === 'up' || key === 'down') void move(company, key === 'up' ? -1 : 1)
-            else onDelete(company)
-          },
-        }}
-      >
-        <Button
-          type="text" size="small" className="org-node-more" icon={<MoreOutlined />} aria-label={`${company.name} 更多操作`}
-          onClick={(event) => { event.stopPropagation() }}
-        />
-      </Dropdown>
-    </span>
-  ))
+  const tree = buildCompanyTree(companies, (company) => {
+    const usable = availableModels(models, company.id)
+    const modelTooltip = usable.length === 0
+      ? '暂无可用在线模型，点击配置'
+      : `可用模型 ${String(usable.length)} 个（${usable.slice(0, 4).map(model => model.displayName ?? model.id).join('、')}${usable.length > 4 ? ' 等' : ''}），点击配置`
+    return (
+      <span className="org-node">
+        <span className="org-node-name">{company.name}</span>
+        <span className="org-count" title={`${String(company.userCount)} 名用户`}>{company.userCount}</span>
+        <Tooltip title={modelTooltip}>
+          <button
+            type="button"
+            className={'org-node-models' + (onlineModelCount > 0 && usable.length === 0 ? ' is-empty' : '')}
+            aria-label={`${company.name} 可用模型 ${String(usable.length)} 个，点击配置`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onAdjustModels(company)
+            }}
+          >
+            <AppstoreOutlined />
+            <span>{usable.length}</span>
+          </button>
+        </Tooltip>
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              { key: 'models', icon: <AppstoreOutlined />, label: '调整可用模型' },
+              { key: 'child', icon: <PlusOutlined />, label: '新建下属单位' },
+              { key: 'edit', icon: <EditOutlined />, label: '编辑单位' },
+              { key: 'up', icon: <ArrowUpOutlined />, label: '上移' },
+              { key: 'down', icon: <ArrowDownOutlined />, label: '下移' },
+              { type: 'divider' },
+              { key: 'delete', icon: <DeleteOutlined />, label: '删除单位', danger: true },
+            ],
+            onClick: ({ key, domEvent }) => {
+              domEvent.stopPropagation()
+              if (key === 'models') onAdjustModels(company)
+              else if (key === 'child') onEdit({ kind: 'create', parentId: company.id })
+              else if (key === 'edit') onEdit({ kind: 'edit', company })
+              else if (key === 'up' || key === 'down') void move(company, key === 'up' ? -1 : 1)
+              else onDelete(company)
+            },
+          }}
+        >
+          <Button
+            type="text" size="small" className="org-node-more" icon={<MoreOutlined />} aria-label={`${company.name} 更多操作`}
+            onClick={(event) => { event.stopPropagation() }}
+          />
+        </Dropdown>
+      </span>
+    )
+  })
   const visible = filterTree(tree, search)
   const expandedKeys = search.trim() !== '' ? allKeys(visible) : expanded ?? allKeys(tree)
 

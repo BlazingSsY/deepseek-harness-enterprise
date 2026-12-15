@@ -65,10 +65,26 @@ export function UsersPage(): ReactNode {
   const [companyEdit, setCompanyEdit] = useState<CompanyEdit>()
   const [managingDepartments, setManagingDepartments] = useState(false)
   const [adjustingModels, setAdjustingModels] = useState(false)
+  const [adjustingFallback, setAdjustingFallback] = useState<OrgCompany>()
+  const [adjustingInitialGranted, setAdjustingInitialGranted] = useState<string[]>()
   const [busy, setBusy] = useState<string>()
 
   const companies = useMemo(() => org.data ?? [], [org.data])
   const allModels = useMemo(() => models.data ?? [], [models.data])
+  const onlineModels = useMemo(() => allModels.filter(model => model.status === 'online'), [allModels])
+  const onlineAllVisCount = useMemo(() => onlineModels.filter(model => model.visibility === 'all').length, [onlineModels])
+  const onlineScopedCount = onlineModels.length - onlineAllVisCount
+  const companyTreeOptions = useMemo(() => buildCompanyTree(companies), [companies])
+  const companyModelSummary = useMemo(() => {
+    const entries = companies.map(entry => ({
+      company: entry,
+      usableCount: availableModels(allModels, entry.id).length,
+    }))
+    const zeroCount = entries.filter(entry => entry.usableCount === 0).length
+    // Surface companies with zero usable models first so gaps are immediately actionable.
+    const sorted = entries.slice().sort((a, b) => (a.usableCount === 0 ? 0 : 1) - (b.usableCount === 0 ? 0 : 1))
+    return { entries: sorted, zeroCount }
+  }, [companies, allModels])
   const company = companies.find(entry => entry.id === companyId)
   const all = useMemo(() => users.data ?? [], [users.data])
   const scopeIds = useMemo(() => {
@@ -105,6 +121,13 @@ export function UsersPage(): ReactNode {
   const selectCompany = (id: string | undefined): void => {
     setCompanyId(id)
     setDepartmentId(undefined)
+  }
+
+  const openCompanyModels = (target: OrgCompany, initialGranted?: string[]): void => {
+    selectCompany(target.id)
+    setAdjustingFallback(target)
+    setAdjustingInitialGranted(initialGranted)
+    setAdjustingModels(true)
   }
 
   const run = async (key: string, task: () => Promise<unknown>, done: string): Promise<void> => {
@@ -220,10 +243,11 @@ export function UsersPage(): ReactNode {
       />
       <LoadError loaded={users} />
       <LoadError loaded={org} />
+      <LoadError loaded={models} />
       <div className="workbench">
         <OrgPanel
-          companies={companies} loading={org.loading} selected={companyId} onSelect={selectCompany}
-          onEdit={setCompanyEdit} onDelete={removeCompany} onReload={org.reload} onMoved={org.reload}
+          companies={companies} models={allModels} loading={org.loading} selected={companyId} onSelect={selectCompany}
+          onEdit={setCompanyEdit} onDelete={removeCompany} onAdjustModels={openCompanyModels} onReload={org.reload} onMoved={org.reload}
         />
         <div className="workbench-main">
           <section className="company-summary" aria-label="当前单位">
@@ -231,38 +255,95 @@ export function UsersPage(): ReactNode {
               <div className="company-summary-title">
                 <h2>{company?.name ?? '全部单位'}</h2>
                 <span className="company-summary-meta">
-                  <TeamOutlined /> 用户 {company === undefined ? all.length : company.userCount} 名
+                  <TeamOutlined /> {company === undefined ? `单位 ${String(companies.length)} 家，用户 ${String(all.length)} 名` : `用户 ${String(company.userCount)} 名`}
                   {company !== undefined && <>，部门 {company.departments.length} 个</>}
                 </span>
-                {company !== undefined && (
-                  <Tooltip title={usable.length === 0 ? '暂无可用的在线模型' : usable.map(model => model.displayName ?? model.id).join('、')}>
-                    <Tag color="blue" className="company-model-count">可用模型 {usable.length} 个</Tag>
-                  </Tooltip>
-                )}
+                {company !== undefined
+                  ? (
+                    <Tooltip title={usable.length === 0 ? '暂无可用的在线模型' : usable.map(model => model.displayName ?? model.id).join('、')}>
+                      <Tag color="blue" className="company-model-count">可用模型 {usable.length} 个</Tag>
+                    </Tooltip>
+                  )
+                  : (
+                    <Tooltip title={`全部单位默认可用 ${String(onlineAllVisCount)} 个，指定单位可用 ${String(onlineScopedCount)} 个`}>
+                      <Tag color={onlineModels.length === 0 ? 'default' : 'blue'} className="company-model-count">
+                        在线模型 {onlineModels.length} 个
+                      </Tag>
+                    </Tooltip>
+                  )}
               </div>
-              {company !== undefined && (
-                <Space wrap>
-                  <Button type="primary" icon={<AppstoreOutlined />} onClick={() => { setAdjustingModels(true) }}>调整可用模型</Button>
-                  <Button onClick={() => { setManagingDepartments(true) }}>管理部门</Button>
-                  <Button icon={<PlusOutlined />} onClick={() => { setCompanyEdit({ kind: 'create', parentId: company.id }) }}>新建下属单位</Button>
-                  <Dropdown
-                    trigger={['click']}
-                    menu={{
-                      items: [
-                        { key: 'edit', icon: <EditOutlined />, label: '编辑单位' },
-                        { key: 'delete', icon: <DeleteOutlined />, label: '删除单位', danger: true },
-                      ],
-                      onClick: ({ key }) => {
-                        if (key === 'edit') setCompanyEdit({ kind: 'edit', company })
-                        else removeCompany(company)
-                      },
-                    }}
-                  >
-                    <Button icon={<MoreOutlined />} aria-label="更多单位操作" />
-                  </Dropdown>
-                </Space>
-              )}
+              {company !== undefined
+                ? (
+                  <Space wrap>
+                    <Button type="primary" icon={<AppstoreOutlined />} onClick={() => { openCompanyModels(company) }}>调整可用模型</Button>
+                    <Button onClick={() => { setManagingDepartments(true) }}>管理部门</Button>
+                    <Button icon={<PlusOutlined />} onClick={() => { setCompanyEdit({ kind: 'create', parentId: company.id }) }}>新建下属单位</Button>
+                    <Dropdown
+                      trigger={['click']}
+                      menu={{
+                        items: [
+                          { key: 'edit', icon: <EditOutlined />, label: '编辑单位' },
+                          { key: 'delete', icon: <DeleteOutlined />, label: '删除单位', danger: true },
+                        ],
+                        onClick: ({ key }) => {
+                          if (key === 'edit') setCompanyEdit({ kind: 'edit', company })
+                          else removeCompany(company)
+                        },
+                      }}
+                    >
+                      <Button icon={<MoreOutlined />} aria-label="更多单位操作" />
+                    </Dropdown>
+                  </Space>
+                )
+                : (
+                  <Space wrap>
+                    {companies.length > 0 && (
+                      <TreeSelect
+                        showSearch treeDefaultExpandAll treeData={companyTreeOptions} treeNodeFilterProp="name"
+                        value={undefined} placeholder="选择单位配置模型" aria-label="选择单位配置模型"
+                        style={{ width: 220 }}
+                        onSelect={(value: string) => {
+                          const target = companies.find(entry => entry.id === value)
+                          if (target !== undefined) openCompanyModels(target)
+                        }}
+                      />
+                    )}
+                    <Button
+                      type={companies.length === 0 ? 'primary' : 'default'} icon={<PlusOutlined />}
+                      onClick={() => { setCompanyEdit({ kind: 'create', parentId: null }) }}
+                    >
+                      新建顶层单位
+                    </Button>
+                  </Space>
+                )}
             </div>
+            {company === undefined && companies.length > 0 && (
+              <div className="company-model-overview" aria-label="各单位可用模型概览">
+                <span className={'company-model-overview-label' + (onlineModels.length > 0 && companyModelSummary.zeroCount > 0 ? ' tone-warning' : '')}>
+                  <AppstoreOutlined />{' '}
+                  {onlineModels.length === 0
+                    ? '当前暂无在线模型'
+                    : companyModelSummary.zeroCount > 0
+                      ? `有 ${String(companyModelSummary.zeroCount)} 家单位暂无可用模型`
+                      : `全部 ${String(companies.length)} 家单位均有可用模型`}
+                </span>
+                <div className="company-model-pills">
+                  {companyModelSummary.entries.slice(0, 8).map(({ company: entry, usableCount }) => (
+                    <button
+                      key={entry.id} type="button"
+                      className={'company-model-pill' + (onlineModels.length > 0 && usableCount === 0 ? ' is-empty' : '')}
+                      onClick={() => { openCompanyModels(entry) }}
+                    >
+                      <span>{entry.name}</span>
+                      <span className="company-model-pill-count">{usableCount} 个</span>
+                    </button>
+                  ))}
+                  {companyModelSummary.entries.length > 8 && (
+                    <span className="muted">等共 {companyModelSummary.entries.length} 家</span>
+                  )}
+                </div>
+              </div>
+            )}
             {company !== undefined && (
               <div className="dept-pills" role="group" aria-label="按部门筛选">
                 <Tag.CheckableTag checked={departmentId === undefined} onChange={() => { setDepartmentId(undefined) }}>
@@ -369,13 +450,32 @@ export function UsersPage(): ReactNode {
       <ResetPasswordModal user={resetting} onClose={() => { setResetting(undefined) }} onSaved={users.reload} />
       <ImportModal open={importing} onClose={() => { setImporting(false) }} onImported={() => { users.reload(); org.reload() }} />
       <CompanyModal
-        target={companyEdit} companies={companies} onClose={() => { setCompanyEdit(undefined) }}
-        onSaved={(saved) => {
+        target={companyEdit} companies={companies} models={allModels} onClose={() => { setCompanyEdit(undefined) }}
+        onAdjustModels={openCompanyModels}
+        onSaved={(saved, options) => {
           const creating = companyEdit?.kind === 'create'
           setCompanyEdit(undefined)
           org.reload()
           users.reload()
-          if (creating) selectCompany(saved.id)
+          models.reload()
+          if (creating) {
+            selectCompany(saved.id)
+            if (options?.openModels === true) {
+              setAdjustingFallback({
+                id: saved.id,
+                name: saved.name,
+                parentId: saved.parentId,
+                sortOrder: saved.sortOrder,
+                userCount: 0,
+                departments: [],
+                grantedModelIds: saved.grantedModelIds,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              })
+              setAdjustingInitialGranted(saved.grantedModelIds)
+              setAdjustingModels(true)
+            }
+          }
         }}
       />
       <DepartmentsModal
@@ -383,8 +483,12 @@ export function UsersPage(): ReactNode {
         onChanged={() => { org.reload(); users.reload() }}
       />
       <CompanyModelsDrawer
-        company={adjustingModels ? company : undefined} models={allModels} onClose={() => { setAdjustingModels(false) }}
-        onSaved={() => { setAdjustingModels(false); models.reload(); org.reload() }}
+        company={adjustingModels ? (company ?? adjustingFallback) : undefined} companies={companies} models={allModels}
+        modelsLoaded={models.data !== undefined}
+        initialGrantedIds={adjustingInitialGranted}
+        onClose={() => { setAdjustingModels(false); setAdjustingFallback(undefined); setAdjustingInitialGranted(undefined) }}
+        onSaved={() => { setAdjustingModels(false); setAdjustingFallback(undefined); setAdjustingInitialGranted(undefined); models.reload(); org.reload() }}
+        onPartialMutation={() => { models.reload(); org.reload() }}
       />
     </div>
   )

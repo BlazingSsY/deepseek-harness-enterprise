@@ -162,7 +162,7 @@ jobs:
             printf -- '- 源码基线：`%s`\n' "$TARGET"
             printf -- '- 验证流水线：https://github.com/%s/actions/runs/%s\n' "$REPO" "$RUN_ID"
             printf -- '- 完整性：所有包均已按源 Run 的 kylin-build.json 与 SHA256SUMS 逐文件校验（源 commit 与源码一致、双架构 GUI 验证标记齐全、SHA-256 匹配）\n'
-            printf -- '- 内容：Linux x64 / arm64 各一份 AppImage、便携压缩包与 DEB（共 6 包），内嵌 harness.jz 企业配置与内网 CA 信任\n\n'
+            printf -- '- 内容：Linux x64 / arm64 各一份 AppImage、便携压缩包与 DEB（共 6 包），内嵌 10.128.4.9:30098 企业配置与内网 CA 信任\n\n'
             printf '## SHA-256\n\n```\n'
             cat release/SHA256SUMS.txt
             printf '```\n'

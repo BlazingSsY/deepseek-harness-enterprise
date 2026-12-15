@@ -6,19 +6,26 @@
  * bind addresses (`0.0.0.0` / `::`) as a security measure: every listener must
  * bind one concrete address. Inside a container the concrete address is not
  * known ahead of time, so this entrypoint resolves `DSH_ENTERPRISE_HOST=auto`
- * (or an unset value) to the container's first non-loopback IPv4 interface
- * (Docker's bridge network, e.g. 172.x.x.x) and exports that explicit IP for
- * the server. Sibling containers (nginx) then reach it over the compose
- * network as `http://enterprise-server:18088`.
+ * (or an unset value) to the container's default-route IPv4 interface (via
+ * `/proc/net/route`, so multi-network containers with an `internal: true`
+ * backend network always bind the port-publishing front network) and falls
+ * back to the first non-loopback IPv4 interface if no default route exists.
+ * The compose stack publishes that container port to the host via
+ * `${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098}:18088`, so
+ * clients connect directly over native HTTPS with no reverse proxy in front.
+ *
+ * Passing `--healthcheck` runs an HTTPS GET against `/healthz` on the same
+ * resolved host and port, keeping Docker HEALTHCHECK and the listener in sync.
  *
  * It also prepares the state volume: the enterprise database startup requires
  * its data directory to exist with mode 0700 and no group/other bits, so the
  * entrypoint creates/fixes `/var/lib/dsh-enterprise` before booting.
  */
 
+import https from 'node:https'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 
 const DEFAULT_DATA_DIR = '/var/lib/dsh-enterprise'
 const DEFAULT_PORT = 18088
@@ -27,32 +34,115 @@ function log(message) {
   process.stdout.write(`[docker-entrypoint] ${message}\n`)
 }
 
-/** First non-loopback IPv4 address of this container. */
+/**
+ * Inspect Linux `/proc/net/route` to find the interface carrying the lowest-
+ * metric default IPv4 route (Destination 00000000, Mask 00000000, RTF_UP).
+ * In multi-network Docker containers (e.g. an `internal: true` backend
+ * network plus a port-publishing front network), Docker places the default
+ * route on the non-internal network whose interface receives published port
+ * traffic.
+ */
+function discoverDefaultRouteInterface() {
+  let content
+  try {
+    content = readFileSync('/proc/net/route', 'utf8')
+  } catch {
+    return undefined
+  }
+  let bestIface
+  let bestMetric = Number.POSITIVE_INFINITY
+  const lines = content.trim().split('\n')
+  for (let i = 1; i < lines.length; i += 1) {
+    const cols = lines[i].trim().split(/\s+/)
+    if (cols.length < 8) continue
+    const [iface, destination, , flagsHex, , , metricStr, mask] = cols
+    const flags = Number.parseInt(flagsHex, 16)
+    if (destination !== '00000000' || mask !== '00000000' || (flags & 0x1) === 0) continue
+    const metric = Number.parseInt(metricStr, 10)
+    const effectiveMetric = Number.isFinite(metric) ? metric : 0
+    if (effectiveMetric < bestMetric) {
+      bestMetric = effectiveMetric
+      bestIface = iface
+    }
+  }
+  return bestIface
+}
+
+/**
+ * Resolve the container's preferred non-loopback IPv4 address:
+ * 1. The IPv4 address on the default-route interface (stable across
+ *    multi-network topologies where an internal network may sort before the
+ *    port-publishing network).
+ * 2. Fallback: the first non-loopback IPv4 address across all interfaces.
+ */
 function discoverContainerIpv4() {
   const interfaces = os.networkInterfaces()
-  for (const entries of Object.values(interfaces)) {
+  const defaultIface = discoverDefaultRouteInterface()
+  if (defaultIface !== undefined && Array.isArray(interfaces[defaultIface])) {
+    for (const entry of interfaces[defaultIface]) {
+      if (entry && entry.family === 'IPv4' && !entry.internal) {
+        return { address: entry.address, iface: defaultIface, viaDefaultRoute: true }
+      }
+    }
+  }
+  for (const [iface, entries] of Object.entries(interfaces)) {
     for (const entry of entries ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal) return entry.address
+      if (entry && entry.family === 'IPv4' && !entry.internal) {
+        return { address: entry.address, iface, viaDefaultRoute: false }
+      }
     }
   }
   return undefined
 }
 
 /** Resolve the concrete listener host, honoring `auto`. */
-function resolveHost() {
+function resolveHost({ quiet = false } = {}) {
   const requested = process.env['DSH_ENTERPRISE_HOST']?.trim() || 'auto'
   if (requested !== 'auto' && requested !== '0.0.0.0' && requested !== '::') {
     return requested
   }
-  const ipv4 = discoverContainerIpv4()
-  if (ipv4 === undefined) {
+  const discovered = discoverContainerIpv4()
+  if (discovered === undefined) {
     process.stderr.write(
       '[docker-entrypoint] no non-loopback IPv4 interface found; set DSH_ENTERPRISE_HOST to an explicit address\n',
     )
     process.exit(1)
   }
-  log(`DSH_ENTERPRISE_HOST=auto resolved to container IPv4 ${ipv4}`)
-  return ipv4
+  if (!quiet) {
+    const source = discovered.viaDefaultRoute
+      ? `default-route interface ${discovered.iface}`
+      : `fallback interface ${discovered.iface}`
+    log(`DSH_ENTERPRISE_HOST=auto resolved to container IPv4 ${discovered.address} (${source})`)
+  }
+  return discovered.address
+}
+
+/** Probe https://<resolved-host>:<port>/healthz for Docker HEALTHCHECK. */
+function runHealthcheck() {
+  const host = resolveHost({ quiet: true })
+  const port = Number(process.env['DSH_ENTERPRISE_PORT'] || DEFAULT_PORT)
+  const req = https.request(
+    {
+      host,
+      port,
+      path: '/healthz',
+      method: 'GET',
+      rejectUnauthorized: false,
+      timeout: 4000,
+    },
+    (res) => {
+      res.resume()
+      process.exit(res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300 ? 0 : 1)
+    },
+  )
+  req.on('timeout', () => {
+    req.destroy()
+    process.exit(1)
+  })
+  req.on('error', () => {
+    process.exit(1)
+  })
+  req.end()
 }
 
 /** Ensure the state directory exists with private permissions (mode 0700). */
@@ -101,4 +191,8 @@ function main() {
   })
 }
 
-main()
+if (process.argv.includes('--healthcheck')) {
+  runHealthcheck()
+} else {
+  main()
+}

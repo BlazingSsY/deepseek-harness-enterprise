@@ -639,6 +639,7 @@ async function chooseLoginCompany(page: Page, keyword: string, name: string): Pr
 
 interface BrandFit {
   text: string
+  textAlign: string
   textOverflow: string
   fontSize: number
   nameScroll: number
@@ -661,10 +662,12 @@ async function measureSidebarBrand(page: Page): Promise<BrandFit> {
     const sidebar = el.closest<HTMLElement>('[style*="width"]')
     const nameBox = el.getBoundingClientRect()
     const brandBox = brand.getBoundingClientRect()
+    const computed = getComputedStyle(el)
     return {
       text: (el as HTMLElement).innerText,
-      textOverflow: getComputedStyle(el).textOverflow,
-      fontSize: Number.parseFloat(getComputedStyle(el).fontSize),
+      textAlign: computed.textAlign,
+      textOverflow: computed.textOverflow,
+      fontSize: Number.parseFloat(computed.fontSize),
       nameScroll: el.scrollWidth,
       nameClient: el.clientWidth,
       nameRight: nameBox.right,
@@ -676,10 +679,11 @@ async function measureSidebarBrand(page: Page): Promise<BrandFit> {
   })
 }
 
-/** LGO-06: all nine characters stay visible with no ellipsis and no clipping by the brand row. */
+/** LGO-06: default title renders centered and unclipped (scrollWidth <= clientWidth) while keeping ellipsis fallback for long locales. */
 function expectBrandFits(fit: BrandFit, label: string): void {
   expect(fit.text, label).toBe(BRAND_NAME_ZH)
-  expect(fit.textOverflow, label).not.toBe('ellipsis')
+  expect(fit.textAlign, label).toBe('center')
+  expect(fit.textOverflow, label).toBe('ellipsis')
   expect(fit.nameScroll, label).toBeLessThanOrEqual(fit.nameClient)
   expect(fit.brandScroll, label).toBeLessThanOrEqual(fit.brandClient)
   expect(fit.nameRight, label).toBeLessThanOrEqual(fit.brandRight + 0.5)

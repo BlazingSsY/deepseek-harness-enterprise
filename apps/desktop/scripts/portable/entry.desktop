@@ -5,7 +5,7 @@ Name=JZ Harness
 Name[zh_CN]=机载Harness办公助手
 Comment=Start JZ Harness from this folder
 Comment[zh_CN]=从此文件夹启动 机载Harness办公助手
-Exec=sh -c "exec sh \\"\\$(dirname \\"\\$1\\")/.launcher/launch.sh\\"" jz-harness %k
+Exec=sh -c "p=\\$1; case \\$p in file://*) case \\$p in file://localhost/*) p=\\${p#file://localhost};; *) p=\\${p#file://};; esac; r=; while :; do case \\$p in *%%*) r=\\$r\\${p%%%%\\"%%\\"*}; p=\\${p#*\\"%%\\"}; case \\$p in [0-9A-Fa-f][0-9A-Fa-f]*) h=\\${p%%\\"\\${p#??}\\"}; r=\\$r\\$(printf %%b \\"\\\\\\\\0\\$(printf %%03o \\"0x\\$h\\")\\"); p=\\${p#??};; *) r=\\$r%%;; esac;; *) r=\\$r\\$p; break;; esac; done; p=\\$r;; esac; exec sh \\"\\$(dirname -- \\"\\$p\\")/.launcher/launch.sh\\" \\"\\$1\\"" jz-harness %k
 Icon=jz-harness-portable
 Terminal=false
 Categories=Development;

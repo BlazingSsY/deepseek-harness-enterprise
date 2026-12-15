@@ -18,6 +18,10 @@ export function loadOrgTree(signal?: AbortSignal): Promise<OrgCompany[]> {
   return api<{ companies: OrgCompany[] }>('/org/tree', signal === undefined ? {} : { signal }).then(body => body.companies)
 }
 
+export function companyPath(id: string, action = ''): string {
+  return `/companies/${encodeURIComponent(id)}${action}`
+}
+
 function bySortThenName(a: OrgCompany, b: OrgCompany): number {
   return a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'zh-CN')
 }

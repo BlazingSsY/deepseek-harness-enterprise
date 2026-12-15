@@ -6,6 +6,9 @@ services:
   enterprise-server:
     environment:
       DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: E2E-Verify-Bootstrap-BootTest123!
+    networks:
+      - dsh-intranet
+      - dsh-verify-front
 
   mock-upstream:
     image: node:24-slim
@@ -17,16 +20,14 @@ services:
       - dsh-intranet
     restart: unless-stopped
 
-  nginx:
-    networks:
-      - dsh-intranet
-      - dsh-verify-front
-
 networks:
-  # Air-gap simulation: the app tier (enterprise-server, mock-upstream, nginx
-  # backend side) gets an internal network with no outbound routing at all.
+  # Air-gap simulation: the app tier (enterprise-server, mock-upstream) gets
+  # an internal network with no outbound routing (and no default route).
   dsh-intranet:
     internal: true
-  # Front network only exists so the published 443 port can reach nginx from
-  # the verification host (Docker cannot publish ports on internal networks).
+  # Front network carries the container's default IPv4 route and receives host
+  # port-published :30098 traffic (Docker cannot publish ports on internal
+  # networks). docker-entrypoint.mjs resolves the default-route interface first
+  # (via /proc/net/route) so both the HTTPS listener and HEALTHCHECK bind this
+  # front interface reliably even when dsh-intranet sorts earlier alphabetically.
   dsh-verify-front: {}
