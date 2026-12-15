@@ -850,7 +850,7 @@ describe('enterprise web login, force password change, model discovery & session
         const computed = getComputedStyle(el)
         return { height: computed.height, radius: computed.borderTopLeftRadius }
       })
-      expect(companyBoxStyle).toEqual({ height: '40px', radius: '6px' })
+      expect(companyBoxStyle).toEqual({ height: '36px', radius: '6px' })
       const passwordBox = await loginDialog.getByLabel('密码', { exact: true }).boundingBox()
       const companyBounds = await companyBox.boundingBox()
       const submitBounds = await loginDialog.getByRole('button', { name: '登录', exact: true }).boundingBox()

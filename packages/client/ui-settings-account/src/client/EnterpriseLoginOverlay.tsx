@@ -175,7 +175,7 @@ function CompanySelect({ companies, value, onChange, onOpen, loading, exempt, di
 function BrandHeader({ t }: { t: Translate }) {
   return <header className={css.brand}>
     <div className={css.brandRow}>
-      <img className={css.brandLogo} src={logo} alt="" width={34} height={34} draggable={false} />
+      <img className={css.brandLogo} src={logo} alt="" width={30} height={30} draggable={false} />
       <span className={css.brandName}>{t('enterpriseBrandName')}</span>
       <span className={css.badge}>{t('enterpriseControlledBadge')}</span>
     </div>
