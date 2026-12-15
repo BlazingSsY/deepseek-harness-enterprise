@@ -129,17 +129,21 @@ function applyRecord(state: ForgeChangeRequestsState, event: SessionEvent): Forg
       return existing === undefined ? { ...state, bindings: bind(state.bindings, [url], 'discovered') } : state
     case 'track':
       if (existing === undefined) return { ...state, bindings: bind(state.bindings, [url], 'tracked') }
-      return existing.dismissed ? { ...state, bindings: state.bindings.with(index, { ...existing, dismissed: false }) } : state
+      return existing.dismissed ? { ...state, bindings: replaceAt(state.bindings, index, { ...existing, dismissed: false }) } : state
     case 'dismiss':
       return existing !== undefined && !existing.dismissed
-        ? { ...state, bindings: state.bindings.with(index, { ...existing, dismissed: true }) }
+        ? { ...state, bindings: replaceAt(state.bindings, index, { ...existing, dismissed: true }) }
         : state
     /* v8 ignore next -- closed BindingRecord action union exhaustiveness guard */
     default: return assertNever(action, 'BindingRecord.action')
   }
 }
 
-/** Append each URL not already bound; returns the input array when nothing is new. */
+function replaceAt<T>(items: readonly T[], index: number, value: T): T[] {
+  const next = [...items]
+  next[index] = value
+  return next
+}
 function bind(bindings: readonly BindingState[], urls: readonly string[], origin: BindingOrigin): readonly BindingState[] {
   let next = bindings
   for (const url of urls) {

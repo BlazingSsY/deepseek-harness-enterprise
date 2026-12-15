@@ -242,7 +242,7 @@ function treeNodes(root: CordisTreeNode): CordisTreeNode[] {
     const node = pending.pop()
     if (node === undefined) break
     nodes.push(node)
-    pending.push(...node.children.toReversed())
+    pending.push(...[...node.children].reverse())
   }
   return nodes
 }

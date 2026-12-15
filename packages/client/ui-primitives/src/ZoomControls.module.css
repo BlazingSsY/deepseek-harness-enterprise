@@ -18,7 +18,7 @@
   border-radius: var(--dsw-radius-lg);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 8px 24px light-dark(#0000001a, #00000060), 0 2px 5px light-dark(#00000009, #00000035);
+  box-shadow: 0 8px 24px #0000001a, 0 2px 5px #00000009;
   font-size: 12px;
   line-height: 18px;
   opacity: 0;
@@ -46,6 +46,10 @@
     pointer-events: auto;
     transform: translate(-50%, 0) scale(1);
   }
+}
+
+:global(body[data-ds-dark-theme]) .panel {
+  box-shadow: 0 8px 24px #00000060, 0 2px 5px #00000035;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -436,7 +436,7 @@ function prepareRRule(value: string, rejectIneffectiveSetPositions: boolean): Pr
   // The recurrence library combines the time lists in their given order, so ascending lists enumerate each day in time order.
   for (const key of TIME_PARTS) {
     const list = recurrenceValues.lists.get(key)
-    if (list !== undefined) recurrenceParts.set(key, list.toSorted((left, right) => left - right).join(','))
+    if (list !== undefined) recurrenceParts.set(key, [...list].sort((left, right) => left - right).join(','))
   }
   const recurrence = [...recurrenceParts].map(([key, text]) => `${key}=${text}`).join(';')
   return {

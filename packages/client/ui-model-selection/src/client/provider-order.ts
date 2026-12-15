@@ -17,5 +17,5 @@ function providerRank(id: string): number {
  * @returns a sorted copy; model order within each group is unchanged.
  */
 export function orderModelProviders<T extends { readonly id: string }>(groups: readonly T[]): T[] {
-  return groups.toSorted((left, right) => providerRank(left.id) - providerRank(right.id))
+  return [...groups].sort((left, right) => providerRank(left.id) - providerRank(right.id))
 }

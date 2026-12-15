@@ -6,13 +6,20 @@
 import { transform } from 'lightningcss'
 import { runInNewContext } from 'node:vm'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { build, type TsdownBundle, type UserConfig } from 'tsdown'
 import { afterEach, describe, expect, it } from 'vitest'
 import { packageAssetRevision } from '../packages/client/modules/src/assets.ts'
 import { clientBundle } from '../packages/client/tsdown.client.ts'
+import {
+  addChromium108CssFallbacks,
+  CHROMIUM_108_LIGHTNINGCSS_TARGETS,
+  COLOR_MIX_SUPPORTS_QUERY,
+  LIGHT_DARK_SUPPORTS_QUERY,
+  computeChromium108FallbackValue,
+} from '../packages/client/chromium108-css.ts'
 
 interface EmittedAsset {
   type: 'asset'
@@ -168,6 +175,92 @@ describe('client bundle CSS Modules', () => {
 
     expect(context.watched).toEqual([stylesheet])
     expect(output).toContain('data-plugin-css')
+  })
+
+  it('emits Chromium 108 fallbacks ahead of color-mix() declarations and guards custom properties with @supports', async () => {
+    const root = await temporaryDirectory('dsh-client-css-c108-')
+    const stylesheet = join(root, 'Compat.module.css')
+    await writeFile(
+      stylesheet,
+      [
+        '.badge { --tint: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);',
+        '  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); }',
+      ].join('\n'),
+    )
+    const context = recordingContext()
+
+    const output = await loadImport(bundlePlugin('dsh-css-modules-inline'), context, './Compat.module.css', join(root, 'index.ts'))
+    const css = stylesheetText(output, asset => asset)
+
+    expect(css).toContain('background:#22c55e1a;background:color-mix(')
+    expect(css).toContain('--tint:#3b82f666')
+    expect(css).toContain('@supports (color:color-mix(')
+  })
+
+  it('protects every color-mix() and light-dark() across all packages/client source stylesheets', async () => {
+    expect(computeChromium108FallbackValue('color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent)'))
+      .toBe('rgba(59, 130, 246, 0.4)')
+    expect(computeChromium108FallbackValue('color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent)'))
+      .toBe('transparent')
+    expect(computeChromium108FallbackValue('0 8px 24px light-dark(#0000001a, #00000060)'))
+      .toBe('0 8px 24px #0000001a')
+
+    const customProp = addChromium108CssFallbacks('body { --sel: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent); }')
+    expect(customProp).toContain('--sel: rgba(59, 130, 246, 0.4);')
+    expect(customProp).toContain(`@supports ${COLOR_MIX_SUPPORTS_QUERY}`)
+    expect(addChromium108CssFallbacks(customProp)).toBe(customProp)
+
+    // light-dark() custom properties must use the Chrome 123 light-dark() @supports guard, not color-mix().
+    const lightDarkProp = addChromium108CssFallbacks('.panel { --shadow: light-dark(#111, #eee); }')
+    expect(lightDarkProp).toContain('--shadow: #111;')
+    expect(lightDarkProp).toContain(`@supports ${LIGHT_DARK_SUPPORTS_QUERY}`)
+    expect(lightDarkProp).not.toContain(COLOR_MIX_SUPPORTS_QUERY)
+
+    // CSS Nesting blocks must preserve balanced braces and compile cleanly via lightningcss.
+    const nestedCss = [
+      '.root {',
+      '  --tint: color-mix(in srgb, var(--dsw-static-blue-500) 40%, transparent);',
+      '  &:hover { background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 58%, transparent); }',
+      '}',
+    ].join('\n')
+    const transformedNested = addChromium108CssFallbacks(nestedCss)
+    expect(transformedNested.split('{').length).toBe(transformedNested.split('}').length)
+    expect(transformedNested).toContain('rgba(255, 255, 255, 0.58)')
+    expect(() => transform({
+      filename: 'nested.css',
+      code: Buffer.from(transformedNested),
+      minify: true,
+      targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS,
+    })).not.toThrow()
+
+    const clientRoot = join(import.meta.dirname, '../packages/client')
+    const walkCss = async (dir: string): Promise<string[]> => {
+      const files: string[] = []
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'lib' || entry.name === 'dist') continue
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) files.push(...await walkCss(full))
+        else if (/[/\\]src[/\\].*\.css$/.test(full)) files.push(full)
+      }
+      return files
+    }
+
+    let checked = 0
+    for (const file of await walkCss(clientRoot)) {
+      const raw = await readFile(file, 'utf8')
+      if (!/(?:color-mix|light-dark)\(/i.test(raw)) continue
+      checked++
+      const compiled = transform({
+        filename: file,
+        code: Buffer.from(addChromium108CssFallbacks(raw)),
+        minify: true,
+        targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS,
+      }).code.toString()
+      // Verify every custom property with color-mix()/light-dark() is inside @supports.
+      const withoutSupports = compiled.replace(/@supports\s*\([^)]*color-mix\([^)]*\)[^)]*\)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '')
+      expect(withoutSupports, `${file} has unguarded custom property color-mix()`).not.toMatch(/--[a-zA-Z0-9_-]+:[^;}]*(?:color-mix|light-dark)\(/i)
+    }
+    expect(checked).toBeGreaterThanOrEqual(28)
   })
 })
 

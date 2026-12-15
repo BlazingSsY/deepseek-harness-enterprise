@@ -24,6 +24,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve as resolv
 import { fileURLToPath } from 'node:url'
 import { Rolldown, type TsdownPlugin, type UserConfig } from 'tsdown'
 import { transform, type CustomAtRules, type Url, type Visitor } from 'lightningcss'
+import { addChromium108CssFallbacks, CHROMIUM_108_LIGHTNINGCSS_TARGETS } from './chromium108-css.ts'
 import {
   PACKAGE_ASSET_EXPORT,
   PACKAGE_ASSET_EXPORT_TARGET,
@@ -866,13 +867,16 @@ function clientConfig(
         const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
         // The virtual id otherwise hides the physical stylesheet from Rolldown's watch graph.
         this.addWatchFile(fileId)
-        const source = await readFile(fileId)
+        const rawCss = await readFile(fileId, 'utf8')
+        const fallbackCss = addChromium108CssFallbacks(rawCss)
+        const source = Buffer.from(fallbackCss)
         const stylesheetAssets = assets.urlRewrite(this, fileId)
         const { code, exports: cssExports } = transform({
           filename: fileId,
           code: source,
           cssModules: { pattern: '[hash]_[local]' },
           minify: true,
+          ...fallbackCss === rawCss ? {} : { targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS },
           ...stylesheetAssets.options,
         })
         const classMap: Record<string, string> = {}
@@ -893,9 +897,17 @@ function clientConfig(
         if (!virtualId.startsWith(INLINE_CSS_VIRTUAL_PREFIX)) return null
         const fileId = virtualId.slice(INLINE_CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
         this.addWatchFile(fileId)
-        const source = await readFile(fileId)
+        const rawCss = await readFile(fileId, 'utf8')
+        const fallbackCss = addChromium108CssFallbacks(rawCss)
+        const source = Buffer.from(fallbackCss)
         const stylesheetAssets = assets.urlRewrite(this, fileId)
-        const { code } = transform({ filename: fileId, code: source, minify: true, ...stylesheetAssets.options })
+        const { code } = transform({
+          filename: fileId,
+          code: source,
+          minify: true,
+          ...fallbackCss === rawCss ? {} : { targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS },
+          ...stylesheetAssets.options,
+        })
         return `export default ${stylesheetSource(code.toString(), stylesheetAssets.references)};`
       },
     }, {
@@ -909,9 +921,17 @@ function clientConfig(
         if (!virtualId.startsWith(GLOBAL_CSS_VIRTUAL_PREFIX)) return null
         const fileId = virtualId.slice(GLOBAL_CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
         this.addWatchFile(fileId)
-        const source = await readFile(fileId)
+        const rawCss = await readFile(fileId, 'utf8')
+        const fallbackCss = addChromium108CssFallbacks(rawCss)
+        const source = Buffer.from(fallbackCss)
         const stylesheetAssets = assets.urlRewrite(this, fileId)
-        const { code } = transform({ filename: fileId, code: source, minify: true, ...stylesheetAssets.options })
+        const { code } = transform({
+          filename: fileId,
+          code: source,
+          minify: true,
+          ...fallbackCss === rawCss ? {} : { targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS },
+          ...stylesheetAssets.options,
+        })
         return styleInjectionModule(id, fileId, stylesheetSource(code.toString(), stylesheetAssets.references))
       },
     }, assets.plugin],

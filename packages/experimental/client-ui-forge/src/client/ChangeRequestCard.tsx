@@ -94,7 +94,7 @@ function failureOf(entry: ForgePanelChangeRequest): ForgeFailure | undefined {
 
 /** Failed checks first, then running ones, then the rest, each group in host order. */
 function orderedChecks(checks: readonly ChangeRequestCheck[]): ChangeRequestCheck[] {
-  return checks.toSorted((left, right) => CHECK_RANK[left.state] - CHECK_RANK[right.state])
+  return [...checks].sort((left, right) => CHECK_RANK[left.state] - CHECK_RANK[right.state])
 }
 
 function checkTime(check: ChangeRequestCheck, t: Translate): string {

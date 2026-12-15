@@ -100,7 +100,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
       && (record.prompt.toLowerCase().includes(query)
         || (taskSessionId(record) ?? '').toLowerCase().includes(query)
         || taskName(record).toLowerCase().includes(query))
-    )).toSorted((left, right) =>
+    )).sort((left, right) =>
       Date.parse(taskNextRunAt(left)) - Date.parse(taskNextRunAt(right)))
   }, [records, search, statusFilter])
 
