@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * Build the offline Docker deployment bundle for the 机载Harness enterprise
- * server (R121-R125, single-container native-HTTPS path on
- * 10.128.4.9:30098).
+ * Build the offline Docker deployment bundle for the harness.jz enterprise
+ * server (R121-R125, nginx-only path).
  *
  * What it does, in order:
  *  1. Verifies the workspace is built (compiled lib/ outputs + admin console
@@ -11,20 +10,20 @@
  *     node_modules, plus this directory's Dockerfile / entrypoint / client
  *     key helper, with the base image digest resolved into the Dockerfile.
  *  3. Builds dsh-enterprise-server:0.1.1-offline (linux/amd64).
- *  4. Records the image's exact tag/digest/size in IMAGES_MANIFEST.json.
- *  5. Exports the single runtime image into <bundle>/images/*.tar.
- *  6. Copies the compose/env/deploy files into <bundle>.
+ *  4. Pulls nginx:stable-alpine (linux/amd64) and records both images' exact
+ *     tags/digests/sizes in IMAGES_MANIFEST.json.
+ *  5. Exports both runtime images into <bundle>/images/*.tar.
+ *  6. Copies the compose/nginx/env/deploy files into <bundle>.
  *  7. Writes SHA256SUMS.txt covering every bundle file (tars, configs,
  *     certs, scripts, manifest).
  *
- * Existing pairing material in the bundle (ca.pem, server.crt, server.key,
- * client-embed-metadata.json, register-client-key.mjs) is never touched.
- * Legacy reverse-proxy artifacts (images/nginx*.tar, nginx-harness.jz.conf)
- * are removed when reusing an existing bundle directory.
+ * Existing pairing material in the bundle (ca.key, ca.pem, server.crt,
+ * server.key, client-embed-metadata.json, Corefile.harness.jz,
+ * dnsmasq-harness.jz.conf, register-client-key.mjs) is never touched.
  *
  * Usage (from the repository root, workspace already built):
  *   node deploy/enterprise-server/build-offline-bundle.mjs \
- *     --bundle "D:\Application\Antigravity\Download\enterprise-server-deploy-10.128.4.9-30098"
+ *     --bundle "D:\Application\Antigravity\Download\enterprise-server-deploy-harness.jz"
  */
 
 import { spawnSync } from 'node:child_process'
@@ -36,12 +35,13 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
 const SERVER_TAG = 'dsh-enterprise-server:0.1.1-offline'
+const NGINX_TAG = 'nginx:stable-alpine'
 const PLATFORM = 'linux/amd64'
 
 const args = process.argv.slice(2)
 const bundleArg = args.find(a => !a.startsWith('--'))
 const bundleDirArg = args.includes('--bundle') ? args[args.indexOf('--bundle') + 1] : undefined
-const BUNDLE_DIR = resolve(bundleDirArg ?? bundleArg ?? 'D:/Application/Antigravity/Download/enterprise-server-deploy-10.128.4.9-30098')
+const BUNDLE_DIR = resolve(bundleDirArg ?? bundleArg ?? 'D:/Application/Antigravity/Download/enterprise-server-deploy-harness.jz')
 
 function log(message) { console.log(`[build-offline-bundle] ${message}`) }
 function die(message) { console.error(`[build-offline-bundle] ERROR: ${message}`); process.exit(1) }
@@ -75,7 +75,7 @@ const CONTEXT_ENTRIES = [
 
 /** Files this script manages inside the bundle directory. */
 const BUNDLE_FILES = [
-  'docker-compose.yml', 'enterprise-server.env', 'load-and-deploy.sh',
+  'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh',
 ]
 
 function stageContext(nodeImageDigest) {
@@ -130,7 +130,7 @@ log(`bundle directory: ${BUNDLE_DIR}`)
 for (const output of REQUIRED_BUILD_OUTPUTS) {
   if (!existsSync(join(REPO, output))) die(`build output missing: ${output} — run the workspace build first`)
 }
-for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs']) {
+for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs']) {
   if (!existsSync(join(HERE, file))) die(`deploy asset missing: ${file}`)
 }
 if (!existsSync(BUNDLE_DIR)) die(`bundle directory does not exist: ${BUNDLE_DIR}`)
@@ -157,25 +157,21 @@ if (!serverImage.Architecture || serverImage.Architecture !== 'amd64' || serverI
   die(`${SERVER_TAG} is not linux/amd64`)
 }
 
-// Export the single runtime image into the bundle and remove legacy nginx
-// reverse-proxy artifacts if reusing an older bundle directory.
+// Reverse proxy image.
+log(`pulling ${PLATFORM} ${NGINX_TAG}`)
+run('docker', ['pull', '--platform', PLATFORM, NGINX_TAG])
+const nginxImage = inspect(NGINX_TAG)
+
+// Export images into the bundle.
 const imagesDir = join(BUNDLE_DIR, 'images')
 mkdirSync(imagesDir, { recursive: true })
-for (const name of readdirSync(imagesDir)) {
-  if (/^nginx.*\.tar$/.test(name)) {
-    rmSync(join(imagesDir, name), { force: true })
-    log(`removed legacy proxy image tar: images/${name}`)
-  }
-}
-const legacyNginxConf = join(BUNDLE_DIR, 'nginx-harness.jz.conf')
-if (existsSync(legacyNginxConf)) {
-  rmSync(legacyNginxConf, { force: true })
-  log('removed legacy proxy config: nginx-harness.jz.conf')
-}
 const serverTar = join(imagesDir, 'dsh-enterprise-server-0.1.1-amd64.tar')
-for (const old of [serverTar]) rmSync(old, { force: true })
+const nginxTar = join(imagesDir, 'nginx-stable-alpine-amd64.tar')
+for (const old of [serverTar, nginxTar]) rmSync(old, { force: true })
 log(`docker save ${SERVER_TAG} -> ${relative(BUNDLE_DIR, serverTar)}`)
 run('docker', ['save', '-o', serverTar, SERVER_TAG])
+log(`docker save ${NGINX_TAG} -> ${relative(BUNDLE_DIR, nginxTar)}`)
+run('docker', ['save', '-o', nginxTar, NGINX_TAG])
 
 // Copy compose stack files into the bundle.
 for (const file of BUNDLE_FILES) {
@@ -184,10 +180,10 @@ for (const file of BUNDLE_FILES) {
 
 // Image manifest with exact tags, digests, and tar sizes.
 const manifest = {
-  bundle: 'enterprise-server-deploy-10.128.4.9-30098',
+  bundle: 'enterprise-server-deploy-harness.jz',
   builtAt: new Date().toISOString(),
   platform: PLATFORM,
-  topology: 'single container dsh-enterprise-server publishing native HTTPS via ${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098} -> container 18088 (default 0.0.0.0:30098; set DSH_PUBLISH_BIND_IP=10.128.4.9 on multi-NIC hosts; SSE unbuffered by the server itself)',
+  proxy: 'nginx:stable-alpine (TLS termination on 443, SSE unbuffered)',
   images: [
     {
       tag: SERVER_TAG,
@@ -197,6 +193,14 @@ const manifest = {
       tar: relative(BUNDLE_DIR, serverTar).replaceAll('\\', '/'),
       tarBytes: statSync(serverTar).size,
       tarSha256: sha256File(serverTar),
+    },
+    {
+      tag: NGINX_TAG,
+      imageId: nginxImage.Id,
+      repoDigests: nginxImage.RepoDigests ?? [],
+      tar: relative(BUNDLE_DIR, nginxTar).replaceAll('\\', '/'),
+      tarBytes: statSync(nginxTar).size,
+      tarSha256: sha256File(nginxTar),
     },
   ],
 }
@@ -212,5 +216,6 @@ writeFileSync(join(BUNDLE_DIR, 'SHA256SUMS.txt'), `${checksums.join('\n')}\n`)
 
 log(`bundle written: ${BUNDLE_DIR}`)
 log(`  ${relative(BUNDLE_DIR, serverTar)}: ${(statSync(serverTar).size / 1024 / 1024).toFixed(1)} MiB`)
+log(`  ${relative(BUNDLE_DIR, nginxTar)}: ${(statSync(nginxTar).size / 1024 / 1024).toFixed(1)} MiB`)
 log(`  SHA256SUMS.txt covers ${checksums.length} files`)
 log('done - deploy with load-and-deploy.sh on the target server (fully offline)')

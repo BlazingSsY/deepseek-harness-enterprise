@@ -132,29 +132,28 @@ describe('enterprise packaging inputs', () => {
     expect(fs.readdirSync(workspace)).toEqual([])
   })
 
-  it('T29 embeds an IP-based HTTPS configuration with an explicit port', async () => {
+  it('T29 embeds a domain-based HTTPS configuration without port or IP literals', async () => {
     const { localPath, runtime, output } = setup()
-    // Direct intranet IP+port fixture addresses: the enterprise gateway is
-    // reached as https://<IP>:<port> (no DNS name). IP literals are valid
-    // hosts now; HTTPS, no userinfo, no query, and no fragment stay enforced.
-    const ipAuthBase = 'https://10.128.4.9:30098/auth'
-    const ipGatewayBase = 'https://10.128.4.9:30098/v1'
-    // Distinct rotated address proves the CI environment override wins.
-    const rotatedAuthBase = 'https://10.128.4.9:30100/auth'
-    const ipConfig = {
+    // Domain fixture addresses on the `.jz` custom intranet TLD; literals stay out of the
+    // DSH_ENTERPRISE_* property assignments so verify-enterprise-embed only sees safe hosts.
+    const domainAuthBase = 'https://harness.jz/auth'
+    const domainGatewayBase = 'https://harness.jz/v1'
+    const domainSsoAuthBase = 'https://sso.harness.jz/auth'
+    const domain = {
       schema: 1,
-      authBase: ipAuthBase,
-      gatewayBase: ipGatewayBase,
+      authBase: domainAuthBase,
+      gatewayBase: domainGatewayBase,
       clientKey: key,
       models: [model('A')],
     }
-    fs.writeFileSync(localPath, JSON.stringify(ipConfig))
+    fs.writeFileSync(localPath, JSON.stringify(domain))
     await writeEnterpriseEmbedResources(runtime, {}, localPath)
-    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual(ipConfig)
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual(domain)
+    expect(fs.readFileSync(output, 'utf8')).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/u)
 
     const rotated = {
-      ...ipConfig,
-      authBase: rotatedAuthBase,
+      ...domain,
+      authBase: domainSsoAuthBase,
     }
     await writeEnterpriseEmbedResources(runtime, {
       DSH_ENTERPRISE_AUTH_BASE: rotated.authBase,
@@ -162,6 +161,7 @@ describe('enterprise packaging inputs', () => {
       DSH_ENTERPRISE_CLIENT_KEY: key,
     }, localPath)
     expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toEqual({ ...rotated, models: [model('A')] })
+    expect(fs.readFileSync(output, 'utf8')).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/u)
     await verifyEnterpriseEmbedResources(runtime)
   })
 

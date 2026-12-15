@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# One-click OFFLINE deployment for the 机载Harness enterprise server bundle
-# (single container, native HTTPS on 10.128.4.9:30098).
+# One-click OFFLINE deployment for the harness.jz enterprise server bundle.
 #
 # Runs on the target Linux server (Docker + docker compose v2 required) with
-# ZERO internet access: no image pulls, no package installs. The image was
-# exported into images/*.tar by build-offline-bundle.mjs and is loaded with
+# ZERO internet access: no image pulls, no package installs. All images were
+# exported into images/*.tar by build-offline-bundle.mjs and are loaded with
 # `docker load`.
 #
 # Usage (first start — supply the bootstrap admin password through the
@@ -17,18 +16,11 @@
 #
 # Optional environment:
 #   DSH_BOOTSTRAP_ADMIN_PASSWORD=<password>   first-start admin password
-#   DSH_PUBLISH_BIND_IP=0.0.0.0      host bind IP for docker-compose port mapping
-#                                    (set to 10.128.4.9 on multi-NIC prod hosts)
-#   DSH_PUBLISH_PORT=30098           host published port for docker-compose
-#   DEPLOY_DIR=.                     bundle directory (default: script dir)
-#   DSH_DEPLOY_TARGET_IP=10.128.4.9  gateway IP used in client guidance
-#   DSH_DEPLOY_TARGET_PORT=30098     gateway port used in client guidance
+#   DEPLOY_DIR=.                              bundle directory (default: script dir)
 
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-TARGET_IP="${DSH_DEPLOY_TARGET_IP:-10.128.4.9}"
-TARGET_PORT="${DSH_DEPLOY_TARGET_PORT:-30098}"
 cd "$DEPLOY_DIR"
 
 log() { printf '[load-and-deploy] %s\n' "$*"; }
@@ -43,7 +35,7 @@ command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not available"
 sha256sum -c SHA256SUMS.txt || die "bundle integrity check FAILED - do not deploy this bundle"
 
 # ------------------------------------------------------------------- images
-log "loading offline image from images/*.tar"
+log "loading offline images from images/*.tar"
 for tar in images/*.tar; do
   [ -f "$tar" ] || die "no image tar found in images/"
   log "docker load -i $tar"
@@ -51,10 +43,13 @@ for tar in images/*.tar; do
 done
 docker image inspect dsh-enterprise-server:0.1.1-offline >/dev/null 2>&1 \
   || die "image dsh-enterprise-server:0.1.1-offline is not present after docker load"
+docker image inspect nginx:stable-alpine >/dev/null 2>&1 \
+  || die "image nginx:stable-alpine is not present after docker load"
 
 # ------------------------------------------------------------- prerequisites
 [ -f enterprise-server.env ] || die "enterprise-server.env is missing"
 [ -f docker-compose.yml ] || die "docker-compose.yml is missing"
+[ -f nginx-harness.jz.conf ] || die "nginx-harness.jz.conf is missing"
 for f in ca.pem server.crt server.key; do
   [ -f "$f" ] || die "TLS file $f is missing"
 done
@@ -115,10 +110,10 @@ while true; do
   sleep 3
 done
 
-log "enterprise-server is listening on https://${TARGET_IP}:${TARGET_PORT} (native HTTPS, direct IP access - no DNS name needed)"
+log "nginx is listening on https://harness.jz:443 (intranet DNS/hosts must point harness.jz at this server)"
 
 # ---------------------------------------------------------------- next steps
-cat <<EOF
+cat <<'EOF'
 
 Deployment complete. Next steps:
 
@@ -126,15 +121,16 @@ Deployment complete. Next steps:
    desktop client packages:
      docker compose exec enterprise-server node /app/register-client-key.mjs
 
-2. Open https://${TARGET_IP}:${TARGET_PORT}/admin (trust ca.pem in the browser
-   or import it), log in as the bootstrap admin, finish the forced password
-   change, then add employee accounts and intranet model endpoints.
+2. DNS: point harness.jz at this server (dnsmasq-harness.jz.conf /
+   Corefile.harness.jz templates), or use a hosts entry on the client.
 
-3. Clients: auth base https://${TARGET_IP}:${TARGET_PORT}/auth, gateway base
-   https://${TARGET_IP}:${TARGET_PORT}/v1. Client machines trust ca.pem
-   (already embedded in the paired client builds); server.crt carries
-   IP:${TARGET_IP} in its SAN, so no DNS or hosts entry is required.
+3. Open https://harness.jz/admin (trust ca.pem in the browser or import it),
+   log in as the bootstrap admin, finish the forced password change, then add
+   employee accounts and intranet model endpoints.
+
+4. Clients: auth base https://harness.jz/auth, gateway base https://harness.jz/v1.
+   Client machines trust ca.pem (already embedded in the paired client builds).
 
 Health probe:
-  curl --cacert ca.pem https://${TARGET_IP}:${TARGET_PORT}/healthz
+  curl --cacert ca.pem https://harness.jz/healthz
 EOF

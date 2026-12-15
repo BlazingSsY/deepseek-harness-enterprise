@@ -1,17 +1,14 @@
 # Offline Docker Compose stack for the 机载Harness enterprise server.
 #
-# Topology (single container, native HTTPS): the enterprise-server container
-# runs the intranet CA-signed certificate (server.crt SAN includes
-# IP:10.128.4.9) with native TLS on its container port 18088 and publishes it
-# to the host via ${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098}
-# (defaults to 0.0.0.0:30098 so any host can bring the stack up out of the
-# box; on multi-homed production servers set DSH_PUBLISH_BIND_IP=10.128.4.9
-# to bind only the intranet interface). Clients call https://10.128.4.9:30098
-# (auth: /auth, gateway: /v1, admin: /admin, probe: /healthz) directly with
-# no reverse proxy and no DNS name. The server enforces native TLS on
-# non-loopback listeners, so the published hop is always HTTPS.
+# Topology (reverse-proxy "形态 B"): nginx terminates TLS on 443 with the
+# intranet CA-signed harness.jz certificate and proxies to the
+# enterprise-server container over Docker's internal `dsh-intranet` network
+# (HTTPS on the container's bridge IPv4, port 18088 — the enterprise server
+# enforces native TLS on non-loopback listeners, and nginx verifies that hop
+# against ca.pem, so traffic is encrypted end to end). The server's listener
+# is never published to the host directly.
 #
-# The image must already be loaded locally (`docker load -i images/*.tar`
+# Both images must already be loaded locally (`docker load -i images/*.tar`
 # via load-and-deploy.sh); `pull_policy: never` makes any accidental online
 # pull a hard error, keeping the deployment fully air-gapped.
 
@@ -29,20 +26,11 @@ services:
       # so an empty value here is only a hard startup error on a first start
       # with no database — exactly what load-and-deploy.sh pre-checks.
       DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}"
-    ports:
-      # Host ${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098} ->
-      # container native-HTTPS listener on 18088. Defaults to 0.0.0.0:30098
-      # for portability; set DSH_PUBLISH_BIND_IP=10.128.4.9 on multi-NIC
-      # production hosts to restrict publishing to the intranet interface.
-      # server.crt carries IP:10.128.4.9 in its SAN, so clients validate
-      # https://10.128.4.9:30098 directly against ca.pem.
-      - "${DSH_PUBLISH_BIND_IP:-0.0.0.0}:${DSH_PUBLISH_PORT:-30098}:18088"
     volumes:
       # SQLite database + Harness home survive upgrades on this bind mount.
       - ./data:/var/lib/dsh-enterprise
       # Native TLS on the container listener (the enterprise server rejects
-      # plain HTTP on non-loopback binds); clients verify the published hop
-      # directly against ca.pem (server.crt SAN includes IP:10.128.4.9).
+      # plain HTTP on non-loopback binds); nginx verifies this hop with ca.pem.
       - ./server.crt:/certs/server.crt:ro
       - ./server.key:/certs/server.key:ro
       - ./ca.pem:/certs/ca.pem:ro
@@ -50,9 +38,30 @@ services:
       - dsh-intranet
     restart: unless-stopped
 
+  nginx:
+    image: nginx:stable-alpine
+    pull_policy: never
+    ports:
+      - "443:443"
+      # Optional HTTP→HTTPS redirect; uncomment together with the redirect
+      # server block in nginx-harness.jz.conf:
+      # - "80:80"
+    volumes:
+      - ./nginx-harness.jz.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./server.crt:/etc/nginx/certs/server.crt:ro
+      - ./server.key:/etc/nginx/certs/server.key:ro
+      - ./ca.pem:/etc/nginx/certs/ca.pem:ro
+    depends_on:
+      enterprise-server:
+        condition: service_healthy
+    networks:
+      - dsh-intranet
+    restart: unless-stopped
+
 networks:
   dsh-intranet:
-    # Private bridge network for the app tier. It is NOT `internal: true`
-    # because the server must reach intranet model upstream hosts; it still
-    # needs zero internet access at deploy time (the image is pre-loaded
-    # with pull_policy: never).
+    # Private bridge network for the app tier: the enterprise-server listener
+    # is never published to the host; the only ingress is nginx's published
+    # 443. The network is NOT `internal: true` because the server must reach
+    # intranet model upstream hosts; it still needs zero internet access at
+    # deploy time (all images are pre-loaded with pull_policy: never).

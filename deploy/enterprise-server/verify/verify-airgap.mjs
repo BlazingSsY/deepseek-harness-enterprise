@@ -1,71 +1,18 @@
 #!/usr/bin/env node
 /**
  * Air-gapped E2E verification driver for the offline Docker bundle.
- * Runs on the verification host against the single-container native HTTPS
- * endpoint published directly by the enterprise-server container, verifying
- * the server certificate against ca.pem via its IP SAN (like
- * `curl --cacert ca.pem https://10.128.4.9:30098/healthz`).
- *
- * Environment overrides:
- *   DSH_VERIFY_DIR          directory holding ca.pem, docker-compose.yml,
- *                           and overlay.yml (default: script directory)
- *   DSH_VERIFY_BUNDLE_DIR   directory holding client-embed-metadata.json
- *                           (default: DSH_VERIFY_DIR)
- *   DSH_VERIFY_CLIENT_KEY   explicit paired client key (overrides metadata file)
- *   DSH_VERIFY_TARGET_IP    expected production IP SAN in server.crt
- *                           (default: 10.128.4.9)
- *   DSH_VERIFY_CONNECT_HOST TCP host to connect to (default: DSH_VERIFY_TARGET_IP;
- *                           set to 127.0.0.1 when verifying locally on a host
- *                           that does not own 10.128.4.9 — TLS still verifies
- *                           the certificate chain against ca.pem and checks
- *                           the IP SAN against DSH_VERIFY_TARGET_IP)
- *   DSH_VERIFY_TARGET_PORT  published HTTPS port (default: 30098)
+ * Runs on the verification host against https://harness.jz (published 443),
+ * verifying the server certificate against ca.pem (like `curl --cacert ...
+ * --resolve harness.jz:443:127.0.0.1`).
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import https from 'node:https'
-import { dirname, join, resolve } from 'node:path'
-import tls from 'node:tls'
-import { fileURLToPath } from 'node:url'
 
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
-const TARGET_IP = process.env.DSH_VERIFY_TARGET_IP ?? '10.128.4.9'
-const CONNECT_HOST = process.env.DSH_VERIFY_CONNECT_HOST ?? TARGET_IP
-const TARGET_PORT = Number(process.env.DSH_VERIFY_TARGET_PORT ?? 30098)
-const VERIFY_DIR = resolve(process.env.DSH_VERIFY_DIR ?? SCRIPT_DIR)
-const BUNDLE_DIR = resolve(process.env.DSH_VERIFY_BUNDLE_DIR ?? VERIFY_DIR)
-
-const caPath = join(VERIFY_DIR, 'ca.pem')
-if (!existsSync(caPath)) {
-  console.error(
-    `[driver] ERROR: ca.pem not found at ${caPath}. Set DSH_VERIFY_DIR to the verification directory containing ca.pem, docker-compose.yml, and overlay.yml.`,
-  )
-  process.exit(1)
-}
-const CA = readFileSync(caPath)
-
-function loadClientKey() {
-  const explicit = process.env.DSH_VERIFY_CLIENT_KEY?.trim()
-  if (explicit) return explicit
-  const metadataPath = join(BUNDLE_DIR, 'client-embed-metadata.json')
-  if (!existsSync(metadataPath)) {
-    console.error(
-      `[driver] ERROR: client-embed-metadata.json not found at ${metadataPath}. Set DSH_VERIFY_BUNDLE_DIR to the offline bundle directory or pass DSH_VERIFY_CLIENT_KEY directly.`,
-    )
-    process.exit(1)
-  }
-  const key = JSON.parse(readFileSync(metadataPath, 'utf8')).clientKey
-  if (typeof key !== 'string' || key.length === 0) {
-    console.error(`[driver] ERROR: invalid or missing clientKey in ${metadataPath}.`)
-    process.exit(1)
-  }
-  return key
-}
-
-const CLIENT_KEY = loadClientKey()
-const ENDPOINT_LABEL = CONNECT_HOST === TARGET_IP
-  ? `https://${CONNECT_HOST}:${TARGET_PORT}`
-  : `https://${CONNECT_HOST}:${TARGET_PORT} (SAN verified as IP:${TARGET_IP})`
+const BUNDLE_DIR = 'D:/Application/Antigravity/Download/enterprise-server-deploy-harness.jz'
+const VERIFY_DIR = 'D:/dsh-offline-verify-tmp'
+const CA = readFileSync(`${VERIFY_DIR}/ca.pem`)
+const CLIENT_KEY = JSON.parse(readFileSync(`${BUNDLE_DIR}/client-embed-metadata.json`, 'utf8')).clientKey
 
 const BOOTSTRAP_ADMIN_PASSWORD = 'E2E-Verify-Bootstrap-BootTest123!'
 const ADMIN_NEW_PASSWORD = 'E2E-Verify-Admin-New-BootTest123!'
@@ -73,16 +20,7 @@ const E2E_USER = 'e2e-user'
 const E2E_USER_PASSWORD = 'E2E-Verify-User-BootTest123!'
 const MODEL_ID = 'mock-gpt-e2e'
 
-const agent = new https.Agent({
-  ca: CA,
-  keepAlive: true,
-  // When connecting via a local verification address (e.g. 127.0.0.1) whose
-  // IP is not in server.crt's SAN, still enforce strict CA trust and verify
-  // that the certificate matches the production TARGET_IP SAN.
-  ...(CONNECT_HOST !== TARGET_IP
-    ? { checkServerIdentity: (_host, cert) => tls.checkServerIdentity(TARGET_IP, cert) }
-    : {}),
-})
+const agent = new https.Agent({ ca: CA, keepAlive: true })
 
 let failures = 0
 function check(label, ok, detail = '') {
@@ -94,8 +32,9 @@ function check(label, ok, detail = '') {
 function request(path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = https.request({
-      host: CONNECT_HOST,
-      port: TARGET_PORT,
+      host: '127.0.0.1',
+      port: 443,
+      servername: 'harness.jz',
       path,
       method,
       agent,
@@ -117,7 +56,7 @@ function requestStream(path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const events = []
     const req = https.request({
-      host: CONNECT_HOST, port: TARGET_PORT, path, method, agent,
+      host: '127.0.0.1', port: 443, servername: 'harness.jz', path, method, agent,
       headers: { 'content-type': 'application/json', ...headers },
     }, (res) => {
       const t0 = Date.now()
@@ -143,26 +82,25 @@ const bearer = (token) => ({ authorization: `Bearer ${token}` })
 const gateway = (token) => ({ ...bearer(token), 'x-dsh-client-key': CLIENT_KEY })
 
 async function main() {
-  // ---- 1. healthz through the published native HTTPS port (server.crt
-  // verified via ca.pem against the IP SAN — no SNI, direct IP connection)
+  // ---- 1. healthz through nginx (TLS terminated with server.crt, CA-verified)
   const healthz = await request('/healthz')
-  check(`1. GET ${ENDPOINT_LABEL}/healthz (CA-verified via ca.pem, IP SAN) -> 200 {"ok":true}`,
+  check('1. GET https://harness.jz/healthz (CA-verified via ca.pem) -> 200 {"ok":true}',
     healthz.status === 200 && healthz.body.toString() === '{"ok":true}',
     `status=${healthz.status} body=${healthz.body.toString()}`)
 
   // ---- 2. admin SPA + static assets
   const spa = await request('/admin/')
   const spaHtml = spa.body.toString('utf8')
-  check(`2a. GET ${ENDPOINT_LABEL}/admin/ -> 200 Ant Design SPA HTML`,
+  check('2a. GET https://harness.jz/admin/ -> 200 Ant Design SPA HTML',
     spa.status === 200 && spaHtml.includes('<div id="root">') && /<html/i.test(spaHtml),
     `status=${spa.status} bytes=${spa.body.length}`)
   const asset = /src="([^"]+\.js)"/.exec(spaHtml)?.[1]
   const assetCss = /href="([^"]+\.css)"/.exec(spaHtml)?.[1]
   const js = await request(asset)
-  check(`2b. GET ${ENDPOINT_LABEL}${asset} -> 200 JS asset`, js.status === 200 && js.body.length > 1000,
+  check('2b. GET https://harness.jz' + asset + ' -> 200 JS asset', js.status === 200 && js.body.length > 1000,
     `status=${js.status} bytes=${js.body.length}`)
   const css = await request(assetCss)
-  check(`2c. GET ${ENDPOINT_LABEL}${assetCss} -> 200 CSS asset`, css.status === 200 && css.body.length > 100,
+  check('2c. GET https://harness.jz' + assetCss + ' -> 200 CSS asset', css.status === 200 && css.body.length > 100,
     `status=${css.status} bytes=${css.body.length}`)
 
   // ---- 3. admin login + forced password change
@@ -216,7 +154,7 @@ async function main() {
   // register the paired client key inside the container (zero deps, node:sqlite)
   const registerOutput = execFileSync('docker', [
     'compose', '-p', 'dsh-offline-verify',
-    '-f', join(VERIFY_DIR, 'docker-compose.yml'), '-f', join(VERIFY_DIR, 'overlay.yml'),
+    '-f', `${VERIFY_DIR}/docker-compose.yml`, '-f', `${VERIFY_DIR}/overlay.yml`,
     'exec', '-T', 'enterprise-server',
     'node', '/app/register-client-key.mjs',
   ], { encoding: 'utf8' })
@@ -249,19 +187,18 @@ async function main() {
     const clogin2Body = JSON.parse(clogin2.body.toString('utf8') || '{}')
     userToken = clogin2Body.accessToken
   } else {
-    check(`5a. POST ${ENDPOINT_LABEL}/auth/login -> 200 full token set`,
+    check('5a. POST https://harness.jz/auth/login -> 200 full token set',
       clogin1.status === 200 && typeof clogin1Body.accessToken === 'string' && typeof clogin1Body.refreshToken === 'string',
       `status=${clogin1.status}`)
     userToken = clogin1Body.accessToken
   }
   const models = await request('/v1/models', { headers: gateway(userToken) })
   const modelsBody = JSON.parse(models.body.toString('utf8') || '{}')
-  check(`5b. GET ${ENDPOINT_LABEL}/v1/models (X-DSH-Client-Key + bearer) -> 200 with test model`,
+  check('5b. GET https://harness.jz/v1/models (X-DSH-Client-Key + bearer) -> 200 with test model',
     models.status === 200 && modelsBody?.data?.some((m) => m.id === MODEL_ID),
     `status=${models.status} models=${JSON.stringify(modelsBody?.data?.map((m) => m.id))}`)
 
-  // ---- 6. streaming chat completions over native HTTPS (server sets
-  // 'x-accel-buffering: no' itself; no proxy in the path)
+  // ---- 6. streaming chat completions through nginx (SSE unbuffered)
   const stream = await requestStream('/v1/chat/completions', {
     method: 'POST',
     headers: gateway(userToken),
@@ -276,7 +213,7 @@ async function main() {
   check('6a. POST /v1/chat/completions stream=true -> 200 text/event-stream',
     stream.status === 200 && /text\/event-stream/i.test(stream.headers['content-type'] ?? ''),
     `status=${stream.status} content-type=${stream.headers['content-type']}`)
-  check('6b. SSE chunks arrive individually (unbuffered end to end), >=4 data events',
+  check('6b. SSE chunks arrive individually (no proxy buffering), >=4 data events',
     sseEvents.length >= 4 && unbuffered,
     `events=${sseEvents.length} arrivalTimesMs=[${sseEvents.map((e) => e.at).join(',')}] gapsMs=[${gaps.join(',')}]`)
   check('6c. response header X-Accel-Buffering: no (always)',
