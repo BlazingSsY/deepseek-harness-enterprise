@@ -286,7 +286,11 @@ function git(args) {
 
 function verifySource(sourceCommit) {
   if (git(['rev-parse', 'HEAD']) !== sourceCommit) throw new Error('Kylin CI: checkout does not match source_commit')
-  if (git(['status', '--porcelain', '--untracked-files=normal']) !== '') throw new Error('Kylin CI: source checkout must be clean')
+  const dirty = git(['status', '--porcelain', '--untracked-files=normal'])
+  if (dirty !== '') {
+    const preview = dirty.split(/\r?\n/u).slice(0, 20).join('\n')
+    throw new Error(`Kylin CI: source checkout must be clean:\n${preview}`)
+  }
 }
 
 function run(args, env) {
