@@ -14,7 +14,7 @@ const mtime = new Date('2026-11-23T14:19:44Z')
 const shortcutTemplate = () => readFile(new URL('../apps/desktop/scripts/portable/entry.desktop', import.meta.url), 'utf8')
 const hasGio = process.platform === 'win32'
   ? false
-  : spawnSync('gio', ['--version'], { encoding: 'utf8' }).status === 0
+  : spawnSync('gio', ['launch', '--help'], { encoding: 'utf8' }).status === 0
 
 function unescapeDesktopKeyValue(raw: string): string {
   let out = ''
