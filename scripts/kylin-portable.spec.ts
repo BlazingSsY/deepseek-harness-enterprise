@@ -137,7 +137,7 @@ async function brokenArchive(shortcut: string | Buffer): Promise<string> {
     filter(entryPath, stat) {
       const mode = modes.get(entryPath.replace(/\\/gu, '/').replace(/\/$/u, ''))
       if (mode === undefined) return false
-      stat.mode = (stat.mode & ~0o7777) | mode
+      stat.mode = ((stat.mode ?? 0) & ~0o7777) | mode
       return true
     },
   }, entries.map(entry => entry.path))
@@ -340,9 +340,12 @@ it.skipIf(process.platform === 'win32').each([
   expect(uri).toContain('%E6%9C%BA%E8%BD%BD')
   expect(uri).toContain('%20')
   const argv = expandDesktopExec(desktopText, uri)
+  const [command, ...args] = argv
+  expect(command).toBeDefined()
+  if (!command) throw new Error('expected non-empty Exec argv')
   const data = join(extract, 'data')
   const state = join(extract, 'state')
-  const launched = spawnSync(argv[0], argv.slice(1), {
+  const launched = spawnSync(command, args, {
     cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, XDG_DATA_HOME: data, XDG_STATE_HOME: state },
   })
   expect(launched.error).toBeUndefined()

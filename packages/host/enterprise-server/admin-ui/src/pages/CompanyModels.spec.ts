@@ -1,6 +1,6 @@
 /** Unit tests for the company model configuration drawer helpers and review regressions (B2/B3/B4). */
 import { describe, expect, it, vi } from 'vitest'
-import type { Model, OrgCompany } from '../admin-ui/src/api.ts'
+import type { Model, OrgCompany } from '../api.ts'
 import {
   availableModels,
   computeInitialGrantedIds,
@@ -14,7 +14,7 @@ import {
   narrowingTagText,
   needsDescendantNarrowConfirmation,
   remainingCompaniesForNarrowing,
-} from '../admin-ui/src/pages/CompanyModels.tsx'
+} from './CompanyModels.tsx'
 
 function makeCompany(id: string, name: string, parentId: string | null = null): OrgCompany {
   return {
@@ -65,8 +65,8 @@ describe('CompanyModels helpers', () => {
     expect(grantedTo(allModel, 'c-sub-a')).toBe(true)
     expect(grantedTo(scopedA, 'c-sub-a')).toBe(true)
     expect(grantedTo(scopedA, 'c-sub-b')).toBe(false)
-    expect(availableModels(models, 'c-sub-a').map(m => m.id)).toEqual(['m-all', 'm-scoped-a', 'm-scoped-both'])
-    expect(availableModels(models, 'c-sub-b').map(m => m.id)).toEqual(['m-all', 'm-scoped-both'])
+    expect(availableModels(models, 'c-sub-a').map((m: Model) => m.id)).toEqual(['m-all', 'm-scoped-a', 'm-scoped-both'])
+    expect(availableModels(models, 'c-sub-b').map((m: Model) => m.id)).toEqual(['m-all', 'm-scoped-both'])
   })
 
   it('tracks draft states including narrowing an all-visibility model', () => {
@@ -83,16 +83,16 @@ describe('CompanyModels helpers', () => {
   })
 
   it('computes remaining companies when narrowing an all-visibility model with or without descendants', () => {
-    expect(remainingCompaniesForNarrowing(companies, ['c-sub-a']).map(c => c.id)).toEqual(['c-root', 'c-sub-b'])
+    expect(remainingCompaniesForNarrowing(companies, ['c-sub-a']).map((c: OrgCompany) => c.id)).toEqual(['c-root', 'c-sub-b'])
     expect(remainingCompaniesForNarrowing(companies, ['c-root', 'c-sub-a', 'c-sub-b'])).toEqual([])
     expect(remainingCompaniesForNarrowing([root], ['c-root'])).toEqual([])
   })
 
   it('detects orphaned scoped models across single company and descendant branch targets', () => {
     // Removing c-sub-a from scopedA leaves it with no grants; scopedBoth still has c-sub-b.
-    expect(findOrphanedModels(models, ['c-sub-a'], new Set()).map(m => m.id)).toEqual(['m-scoped-a'])
+    expect(findOrphanedModels(models, ['c-sub-a'], new Set()).map((m: Model) => m.id)).toEqual(['m-scoped-a'])
     // Removing the whole branch [c-root, c-sub-a, c-sub-b] leaves both scopedA and scopedBoth orphaned.
-    expect(findOrphanedModels(models, ['c-root', 'c-sub-a', 'c-sub-b'], new Set()).map(m => m.id)).toEqual([
+    expect(findOrphanedModels(models, ['c-root', 'c-sub-a', 'c-sub-b'], new Set()).map((m: Model) => m.id)).toEqual([
       'm-scoped-a',
       'm-scoped-both',
     ])
