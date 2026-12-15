@@ -1,0 +1,1102 @@
+/** Per-user hosted `dsh --profile web` lifecycle manager, isolation sandbox, and signed session cookies. */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { join, resolve, sep } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { insertRefreshToken, readAuthSetting, revokeRefreshTokenChain } from '../db/repository.ts'
+import { ClientKeyService } from './client-key-service.ts'
+import type { EnterpriseUserId } from '../types.ts'
+
+/** Error thrown when all hosted web slots are busy and no idle instance can be evicted. */
+export class WorkspaceCapacityError extends Error {
+  readonly code = 'workspace_capacity_reached' as const
+
+  constructor(maxInstances: number) {
+    super(`Hosted web workspace capacity reached (max ${String(maxInstances)})`)
+    this.name = 'WorkspaceCapacityError'
+  }
+}
+
+/** Error thrown when a user identifier fails path-safety validation. */
+export class InvalidHostedUserIdError extends Error {
+  constructor(userId: string) {
+    super(`Invalid hosted web user identifier: ${JSON.stringify(userId)}`)
+    this.name = 'InvalidHostedUserIdError'
+  }
+}
+
+/** Public user profile written into the isolated enterprise credential grant. */
+export interface HostedUserProfile {
+  readonly userId: EnterpriseUserId
+  readonly username: string
+  readonly displayName: string
+  readonly employeeNo: string
+  readonly company: string
+  readonly department: string
+}
+
+/** Per-user profile and TTL used when minting an isolated hosted refresh-token chain. */
+export interface HostedUserSeed {
+  readonly profile: HostedUserProfile
+  readonly refreshExpiresAt: number
+}
+
+/** Materialized isolated directories and generated runtime config files for one user. */
+export interface HostedUserWorkspace {
+  readonly userRootDir: string
+  readonly homeDir: string
+  readonly workspaceDir: string
+  readonly runtimeDir: string
+  readonly enterpriseConfigPath: string
+  readonly hostedPatchPath: string
+  readonly credentialsPath: string
+}
+
+/** Launch parameters passed to the process launcher (production spawner or test stub). */
+export interface HostedWebLaunchContext {
+  readonly userId: string
+  readonly workspace: HostedUserWorkspace
+  readonly env: NodeJS.ProcessEnv
+  readonly args: readonly string[]
+  readonly binPath: string
+  readonly startupTimeoutMs: number
+}
+
+/** Running per-user hosted web instance handle returned by a launcher. */
+export interface HostedWebLaunchedProcess {
+  readonly port: number
+  readonly launchToken: string
+  readonly pid?: number
+  stop(): Promise<void>
+  onExit?(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
+}
+
+/** Pluggable launcher abstraction for starting a per-user `dsh --profile web` process. */
+export type HostedWebLauncher = (context: HostedWebLaunchContext) => Promise<HostedWebLaunchedProcess>
+
+/** Logger subset used by HostedWebManager. */
+export interface HostedWebLogger {
+  info?(...args: unknown[]): void
+  warn(...args: unknown[]): void
+}
+
+/** Configuration for per-user hosted `dsh web` management. */
+export interface HostedWebConfig {
+  /** Enable hosted web routes and per-user instances. Default: true. */
+  enabled?: boolean
+  /** Base data directory containing `users/<userId>/{home,workspace,runtime}`. Defaults to dirname(dbPath). */
+  dataDir?: string
+  /** Maximum concurrent per-user instances. Default: 20. */
+  maxInstances?: number
+  /** Idle timeout in milliseconds before graceful eviction. Default: 1_800_000 (30 min). */
+  idleTimeoutMs?: number
+  /** Subprocess startup timeout in milliseconds. Default: 30_000. */
+  startupTimeoutMs?: number
+  /** Signed session cookie TTL in seconds. Default: 86_400 (24h). */
+  sessionTtlSeconds?: number
+  /** Enterprise gateway base URL written into per-user `enterprise.json`. Default: `https://harness.jz`. */
+  gatewayBaseUrl?: string
+  /** Optional explicit client key for hosted sub-instances; auto-provisioned if omitted. */
+  clientKey?: string
+  /** Path to the `dsh` CLI entrypoint. Default: `/app/lib/bin.js`. */
+  dshBinPath?: string
+  /** Optional extra CA certificate bundle path injected as `NODE_EXTRA_CA_CERTS`. */
+  extraCaCerts?: string
+  /** Optional explicit HMAC secret for signing `dsh_hosted_session` cookies. */
+  sessionSecret?: string
+  /** Optional custom process launcher (used in unit/integration tests). */
+  launcher?: HostedWebLauncher
+  /** Graceful stop wait in milliseconds before SIGKILL. Default: 5_000. */
+  stopGraceMs?: number
+}
+
+/** Verified payload carried inside the `dsh_hosted_session` signed cookie. */
+export interface HostedSessionClaims {
+  readonly userId: EnterpriseUserId
+  readonly sessionId: string
+  readonly tokenVersion: number
+  readonly issuedAt: number
+  readonly expiresAt: number
+}
+
+/** Live handle for proxying one request/upgrade to a user's isolated instance. */
+export interface HostedInstanceHandle {
+  readonly userId: string
+  readonly port: number
+  readonly internalCookie: string
+  readonly workspace: HostedUserWorkspace
+  touch(): void
+  acquireStream(): () => void
+}
+
+/** Instance lifecycle state reported by `GET /app/session/status`. */
+export type HostedInstanceState = 'starting' | 'running'
+
+interface HostedInstanceEntry {
+  readonly userId: string
+  state: 'starting' | 'running' | 'stopping'
+  lastActiveAt: number
+  activeStreams: number
+  workspace: HostedUserWorkspace
+  hostedRefreshTokenHash?: string | undefined
+  startPromise?: Promise<HostedInstanceHandle>
+  process?: HostedWebLaunchedProcess
+  port?: number
+  internalCookie?: string
+  stopped?: boolean
+}
+
+const SAFE_USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u
+const DEFAULT_MAX_INSTANCES = 20
+const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
+const DEFAULT_STARTUP_TIMEOUT_MS = 30_000
+const DEFAULT_SESSION_TTL_SECONDS = 86_400
+const DEFAULT_STOP_GRACE_MS = 5_000
+const DEFAULT_GATEWAY_BASE_URL = 'https://harness.jz'
+const DEFAULT_DSH_BIN_PATH = '/app/lib/bin.js'
+const HOSTED_CLIENT_KEY_FILE = 'hosted-web-client-key'
+const HOSTED_CLIENT_KEY_NAME = 'hosted-web-internal'
+const COOKIE_VERSION = 1
+
+/** Safe baseline environment keys forwarded from the host process to per-user children. */
+const ALLOWED_BASE_ENV_KEYS = [
+  'PATH',
+  'Path',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'SystemRoot',
+  'ComSpec',
+  'PATHEXT',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'NODE_OPTIONS',
+  'NO_COLOR',
+  'FORCE_COLOR',
+] as const
+
+/** Explicitly stripped server-secret environment keys (defense in depth on top of allowlist). */
+const FORBIDDEN_ENV_PREFIXES = [
+  'DSH_ENTERPRISE_',
+  'DSH_HOSTED_WEB_',
+] as const
+
+const FORBIDDEN_ENV_KEYS = new Set<string>([
+  'DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD',
+  'DSH_ENTERPRISE_BOOTSTRAP_ADMIN_USERNAME',
+  'DSH_ENTERPRISE_DB_PATH',
+  'DSH_ENTERPRISE_TLS_CERT',
+  'DSH_ENTERPRISE_TLS_KEY',
+  'DSH_ENTERPRISE_HOST',
+  'DSH_ENTERPRISE_PORT',
+  'DSH_HOSTED_WEB_CLIENT_KEY',
+  'DSH_HOSTED_WEB_SESSION_SECRET',
+  'DSH_BOOTSTRAP_ADMIN_PASSWORD',
+])
+
+/**
+ * Validate a user ID against path traversal and unsafe filesystem characters.
+ * @param userId - Candidate user identifier.
+ * @returns The validated user ID.
+ */
+export function assertSafeHostedUserId(userId: string): string {
+  if (!SAFE_USER_ID_PATTERN.test(userId) || userId === '.' || userId === '..') {
+    throw new InvalidHostedUserIdError(userId)
+  }
+  return userId
+}
+
+/**
+ * Build the isolated environment for a per-user `dsh --profile web` child process.
+ * Strips all enterprise-server secrets and binds `DSH_HOME` / `DSH_DESKTOP_ENTERPRISE_CONFIG`.
+ */
+export function buildIsolatedChildEnv(
+  parentEnv: NodeJS.ProcessEnv,
+  workspace: HostedUserWorkspace,
+  extraCaCerts?: string,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of ALLOWED_BASE_ENV_KEYS) {
+    const value = parentEnv[key]
+    if (value !== undefined && !FORBIDDEN_ENV_KEYS.has(key)) {
+      env[key] = value
+    }
+  }
+  // Defense-in-depth scrub in case any key matches forbidden prefixes.
+  for (const key of Object.keys(env)) {
+    if (FORBIDDEN_ENV_KEYS.has(key) || FORBIDDEN_ENV_PREFIXES.some(prefix => key.startsWith(prefix))) {
+      delete env[key]
+    }
+  }
+  env['HOME'] = workspace.homeDir
+  env['USERPROFILE'] = workspace.homeDir
+  env['DSH_HOME'] = workspace.homeDir
+  env['DSH_AGENTS_HOME'] = join(workspace.homeDir, '.agents')
+  env['DSH_TELEMETRY_DISABLED'] = '1'
+  env['DSH_DESKTOP_ENTERPRISE_CONFIG'] = workspace.enterpriseConfigPath
+  env['DSH_WORKSPACE_ROOT'] = workspace.workspaceDir
+  if (extraCaCerts !== undefined && extraCaCerts.trim() !== '') {
+    env['NODE_EXTRA_CA_CERTS'] = extraCaCerts
+  }
+  return env
+}
+
+/**
+ * Render the `hosted-web.patch.yml` overlay that disables unsafe presets, host-level
+ * shell/PTC/plugin-management plugins, desktop launchers, and directory browsing, and
+ * rewrites `preset-standard` to remove every shell/terminal/PTC/plugin-management tool.
+ */
+export function renderHostedWebPatchYaml(): string {
+  return [
+    '# Auto-generated by enterprise-server HostedWebManager.',
+    '# Disables non-standard presets, local shell/terminal/PTC execution, plugin/config mutation, and host directory browsing.',
+    '- id: preset-ptc',
+    '  disabled: true',
+    '- id: preset-minimal',
+    '  disabled: true',
+    '- id: preset-cordis',
+    '  disabled: true',
+    '- id: plugin-manager',
+    '  disabled: true',
+    '- id: ui-plugin-manager',
+    '  disabled: true',
+    '- id: tool-plugin-manager',
+    '  disabled: true',
+    '- id: config-editor',
+    '  disabled: true',
+    '- id: hmr',
+    '  disabled: true',
+    '- id: ptc-runtime',
+    '  disabled: true',
+    '- id: workflow-ptc',
+    '  disabled: true',
+    '- id: tool-workflow',
+    '  disabled: true',
+    '- id: tool-executor-ptc',
+    '  disabled: true',
+    '- id: terminal-controller',
+    '  disabled: true',
+    '- id: ui-sidebar-terminal',
+    '  disabled: true',
+    '- id: bash-sandbox',
+    '  disabled: true',
+    '- id: pwsh-sandbox',
+    '  disabled: true',
+    '- id: tool-bash',
+    '  disabled: true',
+    '- id: tool-bash-persistent',
+    '  disabled: true',
+    '- id: persistent-bash',
+    '  disabled: true',
+    '- id: tool-pwsh',
+    '  disabled: true',
+    '- id: tool-pwsh-persistent',
+    '  disabled: true',
+    '- id: persistent-pwsh',
+    '  disabled: true',
+    '- id: tool-jobs',
+    '  disabled: true',
+    '- id: open-in-app',
+    '  disabled: true',
+    '- id: ui-open-in-app',
+    '  disabled: true',
+    '- id: directory-picker',
+    '  disabled: true',
+    '- id: preset-standard',
+    '  config:',
+    '    id: standard',
+    '    order: 1',
+    '    plugins:',
+    '      - id: persona',
+    '        name: "@deepseek-ai/dsh-persona"',
+    '        config:',
+    '          prefix: "You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant."',
+    '      - id: agent-instructions',
+    '        name: "@deepseek-ai/dsh-agent-instructions"',
+    '        config:',
+    '          maxBytes: 65536',
+    '      - id: time-context',
+    '        name: "@deepseek-ai/dsh-time-context"',
+    '      - id: tool-fs',
+    '        name: "@deepseek-ai/dsh-tool-fs"',
+    '        config:',
+    '          applyPatch: false',
+    '      - id: tool-fs-search',
+    '        name: "@deepseek-ai/dsh-tool-fs-search"',
+    '        config:',
+    '          sampleOverCapGlobResults: false',
+    '      - id: tool-schedule',
+    '        name: "@deepseek-ai/dsh-tool-schedule"',
+    '      - id: skill-filesystem',
+    '        name: "@deepseek-ai/dsh-skill-filesystem"',
+    '      - id: tool-skill',
+    '        name: "@deepseek-ai/dsh-tool-skill"',
+    '      - id: command-goal',
+    '        name: "@deepseek-ai/dsh-command-goal"',
+    '      - id: tool-goal',
+    '        name: "@deepseek-ai/dsh-tool-goal"',
+    '      - id: planning',
+    '        name: "cordis:group"',
+    '        group: true',
+    '        isolate:',
+    '          planMode: true',
+    '        config:',
+    '          - id: plan-mode',
+    '            name: "@deepseek-ai/dsh-plan-mode"',
+    '      - id: compaction',
+    '        name: "cordis:group"',
+    '        group: true',
+    '        isolate:',
+    '          compaction: true',
+    '          toolResultPruner: true',
+    '        config:',
+    '          - id: compaction-basic',
+    '            name: "@deepseek-ai/dsh-compaction-basic"',
+    '          - id: command-compact',
+    '            name: "@deepseek-ai/dsh-command-compact"',
+    '          - id: tool-result-pruner',
+    '            name: "@deepseek-ai/dsh-compaction-tool-result-pruner"',
+    '            config:',
+    '              thresholdChars: 8192',
+    '              headChars: 4096',
+    '              tailChars: 1024',
+    '      - id: delegation',
+    '        name: "cordis:group"',
+    '        group: true',
+    '        config:',
+    '          - id: tool-subagent-control',
+    '            name: "@deepseek-ai/dsh-tool-subagent-control"',
+    '          - id: tool-subagent',
+    '            name: "@deepseek-ai/dsh-tool-subagent"',
+    '            config:',
+    '              provider: spawn',
+    '              toolName: subagent',
+    '              modelSelection: true',
+    '              modelDiscovery: true',
+    '          - id: tool-subagent-fork',
+    '            name: "@deepseek-ai/dsh-tool-subagent"',
+    '            config:',
+    '              provider: fork',
+    '              toolName: subagent_fork',
+    '      - id: tool-ask-user',
+    '        name: "@deepseek-ai/dsh-tool-ask-user"',
+    '      - id: tool-todo',
+    '        name: "@deepseek-ai/dsh-tool-todo"',
+    '        config:',
+    '          allowParallelInProgress: true',
+    '      - id: tool-web',
+    '        name: "@deepseek-ai/dsh-tool-web"',
+    '        config:',
+    '          fetch: true',
+    '          search: false',
+    '          searchTimeoutMs: 60000',
+    '      - id: present',
+    '        name: "@deepseek-ai/dsh-tool-present"',
+    '',
+  ].join('\n')
+}
+
+function ensurePrivateDir(dirPath: string): void {
+  mkdirSync(dirPath, { recursive: true })
+  if (process.platform !== 'win32') {
+    chmodSync(dirPath, 0o700)
+  }
+}
+
+function writePrivateFileAtomic(filePath: string, content: string): void {
+  const tempPath = `${filePath}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`
+  writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    chmodSync(tempPath, 0o600)
+  }
+  renameSync(tempPath, filePath)
+}
+
+function normalizeGatewayBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/u, '')
+  if (trimmed.endsWith('/v1')) return trimmed.slice(0, -3)
+  if (trimmed.endsWith('/auth')) return trimmed.slice(0, -5)
+  return trimmed
+}
+
+/**
+ * Format the `identity-enterprise/default` record block for `$DSH_HOME/.credentials.yaml`.
+ * Never writes plaintext passwords — only the refresh token grant and public profile.
+ */
+function renderEnterpriseGrantRecordLines(authBase: string, refreshToken: string, seed: HostedUserSeed): string[] {
+  const { profile } = seed
+  return [
+    '  identity-enterprise/default:',
+    '    kind: grant',
+    '    payload:',
+    '      version: 1',
+    `      authBase: ${JSON.stringify(authBase)}`,
+    `      refreshToken: ${JSON.stringify(refreshToken)}`,
+    `      refreshExpiresAt: ${String(Math.max(0, Math.trunc(seed.refreshExpiresAt)))}`,
+    '      profile:',
+    `        userId: ${JSON.stringify(profile.userId)}`,
+    `        username: ${JSON.stringify(profile.username)}`,
+    `        displayName: ${JSON.stringify(profile.displayName)}`,
+    `        employeeNo: ${JSON.stringify(profile.employeeNo)}`,
+    `        company: ${JSON.stringify(profile.company)}`,
+    `        department: ${JSON.stringify(profile.department)}`,
+  ]
+}
+
+/**
+ * Upsert `records['identity-enterprise/default']` inside `$DSH_HOME/.credentials.yaml`
+ * while preserving any existing `refs` or sibling `records` (such as `client-connection/browser-session`).
+ */
+export function writeEnterpriseCredentialSeed(
+  credentialsPath: string, authBase: string, refreshToken: string, seed: HostedUserSeed,
+): void {
+  const grantBlock = renderEnterpriseGrantRecordLines(authBase, refreshToken, seed)
+  if (!existsSync(credentialsPath)) {
+    const content = ['version: 1', 'records:', ...grantBlock, ''].join('\n')
+    writePrivateFileAtomic(credentialsPath, content)
+    return
+  }
+
+  const existing = readFileSync(credentialsPath, 'utf8')
+  const lines = existing.split(/\r?\n/u)
+  const recordsIndex = lines.findIndex(line => /^records:\s*$/u.test(line))
+  if (recordsIndex === -1) {
+    const trimmed = existing.trimEnd()
+    const prefix = trimmed === '' ? 'version: 1' : trimmed
+    const content = `${prefix}\nrecords:\n${grantBlock.join('\n')}\n`
+    writePrivateFileAtomic(credentialsPath, content)
+    return
+  }
+
+  // Locate the end of the `records:` top-level section.
+  let sectionEnd = lines.length
+  for (let i = recordsIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i]!
+    if (line.length > 0 && !line.startsWith(' ') && !line.startsWith('\t') && !line.startsWith('#')) {
+      sectionEnd = i
+      break
+    }
+  }
+
+  // Locate an existing `identity-enterprise/default:` entry inside `records:`.
+  let entryStart = -1
+  let entryEnd = -1
+  for (let i = recordsIndex + 1; i < sectionEnd; i += 1) {
+    const line = lines[i]!
+    if (/^  (?:identity-enterprise\/default|"identity-enterprise\/default"|'identity-enterprise\/default'):\s*$/u.test(line)) {
+      entryStart = i
+      entryEnd = sectionEnd
+      for (let j = i + 1; j < sectionEnd; j += 1) {
+        const sub = lines[j]!
+        if (/^  [^\s#]/u.test(sub)) {
+          entryEnd = j
+          break
+        }
+      }
+      break
+    }
+  }
+
+  const nextLines = [...lines]
+  if (entryStart !== -1) {
+    nextLines.splice(entryStart, entryEnd - entryStart, ...grantBlock)
+  } else {
+    nextLines.splice(recordsIndex + 1, 0, ...grantBlock)
+  }
+  const normalized = nextLines.join('\n').replace(/\n*$/u, '\n')
+  writePrivateFileAtomic(credentialsPath, normalized)
+}
+
+/**
+ * Exchange the internal `launchToken` with the loopback `dsh web` instance and extract
+ * the `dsh-auth-*` cookie pair (`name=value`). External clients never see either value.
+ */
+export async function exchangeInternalAuthCookie(port: number, launchToken: string, timeoutMs: number): Promise<string> {
+  return new Promise<string>((resolveCookie, rejectCookie) => {
+    const req = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: `/?token=${encodeURIComponent(launchToken)}`,
+        method: 'GET',
+        headers: {
+          host: `127.0.0.1:${String(port)}`,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        res.resume()
+        const setCookies = res.headers['set-cookie'] ?? []
+        for (const rawCookie of setCookies) {
+          const pair = rawCookie.split(';', 1)[0]?.trim()
+          if (pair !== undefined && pair.startsWith('dsh-auth-')) {
+            resolveCookie(pair)
+            return
+          }
+        }
+        rejectCookie(new Error(`Hosted web instance on 127.0.0.1:${String(port)} did not issue a dsh-auth-* cookie (HTTP ${String(res.statusCode)})`))
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy(new Error(`Timed out exchanging internal launch token with 127.0.0.1:${String(port)}`))
+    })
+    req.on('error', rejectCookie)
+    req.end()
+  })
+}
+
+const READY_URL_PATTERN = /https?:\/\/127\.0\.0\.1:(\d+)\/?\?[^\s]*token=([A-Za-z0-9_-]+)/u
+
+/**
+ * Default production launcher: spawns `dsh --profile web --patch <hosted-web.patch.yml> --no-open --host 127.0.0.1 --port 0`
+ * and waits for the `dsh web: http://127.0.0.1:<port>/?token=<launchToken>` readiness line.
+ */
+export function createDefaultHostedWebLauncher(stopGraceMs: number = DEFAULT_STOP_GRACE_MS): HostedWebLauncher {
+  return async (context: HostedWebLaunchContext): Promise<HostedWebLaunchedProcess> => {
+    const child: ChildProcess = spawn(process.execPath, [context.binPath, ...context.args], {
+      cwd: context.workspace.workspaceDir,
+      env: context.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>()
+    let exited = false
+
+    const stop = async (): Promise<void> => {
+      if (exited || child.exitCode !== null || child.signalCode !== null) return
+      await new Promise<void>((resolveStop) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(killTimer)
+          resolveStop()
+        }
+        child.once('exit', finish)
+        child.once('error', finish)
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          finish()
+          return
+        }
+        const killTimer = setTimeout(() => {
+          if (!settled) {
+            try { child.kill('SIGKILL') } catch { /* ignore */ }
+            finish()
+          }
+        }, stopGraceMs)
+        killTimer.unref()
+      })
+    }
+
+    child.on('exit', (code, signal) => {
+      exited = true
+      for (const listener of exitListeners) listener(code, signal)
+    })
+
+    return new Promise<HostedWebLaunchedProcess>((resolveLaunch, rejectLaunch) => {
+      let settled = false
+      let stderrTail = ''
+      let stdoutBuffer = ''
+
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        child.stdout?.off('data', onOutput)
+        child.stderr?.off('data', onStderr)
+        child.off('error', onError)
+        child.off('exit', onEarlyExit)
+      }
+
+      const fail = (error: Error): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        void stop().finally(() => { rejectLaunch(error) })
+      }
+
+      const inspectChunk = (chunk: string): void => {
+        stdoutBuffer += chunk
+        const match = READY_URL_PATTERN.exec(stdoutBuffer)
+        if (match !== null) {
+          const port = Number(match[1])
+          const launchToken = match[2]!
+          if (Number.isInteger(port) && port > 0 && port <= 65535 && launchToken.length > 0) {
+            settled = true
+            cleanup()
+            resolveLaunch({
+              port,
+              launchToken,
+              ...(child.pid === undefined ? {} : { pid: child.pid }),
+              stop,
+              onExit: (listener) => {
+                if (exited) listener(child.exitCode, child.signalCode)
+                else exitListeners.add(listener)
+              },
+            })
+            return
+          }
+        }
+        if (stdoutBuffer.length > 16_384) {
+          stdoutBuffer = stdoutBuffer.slice(-4_096)
+        }
+      }
+
+      const onOutput = (data: Buffer | string): void => {
+        inspectChunk(typeof data === 'string' ? data : data.toString('utf8'))
+      }
+
+      const onStderr = (data: Buffer | string): void => {
+        const text = typeof data === 'string' ? data : data.toString('utf8')
+        stderrTail = (stderrTail + text).slice(-2_048)
+        inspectChunk(text)
+      }
+
+      const onError = (error: Error): void => {
+        fail(new Error(`Failed to spawn hosted web process for ${context.userId}: ${error.message}`))
+      }
+
+      const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        fail(new Error(
+          `Hosted web process for ${context.userId} exited before ready (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
+        ))
+      }
+
+      const timer = setTimeout(() => {
+        fail(new Error(`Hosted web process for ${context.userId} timed out after ${String(context.startupTimeoutMs)}ms`))
+      }, context.startupTimeoutMs)
+      timer.unref()
+
+      child.stdout?.on('data', onOutput)
+      child.stderr?.on('data', onStderr)
+      child.once('error', onError)
+      child.once('exit', onEarlyExit)
+    })
+  }
+}
+
+/** Manages per-user isolated `dsh web` instances, signed session cookies, capacity, and idle eviction. */
+export class HostedWebManager {
+  readonly enabled: boolean
+  readonly dataDir: string
+  readonly maxInstances: number
+  readonly idleTimeoutMs: number
+  readonly startupTimeoutMs: number
+  readonly sessionTtlSeconds: number
+  readonly gatewayBaseUrl: string
+  readonly dshBinPath: string
+  readonly extraCaCerts: string | undefined
+
+  private readonly instances = new Map<string, HostedInstanceEntry>()
+  private readonly revokedSessions = new Map<string, number>()
+  private readonly launcher: HostedWebLauncher
+  private readonly clock: () => number
+  private readonly sessionSecret: Buffer
+  private cachedClientKey: string | undefined
+  private closed = false
+
+  constructor(
+    private readonly db: DatabaseSync,
+    config: HostedWebConfig,
+    defaultDataDir: string,
+    clock: () => number = Date.now,
+    private readonly logger?: HostedWebLogger,
+  ) {
+    this.enabled = config.enabled ?? true
+    this.dataDir = resolve(config.dataDir ?? defaultDataDir)
+    this.maxInstances = Math.max(1, config.maxInstances ?? DEFAULT_MAX_INSTANCES)
+    this.idleTimeoutMs = Math.max(1_000, config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS)
+    this.startupTimeoutMs = Math.max(500, config.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS)
+    this.sessionTtlSeconds = Math.max(60, config.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS)
+    this.gatewayBaseUrl = normalizeGatewayBaseUrl(config.gatewayBaseUrl ?? DEFAULT_GATEWAY_BASE_URL)
+    this.dshBinPath = config.dshBinPath ?? DEFAULT_DSH_BIN_PATH
+    this.extraCaCerts = config.extraCaCerts
+    this.cachedClientKey = config.clientKey?.trim() || undefined
+    this.clock = clock
+    this.launcher = config.launcher ?? createDefaultHostedWebLauncher(config.stopGraceMs ?? DEFAULT_STOP_GRACE_MS)
+
+    const rawSecret = config.sessionSecret ?? readAuthSetting(db, 'jwt_secret')
+    this.sessionSecret = createHmac('sha256', rawSecret).update('dsh-hosted-web-session-v1').digest()
+  }
+
+  /** Sign a new `dsh_hosted_session` cookie token bound to `userId` and `tokenVersion`. */
+  issueSessionToken(
+    userId: EnterpriseUserId,
+    tokenVersion: number,
+  ): { token: string; sessionId: string; expiresAt: number; maxAgeSeconds: number } {
+    assertSafeHostedUserId(userId)
+    const now = this.clock()
+    const expiresAt = now + this.sessionTtlSeconds * 1000
+    const sessionId = randomBytes(16).toString('base64url')
+    const payload = Buffer.from(JSON.stringify({
+      v: COOKIE_VERSION,
+      uid: userId,
+      sid: sessionId,
+      tv: tokenVersion,
+      iat: now,
+      exp: expiresAt,
+    }), 'utf8').toString('base64url')
+    const sig = createHmac('sha256', this.sessionSecret).update(payload).digest('base64url')
+    return {
+      token: `v${String(COOKIE_VERSION)}.${payload}.${sig}`,
+      sessionId,
+      expiresAt,
+      maxAgeSeconds: this.sessionTtlSeconds,
+    }
+  }
+
+  /** Verify a `dsh_hosted_session` cookie token against signature, expiry, and revocation. */
+  verifySessionToken(token: string | undefined): HostedSessionClaims | undefined {
+    if (token === undefined || token === '') return undefined
+    const parts = token.split('.')
+    if (parts.length !== 3) return undefined
+    const [version, payload, sig] = parts
+    if (version !== `v${String(COOKIE_VERSION)}` || !payload || !sig) return undefined
+
+    const expectedSig = createHmac('sha256', this.sessionSecret).update(payload).digest()
+    let actualSig: Buffer
+    try {
+      actualSig = Buffer.from(sig, 'base64url')
+    } catch {
+      return undefined
+    }
+    if (actualSig.byteLength !== expectedSig.byteLength || !timingSafeEqual(actualSig, expectedSig)) {
+      return undefined
+    }
+
+    let decoded: unknown
+    try {
+      decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    } catch {
+      return undefined
+    }
+    if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) return undefined
+    const record = decoded as Record<string, unknown>
+    if (
+      record['v'] !== COOKIE_VERSION
+      || typeof record['uid'] !== 'string'
+      || typeof record['sid'] !== 'string'
+      || typeof record['tv'] !== 'number'
+      || !Number.isSafeInteger(record['tv'])
+      || typeof record['iat'] !== 'number'
+      || typeof record['exp'] !== 'number'
+    ) {
+      return undefined
+    }
+    try {
+      assertSafeHostedUserId(record['uid'])
+    } catch {
+      return undefined
+    }
+
+    const now = this.clock()
+    if (record['exp'] <= now) return undefined
+    if (this.revokedSessions.has(record['sid'])) return undefined
+
+    return {
+      userId: record['uid'] as EnterpriseUserId,
+      sessionId: record['sid'],
+      tokenVersion: record['tv'],
+      issuedAt: record['iat'],
+      expiresAt: record['exp'],
+    }
+  }
+
+  /** Revoke a session ID so its cookie cannot be replayed after logout. */
+  revokeSession(sessionId: string, expiresAt: number): void {
+    this.revokedSessions.set(sessionId, expiresAt)
+    const now = this.clock()
+    for (const [sid, exp] of this.revokedSessions) {
+      if (exp <= now) this.revokedSessions.delete(sid)
+    }
+  }
+
+  /** Build the `Set-Cookie` header value for an issued session token. */
+  formatSessionCookie(token: string, maxAgeSeconds: number): string {
+    return `dsh_hosted_session=${token}; Path=/app; HttpOnly; Secure; SameSite=Lax; Max-Age=${String(maxAgeSeconds)}`
+  }
+
+  /** Build the `Set-Cookie` header value that clears `dsh_hosted_session`. */
+  formatClearSessionCookie(): string {
+    return 'dsh_hosted_session=; Path=/app; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
+  }
+
+  /** Return the user's isolated directory layout (validated against path traversal). */
+  resolveUserWorkspace(userId: string): HostedUserWorkspace {
+    const safeId = assertSafeHostedUserId(userId)
+    const usersRoot = resolve(this.dataDir, 'users')
+    const userRootDir = resolve(usersRoot, safeId)
+    if (!userRootDir.startsWith(usersRoot + sep)) {
+      throw new InvalidHostedUserIdError(userId)
+    }
+    const homeDir = join(userRootDir, 'home')
+    const workspaceDir = join(userRootDir, 'workspace')
+    const runtimeDir = join(userRootDir, 'runtime')
+    return {
+      userRootDir,
+      homeDir,
+      workspaceDir,
+      runtimeDir,
+      enterpriseConfigPath: join(runtimeDir, 'enterprise.json'),
+      hostedPatchPath: join(runtimeDir, 'hosted-web.patch.yml'),
+      credentialsPath: join(homeDir, '.credentials.yaml'),
+    }
+  }
+
+  /** Return current lifecycle state for a user's instance, or undefined if not running. */
+  getInstanceState(userId: string): HostedInstanceState | undefined {
+    const entry = this.instances.get(userId)
+    if (entry === undefined || entry.state === 'stopping') return undefined
+    return entry.state
+  }
+
+  /** Return current number of tracked per-user instances. */
+  get activeInstanceCount(): number {
+    return this.instances.size
+  }
+
+  /**
+   * Ensure the user has a running isolated `dsh web` instance (Single-flight per user).
+   * Evicts the longest-idle instance when at capacity; throws `WorkspaceCapacityError` if still full.
+   */
+  async ensureInstance(userId: string, seed?: HostedUserSeed): Promise<HostedInstanceHandle> {
+    if (this.closed) throw new Error('HostedWebManager is closed')
+    const safeId = assertSafeHostedUserId(userId)
+
+    // Reuse an already running or starting instance without overwriting its rotated credentials.
+    const existing = this.instances.get(safeId)
+    if (existing !== undefined) {
+      existing.lastActiveAt = this.clock()
+      if (existing.state === 'running' && existing.port !== undefined && existing.internalCookie !== undefined) {
+        return this.toHandle(existing)
+      }
+      if (existing.state === 'starting' && existing.startPromise !== undefined) {
+        return existing.startPromise
+      }
+    }
+
+    if (this.instances.size >= this.maxInstances) {
+      const evicted = await this.evictLongestIdleInstance()
+      if (!evicted || this.instances.size >= this.maxInstances) {
+        throw new WorkspaceCapacityError(this.maxInstances)
+      }
+    }
+
+    let hostedRefreshTokenHash: string | undefined
+    let hostedRefreshToken: string | undefined
+    if (seed !== undefined) {
+      hostedRefreshToken = 'dsh_hrt_' + randomBytes(32).toString('base64url')
+      hostedRefreshTokenHash = createHash('sha256').update(hostedRefreshToken).digest('hex')
+      insertRefreshToken(this.db, seed.profile.userId, hostedRefreshTokenHash, this.clock())
+    }
+
+    const workspace = this.prepareUserWorkspace(safeId, seed, hostedRefreshToken)
+
+    const entry: HostedInstanceEntry = {
+      userId: safeId,
+      state: 'starting',
+      lastActiveAt: this.clock(),
+      activeStreams: 0,
+      workspace,
+      ...(hostedRefreshTokenHash === undefined ? {} : { hostedRefreshTokenHash }),
+    }
+    this.instances.set(safeId, entry)
+
+    const startPromise = this.launchForEntry(entry)
+    entry.startPromise = startPromise
+    return startPromise
+  }
+
+  /** Gracefully stop and remove a user's hosted instance (e.g. on logout). */
+  async terminateUser(userId: string): Promise<void> {
+    const entry = this.instances.get(userId)
+    if (entry === undefined) return
+    await this.stopEntry(entry)
+  }
+
+  /** Reap all running instances that have been idle for at least `idleTimeoutMs` with zero active streams. */
+  async reapIdleInstances(now: number = this.clock()): Promise<string[]> {
+    const victims: HostedInstanceEntry[] = []
+    for (const entry of this.instances.values()) {
+      if (entry.state === 'running' && entry.activeStreams === 0 && (now - entry.lastActiveAt) >= this.idleTimeoutMs) {
+        victims.push(entry)
+      }
+    }
+    const reaped: string[] = []
+    for (const victim of victims) {
+      await this.stopEntry(victim)
+      reaped.push(victim.userId)
+    }
+    return reaped
+  }
+
+  /** Shut down every managed per-user instance. */
+  async close(): Promise<void> {
+    this.closed = true
+    const entries = [...this.instances.values()]
+    await Promise.all(entries.map(entry => this.stopEntry(entry)))
+    this.instances.clear()
+    this.revokedSessions.clear()
+  }
+
+  private resolveInternalClientKey(): string {
+    if (this.cachedClientKey !== undefined) return this.cachedClientKey
+    ensurePrivateDir(this.dataDir)
+    const keyFilePath = join(this.dataDir, HOSTED_CLIENT_KEY_FILE)
+    if (existsSync(keyFilePath)) {
+      const saved = readFileSync(keyFilePath, 'utf8').trim()
+      if (saved.length > 0) {
+        this.cachedClientKey = saved
+        return saved
+      }
+    }
+    const keyService = new ClientKeyService(this.db, this.clock)
+    const created = keyService.create(HOSTED_CLIENT_KEY_NAME)
+    writePrivateFileAtomic(keyFilePath, `${created.key}\n`)
+    this.cachedClientKey = created.key
+    return created.key
+  }
+
+  private prepareUserWorkspace(userId: string, seed?: HostedUserSeed, hostedRefreshToken?: string): HostedUserWorkspace {
+    const workspace = this.resolveUserWorkspace(userId)
+    ensurePrivateDir(this.dataDir)
+    ensurePrivateDir(resolve(this.dataDir, 'users'))
+    ensurePrivateDir(workspace.userRootDir)
+    ensurePrivateDir(workspace.homeDir)
+    ensurePrivateDir(workspace.workspaceDir)
+    ensurePrivateDir(workspace.runtimeDir)
+
+    const authBase = `${this.gatewayBaseUrl}/auth`
+    const gatewayBase = `${this.gatewayBaseUrl}/v1`
+    const enterpriseConfig = {
+      schema: 1,
+      authBase,
+      gatewayBase,
+      clientKey: this.resolveInternalClientKey(),
+    }
+    writePrivateFileAtomic(workspace.enterpriseConfigPath, JSON.stringify(enterpriseConfig, null, 2) + '\n')
+    writePrivateFileAtomic(workspace.hostedPatchPath, renderHostedWebPatchYaml())
+
+    if (seed !== undefined && hostedRefreshToken !== undefined) {
+      writeEnterpriseCredentialSeed(workspace.credentialsPath, authBase, hostedRefreshToken, seed)
+    }
+    return workspace
+  }
+
+  private async launchForEntry(entry: HostedInstanceEntry): Promise<HostedInstanceHandle> {
+    try {
+      const env = buildIsolatedChildEnv(process.env, entry.workspace, this.extraCaCerts)
+      const args = [
+        '--profile', 'web',
+        '--patch', entry.workspace.hostedPatchPath,
+        '--no-open',
+        '--host', '127.0.0.1',
+        '--port', '0',
+      ]
+      const launched = await this.launcher({
+        userId: entry.userId,
+        workspace: entry.workspace,
+        env,
+        args,
+        binPath: this.dshBinPath,
+        startupTimeoutMs: this.startupTimeoutMs,
+      })
+
+      if (entry.stopped || this.closed || this.instances.get(entry.userId) !== entry) {
+        await launched.stop()
+        throw new Error(`Hosted web instance for ${entry.userId} was cancelled during startup`)
+      }
+
+      const internalCookie = await exchangeInternalAuthCookie(launched.port, launched.launchToken, this.startupTimeoutMs)
+
+      if (entry.stopped || this.closed || this.instances.get(entry.userId) !== entry) {
+        await launched.stop()
+        throw new Error(`Hosted web instance for ${entry.userId} was cancelled after auth exchange`)
+      }
+
+      entry.process = launched
+      entry.port = launched.port
+      entry.internalCookie = internalCookie
+      entry.state = 'running'
+      entry.lastActiveAt = this.clock()
+
+      launched.onExit?.(() => {
+        if (this.instances.get(entry.userId) === entry) {
+          this.instances.delete(entry.userId)
+        }
+      })
+
+      return this.toHandle(entry)
+    } catch (error) {
+      if (this.instances.get(entry.userId) === entry) {
+        this.instances.delete(entry.userId)
+      }
+      throw error
+    }
+  }
+
+  private toHandle(entry: HostedInstanceEntry): HostedInstanceHandle {
+    const port = entry.port!
+    const internalCookie = entry.internalCookie!
+    return {
+      userId: entry.userId,
+      port,
+      internalCookie,
+      workspace: entry.workspace,
+      touch: () => {
+        entry.lastActiveAt = this.clock()
+      },
+      acquireStream: () => {
+        entry.activeStreams += 1
+        entry.lastActiveAt = this.clock()
+        let released = false
+        return () => {
+          if (released) return
+          released = true
+          entry.activeStreams = Math.max(0, entry.activeStreams - 1)
+          entry.lastActiveAt = this.clock()
+        }
+      },
+    }
+  }
+
+  private async evictLongestIdleInstance(): Promise<boolean> {
+    let candidate: HostedInstanceEntry | undefined
+    for (const entry of this.instances.values()) {
+      if (entry.state !== 'running' || entry.activeStreams > 0) continue
+      if (candidate === undefined || entry.lastActiveAt < candidate.lastActiveAt) {
+        candidate = entry
+      }
+    }
+    if (candidate === undefined) return false
+    await this.stopEntry(candidate)
+    return true
+  }
+
+  private async stopEntry(entry: HostedInstanceEntry): Promise<void> {
+    entry.stopped = true
+    entry.state = 'stopping'
+    if (this.instances.get(entry.userId) === entry) {
+      this.instances.delete(entry.userId)
+    }
+    const tokenHash = entry.hostedRefreshTokenHash
+    if (tokenHash !== undefined) {
+      entry.hostedRefreshTokenHash = undefined
+      try {
+        revokeRefreshTokenChain(this.db, tokenHash, this.clock())
+      } catch (error) {
+        this.logger?.warn('Failed to revoke hosted web refresh token chain', entry.userId, error)
+      }
+    }
+    try {
+      await entry.process?.stop()
+    } catch (error) {
+      this.logger?.warn('Failed to stop hosted web instance cleanly', entry.userId, error)
+    }
+  }
+}

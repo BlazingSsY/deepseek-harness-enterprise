@@ -1,0 +1,55 @@
+appId: com.avic.jizai.harness.win7
+productName: 机载Harness
+copyright: Copyright © 2026 AVIC Airborne
+asar: true
+compression: normal
+
+directories:
+  buildResources: build
+  output: dist
+
+files:
+  - package.json
+  - src/**/*
+  - resources/config.example.json
+  - "!**/*.test.js"
+  - "!tests/**"
+  - "!scripts/**"
+
+extraResources:
+  - from: resources
+    to: enterprise
+    filter:
+      - "**/*"
+  - from: build
+    to: assets
+    filter:
+      - "tray-windows.ico"
+      - "logo.png"
+
+win:
+  icon: build/icon.ico
+  executableName: 机载Harness
+  signAndEditExecutable: false
+  artifactName: jizai-harness-win7-${version}-portable-x64.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+
+nsis:
+  artifactName: jizai-harness-win7-${version}-setup-x64.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 机载Harness
+  installerLanguages:
+    - zh_CN
+  language: "2052"
+  unicode: true
+  deleteAppDataOnUninstall: false

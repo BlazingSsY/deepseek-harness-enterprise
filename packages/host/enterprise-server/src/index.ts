@@ -1,4 +1,5 @@
 /** SQLite-backed health, authentication, administrator shell, model discovery, and token maintenance for the enterprise server profile. */
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-timer'
@@ -13,9 +14,11 @@ import {
 import { createAdminStatic } from './http/admin-static.ts'
 import { createChangePasswordHandler, createCompaniesHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
 import { gatewayRoutes } from './http/gateway-routes.ts'
+import { hostedWebRoutes } from './http/hosted-web-routes.ts'
 import { AdminAuditRecorder, AuditLogService } from './services/audit-log-service.ts'
 import { AuthService } from './services/auth-service.ts'
 import { ClientKeyService } from './services/client-key-service.ts'
+import { HostedWebManager, type HostedWebConfig } from './services/hosted-web-manager.ts'
 import { ModelAdminService } from './services/model-admin-service.ts'
 import { OrgAdminService } from './services/org-admin-service.ts'
 import { OverviewService } from './services/overview-service.ts'
@@ -29,6 +32,15 @@ import type { EnterpriseDbConfig } from './types.ts'
 export { ENTERPRISE_SERVER_SCHEMA_VERSION, EnterpriseDbError, openEnterpriseDb } from './db/schema.ts'
 export { serializeEnterpriseError } from './http/errors.ts'
 export type { EnterpriseErrorBody, EnterpriseErrorCode, EnterpriseErrorDetails } from './http/errors.ts'
+export {
+  HostedWebManager, InvalidHostedUserIdError, WorkspaceCapacityError,
+  assertSafeHostedUserId, buildIsolatedChildEnv, renderHostedWebPatchYaml,
+} from './services/hosted-web-manager.ts'
+export type {
+  HostedInstanceHandle, HostedInstanceState, HostedSessionClaims, HostedUserProfile,
+  HostedUserSeed, HostedUserWorkspace, HostedWebConfig, HostedWebLaunchContext,
+  HostedWebLaunchedProcess, HostedWebLauncher,
+} from './services/hosted-web-manager.ts'
 export type { ClientKeyId, EnterpriseDbConfig, EnterpriseUserId } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -49,6 +61,8 @@ export interface Config extends EnterpriseDbConfig {
   cleanupIntervalMs: number
   /** Directory for the administrator's static files. */
   adminStaticDir?: string
+  /** Optional per-user hosted `dsh web` workspace configuration. */
+  hostedWeb?: HostedWebConfig
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }
@@ -65,6 +79,21 @@ export default class EnterpriseServer extends Service {
     maxCsvBodyBytes: z.natural().min(1).default(10_485_760),
     cleanupIntervalMs: z.natural().min(1).max(2_147_483_647).default(3_600_000),
     adminStaticDir: z.string().default(DEFAULT_ADMIN_STATIC_DIR),
+    hostedWeb: z.object({
+      enabled: z.boolean().default(true),
+      dataDir: z.string(),
+      maxInstances: z.natural().min(1),
+      idleTimeoutMs: z.natural().min(1),
+      startupTimeoutMs: z.natural().min(1),
+      sessionTtlSeconds: z.natural().min(1),
+      gatewayBaseUrl: z.string(),
+      clientKey: z.string(),
+      dshBinPath: z.string(),
+      extraCaCerts: z.string(),
+      sessionSecret: z.string(),
+      launcher: z.function(),
+      stopGraceMs: z.natural().min(1),
+    }),
     clock: z.function(),
   })
 
@@ -150,6 +179,22 @@ export default class EnterpriseServer extends Service {
       ))
       yield ctx.webServer.register(auditLogsRoute(auth, new AuditLogService(db, now)))
       yield ctx.webServer.register(sessionsRoute(auth, new SessionService(db, now), audit))
+
+      const hostedWebConfig: HostedWebConfig = config.hostedWeb ?? {}
+      if (hostedWebConfig.enabled !== false) {
+        const hostedWeb = new HostedWebManager(db, hostedWebConfig, dirname(config.dbPath), now, ctx.logger)
+        yield () => hostedWeb.close()
+        const hostedRoutes = hostedWebRoutes(db, hostedWeb, config.maxJsonBodyBytes, now, ctx.logger)
+        for (const route of hostedRoutes.httpRoutes) yield ctx.webServer.register(route)
+        yield ctx.webServer.registerUpgrade(hostedRoutes.upgradeRoute)
+        const reapIntervalMs = Math.min(60_000, Math.max(1_000, Math.floor(hostedWeb.idleTimeoutMs / 2)))
+        yield ctx.interval(() => {
+          void hostedWeb.reapIdleInstances().catch((error: unknown) => {
+            ctx.logger.warn('Hosted web idle reaper failed', error)
+          })
+        }, reapIntervalMs)
+      }
+
       const adminStatic = await createAdminStatic(config.adminStaticDir ?? DEFAULT_ADMIN_STATIC_DIR)
       yield ctx.webServer.registerFallback(adminStatic)
 

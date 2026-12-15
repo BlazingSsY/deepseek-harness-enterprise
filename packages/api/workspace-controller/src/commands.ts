@@ -1,5 +1,7 @@
 /** Workspace command implementation and stable Remote failure mapping. */
 
+import { realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
@@ -30,12 +32,46 @@ import type {
   WorkspaceValue,
 } from './types.ts'
 
+/** Resolve the deepest existing ancestor via realpath and re-append any missing trailing segments. */
+async function canonicalizePathForFence(candidate: string): Promise<string> {
+  const abs = resolve(candidate)
+  const missing: string[] = []
+  let current = abs
+  while (true) {
+    try {
+      const real = await realpath(current)
+      return missing.length === 0 ? real : join(real, ...missing.reverse())
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return abs
+      missing.push(current.slice(parent.length).replace(/^[\\/]+/u, ''))
+      current = parent
+    }
+  }
+}
+
+function isUnderRoot(target: string, root: string): boolean {
+  const rel = process.platform === 'win32'
+    ? relative(root.toLowerCase(), target.toLowerCase())
+    : relative(root, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
 /** Implements Workspace mutations against the authoritative registry. */
 export class WorkspaceCommands {
   private operationTail = Promise.resolve()
 
-  /** @param ctx - Host context containing the Workspace registry. */
-  constructor(private readonly ctx: Context) {}
+  /**
+   * @param ctx - Host context containing the Workspace registry.
+   * @param workspaceRoot - Optional containment root; defaults to `process.env.DSH_WORKSPACE_ROOT` when set.
+   */
+  constructor(private readonly ctx: Context, private readonly workspaceRoot?: string) {}
+
+  private activeWorkspaceRoot(): string | undefined {
+    const raw = this.workspaceRoot ?? process.env['DSH_WORKSPACE_ROOT']
+    const trimmed = raw?.trim()
+    return trimmed ? trimmed : undefined
+  }
 
   /**
    * Create or resolve one Workspace over an existing directory.
@@ -45,6 +81,20 @@ export class WorkspaceCommands {
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
     return this.enqueue(async () => {
       try {
+        const fenceRoot = this.activeWorkspaceRoot()
+        if (fenceRoot !== undefined) {
+          const [canonicalRoot, canonicalTarget] = await Promise.all([
+            canonicalizePathForFence(fenceRoot),
+            canonicalizePathForFence(request.path),
+          ])
+          if (!isUnderRoot(canonicalTarget, canonicalRoot)) {
+            throw new RemoteError(
+              'workspace/invalid-path',
+              `cannot create a Workspace at "${request.path}": path is outside the allowed workspace root`,
+              { path: request.path },
+            )
+          }
+        }
         const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
         if (existing !== undefined) {
           return { workspace: workspaceView(existing), created: false }

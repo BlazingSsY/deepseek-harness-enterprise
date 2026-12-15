@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self';"
+  />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>机载Harness办公助手 — 企业登录</title>
+  <link rel="stylesheet" href="./login.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="brand-panel">
+      <div class="brand-top">
+        <div class="brand-badge">
+          <img id="brand-logo" class="brand-logo hidden" alt="中航机载" />
+          <svg id="brand-logo-fallback" class="brand-logo-svg" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect width="48" height="48" rx="12" fill="#17479e" />
+            <path d="M10 30L24 12L38 30H31.2L24 20.5L16.8 30H10Z" fill="#ffffff" />
+            <path d="M16 34H32" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="brand-titles">
+          <div class="brand-org">中航机载 · 企业智能工作台</div>
+          <h1 class="brand-name">机载Harness办公助手</h1>
+        </div>
+      </div>
+
+      <div class="brand-body">
+        <p class="brand-lead">
+          Windows 7 SP1 专版独立桌面客户端，内置企业私有根证书与严格双向信任校验，无需安装系统根证书或依赖外部浏览器即可安全接入企业工作区。
+        </p>
+        <ul class="feature-list">
+          <li>
+            <span class="feature-dot"></span>
+            <span>内置私有 CA 证书校验，仅信任受控企业服务域名</span>
+          </li>
+          <li>
+            <span class="feature-dot"></span>
+            <span>自动维护托管工作区会话，凭据到期无感续签</span>
+          </li>
+          <li>
+            <span class="feature-dot"></span>
+            <span>支持托盘驻留、原生文件下载与绿色便携运行</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="brand-footer">
+        <span id="meta-version" class="meta-pill">版本 v0.1.1</span>
+        <span id="meta-ca" class="meta-pill">证书检测中...</span>
+        <span id="meta-mode" class="meta-pill hidden">绿色便携版</span>
+      </div>
+    </aside>
+
+    <main class="form-panel">
+      <div class="form-card">
+        <div class="form-header">
+          <h2 id="form-title">企业账号登录</h2>
+          <p id="form-subtitle">请使用企业分配的工号或账号登录工作区</p>
+        </div>
+
+        <div id="notice-banner" class="banner banner-info hidden" role="status"></div>
+        <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
+
+        <form id="login-form" novalidate>
+          <div class="field">
+            <div class="field-label-row">
+              <label for="company-select">所属单位</label>
+              <button type="button" id="refresh-companies-btn" class="link-btn">刷新单位</button>
+            </div>
+            <select id="company-select" name="companyId">
+              <option value="">正在加载单位列表...</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="username-input">账号 / 工号</label>
+            <input
+              id="username-input"
+              name="username"
+              type="text"
+              autocomplete="username"
+              placeholder="请输入企业账号"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="password-input">登录密码</label>
+            <div class="password-wrap">
+              <input
+                id="password-input"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="请输入密码"
+                required
+              />
+              <button type="button" id="toggle-password-btn" class="eye-btn" aria-label="显示或隐藏密码">显示</button>
+            </div>
+          </div>
+
+          <div class="options-row">
+            <label class="checkbox-label">
+              <input id="remember-checkbox" type="checkbox" />
+              <span>记住账号（不保存明文密码）</span>
+            </label>
+            <button type="button" id="toggle-server-btn" class="link-btn">服务器设置</button>
+          </div>
+
+          <div id="server-box" class="server-box hidden">
+            <label for="server-url-input">企业服务地址</label>
+            <div class="server-row">
+              <input
+                id="server-url-input"
+                type="url"
+                placeholder="https://harness.jz"
+              />
+              <button type="button" id="apply-server-btn" class="secondary-btn">应用并连接</button>
+            </div>
+            <p class="server-hint">默认连接 https://harness.jz，也可在程序同目录放置 win7-client.config.json 覆盖。</p>
+          </div>
+
+          <div class="current-server-line">
+            <span>当前服务器：</span>
+            <strong id="current-server-display">https://harness.jz</strong>
+          </div>
+
+          <button type="submit" id="submit-btn" class="primary-btn">
+            <span id="submit-btn-text">安全登录并进入工作区</span>
+          </button>
+        </form>
+
+        <form id="change-password-form" class="hidden" novalidate>
+          <div class="field">
+            <label for="old-password-input">当前 / 初始密码</label>
+            <input
+              id="old-password-input"
+              name="oldPassword"
+              type="password"
+              autocomplete="current-password"
+              placeholder="请输入当前密码"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="new-password-input">新密码</label>
+            <input
+              id="new-password-input"
+              name="newPassword"
+              type="password"
+              autocomplete="new-password"
+              placeholder="请设置新密码（不少于 8 位）"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="confirm-password-input">确认新密码</label>
+            <input
+              id="confirm-password-input"
+              name="confirmPassword"
+              type="password"
+              autocomplete="new-password"
+              placeholder="请再次输入新密码"
+              required
+            />
+          </div>
+
+          <button type="submit" id="change-password-btn" class="primary-btn">
+            <span id="change-password-btn-text">确认修改并进入工作区</span>
+          </button>
+          <div class="form-footer-actions">
+            <button type="button" id="cancel-change-password-btn" class="link-btn">返回账号登录</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <script src="./login.js"></script>
+</body>
+</html>

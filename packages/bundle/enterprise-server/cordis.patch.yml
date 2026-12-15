@@ -42,3 +42,32 @@
             if (raw === undefined || raw === '') return undefined
             return Number(raw)
           })()
+        hostedWeb: !!js |
+          (() => {
+            const enabledRaw = process.env.DSH_HOSTED_WEB_ENABLED
+            const enabled = enabledRaw === undefined || enabledRaw === ''
+              ? true
+              : !['0', 'false', 'no', 'off'].includes(enabledRaw.trim().toLowerCase())
+            const num = (key) => {
+              const raw = process.env[key]
+              if (raw === undefined || raw === '') return undefined
+              const parsed = Number(raw)
+              return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+            }
+            const str = (key) => {
+              const raw = process.env[key]?.trim()
+              return raw ? raw : undefined
+            }
+            return {
+              enabled,
+              dataDir: str('DSH_ENTERPRISE_DATA_DIR'),
+              maxInstances: num('DSH_HOSTED_WEB_MAX_INSTANCES'),
+              idleTimeoutMs: num('DSH_HOSTED_WEB_IDLE_TIMEOUT_MS'),
+              startupTimeoutMs: num('DSH_HOSTED_WEB_STARTUP_TIMEOUT_MS'),
+              sessionTtlSeconds: num('DSH_HOSTED_WEB_SESSION_TTL_SECONDS'),
+              gatewayBaseUrl: str('DSH_HOSTED_WEB_GATEWAY_URL'),
+              clientKey: str('DSH_HOSTED_WEB_CLIENT_KEY'),
+              dshBinPath: str('DSH_HOSTED_WEB_BIN'),
+              extraCaCerts: str('DSH_HOSTED_WEB_EXTRA_CA_CERTS') ?? str('NODE_EXTRA_CA_CERTS'),
+            }
+          })()

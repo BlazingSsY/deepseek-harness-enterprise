@@ -1,0 +1,20 @@
+{
+  "name": "jizai-harness-win7",
+  "version": "0.1.1",
+  "description": "机载Harness办公助手 Windows 7 SP1 独立客户端（Electron 22.3.27）",
+  "private": true,
+  "main": "src/main.js",
+  "author": "AVIC Airborne / DeepSeek Harness Enterprise",
+  "license": "MIT",
+  "scripts": {
+    "prepare:assets": "node scripts/prepare-assets.js",
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "dist:win7": "node scripts/build-win7.js",
+    "dist:builder": "electron-builder --config electron-builder.yml --win --x64"
+  },
+  "devDependencies": {
+    "electron": "22.3.27",
+    "electron-builder": "24.13.3"
+  }
+}

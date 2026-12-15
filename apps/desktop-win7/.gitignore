@@ -1,0 +1,14 @@
+node_modules/
+dist/
+package-lock.json
+pnpm-lock.yaml
+build/icon.ico
+build/tray-windows.ico
+build/logo.png
+resources/ca.pem
+resources/config.json
+/ca.pem
+/win7-client.config.json
+/portable.flag
+/userData/
+*.log

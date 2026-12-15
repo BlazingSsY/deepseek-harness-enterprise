@@ -55,7 +55,9 @@ services:
       enterprise-server:
         condition: service_healthy
     networks:
-      - dsh-intranet
+      dsh-intranet:
+        aliases:
+          - harness.jz
     restart: unless-stopped
 
 networks:

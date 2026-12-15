@@ -1,5 +1,7 @@
 /** Host Workspace Remote owner: explicit commands and reconnect-safe state. */
 
+import { mkdir } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -39,6 +41,8 @@ export interface Config {
   documentsDirectory?: string
   /** Maximum duration of the operating system's Documents lookup. */
   documentsLookupTimeoutMs?: number
+  /** Optional containment root for hosted mode; also read from `DSH_WORKSPACE_ROOT`. */
+  workspaceRoot?: string
 }
 
 /** Directory policy after schema defaults have been applied. */
@@ -58,6 +62,7 @@ export class WorkspaceController extends TypertRemoteService {
   static Config: z<Config, ResolvedConfig> = z.object({
     documentsDirectory: z.string(),
     documentsLookupTimeoutMs: z.natural().min(1).default(10_000),
+    workspaceRoot: z.string(),
   })
 
   private readonly config: ResolvedConfig
@@ -73,7 +78,7 @@ export class WorkspaceController extends TypertRemoteService {
     ctx.typert.resources.register('workspace', { field: 'workspaceId' })
     this.config = WorkspaceController.Config(config)
     if (this.config.documentsDirectory !== undefined) validateDocumentsDirectory(this.config.documentsDirectory)
-    this.commands = new WorkspaceCommands(ctx)
+    this.commands = new WorkspaceCommands(ctx, this.config.workspaceRoot)
     this.feed = new WorkspaceFeed(ctx)
     // This package is the Loader entry for both Remote owners it hosts: the
     // directory-picking seam is abstract and never an entry itself. The child
@@ -103,6 +108,12 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('initializeDefault')
   async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined> {
     const workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
+      const fenceRoot = (this.config.workspaceRoot ?? process.env['DSH_WORKSPACE_ROOT'])?.trim()
+      if (fenceRoot) {
+        const resolvedRoot = resolve(fenceRoot)
+        await mkdir(resolvedRoot, { recursive: true })
+        return resolvedRoot
+      }
       const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
       return await defaultWorkspaceDirectory(
         this.config.documentsDirectory, AbortSignal.any([signal, timeout]),

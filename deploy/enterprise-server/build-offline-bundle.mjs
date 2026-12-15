@@ -60,7 +60,9 @@ function inspect(tag) {
 /** Repo paths that must exist before staging (the workspace must be built). */
 const REQUIRED_BUILD_OUTPUTS = [
   'apps/cli/lib/bin.js',
+  'apps/web/dist/index.html',
   'packages/bundle/enterprise-server/lib/startup.js',
+  'packages/bundle/web-app/lib/index.js',
   'packages/host/enterprise-server/lib/index.js',
   'packages/host/enterprise-server/static/index.html',
   'packages/host/webserver/lib/index.js',

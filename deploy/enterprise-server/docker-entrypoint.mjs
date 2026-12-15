@@ -18,7 +18,7 @@
 
 import os from 'node:os'
 import { spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 
 const DEFAULT_DATA_DIR = '/var/lib/dsh-enterprise'
 const DEFAULT_PORT = 18088
@@ -73,10 +73,16 @@ function main() {
   const dataDir = process.env['DSH_ENTERPRISE_DATA_DIR'] ?? DEFAULT_DATA_DIR
   prepareStateDir(dataDir)
 
+  process.env['DSH_ENTERPRISE_DATA_DIR'] ??= dataDir
   process.env['DSH_ENTERPRISE_HOST'] = resolveHost()
   process.env['DSH_ENTERPRISE_PORT'] ??= String(DEFAULT_PORT)
   process.env['DSH_ENTERPRISE_DB_PATH'] ??= `${dataDir}/enterprise.sqlite`
   process.env['DSH_HOME'] ??= `${dataDir}/home`
+  process.env['DSH_HOSTED_WEB_ENABLED'] ??= '1'
+  process.env['DSH_HOSTED_WEB_BIN'] ??= '/app/lib/bin.js'
+  if (process.env['DSH_HOSTED_WEB_EXTRA_CA_CERTS'] === undefined && existsSync('/certs/ca.pem')) {
+    process.env['DSH_HOSTED_WEB_EXTRA_CA_CERTS'] = '/certs/ca.pem'
+  }
   if (process.env['DSH_TELEMETRY_DISABLED'] === undefined) process.env['DSH_TELEMETRY_DISABLED'] = '1'
 
   log(
