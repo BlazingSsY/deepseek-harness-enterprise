@@ -122,29 +122,37 @@ it('trusts only the mounted workspace at system scope for the Bullseye builder',
   expect(registrations).toEqual(['RUN git config --system --add safe.directory /workspace'])
 })
 
-function assertManualReadOnlyBuild(value: Workflow): void {
+function assertManualDraftReleaseBuild(value: Workflow): void {
   expect(Object.keys(value.on)).toEqual(['workflow_dispatch'])
-  expect(value.permissions).toEqual({ contents: 'read' })
+  expect(value.permissions).toEqual({ contents: 'write' })
   expect(Object.keys(value.jobs)).toEqual(['source', 'package'])
   for (const job of Object.values(value.jobs)) {
     expect(job.permissions).toBeUndefined()
     for (const step of job.steps) {
-      expect(step.run ?? '').not.toMatch(/\$\{\{\s*inputs\./u)
-      expect(step.run ?? '').not.toMatch(/gh release|git push|workflow run|npm publish/u)
+      const run = step.run ?? ''
+      expect(step.uses ?? '').not.toMatch(/^actions\/upload-artifact(?:@|$)/u)
+      expect(run).not.toMatch(/\$\{\{\s*inputs\./u)
+      expect(run).not.toMatch(/git push|workflow run|npm publish/u)
+      if (/\bgh\s+release\s+(?:create|edit)\b/u.test(run)) expect(run).toMatch(/--draft\b/u)
+      if (step.env?.GH_TOKEN !== undefined) expect(step.env.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}')
       if (step.uses?.startsWith('actions/checkout@')) expect(step.with?.['persist-credentials']).toBe(false)
     }
   }
 }
 
-it('keeps dispatch-only builds credential-free and publishes only Actions artifacts', async () => {
+it('keeps dispatch-only builds credential-free and uploads verified assets only to a Draft Release', async () => {
   const value = await workflow()
-  assertManualReadOnlyBuild(value)
+  assertManualDraftReleaseBuild(value)
   const source = value.jobs.source!
   const build = value.jobs.package!
   expect(source.steps).toContainEqual(expect.objectContaining({
     run: 'node scripts/kylin-ci.mjs validate',
     env: { KYLIN_SOURCE_COMMIT: '${{ inputs.source_commit }}', DSH_KYLIN_REVISION: '${{ inputs.revision }}' },
   }))
+  const draftStep = source.steps.find(step => step.run?.includes('gh release create'))
+  expect(draftStep).toBeDefined()
+  expect(draftStep?.env?.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}')
+  expect(draftStep?.run).toContain('--draft')
   expect(build.needs).toBe('source')
   expect(build['runs-on']).toBe('${{ matrix.runner }}')
   expect(build.strategy).toEqual({ 'fail-fast': false, matrix: { include: [
@@ -161,7 +169,10 @@ it('keeps dispatch-only builds credential-free and publishes only Actions artifa
   expect(commands[5]).toBe('node scripts/kylin-ci.mjs gui')
   expect(commands[6]).toContain('xvfb-run --auto-servernum node apps/desktop/scripts/smoke-kylin-native.mjs')
   expect(commands[6]).not.toContain('--no-sandbox')
-  const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))!
+  expect(build.steps.some(step => step.uses?.startsWith('actions/upload-artifact'))).toBe(false)
+  const upload = build.steps.find(step =>
+    step.run?.includes('gh release upload') && step.run.includes('SHA256SUMS-${arch}.txt'))!
+  expect(upload).toBeDefined()
   const native = build.steps.findIndex(step => step.run?.includes('smoke-kylin-native.mjs'))
   expect(native).toBeLessThan(build.steps.indexOf(upload))
   const deb = build.steps.findIndex(step => step.run?.includes('node scripts/kylin-ci.mjs deb-gui'))
@@ -170,25 +181,35 @@ it('keeps dispatch-only builds credential-free and publishes only Actions artifa
   expect(build.steps[deb]?.run).toContain('sudo apt-get install -y')
   expect(build.steps[deb]?.run).toContain('--deb "${candidates[0]}"')
   expect(build.steps[deb]?.run).not.toContain('--no-sandbox')
-  expect(upload.with?.['if-no-files-found']).toBe('error')
-  expect(upload.with?.['retention-days']).toBe(1)
-  expect(upload.with?.path).toContain('*.AppImage')
-  expect(upload.with?.path).toContain('*.AppImage.tar.gz')
-  expect(upload.with?.path).toContain('kylin-build.json')
-  expect(upload.with?.path).toContain('SHA256SUMS')
+  expect(upload.env?.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}')
+  expect(upload.env?.DRAFT_RELEASE_TAG).toBe('${{ needs.source.outputs.draft_release_tag }}')
+  expect(upload.run).toContain('--clobber')
+  expect(upload.run).toContain('*.AppImage')
+  expect(upload.run).toContain('*.AppImage.tar.gz')
+  expect(upload.run).toContain('*.deb')
+  expect(upload.run).toContain('kylin-build.json')
+  expect(upload.run).toContain('SHA256SUMS')
+  expect(upload.run).toContain('kylin-build-${arch}.json')
+  expect(upload.run).toContain('SHA256SUMS-${arch}.txt')
 })
 
-it('detects accidental automatic triggers, write permissions and shell interpolation', async () => {
+it('detects accidental automatic triggers, extra permissions, upload-artifact misuse and shell interpolation', async () => {
   const value = await workflow()
   const automatic = structuredClone(value)
   automatic.on.push = {}
-  expect(() => { assertManualReadOnlyBuild(automatic) }).toThrow()
-  const writable = structuredClone(value)
-  writable.permissions.contents = 'write'
-  expect(() => { assertManualReadOnlyBuild(writable) }).toThrow()
+  expect(() => { assertManualDraftReleaseBuild(automatic) }).toThrow()
+  const extraPermission = structuredClone(value)
+  extraPermission.permissions.packages = 'write'
+  expect(() => { assertManualDraftReleaseBuild(extraPermission) }).toThrow()
+  const withUploadArtifact = structuredClone(value)
+  withUploadArtifact.jobs.package!.steps.push({ uses: 'actions/upload-artifact@v7.0.1' })
+  expect(() => { assertManualDraftReleaseBuild(withUploadArtifact) }).toThrow()
+  const nonDraftRelease = structuredClone(value)
+  nonDraftRelease.jobs.source!.steps.push({ run: 'gh release create v1.0.0' })
+  expect(() => { assertManualDraftReleaseBuild(nonDraftRelease) }).toThrow()
   const interpolated = structuredClone(value)
   interpolated.jobs.source!.steps.push({ run: 'echo ${{ inputs.source_commit }}' })
-  expect(() => { assertManualReadOnlyBuild(interpolated) }).toThrow()
+  expect(() => { assertManualDraftReleaseBuild(interpolated) }).toThrow()
 })
 
 async function isolatedKylinCiCheckout(): Promise<string> {
