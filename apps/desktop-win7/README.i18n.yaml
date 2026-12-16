@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write apps/desktop-win7/README.md
+/avic-airborne-harness-office-assistant-windows-7-sp1-standalone-client:
+  en: 3e3a1404d49f5f7c
+  zh: 65512f441f7fa451
+/avic-airborne-harness-office-assistant-windows-7-sp1-standalone-client/core-capabilities:
+  en: ee73b1a73ad9592d
+  zh: 5181000f05db0d3b
+/avic-airborne-harness-office-assistant-windows-7-sp1-standalone-client/local-development-and-build:
+  en: 3da9d410fa7cc126
+  zh: c5292f82610b921a
+/avic-airborne-harness-office-assistant-windows-7-sp1-standalone-client/injecting-enterprise-ca-and-client-key-not-committed-to-git:
+  en: 496f8a376c66ba08
+  zh: a1ac54d179127bdd

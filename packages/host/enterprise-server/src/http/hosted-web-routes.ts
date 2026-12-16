@@ -34,7 +34,13 @@ const HOP_BY_HOP_HEADERS = new Set<string>([
   'upgrade',
 ])
 
-/** Parse a single named cookie from an incoming `Cookie` header. */
+/**
+ * Parse a single named cookie from an incoming `Cookie` header.
+ *
+ * @param cookieHeader Raw `Cookie` request header value.
+ * @param name Cookie name to look up.
+ * @returns Trimmed cookie value if present, otherwise `undefined`.
+ */
 export function readCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
   if (cookieHeader === undefined || cookieHeader === '') return undefined
   for (const segment of cookieHeader.split(';')) {
@@ -47,7 +53,12 @@ export function readCookieValue(cookieHeader: string | undefined, name: string):
   return undefined
 }
 
-/** Strip the `/app` mount prefix while preserving the trailing path and query string. */
+/**
+ * Strip the `/app` mount prefix while preserving the trailing path and query string.
+ *
+ * @param rawUrl Incoming request URL path and optional query string.
+ * @returns Normalized upstream path and query string starting with `/`.
+ */
 export function stripAppMountPrefix(rawUrl: string | undefined): string {
   const url = rawUrl ?? '/app/'
   const queryIdx = url.indexOf('?')
@@ -297,6 +308,13 @@ export interface HostedWebRouteBundle {
 /**
  * Create the `/app` redirect, `/app/session*` auth endpoints, `/app/*` HTTP reverse proxy,
  * and `/app/api/remote.mux` WebSocket Upgrade proxy routes.
+ *
+ * @param db Enterprise SQLite database handle for account and token lookups.
+ * @param manager Per-user hosted web instance and session cookie manager.
+ * @param maxJsonBodyBytes Maximum allowed JSON request body size in bytes.
+ * @param clock Monotonic or wall-clock timestamp provider in milliseconds.
+ * @param logger Optional structured logger for hosted web routing diagnostics.
+ * @returns HTTP routes and WebSocket upgrade handler bundle for `/app`.
  */
 export function hostedWebRoutes(
   db: DatabaseSync,

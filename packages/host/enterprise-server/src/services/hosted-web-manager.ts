@@ -11,6 +11,7 @@ import type { EnterpriseUserId } from '../types.ts'
 
 /** Error thrown when all hosted web slots are busy and no idle instance can be evicted. */
 export class WorkspaceCapacityError extends Error {
+  /** Machine-readable error code identifying workspace capacity exhaustion. */
   readonly code = 'workspace_capacity_reached' as const
 
   constructor(maxInstances: number) {
@@ -45,29 +46,45 @@ export interface HostedUserSeed {
 
 /** Materialized isolated directories and generated runtime config files for one user. */
 export interface HostedUserWorkspace {
+  /** Root directory containing all isolated files for this user. */
   readonly userRootDir: string
+  /** Isolated `HOME` and `DSH_HOME` directory for the user's `dsh web` process. */
   readonly homeDir: string
+  /** Working directory and workspace root mounted for the user's sessions. */
   readonly workspaceDir: string
+  /** Runtime directory storing generated enterprise config and Cordis patch files. */
   readonly runtimeDir: string
+  /** Path to the generated per-user `enterprise.json` configuration file. */
   readonly enterpriseConfigPath: string
+  /** Path to the generated `hosted-web.patch.yml` Cordis overlay file. */
   readonly hostedPatchPath: string
+  /** Path to the user's isolated `.credentials.yaml` file inside `homeDir`. */
   readonly credentialsPath: string
 }
 
 /** Launch parameters passed to the process launcher (production spawner or test stub). */
 export interface HostedWebLaunchContext {
+  /** Validated enterprise user identifier owning this hosted instance. */
   readonly userId: string
+  /** Materialized isolated workspace paths for the launched instance. */
   readonly workspace: HostedUserWorkspace
+  /** Scrubbed environment variables passed to the spawned `dsh web` process. */
   readonly env: NodeJS.ProcessEnv
+  /** Command-line arguments forwarded to the `dsh` entrypoint. */
   readonly args: readonly string[]
+  /** Executable script or binary path invoked to start `dsh web`. */
   readonly binPath: string
+  /** Maximum time in milliseconds to wait for the instance readiness line. */
   readonly startupTimeoutMs: number
 }
 
 /** Running per-user hosted web instance handle returned by a launcher. */
 export interface HostedWebLaunchedProcess {
+  /** Loopback TCP port where the per-user `dsh web` server is listening. */
   readonly port: number
+  /** Single-use internal launch token emitted on startup for cookie exchange. */
   readonly launchToken: string
+  /** Operating system process ID of the spawned child process, when available. */
   readonly pid?: number
   stop(): Promise<void>
   onExit?(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
@@ -214,6 +231,11 @@ export function assertSafeHostedUserId(userId: string): string {
 /**
  * Build the isolated environment for a per-user `dsh --profile web` child process.
  * Strips all enterprise-server secrets and binds `DSH_HOME` / `DSH_DESKTOP_ENTERPRISE_CONFIG`.
+ *
+ * @param parentEnv Parent process environment variables to filter.
+ * @param workspace Materialized user workspace paths bound into the child environment.
+ * @param extraCaCerts Optional path to additional CA certificates for `NODE_EXTRA_CA_CERTS`.
+ * @returns Scrubbed environment object safe to pass to `child_process.spawn`.
  */
 export function buildIsolatedChildEnv(
   parentEnv: NodeJS.ProcessEnv,
@@ -250,6 +272,8 @@ export function buildIsolatedChildEnv(
  * Render the `hosted-web.patch.yml` overlay that disables unsafe presets, host-level
  * shell/PTC/plugin-management plugins, desktop launchers, and directory browsing, and
  * rewrites `preset-standard` to remove every shell/terminal/PTC/plugin-management tool.
+ *
+ * @returns YAML text of the hosted web Cordis patch overlay.
  */
 export function renderHostedWebPatchYaml(): string {
   return [
@@ -451,6 +475,11 @@ function renderEnterpriseGrantRecordLines(authBase: string, refreshToken: string
 /**
  * Upsert `records['identity-enterprise/default']` inside `$DSH_HOME/.credentials.yaml`
  * while preserving any existing `refs` or sibling `records` (such as `client-connection/browser-session`).
+ *
+ * @param credentialsPath Target `.credentials.yaml` file path inside the user's isolated home.
+ * @param authBase Enterprise gateway auth base URL stored in the grant record.
+ * @param refreshToken Newly minted hosted refresh token to seed into the record.
+ * @param seed User profile and refresh token expiry metadata.
  */
 export function writeEnterpriseCredentialSeed(
   credentialsPath: string, authBase: string, refreshToken: string, seed: HostedUserSeed,
@@ -515,6 +544,11 @@ export function writeEnterpriseCredentialSeed(
 /**
  * Exchange the internal `launchToken` with the loopback `dsh web` instance and extract
  * the `dsh-auth-*` cookie pair (`name=value`). External clients never see either value.
+ *
+ * @param port Loopback TCP port of the per-user `dsh web` instance.
+ * @param launchToken Internal startup launch token printed by `dsh web`.
+ * @param timeoutMs Request timeout in milliseconds.
+ * @returns Internal `dsh-auth-*=value` cookie pair for reverse-proxy forwarding.
  */
 export async function exchangeInternalAuthCookie(port: number, launchToken: string, timeoutMs: number): Promise<string> {
   return new Promise<string>((resolveCookie, rejectCookie) => {
@@ -555,6 +589,9 @@ const READY_URL_PATTERN = /https?:\/\/127\.0\.0\.1:(\d+)\/?\?[^\s]*token=([A-Za-
 /**
  * Default production launcher: spawns `dsh --profile web --patch <hosted-web.patch.yml> --no-open --host 127.0.0.1 --port 0`
  * and waits for the `dsh web: http://127.0.0.1:<port>/?token=<launchToken>` readiness line.
+ *
+ * @param stopGraceMs Grace period in milliseconds after `SIGTERM` before sending `SIGKILL`.
+ * @returns Configured {@link HostedWebLauncher} function.
  */
 export function createDefaultHostedWebLauncher(stopGraceMs: number = DEFAULT_STOP_GRACE_MS): HostedWebLauncher {
   return async (context: HostedWebLaunchContext): Promise<HostedWebLaunchedProcess> => {
@@ -682,14 +719,23 @@ export function createDefaultHostedWebLauncher(stopGraceMs: number = DEFAULT_STO
 
 /** Manages per-user isolated `dsh web` instances, signed session cookies, capacity, and idle eviction. */
 export class HostedWebManager {
+  /** Whether hosted web routes and per-user instances are enabled. */
   readonly enabled: boolean
+  /** Resolved base data directory containing per-user isolated workspaces. */
   readonly dataDir: string
+  /** Maximum number of concurrent per-user hosted instances allowed. */
   readonly maxInstances: number
+  /** Idle duration in milliseconds before an inactive instance becomes eligible for reaping. */
   readonly idleTimeoutMs: number
+  /** Maximum startup wait time in milliseconds for a newly spawned `dsh web` instance. */
   readonly startupTimeoutMs: number
+  /** Lifetime in seconds of signed `dsh_hosted_session` cookies. */
   readonly sessionTtlSeconds: number
+  /** Normalized enterprise gateway base URL injected into per-user configs. */
   readonly gatewayBaseUrl: string
+  /** Path to the `dsh` executable or entrypoint script launched for each user. */
   readonly dshBinPath: string
+  /** Optional extra CA certificate bundle path forwarded to child processes. */
   readonly extraCaCerts: string | undefined
 
   private readonly instances = new Map<string, HostedInstanceEntry>()
@@ -724,7 +770,13 @@ export class HostedWebManager {
     this.sessionSecret = createHmac('sha256', rawSecret).update('dsh-hosted-web-session-v1').digest()
   }
 
-  /** Sign a new `dsh_hosted_session` cookie token bound to `userId` and `tokenVersion`. */
+  /**
+   * Sign a new `dsh_hosted_session` cookie token bound to `userId` and `tokenVersion`.
+   *
+   * @param userId Enterprise user identifier bound to the session.
+   * @param tokenVersion Current account token version for invalidation checks.
+   * @returns Signed cookie token, generated session ID, expiry timestamp, and max-age in seconds.
+   */
   issueSessionToken(
     userId: EnterpriseUserId,
     tokenVersion: number,
@@ -750,7 +802,12 @@ export class HostedWebManager {
     }
   }
 
-  /** Verify a `dsh_hosted_session` cookie token against signature, expiry, and revocation. */
+  /**
+   * Verify a `dsh_hosted_session` cookie token against signature, expiry, and revocation.
+   *
+   * @param token Raw `dsh_hosted_session` cookie value.
+   * @returns Verified session claims if valid, otherwise `undefined`.
+   */
   verifySessionToken(token: string | undefined): HostedSessionClaims | undefined {
     if (token === undefined || token === '') return undefined
     const parts = token.split('.')
@@ -807,7 +864,12 @@ export class HostedWebManager {
     }
   }
 
-  /** Revoke a session ID so its cookie cannot be replayed after logout. */
+  /**
+   * Revoke a session ID so its cookie cannot be replayed after logout.
+   *
+   * @param sessionId Session identifier to mark as revoked.
+   * @param expiresAt Original session expiry timestamp in milliseconds used to prune the revocation map.
+   */
   revokeSession(sessionId: string, expiresAt: number): void {
     this.revokedSessions.set(sessionId, expiresAt)
     const now = this.clock()
@@ -816,17 +878,32 @@ export class HostedWebManager {
     }
   }
 
-  /** Build the `Set-Cookie` header value for an issued session token. */
+  /**
+   * Build the `Set-Cookie` header value for an issued session token.
+   *
+   * @param token Signed `dsh_hosted_session` token value.
+   * @param maxAgeSeconds Cookie lifetime in seconds.
+   * @returns Formatted `Set-Cookie` header value scoped to `/app`.
+   */
   formatSessionCookie(token: string, maxAgeSeconds: number): string {
     return `dsh_hosted_session=${token}; Path=/app; HttpOnly; Secure; SameSite=Lax; Max-Age=${String(maxAgeSeconds)}`
   }
 
-  /** Build the `Set-Cookie` header value that clears `dsh_hosted_session`. */
+  /**
+   * Build the `Set-Cookie` header value that clears `dsh_hosted_session`.
+   *
+   * @returns Formatted `Set-Cookie` header value that expires the cookie immediately.
+   */
   formatClearSessionCookie(): string {
     return 'dsh_hosted_session=; Path=/app; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT'
   }
 
-  /** Return the user's isolated directory layout (validated against path traversal). */
+  /**
+   * Return the user's isolated directory layout (validated against path traversal).
+   *
+   * @param userId Enterprise user identifier.
+   * @returns Resolved directory and configuration paths for the user's workspace.
+   */
   resolveUserWorkspace(userId: string): HostedUserWorkspace {
     const safeId = assertSafeHostedUserId(userId)
     const usersRoot = resolve(this.dataDir, 'users')
@@ -848,7 +925,12 @@ export class HostedWebManager {
     }
   }
 
-  /** Return current lifecycle state for a user's instance, or undefined if not running. */
+  /**
+   * Return current lifecycle state for a user's instance, or undefined if not running.
+   *
+   * @param userId Enterprise user identifier.
+   * @returns Current instance lifecycle state, or `undefined` when absent or stopping.
+   */
   getInstanceState(userId: string): HostedInstanceState | undefined {
     const entry = this.instances.get(userId)
     if (entry === undefined || entry.state === 'stopping') return undefined
@@ -863,6 +945,10 @@ export class HostedWebManager {
   /**
    * Ensure the user has a running isolated `dsh web` instance (Single-flight per user).
    * Evicts the longest-idle instance when at capacity; throws `WorkspaceCapacityError` if still full.
+   *
+   * @param userId Enterprise user identifier.
+   * @param seed Optional user profile and TTL used to mint a fresh hosted refresh-token chain on launch.
+   * @returns Active hosted instance handle with loopback port and internal auth cookie.
    */
   async ensureInstance(userId: string, seed?: HostedUserSeed): Promise<HostedInstanceHandle> {
     if (this.closed) throw new Error('HostedWebManager is closed')
@@ -912,14 +998,23 @@ export class HostedWebManager {
     return startPromise
   }
 
-  /** Gracefully stop and remove a user's hosted instance (e.g. on logout). */
+  /**
+   * Gracefully stop and remove a user's hosted instance (e.g. on logout).
+   *
+   * @param userId Enterprise user identifier whose instance should be stopped.
+   */
   async terminateUser(userId: string): Promise<void> {
     const entry = this.instances.get(userId)
     if (entry === undefined) return
     await this.stopEntry(entry)
   }
 
-  /** Reap all running instances that have been idle for at least `idleTimeoutMs` with zero active streams. */
+  /**
+   * Reap all running instances that have been idle for at least `idleTimeoutMs` with zero active streams.
+   *
+   * @param now Current timestamp in milliseconds (defaults to the manager's clock).
+   * @returns List of user IDs whose idle instances were stopped and removed.
+   */
   async reapIdleInstances(now: number = this.clock()): Promise<string[]> {
     const victims: HostedInstanceEntry[] = []
     for (const entry of this.instances.values()) {

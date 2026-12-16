@@ -267,6 +267,18 @@ async function assertSearchWithinWorkspaceFence(toolName: string, workdir: strin
   }
 }
 
+/**
+ * Spawn ripgrep in the resolved working directory after enforcing the hosted workspace fence.
+ *
+ * @param ctx Cordis context providing working directory and subprocess services.
+ * @param exec Tool execution metadata including agent handle and abort signal.
+ * @param toolName Calling tool name (`grep` or `glob`) used for fence checks and error messages.
+ * @param argv Ripgrep arguments excluding the binary name and `--no-config`.
+ * @param rawOutputMaxBytes Maximum stdout bytes buffered from ripgrep.
+ * @param graceMs Graceful termination timeout in milliseconds when aborting.
+ * @param stderrMaxBytes Maximum stderr bytes buffered from ripgrep.
+ * @returns Captured ripgrep execution result including exit code, output, and truncation flags.
+ */
 export async function runRipgrep(
   ctx: Context,
   exec: ToolExecution,

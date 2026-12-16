@@ -328,7 +328,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-workspace-controller`
 
 - `inject`: `remoteAccess` · `typert` · `workspaceRegistry`
-- `source`: [`packages/api/workspace-controller/src/index.ts:37`](../packages/api/workspace-controller/src/index.ts)
+- `source`: [`packages/api/workspace-controller/src/index.ts:39`](../packages/api/workspace-controller/src/index.ts)
 
 ```ts config-catalog
 /** First-use directory policy for the Host account. */
@@ -337,6 +337,8 @@ export interface Config {
   documentsDirectory?: string
   /** Maximum duration of the operating system's Documents lookup. */
   documentsLookupTimeoutMs?: number
+  /** Optional containment root for hosted mode; also read from `DSH_WORKSPACE_ROOT`. */
+  workspaceRoot?: string
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-workspace-controller -->
@@ -910,7 +912,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-enterprise-server`
 
 - `inject`: `webServer` · `timer`
-- `source`: [`packages/host/enterprise-server/src/index.ts:41`](../packages/host/enterprise-server/src/index.ts)
+- `source`: [`packages/host/enterprise-server/src/index.ts:53`](../packages/host/enterprise-server/src/index.ts)
 
 ```ts config-catalog
 /** Enterprise listener resources and the limits used by its HTTP handlers. */
@@ -925,6 +927,8 @@ export interface Config extends EnterpriseDbConfig {
   cleanupIntervalMs: number
   /** Directory for the administrator's static files. */
   adminStaticDir?: string
+  /** Optional per-user hosted `dsh web` workspace configuration. */
+  hostedWeb?: HostedWebConfig
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }
@@ -940,6 +944,85 @@ export interface EnterpriseDbConfig {
   /** Upstream request timeout in milliseconds seeded into settings when the
    * row is absent. Defaults to 30000. */
   readonly upstreamTimeoutMs?: number
+}
+
+/** Configuration for per-user hosted `dsh web` management. */
+export interface HostedWebConfig {
+  /** Enable hosted web routes and per-user instances. Default: true. */
+  enabled?: boolean
+  /** Base data directory containing `users/<userId>/{home,workspace,runtime}`. Defaults to dirname(dbPath). */
+  dataDir?: string
+  /** Maximum concurrent per-user instances. Default: 20. */
+  maxInstances?: number
+  /** Idle timeout in milliseconds before graceful eviction. Default: 1_800_000 (30 min). */
+  idleTimeoutMs?: number
+  /** Subprocess startup timeout in milliseconds. Default: 30_000. */
+  startupTimeoutMs?: number
+  /** Signed session cookie TTL in seconds. Default: 86_400 (24h). */
+  sessionTtlSeconds?: number
+  /** Enterprise gateway base URL written into per-user `enterprise.json`. Default: `https://harness.jz`. */
+  gatewayBaseUrl?: string
+  /** Optional explicit client key for hosted sub-instances; auto-provisioned if omitted. */
+  clientKey?: string
+  /** Path to the `dsh` CLI entrypoint. Default: `/app/lib/bin.js`. */
+  dshBinPath?: string
+  /** Optional extra CA certificate bundle path injected as `NODE_EXTRA_CA_CERTS`. */
+  extraCaCerts?: string
+  /** Optional explicit HMAC secret for signing `dsh_hosted_session` cookies. */
+  sessionSecret?: string
+  /** Optional custom process launcher (used in unit/integration tests). */
+  launcher?: HostedWebLauncher
+  /** Graceful stop wait in milliseconds before SIGKILL. Default: 5_000. */
+  stopGraceMs?: number
+}
+
+/** Pluggable launcher abstraction for starting a per-user `dsh --profile web` process. */
+export type HostedWebLauncher = (context: HostedWebLaunchContext) => Promise<HostedWebLaunchedProcess>
+
+/** Launch parameters passed to the process launcher (production spawner or test stub). */
+export interface HostedWebLaunchContext {
+  /** Validated enterprise user identifier owning this hosted instance. */
+  readonly userId: string
+  /** Materialized isolated workspace paths for the launched instance. */
+  readonly workspace: HostedUserWorkspace
+  /** Scrubbed environment variables passed to the spawned `dsh web` process. */
+  readonly env: NodeJS.ProcessEnv
+  /** Command-line arguments forwarded to the `dsh` entrypoint. */
+  readonly args: readonly string[]
+  /** Executable script or binary path invoked to start `dsh web`. */
+  readonly binPath: string
+  /** Maximum time in milliseconds to wait for the instance readiness line. */
+  readonly startupTimeoutMs: number
+}
+
+/** Running per-user hosted web instance handle returned by a launcher. */
+export interface HostedWebLaunchedProcess {
+  /** Loopback TCP port where the per-user `dsh web` server is listening. */
+  readonly port: number
+  /** Single-use internal launch token emitted on startup for cookie exchange. */
+  readonly launchToken: string
+  /** Operating system process ID of the spawned child process, when available. */
+  readonly pid?: number
+  stop(): Promise<void>
+  onExit?(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
+}
+
+/** Materialized isolated directories and generated runtime config files for one user. */
+export interface HostedUserWorkspace {
+  /** Root directory containing all isolated files for this user. */
+  readonly userRootDir: string
+  /** Isolated `HOME` and `DSH_HOME` directory for the user's `dsh web` process. */
+  readonly homeDir: string
+  /** Working directory and workspace root mounted for the user's sessions. */
+  readonly workspaceDir: string
+  /** Runtime directory storing generated enterprise config and Cordis patch files. */
+  readonly runtimeDir: string
+  /** Path to the generated per-user `enterprise.json` configuration file. */
+  readonly enterpriseConfigPath: string
+  /** Path to the generated `hosted-web.patch.yml` Cordis overlay file. */
+  readonly hostedPatchPath: string
+  /** Path to the user's isolated `.credentials.yaml` file inside `homeDir`. */
+  readonly credentialsPath: string
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-enterprise-server -->
@@ -1681,7 +1764,7 @@ export interface Config {
 
 - `inject`: `sandboxPolicy`
 - `refs`: [`LocalConfig`](#deepseek-aidsh-fs-local)
-- `source`: [`packages/fs/fs-sandbox/src/index.ts:45`](../packages/fs/fs-sandbox/src/index.ts)
+- `source`: [`packages/fs/fs-sandbox/src/index.ts:50`](../packages/fs/fs-sandbox/src/index.ts)
 
 ```ts config-catalog
 /**
