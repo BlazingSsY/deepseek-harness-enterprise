@@ -15,7 +15,7 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: kylin-package-${{ inputs.source_commit }}-${{ inputs.revision }}
@@ -28,6 +28,7 @@ jobs:
     outputs:
       source_commit: ${{ steps.validate.outputs.source_commit }}
       revision: ${{ steps.validate.outputs.revision }}
+      draft_release_tag: ${{ steps.draft_release.outputs.tag }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -44,6 +45,27 @@ jobs:
           KYLIN_SOURCE_COMMIT: ${{ inputs.source_commit }}
           DSH_KYLIN_REVISION: ${{ inputs.revision }}
         run: node scripts/kylin-ci.mjs validate
+      - name: Prepare draft release for verified artifacts
+        id: draft_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_COMMIT: ${{ steps.validate.outputs.source_commit }}
+          REVISION: ${{ steps.validate.outputs.revision }}
+        run: |
+          set -eu
+          APP_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          TAG="draft-kylin-${APP_VERSION}-kylin.${REVISION}"
+          TITLE="Draft Kylin Build ${APP_VERSION}-kylin.${REVISION}"
+          NOTES="source_commit=${SOURCE_COMMIT} run_id=${GITHUB_RUN_ID}"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" \
+              --draft --prerelease --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --draft --prerelease --target "$SOURCE_COMMIT" \
+              --title "$TITLE" --notes "$NOTES"
+          fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 
   package:
     needs: source
@@ -130,28 +152,79 @@ jobs:
           node scripts/kylin-ci.mjs deb-gui
           xvfb-run --auto-servernum node apps/desktop/scripts/smoke-kylin-native.mjs \
             --deb "${candidates[0]}" --out "$RUNNER_TEMP/kylin-deb-native-smoke"
-      - name: Retain verified application files and checksums
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: kylin-${{ needs.source.outputs.revision }}-${{ matrix.arch }}-${{ needs.source.outputs.source_commit }}
-          path: |
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.AppImage
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.AppImage.tar.gz
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/*.deb
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/kylin-build.json
-            apps/desktop/.desktop-build/targets/linux-${{ matrix.arch }}/artifacts/SHA256SUMS
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - name: Retain native desktop verification outcome
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: kylin-native-${{ needs.source.outputs.revision }}-${{ matrix.arch }}-${{ needs.source.outputs.source_commit }}
-          path: |
-            ${{ runner.temp }}/kylin-native-smoke/result.json
-            ${{ runner.temp }}/kylin-deb-native-smoke/result.json
-            .artifacts/web-local-plugin-install.log
-            .artifacts/web-local-plugin-install.png
-          if-no-files-found: ignore
-          retention-days: 1
+      - name: Upload verified application files and checksums to draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT_RELEASE_TAG: ${{ needs.source.outputs.draft_release_tag }}
+        run: |
+          set -eu
+          shopt -s nullglob
+          arch="$KYLIN_BUILD_ARCH"
+          src_dir="apps/desktop/.desktop-build/targets/linux-${arch}/artifacts"
+          stage_dir="$RUNNER_TEMP/draft-release-upload-${arch}"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          appimages=("$src_dir"/*.AppImage)
+          tarballs=("$src_dir"/*.AppImage.tar.gz)
+          debs=("$src_dir"/*.deb)
+          if [ "${#appimages[@]}" -ne 1 ] || [ "${#tarballs[@]}" -ne 1 ] || [ "${#debs[@]}" -ne 1 ]; then
+            echo "Expected exactly one .AppImage, .AppImage.tar.gz, and .deb in $src_dir" >&2
+            exit 1
+          fi
+          if [ ! -f "$src_dir/SHA256SUMS" ] || [ ! -f "$src_dir/kylin-build.json" ]; then
+            echo "Missing SHA256SUMS or kylin-build.json in $src_dir" >&2
+            exit 1
+          fi
+
+          cp "${appimages[0]}" "${tarballs[0]}" "${debs[0]}" "$stage_dir/"
+          cp "$src_dir/SHA256SUMS" "$stage_dir/SHA256SUMS-${arch}.txt"
+          cp "$src_dir/kylin-build.json" "$stage_dir/kylin-build-${arch}.json"
+
+          if [ -f "$RUNNER_TEMP/kylin-native-smoke/result.json" ]; then
+            cp "$RUNNER_TEMP/kylin-native-smoke/result.json" "$stage_dir/kylin-native-smoke-${arch}.json"
+          fi
+          if [ -f "$RUNNER_TEMP/kylin-deb-native-smoke/result.json" ]; then
+            cp "$RUNNER_TEMP/kylin-deb-native-smoke/result.json" "$stage_dir/kylin-deb-native-smoke-${arch}.json"
+          fi
+
+          upload_files=("$stage_dir"/*)
+          attempt=1
+          until gh release upload "$DRAFT_RELEASE_TAG" "${upload_files[@]}" -R "$GITHUB_REPOSITORY" --clobber; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "Failed to upload verified artifacts to draft release $DRAFT_RELEASE_TAG after 3 attempts" >&2
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+      - name: Upload native desktop verification diagnostics on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT_RELEASE_TAG: ${{ needs.source.outputs.draft_release_tag }}
+        run: |
+          set -eu
+          arch="$KYLIN_BUILD_ARCH"
+          diag_dir="$RUNNER_TEMP/draft-release-diagnostics-${arch}"
+          rm -rf "$diag_dir"
+          mkdir -p "$diag_dir"
+
+          if [ -f "$RUNNER_TEMP/kylin-native-smoke/result.json" ]; then
+            cp "$RUNNER_TEMP/kylin-native-smoke/result.json" "$diag_dir/kylin-native-smoke-${arch}.json"
+          fi
+          if [ -f "$RUNNER_TEMP/kylin-deb-native-smoke/result.json" ]; then
+            cp "$RUNNER_TEMP/kylin-deb-native-smoke/result.json" "$diag_dir/kylin-deb-native-smoke-${arch}.json"
+          fi
+          if [ -f ".artifacts/web-local-plugin-install.log" ]; then
+            cp ".artifacts/web-local-plugin-install.log" "$diag_dir/web-local-plugin-install-${arch}.log"
+          fi
+          if [ -f ".artifacts/web-local-plugin-install.png" ]; then
+            cp ".artifacts/web-local-plugin-install.png" "$diag_dir/web-local-plugin-install-${arch}.png"
+          fi
+
+          shopt -s nullglob
+          diag_files=("$diag_dir"/*)
+          if [ "${#diag_files[@]}" -gt 0 ]; then
+            gh release upload "$DRAFT_RELEASE_TAG" "${diag_files[@]}" -R "$GITHUB_REPOSITORY" --clobber || true
+          fi

@@ -1,20 +1,27 @@
 name: Publish Release Artifacts
 
-run-name: Publish release ${{ inputs.tag }} from run ${{ inputs.run_id }}
+run-name: Publish release ${{ inputs.tag }} from ${{ inputs.draft_release_tag || inputs.run_id }}
 
 # Manual-only: republish already-verified packaging artifacts as a GitHub
-# Release without any local download/upload round-trip. The source run's
-# artifacts must still be within their retention window, and every package is
-# re-verified against the source build record and its SHA-256 checksums
-# before anything is published.
+# Release without any local download/upload round-trip. Supports consuming
+# artifacts either from a Kylin Draft Release tag (preferred) or from a legacy
+# Actions run's artifacts while within their retention window. Every package is
+# re-verified against the source build record and its SHA-256 checksums before
+# anything is published.
 
 on:
   workflow_dispatch:
     inputs:
-      run_id:
-        description: '源打包 Run ID（其 artifacts 必须未过期）'
+      draft_release_tag:
+        description: '源 Draft Release tag（如 draft-kylin-0.1.1-kylin.16；优先于 run_id 消费产物）'
         type: string
-        required: true
+        required: false
+        default: ''
+      run_id:
+        description: '源打包 Run ID（未提供 draft_release_tag 时必填；同时可用于 Release 说明链接）'
+        type: string
+        required: false
+        default: ''
       tag:
         description: '要创建的 Release tag'
         type: string
@@ -38,6 +45,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Download artifacts from the source run
+        if: ${{ inputs.draft_release_tag == '' }}
         uses: actions/download-artifact@v8.0.1
         with:
           run-id: ${{ inputs.run_id }}
@@ -50,6 +58,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           TARGET: ${{ inputs.target }}
           TITLE: ${{ inputs.title }}
+          DRAFT_RELEASE_TAG: ${{ inputs.draft_release_tag }}
           RUN_ID: ${{ inputs.run_id }}
           REPO: ${{ github.repository }}
         run: |
@@ -58,8 +67,16 @@ jobs:
 
           # Validate inputs before any command or file path receives them.
           # A leading dash would turn the value into a CLI option for gh.
-          if ! printf '%s' "$RUN_ID" | grep -Eq '^[0-9]+$'; then
+          if [ -z "$DRAFT_RELEASE_TAG" ] && [ -z "$RUN_ID" ]; then
+            echo "Publish: either draft_release_tag or run_id must be provided" >&2
+            exit 1
+          fi
+          if [ -n "$RUN_ID" ] && ! printf '%s' "$RUN_ID" | grep -Eq '^[0-9]+$'; then
             echo "Publish: run_id must be decimal digits only, got: $RUN_ID" >&2
+            exit 1
+          fi
+          if [ -n "$DRAFT_RELEASE_TAG" ] && ! printf '%s' "$DRAFT_RELEASE_TAG" | grep -Eq '^[A-Za-z0-9._+][A-Za-z0-9._/+:-]*$'; then
+            echo "Publish: draft_release_tag must not start with '-' and may contain only [A-Za-z0-9._/+:-], got: $DRAFT_RELEASE_TAG" >&2
             exit 1
           fi
           if ! printf '%s' "$TARGET" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -74,6 +91,35 @@ jobs:
             echo "Publish: title must be non-empty and must not start with '-', got: $TITLE" >&2
             exit 1
           fi
+
+          if [ -n "$DRAFT_RELEASE_TAG" ]; then
+            rm -rf draft-assets artifacts
+            mkdir -p draft-assets artifacts
+            gh release download "$DRAFT_RELEASE_TAG" -R "$REPO" --dir draft-assets
+            for arch in x64 arm64; do
+              if [ ! -f "draft-assets/kylin-build-${arch}.json" ] || [ ! -f "draft-assets/SHA256SUMS-${arch}.txt" ]; then
+                echo "Publish: draft release $DRAFT_RELEASE_TAG is missing kylin-build-${arch}.json or SHA256SUMS-${arch}.txt" >&2
+                exit 1
+              fi
+              mkdir -p "artifacts/${arch}"
+              cp "draft-assets/kylin-build-${arch}.json" "artifacts/${arch}/kylin-build.json"
+              cp "draft-assets/SHA256SUMS-${arch}.txt" "artifacts/${arch}/SHA256SUMS"
+              while IFS=' ' read -r _expected name; do
+                case "$name" in
+                  ''|*[!A-Za-z0-9._+-]*)
+                    echo "Publish: refusing unsafe checksum entry '${name}' in SHA256SUMS-${arch}.txt" >&2
+                    exit 1
+                    ;;
+                esac
+                if [ ! -f "draft-assets/$name" ]; then
+                  echo "Publish: draft release $DRAFT_RELEASE_TAG is missing '$name' listed in SHA256SUMS-${arch}.txt" >&2
+                  exit 1
+                fi
+                cp "draft-assets/$name" "artifacts/${arch}/$name"
+              done < "artifacts/${arch}/SHA256SUMS"
+            done
+          fi
+
           if [ ! -d artifacts ]; then
             echo "Publish: no artifacts were downloaded from run $RUN_ID" >&2
             exit 1
@@ -160,8 +206,13 @@ jobs:
           {
             printf '# %s\n\n' "$TITLE"
             printf -- '- 源码基线：`%s`\n' "$TARGET"
-            printf -- '- 验证流水线：https://github.com/%s/actions/runs/%s\n' "$REPO" "$RUN_ID"
-            printf -- '- 完整性：所有包均已按源 Run 的 kylin-build.json 与 SHA256SUMS 逐文件校验（源 commit 与源码一致、双架构 GUI 验证标记齐全、SHA-256 匹配）\n'
+            if [ -n "$RUN_ID" ]; then
+              printf -- '- 验证流水线：https://github.com/%s/actions/runs/%s\n' "$REPO" "$RUN_ID"
+            fi
+            if [ -n "$DRAFT_RELEASE_TAG" ]; then
+              printf -- '- 源草稿发布：`%s`\n' "$DRAFT_RELEASE_TAG"
+            fi
+            printf -- '- 完整性：所有包均已按源构建记录 kylin-build.json 与 SHA256SUMS 逐文件校验（源 commit 与源码一致、双架构 GUI 验证标记齐全、SHA-256 匹配）\n'
             printf -- '- 内容：Linux x64 / arm64 各一份 AppImage、便携压缩包与 DEB（共 6 包），内嵌 harness.jz 企业配置与内网 CA 信任\n\n'
             printf '## SHA-256\n\n```\n'
             cat release/SHA256SUMS.txt

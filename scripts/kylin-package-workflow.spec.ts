@@ -147,6 +147,64 @@ export function verifyKylinPackageWorkflow(yamlText: string): void {
   }
 }
 
+/**
+ * Validate that the Kylin packaging workflow uploads verified multi-arch artifacts
+ * directly to a GitHub Draft Release instead of relying on Actions Artifacts storage.
+ * @param yamlText Raw workflow YAML content.
+ */
+export function verifyKylinDraftReleaseUpload(yamlText: string): void {
+  const parsed = load(yamlText)
+  if (!isRecord(parsed) || !isRecord(parsed.jobs)) {
+    throw new Error('Kylin workflow: workflow YAML must define a jobs mapping')
+  }
+
+  const permissions = parsed.permissions
+  if (!isRecord(permissions) || permissions.contents !== 'write') {
+    throw new Error('Kylin workflow: permissions.contents must be write for Draft Release uploads')
+  }
+
+  for (const [jobId, job] of Object.entries(parsed.jobs)) {
+    if (!isRecord(job) || !Array.isArray(job.steps)) continue
+    for (const [stepIndex, step] of job.steps.entries()) {
+      if (!isRecord(step)) continue
+      if (typeof step.uses === 'string' && step.uses.startsWith('actions/upload-artifact')) {
+        throw new Error(`Kylin workflow: job ${jobId} step ${String(stepIndex + 1)} must not use actions/upload-artifact`)
+      }
+    }
+  }
+
+  const sourceJob = parsed.jobs.source
+  if (!isRecord(sourceJob) || !isRecord(sourceJob.outputs) || typeof sourceJob.outputs.draft_release_tag !== 'string') {
+    throw new Error('Kylin workflow: source job must output draft_release_tag')
+  }
+  const sourceSteps = Array.isArray(sourceJob.steps) ? sourceJob.steps : []
+  const hasDraftCreate = sourceSteps.some(step =>
+    isRecord(step)
+    && typeof step.run === 'string'
+    && /\bgh\s+release\s+create\b/u.test(step.run)
+    && /--draft\b/u.test(step.run),
+  )
+  if (!hasDraftCreate) {
+    throw new Error('Kylin workflow: source job must create or reuse a GitHub Draft Release via gh release')
+  }
+
+  const packageJob = parsed.jobs.package
+  if (!isRecord(packageJob) || !Array.isArray(packageJob.steps)) {
+    throw new Error('Kylin workflow: missing package job')
+  }
+  const uploadStep = packageJob.steps.find(step =>
+    isRecord(step)
+    && typeof step.run === 'string'
+    && /\bgh\s+release\s+upload\b/u.test(step.run)
+    && /--clobber\b/u.test(step.run)
+    && /SHA256SUMS-\$\{arch\}\.txt/u.test(step.run)
+    && /kylin-build-\$\{arch\}\.json/u.test(step.run),
+  )
+  if (!uploadStep) {
+    throw new Error('Kylin workflow: package job must upload arch-scoped SHA256SUMS and build metadata via gh release upload --clobber')
+  }
+}
+
 const ENTERPRISE_WORKFLOW_URL = new URL('../.github/workflows/kylin-package.yml', import.meta.url)
 const ROOT_WORKFLOW_URL = new URL('../../.github/workflows/kylin-package.yml', import.meta.url)
 
@@ -172,4 +230,16 @@ it('desktop-app-T32 rejects workflow copies missing --env or using plaintext gat
   )
   expect(plaintextGateway).not.toBe(enterpriseYaml)
   expect(() => { verifyKylinPackageWorkflow(plaintextGateway) }).toThrow(/DSH_ENTERPRISE_GATEWAY_BASE.*secrets\./u)
+})
+
+it('desktop-app-T33 uploads verified multi-arch artifacts to a GitHub Draft Release without actions/upload-artifact', async () => {
+  const enterpriseYaml = await readFile(ENTERPRISE_WORKFLOW_URL, 'utf8')
+  expect(() => { verifyKylinDraftReleaseUpload(enterpriseYaml) }).not.toThrow()
+
+  const readOnlyPerms = enterpriseYaml.replace('contents: write', 'contents: read')
+  expect(readOnlyPerms).not.toBe(enterpriseYaml)
+  expect(() => { verifyKylinDraftReleaseUpload(readOnlyPerms) }).toThrow(/permissions\.contents must be write/u)
+
+  const withUploadArtifact = `${enterpriseYaml}\n      - uses: actions/upload-artifact@v7.0.1\n`
+  expect(() => { verifyKylinDraftReleaseUpload(withUploadArtifact) }).toThrow(/must not use actions\/upload-artifact/u)
 })
