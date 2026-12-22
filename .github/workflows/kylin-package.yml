@@ -107,14 +107,14 @@ jobs:
           DSH_ENTERPRISE_MODELS_JSON: ${{ secrets.DSH_ENTERPRISE_MODELS_JSON }}
           DSH_ENTERPRISE_CA_CERT: ${{ secrets.DSH_ENTERPRISE_CA_CERT }}
         run: |
-          docker run --rm --init \
+          docker run --rm --init --ulimit core=0 \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
             --env KYLIN_SOURCE_COMMIT --env DSH_KYLIN_REVISION --env KYLIN_BUILD_ARCH \
             --env CI=true --env DSH_TELEMETRY_DISABLED=1 --env NODE_OPTIONS \
             --env DSH_ENTERPRISE_AUTH_BASE --env DSH_ENTERPRISE_GATEWAY_BASE \
             --env DSH_ENTERPRISE_CLIENT_KEY --env DSH_ENTERPRISE_MODELS_JSON \
             --env DSH_ENTERPRISE_CA_CERT \
-            dsh-kylin-builder node scripts/kylin-ci.mjs build
+            dsh-kylin-builder sh -c 'set -eu; rm -f /usr/bin/update-desktop-database; chown -R node:node /workspace /home/node; exec runuser -u node --preserve-environment -- env HOME=/home/node PATH="/opt/node24/bin:$PATH" node scripts/kylin-ci.mjs build'
       - name: Return build files to the runner user
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
       - name: Install Chromium on the Ubuntu host
