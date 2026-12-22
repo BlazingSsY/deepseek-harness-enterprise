@@ -131,6 +131,22 @@ async function assertLivePlugin(page: Page, text = 'Live plugin enabled'): Promi
   expect(await page.evaluate(() => Number(document.documentElement.dataset.liveHits))).toBe(previous + 1)
 }
 
+async function signInEnterprise(page: Page): Promise<void> {
+  // Enterprise sessions stay in memory by default (persistSession: false), so each
+  // Host launch requires signing in through the enterprise overlay before #root unlocks.
+  const dialog = page.getByRole('dialog', { name: 'Account sign-in', exact: true })
+  await dialog.waitFor({ state: 'visible', timeout: 30_000 })
+  await dialog.getByLabel('Account name').fill('fixture-user')
+  await dialog.getByLabel('Password', { exact: true }).fill('FixturePass#2026')
+  const company = dialog.getByRole('combobox', { name: 'Company' })
+  await company.click()
+  const option = page.getByRole('option', { name: 'Fixture Corp', exact: true })
+  await option.waitFor({ state: 'visible', timeout: 10_000 })
+  await option.click()
+  await dialog.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
+}
+
 async function prepareEnterpriseFixtures(
   world: string,
   runtime: PluginRuntime,
@@ -139,6 +155,11 @@ async function prepareEnterpriseFixtures(
   const [key, cert] = await Promise.all([readFile(tls.keyFile), readFile(tls.certFile)])
   const authServer = createHttpsServer({ key, cert }, (request, response) => {
     request.resume()
+    if (request.url === '/auth/companies' && request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ companies: [{ id: 'co-fixture-local-plugin', name: 'Fixture Corp' }] }))
+      return
+    }
     if ((request.url === '/auth/refresh' || request.url === '/auth/login') && request.method === 'POST') {
       const now = Date.now()
       response.writeHead(200, { 'content-type': 'application/json' })
@@ -146,6 +167,7 @@ async function prepareEnterpriseFixtures(
         userId: 'usr_fixture_local_plugin',
         username: 'fixture-user',
         displayName: 'Fixture User',
+        employeeNo: '000001',
         company: 'Fixture Corp',
         department: 'QA',
         accessToken: 'fixture-access-token',
@@ -154,6 +176,11 @@ async function prepareEnterpriseFixtures(
         refreshExpiresAt: now + 86_400_000,
         mustChangePassword: false,
       }))
+      return
+    }
+    if (request.url === '/auth/notifications' && request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ notifications: [] }))
       return
     }
     if (request.url === '/auth/logout' && request.method === 'POST') {
@@ -217,26 +244,6 @@ async function prepareEnterpriseFixtures(
   const homeDir = join(world, 'home')
   await mkdir(homeDir, { recursive: true, mode: 0o700 })
   await chmod(homeDir, 0o700)
-  const credentialsPath = join(homeDir, '.credentials.yaml')
-  await writeFile(credentialsPath, [
-    'version: 1',
-    'records:',
-    '  identity-enterprise/default:',
-    '    kind: grant',
-    '    payload:',
-    '      version: 1',
-    `      authBase: ${JSON.stringify(`${authOrigin}/auth`)}`,
-    '      refreshToken: "fixture-refresh-token"',
-    `      refreshExpiresAt: ${String(Date.now() + 86_400_000)}`,
-    '      profile:',
-    '        userId: "usr_fixture_local_plugin"',
-    '        username: "fixture-user"',
-    '        displayName: "Fixture User"',
-    '        company: "Fixture Corp"',
-    '        department: "QA"',
-    '',
-  ].join('\n'), { mode: 0o600 })
-  await chmod(credentialsPath, 0o600)
   return {
     authOrigin,
     enterpriseEnv: {
@@ -313,7 +320,7 @@ it('installs a local directory through the official form and retains its client 
     await writeFile(join(REPO_ROOT, '.artifacts', 'web-local-plugin-install.log'), server.logs())
   })
   await page.goto(url, { waitUntil: 'load' })
-  await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
+  await signInEnterprise(page)
   await page.getByRole('button', { name: 'Settings', exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
   expect(await page.locator('[data-live-client]').count()).toBe(0)
   await page.getByRole('button', { name: 'Plugins', exact: true }).click()
@@ -332,7 +339,7 @@ it('installs a local directory through the official form and retains its client 
 
   await server.stop()
   await page.goto(await server.start(), { waitUntil: 'load' })
-  await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
+  await signInEnterprise(page)
   await assertLivePlugin(page)
   expect(await readProfile()).toEqual(selected)
   expect(registryRequests).toEqual([])
