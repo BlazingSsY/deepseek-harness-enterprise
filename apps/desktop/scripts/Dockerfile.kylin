@@ -9,7 +9,8 @@ RUN printf '%s\n' \
       libgtk-3-0 libnss3 libatk-bridge2.0-0 libxss1 libasound2 \
       libgbm1 libxkbcommon0 libnotify4 xvfb xauth dbus-x11 \
       musl-tools squashfs-tools desktop-file-utils fonts-noto-cjk xdg-user-dirs \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/bin/update-desktop-database
 
 # Official Node 24 binaries support glibc 2.28; retain Bullseye's glibc 2.31 toolchain.
 # An independent prefix prevents older npm dependencies from surviving archive extraction.
@@ -32,3 +33,16 @@ RUN set -eu; \
 RUN git config --system --add safe.directory /workspace
 
 WORKDIR /workspace
+
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'set -eu' \
+      'if [ "$(id -u)" -eq 0 ]; then' \
+      '  chown -R node:node /workspace /home/node' \
+      '  exec runuser -u node --preserve-environment -- env HOME=/home/node PATH="/opt/node24/bin:${PATH}" "$@"' \
+      'fi' \
+      'exec "$@"' \
+      > /usr/local/bin/kylin-builder-entrypoint.sh \
+    && chmod 0755 /usr/local/bin/kylin-builder-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/kylin-builder-entrypoint.sh"]

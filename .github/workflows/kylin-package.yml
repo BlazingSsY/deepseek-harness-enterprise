@@ -114,7 +114,7 @@ jobs:
             --env DSH_ENTERPRISE_AUTH_BASE --env DSH_ENTERPRISE_GATEWAY_BASE \
             --env DSH_ENTERPRISE_CLIENT_KEY --env DSH_ENTERPRISE_MODELS_JSON \
             --env DSH_ENTERPRISE_CA_CERT \
-            dsh-kylin-builder sh -c 'set -eu; rm -f /usr/bin/update-desktop-database; chown -R node:node /workspace /home/node; exec runuser -u node --preserve-environment -- env HOME=/home/node PATH="/opt/node24/bin:$PATH" node scripts/kylin-ci.mjs build'
+            dsh-kylin-builder node scripts/kylin-ci.mjs build
       - name: Return build files to the runner user
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
       - name: Install Chromium on the Ubuntu host
