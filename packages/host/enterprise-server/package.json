@@ -26,9 +26,11 @@
     "locale/*.json",
     "lib/index.js",
     "static/**",
+    "portal-static/**",
     "lib/types/**/*.d.ts"
   ],
   "scripts": {
+    "build": "tsc -b tsconfig.json && vite build --config admin-ui/vite.config.ts",
     "build:admin-ui": "vite build --config admin-ui/vite.config.ts"
   },
   "license": "MIT",

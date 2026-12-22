@@ -1,20 +1,17 @@
 /**
- * Agent-preset surface plugin, browser half — three surfaces over one roster:
- * a chip on the new-session screen for the session about to start, a
- * read-only label in the session header, and a settings section that lists
- * the roster (selection, the new-task default, a read-only view of each
- * declared composition, and the way into Creator mode).
+ * Agent-preset surface plugin, browser half — two surfaces over one roster:
+ * a chip on the new-session screen for the session about to start, and a
+ * read-only label in the session header. The Settings section and General row
+ * are hidden; their dictionaries and controllers remain for shared copy and
+ * Developer Tools reconciliation.
  *
  * A running session keeps the composition it began with (the host switches a
- * session's preset only before its first turn). That is what splits
- * the choice from the display: the hero chip is before-the-fact, while the
- * header only reports what a session already runs. The default preset is
- * edited where the roster is visible — the settings section's "make default"
- * — so General settings carries no duplicate control for the same field.
- *
- * Coding Tools (General settings) hide PTC and Minimal from the hero menu
- * and Settings roster when off. Hidden saved defaults fall back to Standard;
- * the existing gate clears staged choices while existing sessions keep their composition.
+ * session's preset only before its first turn). That is what splits the
+ * choice from the display: the hero chip is before-the-fact, while the header
+ * only reports what a session already runs. Developer Tools hide PTC and
+ * Minimal from the hero menu when off. Hidden saved defaults fall back to
+ * Standard; the existing gate clears staged choices while existing sessions
+ * keep their composition.
  */
 
 // Type-only: pulls the Session Controller service merge (ctx.sessions).
@@ -38,8 +35,6 @@ import { CreatePluginMenuItem } from './CreatePluginMenuItem.tsx'
 import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
 import { AgentPresetSeat } from './AgentPresetSeat.tsx'
 import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
-import { AgentPresetSection } from './AgentPresetSection.tsx'
-import type { AgentPresetSectionInjected } from './AgentPresetSection.tsx'
 import { AgentPresetSeatController, type AgentPresetStage } from './seat-store.ts'
 import { AgentPresetSectionController } from './section-store.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type AgentPresetSettingsKey } from './locales.ts'
@@ -63,11 +58,11 @@ export { AGENT_PRESET_SETTINGS_NS, writeDefaultPreset } from './settings-store.t
 
 /** Required services (cordis fiber inject). */
 export const inject = [
-  'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms',
+  'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms',
 ]
 
 /**
- * Mount the roster surfaces: hero chip, session-header label, settings section.
+ * Mount the roster surfaces: hero chip and session-header label.
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
@@ -151,9 +146,6 @@ export function apply(ctx: ClientContext): void {
     // both an external settings edit and a reconnect can move this row.
     const refresh = (): void => {
       void controller.load()
-      // The section reads the same roster and marks the same default, so a
-      // change made from either surface converges both.
-      if (section.store.getSnapshot().status !== 'idle') void section.load()
       void unboundSeat.load()
       for (const seat of seats.values) void seat.load()
       reconcile()
@@ -175,12 +167,8 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'ui-agent-preset: settings refresh')
 
-  // The settings section's conversational authoring entry: stage the
-  // self-referential preset and land a new session on it. Bound inside the
-  // conversation scope below (the seat and the session flow live there) and
-  // unbound with it, so the section's face reads the current binding per
-  // render and simply hides the button while no flow exists.
-  let creatorDraft: (() => void) | undefined
+  // The conversational authoring entry stages the self-referential preset and
+  // lands a new session on it, bound inside the conversation scope below.
   ctx.inject(['slots', 'conversation', 'sessions', 'uiWorkspace'], (scope: ClientContext) => {
     const seatInjected = (sessionId: SessionId | undefined): AgentPresetSeatInjected => {
       const binding = sessionId === undefined ? undefined : ctx.sessions.binding(sessionId)
@@ -222,7 +210,6 @@ export function apply(ctx: ClientContext): void {
     }
 
     scope.effect(() => {
-      creatorDraft = startCreatorDraft
       const chip = scope.slots.register({
         name: 'conversation.hero.agentPreset',
         locale: 'settings.agentPreset',
@@ -237,7 +224,6 @@ export function apply(ctx: ClientContext): void {
         inject: labelInjected,
       }, AgentPresetLabel)
       return () => {
-        creatorDraft = undefined
         chip()
         label()
       }
@@ -255,37 +241,4 @@ export function apply(ctx: ClientContext): void {
     }, CreatePluginMenuItem))
   })
 
-  /** Capture the exact blank Session one Settings action may update. */
-  const captureBlankSessionSync = (): ((id: string) => Promise<string | undefined>) => {
-    const summary = Object.values(ctx.sessions.list.getSnapshot().byId)
-      .find(session => session.blank && (session.retainedBy.mainView ?? 0) > 0)
-    const binding = summary === undefined ? undefined : ctx.sessions.binding(summary.id)
-    const seat = binding === undefined ? undefined : seatFor(binding)
-    const sessionId = seat?.blankSessionId()
-    return async (id: string) => {
-      if (seat === undefined || sessionId === undefined || binding === undefined
-        || seats.get(binding) !== seat) return undefined
-      return await seat.syncBlankSession(sessionId, id)
-    }
-  }
-
-  const sectionInjected = (): AgentPresetSectionInjected => ({
-    hooks: { agentPresetSection: section.store, developerTools: ctx.configForms.developerTools.enabled },
-    load: () => section.load(),
-    view: (id: string) => section.view(id),
-    closeView: () => { section.closeView() },
-    ...creatorDraft === undefined ? {} : { startCreatorDraft: creatorDraft },
-    makeDefault: (id: string) => section.makeDefault(id, captureBlankSessionSync()),
-  })
-
-  // Ordered after Models: choosing a model is routine, and composing an
-  // agent is the deployment-shaping act behind it.
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
-    name: 'settings.section',
-    id: 'agent-presets',
-    order: 20,
-    label: () => ctx.locale.bind('settings.agentPreset')('nav'),
-    locale: 'settings.agentPreset',
-    inject: sectionInjected,
-  }, AgentPresetSection))
 }

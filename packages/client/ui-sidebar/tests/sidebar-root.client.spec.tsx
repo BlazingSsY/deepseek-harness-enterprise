@@ -207,7 +207,7 @@ describe('SidebarRoot shell', () => {
     expect(startSession).not.toHaveBeenCalled()
   })
 
-  it('renders the single-row [logo] | [title] fallback without build metadata', () => {
+  it('renders the single-row [emblem] [title] fallback without build metadata', () => {
     // Build metadata never reaches the brand row; it stays in About/Diagnostics.
     vi.stubEnv('DSH_CLIENT_COMMIT_HASH', '0123456')
     vi.stubEnv('DSH_CLIENT_GIT_DIRTY', 'true')
@@ -228,10 +228,11 @@ describe('SidebarRoot shell', () => {
     />)
 
     const identity = container.querySelector(`.${css.brandIdentity}`)!
-    expect(Array.from(identity.children, child => child.className)).toEqual([css.brandMark, css.brandDivider, css.brandName])
+    expect(Array.from(identity.children, child => child.className)).toEqual([css.brandMark, css.brandName])
     const mark = identity.querySelector('img[alt=""]')!
-    expect(mark.getAttribute('height')).toBe('20')
-    expect(mark.getAttribute('width')).toBe('65')
+    expect(mark.getAttribute('height')).toBe('24')
+    expect(mark.getAttribute('width')).toBe('24')
+    expect(mark.getAttribute('src')).toContain('avic-logo.png')
     expect(identity.querySelector(`.${css.brandName}`)?.textContent).toBe('JZ Harness')
     expect(screen.queryByText(/1\.2\.3/)).toBeNull()
     expect(container.querySelector('[data-copy-version]')).toBeNull()

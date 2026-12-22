@@ -1,7 +1,9 @@
-/* Official brand mark artwork: the horizontal combination wordmark or the
-   square emblem, blue on a transparent canvas so both themes read it. */
+/* Official brand mark artwork: the square emblem, blue on a transparent
+   canvas so both themes read it. */
 .mark {
   display: block;
+  width: auto;
   object-fit: contain;
+  flex-shrink: 0;
   user-select: none;
 }

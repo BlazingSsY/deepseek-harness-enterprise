@@ -51,6 +51,7 @@
 
       <div class="brand-footer">
         <span id="meta-version" class="meta-pill">版本 v0.1.1</span>
+        <button type="button" id="check-update-btn" class="update-link-btn">检查更新</button>
         <span id="meta-ca" class="meta-pill">证书检测中...</span>
         <span id="meta-mode" class="meta-pill hidden">绿色便携版</span>
       </div>
@@ -63,6 +64,7 @@
           <p id="form-subtitle">请使用企业分配的工号或账号登录工作区</p>
         </div>
 
+        <button type="button" id="update-banner" class="update-banner hidden"></button>
         <div id="notice-banner" class="banner banner-info hidden" role="status"></div>
         <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
 
@@ -105,10 +107,6 @@
           </div>
 
           <div class="options-row">
-            <label class="checkbox-label">
-              <input id="remember-checkbox" type="checkbox" />
-              <span>记住账号（不保存明文密码）</span>
-            </label>
             <button type="button" id="toggle-server-btn" class="link-btn">服务器设置</button>
           </div>
 

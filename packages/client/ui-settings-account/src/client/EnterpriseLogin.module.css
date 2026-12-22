@@ -85,6 +85,14 @@
   text-align: left;
 }
 
+.changeNotice {
+  margin: -8px 0 14px;
+  color: #646a73;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
 .form {
   display: grid;
   gap: 13px;

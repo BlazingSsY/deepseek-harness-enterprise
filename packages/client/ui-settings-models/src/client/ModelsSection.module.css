@@ -281,6 +281,26 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.checkboxLabel {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.checkboxLabel input {
+  margin: 2px 0 0;
+  flex: none;
+}
+
+.checkboxLabel:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .helpButton {
   width: 16px;
   height: 16px;
@@ -1037,4 +1057,35 @@ select.input {
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
+}
+
+.enterpriseSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.enterpriseProviderTitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.customModelsHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+}
+
+.customModelsTitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }

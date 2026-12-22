@@ -12,6 +12,23 @@ const installControls = vi.hoisted(() => vi.fn(() => ({ update: vi.fn(), dispose
 vi.mock('../src/preload-menu.ts', () => ({ installWindowsMenu: () => ({ update: menuUpdate, dispose: menuDispose }) }))
 vi.mock('../src/preload-window-controls.ts', () => ({ installLinuxWindowControls: installControls }))
 
+type MockCanvasContext = Pick<CanvasRenderingContext2D, 'fillStyle' | 'clearRect' | 'fillRect'> & {
+  getImageData: (sx: number, sy: number, sw: number, sh: number) => { data: Uint8ClampedArray }
+}
+
+/** Build a minimal 2D context whose pixels derive from the current fillStyle string. */
+function mockCanvasContext(pixels: (fillStyle: string) => Uint8ClampedArray): CanvasRenderingContext2D {
+  const context: MockCanvasContext = {
+    fillStyle: '',
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    getImageData: () => ({
+      data: pixels(typeof context.fillStyle === 'string' ? context.fillStyle : ''),
+    }),
+  }
+  return context as CanvasRenderingContext2D
+}
+
 afterEach(() => {
   window.dispatchEvent(new Event('pagehide'))
   document.documentElement.removeAttribute('data-windows-titlebar')
@@ -61,9 +78,8 @@ it.each(['darwin'] as const)('does not install Windows controls on %s', (platfor
 it.each(['win32'] as const)('yields a transparent caption to the enterprise login overlay on %s', async (platform) => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
   vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
-  const context = { fillStyle: '', clearRect: vi.fn(), fillRect: vi.fn(),
-    getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }) }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(mockCanvasContext(() => new Uint8ClampedArray([0, 0, 0, 0])))
   document.documentElement.lang = 'en'
   syncWindowsAppearance()
   window.dispatchEvent(new Event('DOMContentLoaded'))
@@ -86,9 +102,8 @@ it.each(['win32'] as const)('yields a transparent caption to the enterprise logi
 it.each(['win32'] as const)('falls back to the dark theme palette before styles resolve on %s', (platform) => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
   vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
-  const context = { fillStyle: '', clearRect: vi.fn(), fillRect: vi.fn(),
-    getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }) }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(mockCanvasContext(() => new Uint8ClampedArray([0, 0, 0, 0])))
   document.documentElement.lang = 'en'
   document.body.setAttribute('data-ds-dark-theme', '')
   syncWindowsAppearance()
@@ -103,12 +118,9 @@ it.each(['win32'] as const)('synchronizes live language and palette changes on %
     backgroundColor: document.body.hasAttribute('data-ds-dark-theme') ? 'oklch(0.2 0 0)' : 'hsl(0 0% 100%)',
     color: 'black',
   }) as CSSStyleDeclaration)
-  const context = {
-    fillStyle: '', clearRect: vi.fn(), fillRect: vi.fn(),
-    getImageData: () => ({ data: new Uint8ClampedArray(context.fillStyle === 'black'
-      ? [0, 0, 0, 255] : context.fillStyle.startsWith('oklch') ? [27, 27, 28, 255] : [255, 255, 255, 255]) }),
-  }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCanvasContext(fillStyle =>
+    new Uint8ClampedArray(fillStyle === 'black'
+      ? [0, 0, 0, 255] : fillStyle.startsWith('oklch') ? [27, 27, 28, 255] : [255, 255, 255, 255])))
   document.documentElement.lang = 'en'
   syncWindowsAppearance()
   expect(send).not.toHaveBeenCalled()

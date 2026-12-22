@@ -22,7 +22,7 @@ The controller exposes enterprise identity to the Web and Desktop clients throug
 
 `startSignIn({ username, password })` authenticates an enterprise account. If the returned state requires a password change, use `changePassword({ oldPassword, newPassword })`. `cancelSignIn(attemptId)` targets the named attempt. `retryStartupRefresh()` retries startup renewal when the snapshot offers it.
 
-`getState()` returns the current account projection. `watch(signal)` emits the initial available snapshot and subsequent changes. `getProfile()` reads the cached public profile and returns `null` outside a fully signed-in session. The account projection contains public profile and attempt information.
+`listNotifications(signal?)` pulls published client notifications for the signed-in account and returns an empty list while signed out. `getState()` returns the current account projection. `watch(signal)` emits the initial available snapshot and subsequent changes. `getProfile()` reads the cached public profile and returns `null` outside a fully signed-in session. The account projection contains public profile and attempt information.
 
 Call `hasRunningAccountTasks()` before showing sign-out confirmation. `signOut()` delegates local credential removal and background revocation to the identity service.
 

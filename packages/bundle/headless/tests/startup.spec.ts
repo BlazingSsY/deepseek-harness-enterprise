@@ -376,6 +376,10 @@ describe('systemPolicy enforcement for headless options (T35, T38)', () => {
         run() { throw new Error('unused') },
         start() { throw new Error('unused') },
       } as never)
+      ctx.provide('sandboxPolicy', {
+        defaultMode: 'workspace-write',
+        allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
+      })
       await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: true })
       await ctx.plugin(PermissionPresetService, {
         presets: {

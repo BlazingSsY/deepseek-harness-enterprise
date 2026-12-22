@@ -4,6 +4,138 @@ const crypto = require('crypto');
 const net = require('net');
 
 const CERT_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
+const EXTENDED_KEY_USAGE_OID = '2.5.29.37';
+const SERVER_AUTH_EKU_OID = '1.3.6.1.5.5.7.3.1';
+
+function readDerElement(buffer, offset) {
+  if (!Buffer.isBuffer(buffer) || offset < 0 || offset >= buffer.length) return null;
+  let pos = offset;
+  const tag = buffer[pos];
+  pos += 1;
+  if ((tag & 0x1f) === 0x1f) {
+    let guard = 0;
+    while (pos < buffer.length && (buffer[pos] & 0x80) !== 0) {
+      pos += 1;
+      guard += 1;
+      if (guard > 4) return null;
+    }
+    if (pos >= buffer.length) return null;
+    pos += 1;
+  }
+  if (pos >= buffer.length) return null;
+  let length = buffer[pos];
+  pos += 1;
+  if (length === 0x80) return null;
+  if ((length & 0x80) !== 0) {
+    const lengthBytes = length & 0x7f;
+    if (lengthBytes === 0 || lengthBytes > 4 || pos + lengthBytes > buffer.length) return null;
+    length = 0;
+    for (let i = 0; i < lengthBytes; i += 1) {
+      length = length * 256 + buffer[pos];
+      pos += 1;
+    }
+  }
+  const contentStart = pos;
+  const end = contentStart + length;
+  if (end > buffer.length) return null;
+  return { tag, contentStart, contentLength: length, end };
+}
+
+function readDerChildren(buffer, container) {
+  if (!container) return null;
+  const children = [];
+  let offset = container.contentStart;
+  while (offset < container.end) {
+    const child = readDerElement(buffer, offset);
+    if (!child || child.end > container.end) return null;
+    children.push(child);
+    offset = child.end;
+  }
+  return offset === container.end ? children : null;
+}
+
+function decodeDerOid(buffer, element) {
+  if (!element || element.tag !== 0x06) return '';
+  const bytes = buffer.subarray(element.contentStart, element.end);
+  if (bytes.length === 0) return '';
+  const parts = [];
+  let value = 0;
+  let inArc = false;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i];
+    if (!inArc && byte === 0x80) return '';
+    inArc = true;
+    value = value * 128 + (byte & 0x7f);
+    if (!Number.isSafeInteger(value)) return '';
+    if ((byte & 0x80) === 0) {
+      if (parts.length === 0) {
+        if (value < 40) {
+          parts.push(0, value);
+        } else if (value < 80) {
+          parts.push(1, value - 40);
+        } else {
+          parts.push(2, value - 80);
+        }
+      } else {
+        parts.push(value);
+      }
+      value = 0;
+      inArc = false;
+    }
+  }
+  if (inArc) return '';
+  return parts.join('.');
+}
+
+function readLeafExtendedKeyUsage(leafCert) {
+  const raw = leafCert && leafCert.raw;
+  if (!Buffer.isBuffer(raw)) return { present: false, hasServerAuth: false };
+  const certSeq = readDerElement(raw, 0);
+  if (!certSeq || certSeq.tag !== 0x30 || certSeq.end !== raw.length) {
+    return { present: false, hasServerAuth: false };
+  }
+  const certChildren = readDerChildren(raw, certSeq);
+  if (!certChildren || certChildren.length < 3) return { present: false, hasServerAuth: false };
+  const tbs = certChildren[0];
+  if (!tbs || tbs.tag !== 0x30) return { present: false, hasServerAuth: false };
+  const tbsChildren = readDerChildren(raw, tbs);
+  if (!tbsChildren) return { present: false, hasServerAuth: false };
+  const extensionsWrapper = tbsChildren.find((element) => element.tag === 0xa3);
+  if (!extensionsWrapper) return { present: false, hasServerAuth: false };
+  const extensionsSeq = readDerElement(raw, extensionsWrapper.contentStart);
+  if (!extensionsSeq || extensionsSeq.tag !== 0x30 || extensionsSeq.end !== extensionsWrapper.end) {
+    return { present: false, hasServerAuth: false };
+  }
+  const extensionItems = readDerChildren(raw, extensionsSeq);
+  if (!extensionItems) return { present: false, hasServerAuth: false };
+  for (const extension of extensionItems) {
+    if (extension.tag !== 0x30) continue;
+    const fields = readDerChildren(raw, extension);
+    if (!fields || fields.length < 2) continue;
+    const oid = decodeDerOid(raw, fields[0]);
+    if (oid !== EXTENDED_KEY_USAGE_OID) continue;
+    const extnValue = fields[fields.length - 1];
+    if (extnValue.tag !== 0x04) return { present: true, hasServerAuth: false };
+    const ekuSeq = readDerElement(raw, extnValue.contentStart);
+    if (!ekuSeq || ekuSeq.tag !== 0x30 || ekuSeq.end !== extnValue.end) {
+      return { present: true, hasServerAuth: false };
+    }
+    const purposeOids = readDerChildren(raw, ekuSeq);
+    if (!purposeOids) return { present: true, hasServerAuth: false };
+    const hasServerAuth = purposeOids.some(
+      (item) => item.tag === 0x06 && decodeDerOid(raw, item) === SERVER_AUTH_EKU_OID,
+    );
+    return { present: true, hasServerAuth };
+  }
+  return { present: false, hasServerAuth: false };
+}
+
+function verifyLeafServerAuthEku(leafCert) {
+  const eku = readLeafExtendedKeyUsage(leafCert);
+  if (!eku.present) return { ok: true, reason: 'leaf_eku_absent' };
+  if (!eku.hasServerAuth) return { ok: false, reason: 'leaf_eku_missing_server_auth' };
+  return { ok: true, reason: 'leaf_eku_server_auth' };
+}
 
 /**
  * Normalize hostname for comparison (lowercase, strip trailing dot & IPv6 brackets).
@@ -88,6 +220,11 @@ function matchesCertificateIdentity(leafCert, normalizedHost) {
 function verifyCertificateChain(leafCert, intermediates, caCerts, nowMs) {
   if (!isCertificateWithinValidity(leafCert, nowMs)) {
     return { ok: false, reason: 'leaf_expired_or_not_yet_valid' };
+  }
+
+  const ekuResult = verifyLeafServerAuthEku(leafCert);
+  if (!ekuResult.ok) {
+    return { ok: false, reason: ekuResult.reason };
   }
 
   const validCas = caCerts.filter(
@@ -324,6 +461,7 @@ module.exports = {
   isCertificateWithinValidity,
   matchesCertificateIdentity,
   verifyCertificateChain,
+  verifyLeafServerAuthEku,
   verifyCertificateForHost,
   extractElectronCertChain,
   createElectronCertVerifyProc,

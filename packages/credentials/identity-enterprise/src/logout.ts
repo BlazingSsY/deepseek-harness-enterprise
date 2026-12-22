@@ -1,6 +1,32 @@
 /** In-memory retry of a refresh token revocation. */
 import { assertHttpsAuthBase, EnterpriseAuthError } from './protocol.ts'
 
+/** Time allowed for one best-effort shutdown revocation request. */
+const BOUNDED_LOGOUT_TIMEOUT_MS = 2_500
+
+/**
+ * Send one bounded best-effort revocation request without retrying.
+ * @param authBase - configured HTTPS issuer of the refresh token.
+ * @param refreshToken - refresh token to revoke.
+ * @param timeoutMs - maximum time allowed for the request and response.
+ * @returns after the request settles; transport, timeout and malformed URL failures are ignored.
+ */
+export async function revokeOnceBounded(authBase: string, refreshToken: string, timeoutMs = BOUNDED_LOGOUT_TIMEOUT_MS): Promise<void> {
+  try {
+    const url = assertHttpsAuthBase(authBase) + '/logout'
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ refreshToken }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    void response.body?.cancel().catch(() => undefined)
+  } catch {
+    // Shutdown revocation is strictly best-effort and never delays process exit with errors.
+  }
+}
+
 /**
  * Revoke a captured grant after it has been removed from local storage.
  * @param authBase - configured HTTPS issuer of the removed grant.

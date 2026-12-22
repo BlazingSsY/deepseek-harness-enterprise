@@ -1,7 +1,11 @@
 /** Exercise the `.xlsx` template, preview, import, and export routes end to end. */
-import { describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { buildUserXlsx, parseUserXlsx } from '../src/xlsx/user-xlsx.ts'
-import { COMPANY_C1_ID, credential, expectApiError, MEMBER_ID, tokenBody, userAdminFixture } from './admin-users-fixture.ts'
+import { UserAdminService } from '../src/services/user-admin-service.ts'
+import type { EnterpriseUserId } from '../src/types.ts'
+import { COMPANY_C1_ID, credential, expectApiError, MEMBER_ID, START, tokenBody, userAdminFixture } from './admin-users-fixture.ts'
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const HEADERS = ['账号名', '用户名', '工号', '公司', '部门', '初始密码']
@@ -74,6 +78,24 @@ describe('xlsx user bulk import', () => {
     }
   })
 
+  it('T13 ignores sparse cells beyond the effective header width and defaults missing cells to empty', async () => {
+    const fixture = await userAdminFixture()
+    const secret = credential()
+    const bytes = importFile([
+      ['sparse.ok', '稀疏用户', '0099', 'C1', '综合部', secret, 'extra-column'],
+      ['sparse.missing', '缺字段', '0100', 'C1', '', secret],
+    ])
+    const preview = await responseBody(await upload(fixture, bytes, '/admin/api/users/import/preview'))
+    expect(preview['total']).toBe(2)
+    expect(preview['validCount']).toBe(1)
+    expect(preview['errorCount']).toBe(1)
+    const rows = preview['rows'] as Array<Record<string, unknown>>
+    expect(rows[0]).toMatchObject({ username: 'sparse.ok', displayName: '稀疏用户', status: 'ok' })
+    expect(rows[1]).toMatchObject({ username: 'sparse.missing', department: '', status: 'error' })
+    const imported = await responseBody(await upload(fixture, bytes))
+    expect(imported).toMatchObject({ created: 1, failed: 1 })
+  })
+
   it('previews an xlsx read-only with Excel row numbers and no writes', async () => {
     const fixture = await userAdminFixture()
     const secret = credential()
@@ -132,7 +154,25 @@ describe('xlsx user bulk import', () => {
     await expectApiError(await upload(fixture, Buffer.from('this is not a zip file at all.......')), 400, 'invalid_request', 'file')
     const tooBig = Buffer.alloc(10 * 1024 * 1024 + 1)
     await expectApiError(await upload(fixture, tooBig), 400, 'invalid_request')
+    const malformedPreview = await upload(fixture, Buffer.from('not a zip file'), '/admin/api/users/import/preview')
+    await expectApiError(malformedPreview, 400, 'invalid_request', 'file')
+    const missingHeader = buildUserXlsx({ headers: ['账号名', '用户名'], rows: [['u9301', 'Name']], textColumns: [0] })
+    await expectApiError(await upload(fixture, missingHeader), 400, 'invalid_request')
+    await expectApiError(await upload(fixture, missingHeader, '/admin/api/users/import/preview'), 400, 'invalid_request')
+    const shortRows = buildUserXlsx({ headers: HEADERS, rows: [['u9302', 'Name']], textColumns: [2] })
+    const preview = await upload(fixture, shortRows, '/admin/api/users/import/preview')
+    expect(preview.status).toBe(200)
+    await preview.json()
     expect(fixture.rows("SELECT COUNT(*) AS count FROM users WHERE role = 'user'")).toEqual([{ count: 1 }])
+  })
+
+  it('rejects an xlsx upload whose header row reaches the 129th column DY1', async () => {
+    const fixture = await userAdminFixture()
+    const headers = Array.from({ length: 129 }, (_, index) => index === 128 ? 'overflow' : 'h' + String(index))
+    const bytes = buildUserXlsx({ headers, rows: [], textColumns: [] })
+    expect(bytes.toString('utf8')).toContain('<c r="DY1" t="inlineStr">')
+    await expectApiError(await upload(fixture, bytes), 400, 'invalid_request', 'file')
+    await expectApiError(await upload(fixture, bytes, '/admin/api/users/import/preview'), 400, 'invalid_request', 'file')
   })
 
   it('exports the filtered user list as an xlsx with text employee numbers', async () => {
@@ -223,6 +263,97 @@ describe('xlsx user bulk import', () => {
       method: 'POST', headers: { authorization: 'Bearer ' + member, 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
       body: new Uint8Array(importFile([])),
     })
-    expect(preview.status).toBe(403)
+    expect(preview.status).toBe(401)
+    expect(await preview.json()).toEqual({ error: { code: 'unauthorized', message: '缺少有效的访问令牌' } })
+  })
+
+  it('covers direct CSV preview/import, lookups, and service closing branches', async () => {
+    const fixture = await userAdminFixture()
+    const db = new DatabaseSync(fixture.dbPath, { timeout: 5_000 })
+    const service = new UserAdminService(db, () => START)
+    onTestFinished(async () => {
+      await service.close()
+      if (db.isOpen) db.close()
+    })
+    const memberId = brandString<EnterpriseUserId>(MEMBER_ID)
+    const missingUserId = brandString<EnterpriseUserId>('usr_' + '0'.repeat(32))
+    expect(service.get(memberId)?.username).toBe('u1001')
+    expect(service.get(missingUserId)).toBeUndefined()
+    const secret = credential()
+    expect(await service.importCsv('a,"unterminated')).toEqual({ kind: 'invalid_request', field: 'csv' })
+    expect(await service.importCsv('username,displayName\nu1,n')).toMatchObject({ kind: 'invalid_request' })
+    expect(service.previewCsv('a,"unterminated')).toEqual({ kind: 'invalid_request', field: 'csv' })
+    expect(service.previewCsv('username,displayName\nu1,n')).toMatchObject({ kind: 'invalid_request' })
+    const header = 'username,displayName,employeeNo,company,department,password'
+    const previewCsv = [
+      header,
+      'p1,Name,emp-p1,C1,D1,' + secret,
+      'p2,Name,emp-p2,C1,NewDept,' + secret,
+      ',Name,emp-empty,C1,D1,' + secret,
+      'p3,Name,emp-p3,C1,D1,short',
+      'p4,Name,emp-p4,missing,D1,' + secret,
+      'p1,Name,emp-dupe,C1,D1,' + secret,
+      'p5,Name,emp-p5,C1,D1,' + secret,
+      'p6,Name,emp-p5,C1,D1,' + secret,
+      'u1001,Name,emp-u1001,C1,D1,' + secret,
+      'p7,Name,1001,C1,D1,' + secret,
+      'li ming,Name,emp-space,C1,D1,' + secret,
+      'p9,Name,emp-p9,C1,D1',
+      'p10,Name,,C1,D1,' + secret,
+    ].join('\n')
+    const preview = service.previewCsv(previewCsv)
+    expect(preview.kind).toBe('success')
+    if (preview.kind === 'success') {
+      expect(preview.total).toBeGreaterThan(0)
+      expect(preview.rows.some(row => row.code === 'username_whitespace')).toBe(true)
+      expect(preview.rows.some(row => row.code === 'duplicate_employee_no_in_file')).toBe(true)
+      expect(preview.rows.some(row => row.code === 'employee_no_taken')).toBe(true)
+      expect(preview.rows.some(row => row.code === 'company_not_found')).toBe(true)
+    }
+    const importCsv = [
+      header,
+      'i1,Name,emp-i1,C1,D1,short',
+      'i2,,emp-i2,C1,D1,' + secret,
+      'i3,Name,emp-i3,C1,D1,' + secret,
+      'i3,Name,emp-dup,C1,D1,' + secret,
+      'i5,Name,emp-i5,C1,D1,' + secret,
+      'i6,Name,emp-i5,C1,D1,' + secret,
+      'i7,Name,emp-i7,missing,D1,' + secret,
+      'i9,Name,emp-i9,C1',
+    ].join('\n')
+    expect((await service.importCsv(importCsv)).kind).toBe('success')
+    const pending = service.importCsv([header, 'i8,Name,emp-i8,C1,Missing,' + secret].join('\n'))
+    db.prepare("INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) VALUES ('cmp_race', 'Race', NULL, 0, ?, ?)").run(START, START)
+    const race = service.importCsv([header, 'race1,Name,emp-race,Race,D1,' + secret].join('\n'))
+    db.prepare("DELETE FROM companies WHERE id = 'cmp_race'").run()
+    expect(await race).toMatchObject({
+      kind: 'success', created: 0, errors: [expect.objectContaining({ code: 'company_not_found', field: 'company' })],
+    })
+    expect((await pending).kind).toBe('success')
+
+    const closer = new UserAdminService(db, () => START)
+    const closing = closer.close()
+    await closing
+    expect(await closer.importCsv(header)).toEqual({ kind: 'service_unavailable' })
+    expect(closer.previewRows([])).toEqual({ kind: 'service_unavailable' })
+    expect(await closer.resetPassword(memberId, secret, true)).toEqual({ kind: 'service_unavailable' })
+    expect(await service.resetPassword(memberId, 'short', true))
+      .toEqual({ kind: 'invalid_request', field: 'password' })
+    expect(await service.resetPassword(missingUserId, secret, true)).toEqual({ kind: 'not_found' })
+
+    const racingCloser = new UserAdminService(db, () => START)
+    db.prepare("INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) VALUES ('cmp_race2', 'Race2', NULL, 0, ?, ?)").run(START, START)
+    const racingImport = racingCloser.importCsv([header, 'race2,Name,emp-race2,Race2,D1,' + secret].join('\n'))
+    const racingClose = racingCloser.close()
+    expect(await racingImport).toEqual({ kind: 'service_unavailable' })
+    await racingClose
+
+    const disappearing = new UserAdminService(db, () => START)
+    db.exec('CREATE TRIGGER vanish_user AFTER UPDATE ON users BEGIN DELETE FROM users WHERE id = NEW.id; END')
+    expect(() => disappearing.edit(memberId, { displayName: ' vanished ' })).toThrow(/disappeared/u)
+    db.exec('DROP TRIGGER vanish_user')
+    expect(() => disappearing.edit(memberId, { displayName: 'ok' })).not.toThrow()
+    db.exec('PRAGMA foreign_keys = OFF; DELETE FROM departments; DELETE FROM companies')
+    expect(service.firstCompanyName()).toBeUndefined()
   })
 })

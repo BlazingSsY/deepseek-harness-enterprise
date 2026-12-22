@@ -120,13 +120,14 @@ export class CredentialsController extends TypertRemoteService {
     await this.write(request.ref, () => credentials.unset(branded))
   }
 
-  /** Reject remote credential mutations while enterprise deployment config owns credentials. */
+  /** Reject remote credential mutations for reserved enterprise references; custom model keys stay writable. */
   private guardEnterpriseWrite(op: 'set' | 'unset', ref: string): void {
     if (this.ctx.get('enterpriseConfig') === undefined) return
+    if (ref !== 'INTRANET_API_KEY') return
     this.ctx.logger.warn(`model.config.write_rejected op=credentials.${op} ref=${ref}`)
     throw new RemoteError(
       'credential/rejected',
-      'Credentials are managed by the enterprise deployment',
+      'Credential reference is reserved by the enterprise deployment',
       { ref },
     )
   }

@@ -20,7 +20,8 @@ describe('dsh-headless agent identity', () => {
     }>
     const systemPrompt = patches.find(patch => patch.id === 'system-prompt')
     expect(systemPrompt?.config?.personaPrefix)
-      .toBe('You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.')
+      .toBe('你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。')
+    expect(systemPrompt?.config?.personaPrefix).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     // The locked harness:identity section stays mounted (includeHarnessIdentity unset).
     expect(systemPrompt?.config?.includeHarnessIdentity).toBeUndefined()
     expect(content).not.toContain('powered by the {{model}} model')

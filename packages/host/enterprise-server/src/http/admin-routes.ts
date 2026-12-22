@@ -7,15 +7,17 @@ import { mapUserImportHeaders, parseUserCsv, USER_IMPORT_FIELDS, type UserImport
 import type { AdminUserQuery } from '../db/repository.ts'
 import type { AuditLogService } from '../services/audit-log-service.ts'
 import { AdminAuditRecorder } from '../services/audit-log-service.ts'
-import type { AuthService } from '../services/auth-service.ts'
+import { isValidPasswordLength, type AuthService } from '../services/auth-service.ts'
 import type { ClientKeyService } from '../services/client-key-service.ts'
 import type { ModelAdminService, ModelWriteResult } from '../services/model-admin-service.ts'
+import { isNotificationStatus, type NotificationAdminService, type NotificationWriteResult } from '../services/notification-service.ts'
 import type { OrgAdminService } from '../services/org-admin-service.ts'
 import type { OverviewService } from '../services/overview-service.ts'
 import type { SessionService } from '../services/session-service.ts'
 import type { SettingsService } from '../services/settings-service.ts'
+import type { TokenUsageQuery, TokenUsageService } from '../services/token-usage-service.ts'
 import type { UpstreamProbeService } from '../services/upstream-probe-service.ts'
-import { parseUpstreamBaseUrl, sameUpstreamBaseUrl } from '../services/upstream-probe-service.ts'
+import { isCrossOriginUpstreamChange, parseUpstreamBaseUrl } from '../services/upstream-probe-service.ts'
 import {
   parseNewUser, type UserAdminResult, type UserAdminService, type UserEditInput, type UserImportRow,
 } from '../services/user-admin-service.ts'
@@ -23,8 +25,8 @@ import type { EnterpriseUserId } from '../types.ts'
 import { buildUserXlsx, parseUserXlsx, type XlsxRow, type XlsxSheet } from '../xlsx/user-xlsx.ts'
 import { authenticateAdminRequest } from './admin-guard.ts'
 import {
-  createChangePasswordHandler, createLoginHandler, readJsonObject, readJsonRequest, readRequestBytes, readRequestText,
-  writeAuthResponse,
+  createAdminLogoutHandler, createAdminRefreshHandler, createChangePasswordHandler, createLoginHandler, readJsonObject, readJsonRequest,
+  readRequestBytes, readRequestText, writeAuthResponse,
 } from './auth-routes.ts'
 import { serializeEnterpriseError } from './errors.ts'
 
@@ -102,6 +104,8 @@ export function adminRoutes(auth: AuthService, maxBytes: number, audit?: AdminAu
   return [
     { kind: 'exact', path: '/admin/api/login', handler: createLoginHandler(auth, maxBytes, 'admin', audit) },
     { kind: 'exact', path: '/admin/api/change-password', handler: createChangePasswordHandler(auth, maxBytes, 'admin', audit) },
+    { kind: 'exact', path: '/admin/api/auth/refresh', handler: createAdminRefreshHandler(auth) },
+    { kind: 'exact', path: '/admin/api/auth/logout', handler: createAdminLogoutHandler(auth, audit) },
     {
       kind: 'prefix',
       path: '/admin/api',
@@ -143,7 +147,7 @@ async function clientKeysResponse(
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
-  const path = new URL(req.url ?? '/', 'http://x').pathname
+  const path = new URL(req.url as string, 'http://x').pathname
   if (path === CLIENT_KEYS_PATH) {
     if (req.method === 'GET') return Response.json(keys.list())
     if (req.method === 'POST') {
@@ -204,7 +208,7 @@ export function settingsRoute(
     path: '/admin/api/settings',
     handler: guardedAdminRoute(auth, async (req, userId) => {
       if (req.method === 'GET') return Response.json(settings.read())
-      if (req.method === 'PATCH') {
+      if (req.method === 'PATCH' || req.method === 'PUT') {
         const body = await readJsonObject(req, maxBytes)
         if (body === undefined) {
           logAdminAudit(audit, {
@@ -225,9 +229,124 @@ export function settingsRoute(
         )
       }
       const response = serializeEnterpriseError('method_not_allowed')
-      response.headers.set('allow', 'GET, PATCH')
+      response.headers.set('allow', 'GET, PATCH, PUT')
       return response
     }),
+  }
+}
+
+const NOTIFICATIONS_PATH = '/admin/api/notifications'
+
+function notificationWriteResponse(
+  audit: AdminAuditRecorder | undefined,
+  adminUserId: EnterpriseUserId,
+  action: string,
+  result: NotificationWriteResult,
+  targetId: string | undefined,
+  status: number,
+): Response {
+  if (result.kind === 'success') {
+    logAdminAudit(audit, { adminUserId, action, targetId: targetId ?? String(result.notification.id), result: 'ok' })
+    return Response.json(result.notification, { status })
+  }
+  logAdminAudit(audit, {
+    adminUserId,
+    action,
+    ...(targetId === undefined ? {} : { targetId }),
+    result: 'rejected',
+    errorCode: result.kind,
+  })
+  return result.kind === 'invalid_request'
+    ? serializeEnterpriseError(result.kind, result.field === undefined ? {} : { field: result.field })
+    : serializeEnterpriseError(result.kind)
+}
+
+async function notificationsResponse(
+  req: IncomingMessage,
+  notifications: NotificationAdminService,
+  maxBytes: number,
+  adminUserId: EnterpriseUserId,
+  audit: AdminAuditRecorder | undefined,
+): Promise<Response> {
+  const url = new URL(req.url as string, 'http://x')
+  const suffix = url.pathname.slice(NOTIFICATIONS_PATH.length)
+
+  if (suffix === '') {
+    if (req.method === 'GET') {
+      const status = url.searchParams.get('status')
+      if (status === null || status === '') return Response.json(notifications.list())
+      if (!isNotificationStatus(status)) return serializeEnterpriseError('invalid_request', { field: 'status' })
+      return Response.json(notifications.list(status))
+    }
+    if (req.method !== 'POST') return methodNotAllowed(req, 'GET, POST')
+    const body = await readJsonRequest(req, maxBytes)
+    if (body === undefined) {
+      logAdminAudit(audit, { adminUserId, action: 'notification.create', result: 'rejected', errorCode: 'invalid_request' })
+      return serializeEnterpriseError('invalid_request')
+    }
+    return notificationWriteResponse(
+      audit, adminUserId, 'notification.create', notifications.create(body, adminUserId), undefined, 201,
+    )
+  }
+
+  const match = /^\/([^/]+)(?:\/([^/]+))?$/u.exec(suffix)
+  if (match === null) return serializeEnterpriseError('not_found')
+  let id: string
+  try {
+    id = decodeURIComponent(match[1] as string)
+  } catch {
+    return serializeEnterpriseError('not_found')
+  }
+  const action = match[2]
+
+  if (action === undefined) {
+    if (req.method === 'DELETE') {
+      const result = notifications.remove(id)
+      if (result.kind === 'success') {
+        logAdminAudit(audit, { adminUserId, action: 'notification.delete', targetId: id, result: 'ok' })
+        return new Response(null, { status: 204 })
+      }
+      logAdminAudit(audit, {
+        adminUserId, action: 'notification.delete', targetId: id, result: 'rejected', errorCode: result.kind,
+      })
+      return serializeEnterpriseError(result.kind)
+    }
+    if (req.method !== 'PUT' && req.method !== 'PATCH') return methodNotAllowed(req, 'PUT, PATCH, DELETE')
+    const body = await readJsonRequest(req, maxBytes)
+    if (body === undefined) {
+      logAdminAudit(audit, {
+        adminUserId, action: 'notification.edit', targetId: id, result: 'rejected', errorCode: 'invalid_request',
+      })
+      return serializeEnterpriseError('invalid_request')
+    }
+    return notificationWriteResponse(audit, adminUserId, 'notification.edit', notifications.edit(id, body), id, 200)
+  }
+  if (action === 'publish') {
+    if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
+    return notificationWriteResponse(audit, adminUserId, 'notification.publish', notifications.publish(id), id, 200)
+  }
+  if (action === 'unpublish') {
+    if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
+    return notificationWriteResponse(audit, adminUserId, 'notification.unpublish', notifications.unpublish(id), id, 200)
+  }
+  return serializeEnterpriseError('not_found')
+}
+
+/**
+ * Route administrative notification CRUD, publishing, and retraction.
+ * @param auth - The service that verifies administrator tokens.
+ * @param notifications - The notification management service.
+ * @param maxBytes - Maximum JSON request body size in bytes.
+ * @param audit - Optional recorder for structured and persisted audit records.
+ * @returns The protected notification management API route.
+ */
+export function notificationsRoute(
+  auth: AuthService, notifications: NotificationAdminService, maxBytes: number, audit?: AdminAuditRecorder,
+): WebRoute {
+  return {
+    kind: 'prefix',
+    path: NOTIFICATIONS_PATH,
+    handler: guardedAdminRoute(auth, (req, userId) => notificationsResponse(req, notifications, maxBytes, userId, audit)),
   }
 }
 
@@ -285,6 +404,64 @@ export function overviewRoute(auth: AuthService, overview: OverviewService): Web
   }
 }
 
+function readTokenUsageQuery(req: IncomingMessage): TokenUsageQuery {
+  const params = new URL(req.url as string, 'http://x').searchParams
+  const value = (name: string): string | undefined => {
+    const raw = params.get(name)
+    return raw === null ? undefined : raw
+  }
+  const query: TokenUsageQuery = {}
+  const range = value('range')
+  const startDate = value('startDate')
+  const endDate = value('endDate')
+  const modelId = value('modelId')
+  const companyId = value('companyId')
+  if (range !== undefined) query.range = range
+  if (startDate !== undefined) query.startDate = startDate
+  if (endDate !== undefined) query.endDate = endDate
+  if (modelId !== undefined) query.modelId = modelId
+  if (companyId !== undefined) query.companyId = companyId
+  return query
+}
+
+/**
+ * Route the token usage dashboard report and its CSV export.
+ * @param auth - The service that verifies administrator tokens.
+ * @param usage - The service that aggregates token usage and exports CSV.
+ * @returns The protected token usage API routes.
+ */
+export function tokenUsageRoutes(auth: AuthService, usage: TokenUsageService): WebRoute[] {
+  return [
+    {
+      kind: 'exact',
+      path: '/admin/api/token-usage',
+      handler: guardedAdminRoute(auth, (req) => {
+        if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
+        const result = usage.report(readTokenUsageQuery(req))
+        if (result.kind !== 'success') return serializeEnterpriseError('invalid_request', { field: result.field })
+        return Response.json(result.report)
+      }),
+    },
+    {
+      kind: 'exact',
+      path: '/admin/api/token-usage/export.csv',
+      handler: guardedAdminRoute(auth, (req) => {
+        if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
+        const result = usage.exportCsv(readTokenUsageQuery(req))
+        if (result.kind !== 'success') return serializeEnterpriseError('invalid_request', { field: result.field })
+        return new Response(result.csv, {
+          status: 200,
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': `attachment; filename="${result.filename}"`,
+            'cache-control': 'no-store',
+          },
+        })
+      }),
+    },
+  ]
+}
+
 const AUDIT_LOGS_PATH = '/admin/api/audit-logs'
 
 function positiveIntParam(value: string | null, fallback: number): number {
@@ -308,7 +485,7 @@ export function auditLogsRoute(auth: AuthService, logs: AuditLogService): WebRou
         response.headers.set('allow', 'GET')
         return response
       }
-      const params = new URL(req.url ?? '/', 'http://x').searchParams
+      const params = new URL(req.url as string, 'http://x').searchParams
       const resultFilter = params.get('result')
       const search: { page: number; pageSize: number; action?: string; result?: 'ok' | 'rejected'; adminUsername?: string; keyword?: string } = {
         page: positiveIntParam(params.get('page'), 1),
@@ -355,7 +532,7 @@ export function usersRoute(
   return {
     kind: 'prefix',
     path: USERS_PATH,
-    handler: guardedAdminRoute(auth, (req, userId) => usersResponse(req, users, maxBytes, maxCsvBytes, userId, audit)),
+    handler: guardedAdminRoute(auth, (req, userId) => usersResponse(req, auth, users, maxBytes, maxCsvBytes, userId, audit)),
   }
 }
 
@@ -387,6 +564,7 @@ function auditedUserMutation(
   })
   if (result.kind === 'company_not_found') return serializeEnterpriseError('invalid_request', { field: 'companyId' })
   if (result.kind === 'invalid_department') return serializeEnterpriseError('invalid_request', { field: 'departmentId' })
+  if (result.kind === 'invalid_request') return serializeEnterpriseError(result.kind, { field: result.field })
   return serializeEnterpriseError(result.kind)
 }
 
@@ -414,9 +592,8 @@ function rowsFromCells(rows: readonly XlsxRow[], mapping: Record<UserImportField
     const values = {} as Record<UserImportField, string>
     for (const field of USER_IMPORT_FIELDS) {
       // The credential cell is preserved verbatim; every other field is trimmed.
-      values[field] = field === 'password'
-        ? (row.cells[mapping[field]] ?? '')
-        : (row.cells[mapping[field]] ?? '').trim()
+      const cell = row.sparseCells.get(mapping[field]) ?? ''
+      values[field] = field === 'password' ? cell : cell.trim()
     }
     return { line: row.line, values }
   })
@@ -429,7 +606,7 @@ async function readImportFile(req: IncomingMessage, maxBytes: number): Promise<P
     if (text === undefined) return { invalid: 'invalid_request' }
     const records = parseUserCsv(text)
     if (records === undefined) return { invalid: 'csv' }
-    const mapped = mapUserImportHeaders((records[0] ?? []).map(header => header.trim()))
+    const mapped = mapUserImportHeaders((records[0] as string[]).map(header => header.trim()))
     if ('missing' in mapped) return { invalid: mapped.missing }
     const rows: UserImportRow[] = []
     for (let index = 1; index < records.length; index += 1) {
@@ -529,11 +706,7 @@ async function importPreviewResponse(
     return serializeEnterpriseError('invalid_request', { field: parsed.invalid === 'file' ? 'file' : parsed.invalid })
   }
   const result = users.previewRows(parsed.rows)
-  if (result.kind === 'invalid_request') {
-    logAdminAudit(audit, { adminUserId, action: 'user.import.preview', result: 'rejected', errorCode: result.kind })
-    return serializeEnterpriseError(result.kind, { field: result.field })
-  }
-  if (result.kind === 'service_unavailable') return serializeEnterpriseError(result.kind)
+  if (result.kind !== 'success') return serializeEnterpriseError('service_unavailable')
   logAdminAudit(audit, {
     adminUserId,
     action: 'user.import.preview',
@@ -568,7 +741,7 @@ function usersExportResponse(
   users: UserAdminService,
 ): Response {
   if (req.method !== 'GET') return methodNotAllowed(req, 'GET')
-  const params = new URL(req.url ?? '/', 'http://x').searchParams
+  const params = new URL(req.url as string, 'http://x').searchParams
   const ids = params.get('ids')?.split(',').map(id => id.trim()).filter(id => id !== '')
   const companyId = params.get('companyId')
   const departmentId = params.get('departmentId')
@@ -602,13 +775,14 @@ function usersListQuery(url: URL): AdminUserQuery {
 }
 async function usersResponse(
   req: IncomingMessage,
+  auth: AuthService,
   users: UserAdminService,
   maxBytes: number,
   maxCsvBytes: number,
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
-  const url = new URL(req.url ?? '/', 'http://x')
+  const url = new URL(req.url as string, 'http://x')
   if (url.pathname === USERS_IMPORT_PATH) return importResponse(req, users, maxCsvBytes, adminUserId, audit)
   if (url.pathname === USERS_IMPORT_PREVIEW_PATH) {
     return importPreviewResponse(req, users, maxCsvBytes, adminUserId, audit)
@@ -635,7 +809,7 @@ async function usersResponse(
   if (match === null) return serializeEnterpriseError('not_found')
   let idText: string
   try {
-    idText = decodeURIComponent(match[1] ?? '')
+    idText = decodeURIComponent(match[1] as string)
   } catch {
     return serializeEnterpriseError('not_found')
   }
@@ -648,7 +822,9 @@ async function usersResponse(
   if (action === 'unlock') {
     if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
     req.resume()
-    return auditedUserMutation(audit, adminUserId, 'user.unlock', users.unlock(id), id)
+    const result = users.unlock(id)
+    auth.clearLoginLock(id)
+    return auditedUserMutation(audit, adminUserId, 'user.unlock', result, id)
   }
   if (action !== undefined && action !== 'status' && action !== 'reset-password') {
     return serializeEnterpriseError('not_found')
@@ -671,7 +847,7 @@ async function usersResponse(
   }
   if (action === 'reset-password') {
     const password = body['password']
-    if (typeof password !== 'string' || password.length === 0) {
+    if (typeof password !== 'string' || !isValidPasswordLength(password)) {
       logAdminAudit(audit, { adminUserId, action: auditAction, targetId: id, result: 'rejected', errorCode: 'invalid_request' })
       return serializeEnterpriseError('invalid_request', { field: 'password' })
     }
@@ -680,7 +856,9 @@ async function usersResponse(
       logAdminAudit(audit, { adminUserId, action: auditAction, targetId: id, result: 'rejected', errorCode: 'invalid_request' })
       return serializeEnterpriseError('invalid_request', { field: 'mustChangePassword' })
     }
-    return auditedUserMutation(audit, adminUserId, auditAction, await users.resetPassword(id, password, first ?? true), id)
+    const reset = await users.resetPassword(id, password, first ?? true)
+    auth.clearLoginLock(id)
+    return auditedUserMutation(audit, adminUserId, auditAction, reset, id)
   }
   return editResponse(users, id, body, adminUserId, audit)
 }
@@ -773,7 +951,13 @@ function auditedModelMutation(
   status: number,
 ): Response {
   if (result.kind === 'success') {
-    logAdminAudit(audit, { adminUserId, action, targetId: targetId ?? result.model.id, result: 'ok' })
+    logAdminAudit(audit, {
+      adminUserId,
+      action,
+      targetId: targetId ?? result.model.id,
+      summary: `description=${result.model.description}`,
+      result: 'ok',
+    })
     return Response.json(result.model, { status })
   }
   logAdminAudit(audit, {
@@ -792,11 +976,14 @@ type ProbeBody = {
   upstreamBaseUrl?: unknown
   upstreamModel?: unknown
   upstreamApiKey?: unknown
+  clearUpstreamApiKey?: unknown
   modelId?: unknown
+  syncCapabilities?: unknown
 }
 
 async function probeResponse(
   req: IncomingMessage,
+  models: ModelAdminService,
   probe: UpstreamProbeService,
   maxBytes: number,
   adminUserId: EnterpriseUserId,
@@ -809,14 +996,33 @@ async function probeResponse(
     logAdminAudit(audit, { adminUserId, action: 'model.probe', result: 'rejected', errorCode: 'invalid_request' })
     return serializeEnterpriseError('invalid_request')
   }
-  const { upstreamBaseUrl, upstreamModel, upstreamApiKey, modelId } = body as ProbeBody
+  const {
+    upstreamBaseUrl, upstreamModel, upstreamApiKey, clearUpstreamApiKey: clearRaw, modelId, syncCapabilities: syncRaw,
+  } = body as ProbeBody
+  if (syncRaw !== undefined && typeof syncRaw !== 'boolean') {
+    logAdminAudit(audit, { adminUserId, action: 'model.probe', result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request', { field: 'syncCapabilities' })
+  }
+  if (clearRaw !== undefined && typeof clearRaw !== 'boolean') {
+    logAdminAudit(audit, { adminUserId, action: 'model.probe', result: 'rejected', errorCode: 'invalid_request' })
+    return serializeEnterpriseError('invalid_request', { field: 'clearUpstreamApiKey' })
+  }
+  const syncCapabilities = syncRaw ?? true
+  const clearUpstreamApiKey = clearRaw === true
+  const suppliedKey = typeof upstreamApiKey === 'string' && upstreamApiKey.trim().length > 0 ? upstreamApiKey : undefined
+  if (clearUpstreamApiKey && suppliedKey !== undefined) {
+    logAdminAudit(audit, {
+      adminUserId, action: 'model.probe', ...(pathModelId === undefined ? {} : { targetId: pathModelId }),
+      result: 'rejected', errorCode: 'invalid_request',
+    })
+    return serializeEnterpriseError('invalid_request', { field: 'upstreamApiKey' })
+  }
   const requestedModelId = pathModelId ?? (typeof modelId === 'string' && modelId.length > 0 ? modelId : undefined)
 
   let baseUrl: string | undefined
   let modelName: string | undefined
   let apiKey: string | undefined
   if (requestedModelId !== undefined) {
-    const suppliedKey = typeof upstreamApiKey === 'string' ? upstreamApiKey : undefined
     const stored = probe.resolveModelTarget(requestedModelId, suppliedKey)
     if (stored === undefined) {
       logAdminAudit(audit, {
@@ -829,25 +1035,32 @@ async function probeResponse(
       : undefined
     if (override !== undefined) {
       // The stored credential may only travel to the model's own gateway. Redirecting
-      // the probe to a different base URL without a replacement key is refused.
+      // the probe to a different base URL without a replacement key or explicit clear is refused.
       const validatedOverride = parseUpstreamBaseUrl(override)
-      if (validatedOverride !== undefined && !sameUpstreamBaseUrl(validatedOverride, stored.upstreamBaseUrl)
-        && (suppliedKey === undefined || suppliedKey.trim().length === 0)) {
-        logAdminAudit(audit, {
-          adminUserId, action: 'model.probe', targetId: requestedModelId, result: 'rejected', errorCode: 'invalid_request',
-        })
-        return serializeEnterpriseError('invalid_request', { field: 'upstreamApiKey' })
+      if (validatedOverride !== undefined
+        && stored.upstreamApiKey.length > 0
+        && isCrossOriginUpstreamChange(stored.upstreamBaseUrl, validatedOverride)
+        && suppliedKey === undefined) {
+        if (!clearUpstreamApiKey) {
+          logAdminAudit(audit, {
+            adminUserId, action: 'model.probe', targetId: requestedModelId, result: 'rejected', errorCode: 'cross_origin_api_key_required',
+          })
+          return serializeEnterpriseError('cross_origin_api_key_required')
+        }
+        apiKey = undefined
+      } else {
+        apiKey = clearUpstreamApiKey ? undefined : stored.upstreamApiKey
       }
       baseUrl = validatedOverride ?? override
     } else {
       baseUrl = stored.upstreamBaseUrl
+      apiKey = clearUpstreamApiKey ? undefined : stored.upstreamApiKey
     }
     modelName = typeof upstreamModel === 'string' && upstreamModel.length > 0 ? upstreamModel : stored.upstreamModel
-    apiKey = stored.upstreamApiKey
   } else {
     baseUrl = typeof upstreamBaseUrl === 'string' ? upstreamBaseUrl : undefined
     modelName = typeof upstreamModel === 'string' ? upstreamModel : undefined
-    apiKey = typeof upstreamApiKey === 'string' && upstreamApiKey.length > 0 ? upstreamApiKey : undefined
+    apiKey = clearUpstreamApiKey ? undefined : suppliedKey
   }
 
   const validatedBaseUrl = parseUpstreamBaseUrl(baseUrl)
@@ -865,15 +1078,23 @@ async function probeResponse(
     ...(modelName === undefined ? {} : { upstreamModel: modelName.trim() }),
     ...(apiKey === undefined ? {} : { upstreamApiKey: apiKey }),
   })
+  const updatedModel = outcome.ok && requestedModelId !== undefined && syncCapabilities
+    && outcome.supportsImage !== undefined
+    ? models.syncProbeCapabilities(requestedModelId, outcome.supportsImage)
+    : undefined
+  const modalitySummary = outcome.ok && outcome.supportsImage !== undefined
+    ? `, supportsImage=${String(outcome.supportsImage)}, modality=${outcome.modalityLabel as string}`
+    : ''
+  const descriptionSummary = updatedModel === undefined ? '' : `, description=${updatedModel.description}`
   logAdminAudit(audit, {
     adminUserId,
     action: 'model.probe',
     targetId: requestedModelId ?? 'adhoc',
-    summary: `ok=${outcome.ok}`,
+    summary: `ok=${String(outcome.ok)}${modalitySummary}${descriptionSummary}`,
     result: outcome.ok ? 'ok' : 'rejected',
     ...(outcome.ok ? {} : { errorCode: 'upstream_error' }),
   })
-  return Response.json(outcome)
+  return Response.json(updatedModel === undefined ? outcome : { ...outcome, model: updatedModel })
 }
 
 async function rotateResponse(
@@ -947,7 +1168,7 @@ async function modelsResponse(
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
-  const { pathname } = new URL(req.url ?? '/', 'http://localhost')
+  const { pathname } = new URL(req.url as string, 'http://localhost')
   if (pathname === MODELS_PATH) {
     if (req.method === 'GET') return Response.json(models.list())
     if (req.method !== 'POST') return methodNotAllowed(req, 'GET, POST')
@@ -959,7 +1180,7 @@ async function modelsResponse(
     return auditedModelMutation(audit, adminUserId, 'model.create', models.create(body), undefined, 201)
   }
   if (pathname === MODELS_PROBE_PATH) {
-    return probeResponse(req, probe, maxBytes, adminUserId, audit, undefined)
+    return probeResponse(req, models, probe, maxBytes, adminUserId, audit, undefined)
   }
   if (pathname === MODELS_ROTATE_PATH) {
     return rotateResponse(req, models, maxBytes, adminUserId, audit)
@@ -969,11 +1190,11 @@ async function modelsResponse(
   if (probeMatch !== null) {
     let pathModelId: string
     try {
-      pathModelId = decodeURIComponent(probeMatch[1] ?? '')
+      pathModelId = decodeURIComponent(probeMatch[1] as string)
     } catch {
       return serializeEnterpriseError('not_found')
     }
-    return probeResponse(req, probe, maxBytes, adminUserId, audit, pathModelId)
+    return probeResponse(req, models, probe, maxBytes, adminUserId, audit, pathModelId)
   }
 
   const id = modelId(pathname)
@@ -1102,7 +1323,7 @@ async function companiesResponse(
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
-  const { pathname } = new URL(req.url ?? '/', 'http://x')
+  const { pathname } = new URL(req.url as string, 'http://x')
   const suffix = pathname.slice(COMPANIES_PATH.length)
 
   if (suffix === '') {
@@ -1141,7 +1362,7 @@ async function companiesResponse(
     if (req.method !== 'PUT') return methodNotAllowed(req, 'PUT')
     let companyId: string
     try {
-      companyId = decodeURIComponent(modelsMatch[1] ?? '')
+      companyId = decodeURIComponent(modelsMatch[1] as string)
     } catch {
       return serializeEnterpriseError('not_found')
     }
@@ -1175,7 +1396,7 @@ async function companiesResponse(
     if (req.method !== 'POST') return methodNotAllowed(req, 'POST')
     let companyId: string
     try {
-      companyId = decodeURIComponent(departmentsMatch[1] ?? '')
+      companyId = decodeURIComponent(departmentsMatch[1] as string)
     } catch {
       return serializeEnterpriseError('not_found')
     }
@@ -1207,7 +1428,7 @@ async function companiesResponse(
   if (companyMatch === null) return serializeEnterpriseError('not_found')
   let companyId: string
   try {
-    companyId = decodeURIComponent(companyMatch[1] ?? '')
+    companyId = decodeURIComponent(companyMatch[1] as string)
   } catch {
     return serializeEnterpriseError('not_found')
   }
@@ -1265,12 +1486,12 @@ async function departmentsResponse(
   adminUserId: EnterpriseUserId,
   audit: AdminAuditRecorder | undefined,
 ): Promise<Response> {
-  const { pathname } = new URL(req.url ?? '/', 'http://x')
+  const { pathname } = new URL(req.url as string, 'http://x')
   const match = /^\/([^/]+)$/u.exec(pathname.slice(DEPARTMENTS_PATH.length))
   if (match === null) return serializeEnterpriseError('not_found')
   let departmentId: string
   try {
-    departmentId = decodeURIComponent(match[1] ?? '')
+    departmentId = decodeURIComponent(match[1] as string)
   } catch {
     return serializeEnterpriseError('not_found')
   }

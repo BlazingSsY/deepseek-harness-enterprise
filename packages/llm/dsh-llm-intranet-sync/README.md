@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The intranet catalog comes from the enterprise gateway. The Host fetches the signed-in account’s models at startup and after sign-in, then refreshes the catalog every 30 minutes by default. Sign-out immediately clears the catalog and cancels pending discovery. Discovery and inference use the current account’s access token and the embedded client key.
+The intranet catalog comes from the enterprise gateway. The Host fetches the signed-in account’s models at startup and after sign-in, then refreshes the catalog every 3 minutes by default. Sign-out immediately clears the catalog and cancels pending discovery. Discovery and inference use the current account’s access token and the embedded client key.
 
 ## Table of Contents
 
@@ -40,15 +40,15 @@ Add this list patch to the profile's `cordis.patch.yml` to mount the plugin.
 | Field | Default | Meaning |
 |---|---|---|
 | `discoveryTimeoutMs` | `3000` | Deadline for the complete model-list request. |
-| `providerId` / `displayName` | `intranet` / `企业内网大模型服务` | Unique route id and selector label. |
-| `refreshIntervalMs` | `1800000` | Milliseconds from a successful refresh to the next scheduled fetch. |
+| `providerId` / `displayName` | `intranet` / `机载` | Unique route id and selector label. |
+| `refreshIntervalMs` | `180000` | Milliseconds from a successful refresh to the next scheduled fetch. |
 | `probeInitialBackoffMs` / `probeMaxBackoffMs` | `5000` / `1800000` | Initial and maximum retry delays in milliseconds. Each successive failure doubles the wait, capped by both the maximum and the normal refresh interval. A successful probe updates the catalog and restores normal scheduling. |
 | `defaultContextWindow` / `defaultMaxTokens` | `131072` / `16384` | Capacities used only when discovery and embedded model capabilities omit them. |
 | `headers` | `{}` | Deployment headers for discovery and inference. |
 
 To update an existing entry, target its id and supply the complete replacement `config`. Remove `baseUrl`, `apiKey`, `fallbackModels`, and `models` from existing plugin settings. See the [profile patch rules](../../boot/app-boot/README.md#use-this-package).
 
-The shared [pi-ai adapter](../llm-pi-ai/README.md) preserves tool declarations, streamed tool calls, tool-result history, and usage. Discovery keeps the first entry for each model id. Gateway values take precedence for each capability, including explicit `false` for image input or reasoning. Missing or invalid fields use the embedded model’s values, then the configured defaults. Image input requires Host attachments.
+The shared [pi-ai adapter](../llm-pi-ai/README.md) preserves tool declarations, streamed tool calls, tool-result history, and usage. Discovery keeps the first entry for each model id. Gateway values take precedence for each capability, including explicit `false` for image input or reasoning; when image support is absent, the model is text-only. Missing or invalid non-modality fields use the embedded model’s values, then the configured defaults. Gateway descriptions are trimmed, bounded, and cached with the modality metadata. Image input requires Host attachments.
 
 A successful empty listing clears the catalog. A failed refresh retains the current account’s last successful listing. `llm.discoverModels` probes the embedded gateway under the Loader entry id, or `dsh-llm-intranet-sync` for a direct mount, without changing the active catalog. The probe rejects requests that supply a different endpoint or an API key. Timeouts report `INTRANET_DISCOVERY_TIMEOUT` and caller cancellation reports `ABORTED`. HTTP errors retain their status and recognized server code.
 
@@ -62,7 +62,7 @@ When the gateway rejects the user token, discovery and inference can resend once
 <details>
 <summary>Discovery and provider registration</summary>
 
-Cordis activates the plugin after its three services are available. The plugin registers a pi-ai adapter through the [LLM service](../llm/README.md). Concurrent catalog refreshes share one fetch. The first success publishes the catalog, and later successes publish changes to the model list, names, context windows, output limits, input modalities or reasoning settings. Each prepared request retains its model profiles. Unload stops the timer, cancels and awaits pending discovery, and withdraws the route and its discovery operation. See [the implementation](src/index.ts).
+Cordis activates the plugin after its three services are available. The plugin registers a pi-ai adapter through the [LLM service](../llm/README.md). Concurrent catalog refreshes share one fetch. The first success publishes the catalog, and later successes publish changes to the model list, names, descriptions, context windows, output limits, input modalities or reasoning settings. Each prepared request retains its model profiles. Unload stops the timer, cancels and awaits pending discovery, and withdraws the route and its discovery operation. See [the implementation](src/index.ts).
 
 </details>
 

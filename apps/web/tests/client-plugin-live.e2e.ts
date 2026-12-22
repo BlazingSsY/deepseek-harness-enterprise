@@ -20,9 +20,10 @@ const SESSION_TITLE = 'Session action extension'
 async function openInventory(page: Page, url: string) {
   await page.goto(url, { waitUntil: 'load' })
   await openSettings(page, 'zh')
-  const dialog = page.getByRole('dialog', { name: '设置' })
-  await dialog.getByRole('button', { name: '内置插件', exact: true }).click()
-  await dialog.getByRole('searchbox', { name: '搜索插件' }).waitFor()
+  const settings = page.getByRole('dialog', { name: '设置' })
+  await settings.getByRole('button', { name: '编辑快捷键', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '快捷键', exact: true })
+  await dialog.getByRole('searchbox', { name: '搜索快捷键' }).waitFor()
   return dialog
 }
 
@@ -260,7 +261,7 @@ it('synchronizes two pages, disposes effects and restores an offline page from t
     await compareOrRefreshGolden(join(EXPECTED, 'enabled.expected.md'), await captureStableAria(page, '[data-live-client]', scaffold.workspaceCwd), webSnapshotMode())
 
     // The inventory filter is page-owned state that live composition must preserve.
-    const draft = otherInventory.getByRole('searchbox', { name: '搜索插件' })
+    const draft = otherInventory.getByRole('searchbox', { name: '搜索快捷键' })
     await draft.fill('unfinished-filter')
     await toggle()
     for (const target of [page, other]) {
@@ -347,7 +348,7 @@ it('recovers an uncreated client entry with rebuilt factory code without navigat
     const page = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
     onTestFailed(() => saveFailureShot(page, 'web-e2e-client-factory-rebuild'))
     const inventory = await openInventory(page, scaffold.authenticatedUrl)
-    const draft = inventory.getByRole('searchbox', { name: '搜索插件' })
+    const draft = inventory.getByRole('searchbox', { name: '搜索快捷键' })
     await draft.fill('unfinished-filter')
     let navigations = 0
     page.on('framenavigated', () => { navigations++ })
@@ -381,7 +382,7 @@ it('reports bootstrap rebuilds without remounting the settings page or navigatin
     const console = watchConsole(page)
     onTestFailed(() => saveFailureShot(page, 'web-e2e-client-bootstrap-rebuild'))
     const inventory = await openInventory(page, scaffold.authenticatedUrl)
-    const draft = inventory.getByRole('searchbox', { name: '搜索插件' })
+    const draft = inventory.getByRole('searchbox', { name: '搜索快捷键' })
     await draft.fill('unfinished-filter')
     const originalInput = await draft.elementHandle()
     let navigations = 0

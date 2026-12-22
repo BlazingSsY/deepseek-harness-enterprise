@@ -10,6 +10,10 @@ import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { assert, describe, expect, it, onTestFinished } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
 import { openEnterpriseDb } from '../src/db/schema.ts'
+import {
+  listAdminModels, listAdminUsers, queryAdminAuditLogs, readAdminOverview, readAuthSetting, readPasswordMaxAgeDays,
+  readProviderDisplayName, readUpstreamTimeoutMs, rotateUpstreamKeys, writeSecuritySettings, type SecuritySettings,
+} from '../src/db/repository.ts'
 import EnterpriseServer from '../src/index.ts'
 
 const START = 1_763_600_000_000
@@ -109,6 +113,7 @@ async function expectError(response: Response, status: number, code: string, fie
 
 const DEFAULTS = {
   lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000, upstreamTimeoutMs: 30_000,
+  passwordMaxAgeDays: 90, providerDisplayName: '机载',
 }
 
 async function readSettings(response: Response): Promise<unknown> {
@@ -163,6 +168,7 @@ describe('enterprise security settings administration', () => {
       ['lockThreshold', 0], ['lockSeconds', -1], ['accessTtlSeconds', 0], ['refreshTtlSeconds', 'abc'],
       ['lockSeconds', 2.5], ['refreshTtlSeconds', 9_007_199_254_740_992],
       ['upstreamTimeoutMs', 4_999], ['upstreamTimeoutMs', 600_001], ['upstreamTimeoutMs', 30_000.5],
+      ['passwordMaxAgeDays', 0], ['passwordMaxAgeDays', -1], ['passwordMaxAgeDays', 3651], ['passwordMaxAgeDays', '90'],
     ] as const) {
       await expectError(await server.request(PATH, 'PATCH', admin, { [field]: value }), 400, 'invalid_request', field)
     }
@@ -247,15 +253,26 @@ describe('enterprise security settings administration', () => {
     expect(renewed.status).toBe(200)
     const body: unknown = await renewed.json()
     assert(typeof body === 'object' && body !== null && 'accessToken' in body && typeof body.accessToken === 'string')
-    expect(body).toHaveProperty('accessExpiresAt', 9_007_199_254_740_000)
+    expect(body).toHaveProperty('accessExpiresAt', 1_763_628_800_000)
+    expect(body).toHaveProperty('sessionExpiresAt', 1_763_628_800_000)
     expect(await readSettings(await server.request(PATH, 'GET', body.accessToken))).toEqual({ ...DEFAULTS, ...policy })
 
     const member = await server.login('u1001', 'client')
     expect(member.status).toBe(200)
-    expect(await member.json()).toHaveProperty('refreshExpiresAt', 9_007_199_254_740_991)
+    expect(await member.json()).toHaveProperty('refreshExpiresAt', 1_766_192_000_000)
     const wrong = randomBytes(24).toString('base64url')
     await expectError(await server.login('u2001', 'client', wrong), 401, 'invalid_credentials')
     expect((await server.login('u2001', 'client')).status).toBe(423)
+  })
+
+  it('accepts the inclusive password maximum age range and persists it into settings', async () => {
+    const server = await fixture()
+    const admin = await accessToken(await server.login('admin', 'admin'))
+    for (const passwordMaxAgeDays of [1, 90, 3650]) {
+      expect(await readSettings(await server.request(PATH, 'PATCH', admin, { passwordMaxAgeDays })))
+        .toEqual({ ...DEFAULTS, passwordMaxAgeDays })
+    }
+    expect(server.readRows("SELECT value FROM settings WHERE key = 'password_max_age_days'")).toEqual([{ value: '3650' }])
   })
 
   it('accepts the inclusive upstream timeout range and persists it into settings', async () => {
@@ -276,7 +293,7 @@ describe('enterprise security settings administration', () => {
     const limited = await accessToken(await server.login('limited', 'admin'))
     for (const [token, status, code] of [
       [undefined, 401, 'unauthorized'], [expired, 401, 'token_expired'],
-      [member, 403, 'admin_required'], [limited, 403, 'password_change_required'],
+      [member, 401, 'unauthorized'], [limited, 403, 'password_change_required'],
     ] as const) {
       await expectError(await server.request(PATH, 'GET', token), status, code)
       await expectError(await server.request(PATH, 'PATCH', token, { lockThreshold: 1 }), status, code)
@@ -291,5 +308,90 @@ describe('enterprise security settings administration', () => {
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
     expect(await view.text()).toContain('/settings')
+  })
+
+  it('rejects malformed setting bodies, unsupported methods, and overview methods', async () => {
+    const server = await fixture()
+    const admin = await accessToken(await server.login('admin', 'admin'))
+    const malformed = await fetch(server.origin + PATH, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer ' + admin, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectError(malformed, 400, 'invalid_request')
+    const method = await server.request(PATH, 'DELETE', admin)
+    expect(method.status).toBe(405)
+    expect(method.headers.get('allow')).toBe('GET, PATCH, PUT')
+    const overview = await server.request('/admin/api/overview', 'POST', admin)
+    expect(overview.status).toBe(405)
+    expect(overview.headers.get('allow')).toBe('GET')
+  })
+
+  it('covers repository setting fallbacks, user filters, model grants, audit queries, overview, and rotation', async () => {
+    const db = await openEnterpriseDb({
+      dbPath: ':memory:', bootstrapAdminUsername: 'admin', bootstrapAdminPassword: randomBytes(24).toString('base64url'),
+    })
+    try {
+      db.exec('PRAGMA ignore_check_constraints = ON')
+      db.exec("DELETE FROM settings WHERE key = 'jwt_secret'")
+      expect(() => readAuthSetting(db, 'jwt_secret')).toThrow(/Missing enterprise authentication setting/u)
+      db.exec("DELETE FROM settings WHERE key = 'provider_display_name'")
+      expect(readProviderDisplayName(db, 'fallback')).toBe('fallback')
+      db.prepare("INSERT INTO settings (key, value) VALUES ('provider_display_name', '   ')").run()
+      expect(readProviderDisplayName(db, 'fallback')).toBe('fallback')
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'provider_display_name'").run('x'.repeat(65))
+      expect(readProviderDisplayName(db, 'fallback')).toBe('fallback')
+      db.prepare("UPDATE settings SET value = 'Provider' WHERE key = 'provider_display_name'").run()
+      expect(readProviderDisplayName(db, 'fallback')).toBe('Provider')
+
+      db.exec("DELETE FROM settings WHERE key = 'upstream_timeout_ms'")
+      expect(readUpstreamTimeoutMs(db, 1234)).toBe(1234)
+      db.prepare("INSERT INTO settings (key, value) VALUES ('upstream_timeout_ms', 'abc')").run()
+      expect(readUpstreamTimeoutMs(db, 1234)).toBe(1234)
+      db.prepare("UPDATE settings SET value = '0' WHERE key = 'upstream_timeout_ms'").run()
+      expect(readUpstreamTimeoutMs(db, 1234)).toBe(1234)
+      db.prepare("UPDATE settings SET value = '999' WHERE key = 'upstream_timeout_ms'").run()
+      expect(readUpstreamTimeoutMs(db, 1234)).toBe(999)
+
+      db.exec("DELETE FROM settings WHERE key = 'password_max_age_days'")
+      expect(readPasswordMaxAgeDays(db, 90)).toBe(90)
+      db.prepare("INSERT INTO settings (key, value) VALUES ('password_max_age_days', 'abc')").run()
+      expect(readPasswordMaxAgeDays(db, 90)).toBe(90)
+      db.prepare("UPDATE settings SET value = '0' WHERE key = 'password_max_age_days'").run()
+      expect(readPasswordMaxAgeDays(db, 90)).toBe(90)
+      db.prepare("UPDATE settings SET value = '3651' WHERE key = 'password_max_age_days'").run()
+      expect(readPasswordMaxAgeDays(db, 90)).toBe(90)
+      db.prepare("UPDATE settings SET value = '30' WHERE key = 'password_max_age_days'").run()
+      expect(readPasswordMaxAgeDays(db, 90)).toBe(30)
+
+      const undefinedPatch: Partial<SecuritySettings> = {}
+      Object.defineProperty(undefinedPatch, 'lockThreshold', { value: undefined, enumerable: true })
+      writeSecuritySettings(db, undefinedPatch)
+
+      expect(listAdminUsers(db, {})).toHaveLength(1)
+      const departmentId = db.prepare('SELECT id FROM departments LIMIT 1').get()?.['id']
+      assert(typeof departmentId === 'string')
+      expect(listAdminUsers(db, { departmentId })).toHaveLength(1)
+      expect(listAdminUsers(db, { departmentId: '' })).toHaveLength(1)
+
+      db.exec('PRAGMA foreign_keys = OFF')
+      db.prepare(`
+        INSERT INTO models (
+          id, display_name, description, upstream_base_url, upstream_api_key, upstream_model, context_length,
+          supports_tools, supports_image, supports_reasoning, status, visibility, updated_at
+        ) VALUES ('M', NULL, '', 'https://upstream.test/v1', 'key', 'm', 1000, 0, 0, 0, 'online', 'companies', ?)
+      `).run(START)
+      db.prepare("INSERT INTO model_grants (model_id, company_id) VALUES ('M', 'cmp_missing')").run()
+      expect(listAdminModels(db)[0]?.grantedCompanies).toEqual([{ id: 'cmp_missing', name: 'cmp_missing' }])
+      expect(queryAdminAuditLogs(db, {}, 10, 0).total).toBe(0)
+
+      db.exec('DELETE FROM model_grants; DELETE FROM models; DELETE FROM refresh_tokens; DELETE FROM client_keys; DELETE FROM users')
+      const overview = readAdminOverview(db, START)
+      expect(overview.counts.models).toEqual({ total: 0, online: 0, offline: 0 })
+      expect(overview.counts.users).toEqual({ total: 0, active: 0, locked: 0, mustChangePassword: 0 })
+      expect(rotateUpstreamKeys(db, [], 'key', null, START)).toBe(0)
+    } finally {
+      db.close()
+    }
   })
 })

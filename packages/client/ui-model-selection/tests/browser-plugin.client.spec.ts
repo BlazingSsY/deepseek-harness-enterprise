@@ -254,7 +254,7 @@ describe('ui-model-selection dual entry', () => {
     expect(face.resolveText('1017')).toBe('1017')
   })
 
-  it.each(['zh', 'en'] as const)('shows names and providers without catalog descriptions (%s)', async (locale) => {
+  it.each(['zh', 'en'] as const)('shows modality badges and catalog descriptions (%s)', async (locale) => {
     const b = await bench(locale)
     b.mint('s1')
     const options = await b.popup().options(projection('s1'), new AbortController().signal)
@@ -262,13 +262,71 @@ describe('ui-model-selection dual entry', () => {
       'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'External Flash',
     ])
     expect(options.map(option => option.group?.label)).toEqual(['DeepSeek', 'DeepSeek', 'External Provider'])
-    expect(options.every(option => option.detail === undefined)).toBe(true)
+    expect(options.map(option => option.badge)).toEqual(locale === 'zh'
+      ? ['文本', '文本', '文本']
+      : ['Text', 'Text', 'Text'])
+    expect(options.map(option => option.detail)).toEqual([
+      GROUPS[0]!.models[0]!.description,
+      GROUPS[0]!.models[1]!.description,
+      GROUPS[1]!.models[0]!.description,
+    ])
     expect(b.popup().searchMode).toBe('fuzzy-label')
     expect(options[0]?.active).toBe(true)
     expect(options[1]?.active).toBeUndefined()
     expect(b.popup().searchLabels?.()).toEqual(locale === 'zh'
       ? { placeholder: '搜索模型…', empty: '暂无可用模型', noResults: '没有匹配的模型。' }
       : { placeholder: 'Search models…', empty: 'No models available.', noResults: 'No matching models.' })
+  })
+
+  it('shows multimodal and text-only badges, omits blank descriptions, and refreshes on catalog updates', async () => {
+    const b = await bench('zh')
+    try {
+      b.mint('s1')
+      const first = [
+        {
+          id: 'deepseek-official',
+          name: 'DeepSeek',
+          models: [
+            { id: 'plain', name: 'Plain', description: 'Plain model description', inputModalities: ['text'] as const },
+            { id: 'vision', name: 'Vision', description: 'Vision model description', inputModalities: ['text', 'image'] as const },
+            { id: 'blank', name: 'Blank', description: '   ' },
+          ],
+        },
+      ]
+      b.setGroups(first)
+      b.remote.emit('llm/models-updated', ['deepseek-official'])
+      await vi.waitFor(() => {
+        expect(b.ctx.modelDirectories.directoryFor(sid('s1')).store.getSnapshot().groups).toEqual(first)
+      })
+      const options = await b.popup().options(projection('s1'), new AbortController().signal)
+      expect(options.map(option => [option.label, option.badge, option.detail])).toEqual([
+        ['Plain', '文本', 'Plain model description'],
+        ['Vision', '文本、图片', 'Vision model description'],
+        ['Blank', '文本', undefined],
+      ])
+
+      const updated = [
+        {
+          ...first[0]!,
+          models: [
+            { id: 'plain', name: 'Plain', description: 'Plain model description', inputModalities: ['text'] as const },
+            { id: 'vision', name: 'Vision', description: 'Updated vision description', inputModalities: ['text'] as const },
+          ],
+        },
+      ]
+      b.setGroups(updated)
+      b.remote.emit('llm/models-updated', ['deepseek-official'])
+      await vi.waitFor(() => {
+        expect(b.ctx.modelDirectories.directoryFor(sid('s1')).store.getSnapshot().groups).toEqual(updated)
+      })
+      const refreshed = await b.popup().options(projection('s1'), new AbortController().signal)
+      expect(refreshed.map(option => [option.label, option.badge, option.detail])).toEqual([
+        ['Plain', '文本', 'Plain model description'],
+        ['Vision', '文本', 'Updated vision description'],
+      ])
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
   })
 
   it('orders popup provider groups account-first while retaining third-party catalog order', async () => {
@@ -607,7 +665,7 @@ describe('ui-model-selection dual entry', () => {
   it('model-access-T27: prioritizes intranet provider first and hides DeepSeek account or key sign-in prompts in enterprise composition', async () => {
     const intranetGroup: ModelProviderGroup = {
       id: 'intranet',
-      name: '企业内网大模型服务',
+      name: '机载',
       models: [{ id: 'model-a', name: 'Model A' }],
     }
     expect(orderModelProviders([GROUPS[1]!, GROUPS[0]!, { ...GROUPS[0]!, id: 'deepseek-account', name: 'DeepSeek Account' }, intranetGroup])
@@ -619,23 +677,44 @@ describe('ui-model-selection dual entry', () => {
       catalogStatus: 'ok',
     })
     try {
-      const openSection = vi.fn()
-      b.ctx.provide('settingsNavigation', { openSection })
       b.mint('ent')
       const options = await b.popup().options(projection('ent'), new AbortController().signal)
       expect(options).toEqual([{
         id: 'intranet/model-a',
         label: 'Model A',
-        group: { name: 'intranet', label: '企业内网大模型服务' },
+        badge: '文本',
+        group: { name: 'intranet', label: '机载' },
       }])
       expect(options.some(option => option.group?.name === 'deepseek-account' || option.group?.name === 'deepseek-official')).toBe(false)
       expect(JSON.stringify(options)).not.toMatch(/DeepSeek 账号|API key|登录/)
 
+      b.setGroups([{ ...intranetGroup, name: '机载研发大模型' }])
+      b.remote.emit('llm/models-updated', ['intranet'])
+      await vi.waitFor(async () => {
+        const renamed = await b.popup().options(projection('ent'), new AbortController().signal)
+        expect(renamed[0]?.group).toEqual({ name: 'intranet', label: '机载研发大模型' })
+      })
+      b.setGroups([intranetGroup])
+      b.remote.emit('llm/models-updated', ['intranet'])
+      await vi.waitFor(async () => {
+        const restored = await b.popup().options(projection('ent'), new AbortController().signal)
+        expect(restored[0]?.group).toEqual({ name: 'intranet', label: '机载' })
+      })
+
       const face = b.seat().inject!(sid('ent'))
       await face.refresh?.()
       expect(b.intranetRefreshCalls()).toBe(1)
-      face.openDiagnostics?.()
-      expect(openSection).toHaveBeenCalledExactlyOnceWith('intranet')
+      expect('openDiagnostics' in face).toBe(false)
+
+      const requested = vi.fn()
+      b.ctx.on('settings/models-custom-request', requested)
+      face.openCustomModels?.()
+      expect(requested).not.toHaveBeenCalled()
+      const openSection = vi.fn()
+      b.ctx.provide('settingsNavigation', { openSection })
+      face.openCustomModels?.()
+      expect(requested).toHaveBeenCalledTimes(1)
+      expect(openSection).toHaveBeenCalledWith('models')
 
       b.setGroups([])
       b.setCatalogStatus('never-fetched')

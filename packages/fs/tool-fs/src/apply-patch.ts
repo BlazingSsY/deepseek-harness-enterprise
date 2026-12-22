@@ -1,7 +1,10 @@
 /** Codex-style multi-file patch tool over the guarded patch executor. */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { parsePatch } from '@deepseek-ai/dsh-fs-patch'
+import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
 import { executePatch } from './patch/index.ts'
+import { sessionResolveOptions } from './session-cwd.ts'
 import { patchOutputSchema, patchToolValue, renderPatch, patchPresentationMeta } from './apply-patch-output.ts'
 import { presentPatchCall, presentPatchResult } from './apply-patch-presentation.ts'
 import type { FsEscalationArgs, FsSandboxController } from './sandbox.ts'
@@ -44,7 +47,18 @@ export function applyApplyPatchTool(ctx: Context, sandbox: FsSandboxController):
       presentationMeta: (_args, value) => patchPresentationMeta(value),
     },
     async execute(args: ApplyPatchArgs, exec) {
-      const sandboxPolicy = await sandbox.resolvePolicy('apply_patch', args, exec)
+      let hostedTargets: Awaited<ReturnType<typeof ctx.fs.resolve>>[] | undefined
+      if (hostedWorkspaceRoot() !== undefined
+        && (args.sandbox_permissions !== undefined || args.justification !== undefined)) {
+        const resolveOptions = await sessionResolveOptions(ctx, exec)
+        const paths = new Set<string>()
+        for (const operation of parsePatch(args.input)) {
+          paths.add(operation.path)
+          if (operation.kind === 'update' && operation.moveTo !== undefined) paths.add(operation.moveTo)
+        }
+        hostedTargets = await Promise.all([...paths].map(path => ctx.fs.resolve(path, resolveOptions)))
+      }
+      const sandboxPolicy = await sandbox.resolvePolicy('apply_patch', args, exec, hostedTargets)
       return patchToolValue(await executePatch(ctx, sandbox, exec, { patch: args.input, sandboxPolicy }))
     },
     presentCall: args => presentPatchCall(args.input),

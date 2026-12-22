@@ -9,28 +9,31 @@
   ],
   "references": [
     {
-      "path": "../../../vendor/cosmokit"
+      "path": "../../../vendor/cordis"
     },
     {
-      "path": "../../../vendor/cordis"
+      "path": "../../../vendor/cosmokit"
     },
     {
       "path": "../../../vendor/schemastery"
     },
     {
-      "path": "../../util/output-retention"
-    },
-    {
-      "path": "../../llm/llm"
-    },
-    {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/system-prompt"
     },
     {
       "path": "../../core/tools"
     },
     {
-      "path": "../../core/system-prompt"
+      "path": "../../llm/llm"
+    },
+    {
+      "path": "../../sandbox/sandbox"
+    },
+    {
+      "path": "../../session/working-directory"
     },
     {
       "path": "../../shell/shell"
@@ -39,10 +42,10 @@
       "path": "../../spill/spill"
     },
     {
-      "path": "../../util/timeout"
+      "path": "../../util/output-retention"
     },
     {
-      "path": "../../session/working-directory"
+      "path": "../../util/timeout"
     }
   ]
 }

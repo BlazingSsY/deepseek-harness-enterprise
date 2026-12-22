@@ -203,9 +203,118 @@ function loadRuntimeConfig({
   };
 }
 
+const MAX_TRUSTED_TUNNEL_ORIGINS = 100;
+const MAX_TRUSTED_TUNNEL_SERVERS = 20;
+
+function normalizeTrustedTunnelOriginKey(rawOrigin) {
+  if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return '';
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin.trim());
+  } catch (_) {
+    return '';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  return parsed.origin;
+}
+
+function normalizeServerOriginForPrefs(rawServerOrigin, fallbackServerUrl) {
+  const explicit = normalizeTrustedTunnelOriginKey(rawServerOrigin);
+  if (explicit) return explicit;
+  const fallback = normalizeTrustedTunnelOriginKey(fallbackServerUrl);
+  if (fallback) return fallback;
+  return normalizeTrustedTunnelOriginKey(DEFAULT_SERVER_URL) || DEFAULT_SERVER_URL;
+}
+
+function normalizeTrustedTunnelOriginEntry(rawEntry) {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  if (typeof rawEntry.origin !== 'string' || !rawEntry.origin.trim()) return null;
+  let tlsMode;
+  if (rawEntry.tlsMode === 'strict' || rawEntry.tlsMode === 'insecure-allowed') {
+    tlsMode = rawEntry.tlsMode;
+  } else if (typeof rawEntry.allowInsecureTls === 'boolean') {
+    tlsMode = rawEntry.allowInsecureTls ? 'insecure-allowed' : 'strict';
+  } else {
+    return null;
+  }
+  const grantedAt = Number(rawEntry.grantedAt);
+  if (!Number.isFinite(grantedAt) || grantedAt < 0) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawEntry.origin.trim());
+  } catch (_) {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.origin !== rawEntry.origin.trim()) return null;
+  return {
+    origin: parsed.origin,
+    tlsMode,
+    grantedAt,
+  };
+}
+
+function normalizeTrustedTunnelOrigins(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const byOrigin = new Map();
+  for (const rawEntry of rawList) {
+    const normalized = normalizeTrustedTunnelOriginEntry(rawEntry);
+    if (!normalized) continue;
+    byOrigin.set(normalized.origin, normalized);
+  }
+  const list = Array.from(byOrigin.values());
+  if (list.length > MAX_TRUSTED_TUNNEL_ORIGINS) {
+    return list.slice(list.length - MAX_TRUSTED_TUNNEL_ORIGINS);
+  }
+  return list;
+}
+
+function normalizeTrustedTunnelOriginsByServer(rawBuckets) {
+  const result = {};
+  if (!rawBuckets || typeof rawBuckets !== 'object' || Array.isArray(rawBuckets)) {
+    return result;
+  }
+  for (const [rawServerOrigin, rawList] of Object.entries(rawBuckets)) {
+    const serverOrigin = normalizeTrustedTunnelOriginKey(rawServerOrigin);
+    if (!serverOrigin) continue;
+    const list = normalizeTrustedTunnelOrigins(rawList);
+    if (list.length > 0) {
+      result[serverOrigin] = list;
+    }
+  }
+  const keys = Object.keys(result);
+  if (keys.length > MAX_TRUSTED_TUNNEL_SERVERS) {
+    const trimmed = {};
+    for (const key of keys.slice(keys.length - MAX_TRUSTED_TUNNEL_SERVERS)) {
+      trimmed[key] = result[key];
+    }
+    return trimmed;
+  }
+  return result;
+}
+
+function hasLegacyTunnelEntryShape(rawBuckets) {
+  if (!rawBuckets || typeof rawBuckets !== 'object' || Array.isArray(rawBuckets)) return false;
+  for (const rawList of Object.values(rawBuckets)) {
+    if (!Array.isArray(rawList)) continue;
+    for (const entry of rawList) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      if (!Object.prototype.hasOwnProperty.call(entry, 'tlsMode')
+        && Object.prototype.hasOwnProperty.call(entry, 'allowInsecureTls')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Persistent user preferences store.
  * Strictly stores only non-sensitive login convenience fields (never passwords or tokens).
+ * Trusted tunnel origins are bucketed by normalized enterprise server origin and each
+ * entry binds an explicit tlsMode ('strict' or 'insecure-allowed') without silent upgrade.
  */
 class UserPreferencesStore {
   constructor(userDataDir) {
@@ -214,38 +323,175 @@ class UserPreferencesStore {
 
   load() {
     const data = readJsonFileSafe(this.filePath) || {};
+    const serverUrlOverride = typeof data.serverUrlOverride === 'string' ? data.serverUrlOverride : '';
+    const trustedTunnelOriginsByServer = normalizeTrustedTunnelOriginsByServer(
+      data.trustedTunnelOriginsByServer,
+    );
+    const legacyList = Array.isArray(data.trustedTunnelOrigins)
+      ? normalizeTrustedTunnelOrigins(data.trustedTunnelOrigins)
+      : [];
+    if (legacyList.length > 0) {
+      const legacyServerOrigin = normalizeServerOriginForPrefs('', serverUrlOverride);
+      const existing = Array.isArray(trustedTunnelOriginsByServer[legacyServerOrigin])
+        ? trustedTunnelOriginsByServer[legacyServerOrigin].slice()
+        : [];
+      const seen = new Set(existing.map((item) => item.origin));
+      for (const item of legacyList) {
+        if (!seen.has(item.origin)) {
+          existing.push(item);
+          seen.add(item.origin);
+        }
+      }
+      const bounded = existing.length > MAX_TRUSTED_TUNNEL_ORIGINS
+        ? existing.slice(existing.length - MAX_TRUSTED_TUNNEL_ORIGINS)
+        : existing;
+      trustedTunnelOriginsByServer[legacyServerOrigin] = bounded;
+    }
+
+    const hasLegacyAccountFields =
+      Object.prototype.hasOwnProperty.call(data, 'rememberUsername') ||
+      Object.prototype.hasOwnProperty.call(data, 'username') ||
+      Object.prototype.hasOwnProperty.call(data, 'companyId');
+    const hasLegacyTunnelFields =
+      Object.prototype.hasOwnProperty.call(data, 'trustedTunnelOrigins') ||
+      hasLegacyTunnelEntryShape(data.trustedTunnelOriginsByServer);
+    if (hasLegacyAccountFields || hasLegacyTunnelFields) {
+      // Opportunistically migrate/scrub legacy account fields and legacy whitelist shape.
+      try {
+        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        fs.writeFileSync(
+          this.filePath,
+          JSON.stringify({ serverUrlOverride, trustedTunnelOriginsByServer }, null, 2),
+          'utf8',
+        );
+      } catch (_) {
+        // Ignore cleanup write failures; legacy fields are never returned anyway.
+      }
+    }
     return {
-      rememberUsername: Boolean(data.rememberUsername),
-      username: typeof data.username === 'string' ? data.username : '',
-      companyId: typeof data.companyId === 'string' ? data.companyId : '',
-      serverUrlOverride: typeof data.serverUrlOverride === 'string' ? data.serverUrlOverride : '',
+      rememberUsername: false,
+      username: '',
+      companyId: '',
+      serverUrlOverride,
+      trustedTunnelOriginsByServer,
     };
   }
 
   save(nextPrefs) {
     const current = this.load();
-    const sanitized = {
-      rememberUsername:
-        typeof nextPrefs.rememberUsername === 'boolean'
-          ? nextPrefs.rememberUsername
-          : current.rememberUsername,
-      username:
-        typeof nextPrefs.username === 'string' ? nextPrefs.username.trim() : current.username,
-      companyId:
-        typeof nextPrefs.companyId === 'string' ? nextPrefs.companyId.trim() : current.companyId,
-      serverUrlOverride:
-        typeof nextPrefs.serverUrlOverride === 'string'
-          ? nextPrefs.serverUrlOverride.trim()
-          : current.serverUrlOverride,
-    };
-
-    if (!sanitized.rememberUsername) {
-      sanitized.username = '';
+    const input = nextPrefs && typeof nextPrefs === 'object' ? nextPrefs : {};
+    let trustedTunnelOriginsByServer;
+    if (Object.prototype.hasOwnProperty.call(input, 'trustedTunnelOriginsByServer')) {
+      trustedTunnelOriginsByServer = normalizeTrustedTunnelOriginsByServer(
+        input.trustedTunnelOriginsByServer,
+      );
+    } else if (Object.prototype.hasOwnProperty.call(input, 'trustedTunnelOrigins')) {
+      // Backwards-compatible save path for legacy callers.
+      trustedTunnelOriginsByServer = normalizeTrustedTunnelOriginsByServer(
+        current.trustedTunnelOriginsByServer,
+      );
+      const serverOrigin = normalizeServerOriginForPrefs(
+        input.serverOrigin,
+        typeof input.serverUrlOverride === 'string' ? input.serverUrlOverride : current.serverUrlOverride,
+      );
+      const list = normalizeTrustedTunnelOrigins(input.trustedTunnelOrigins);
+      if (list.length > 0) trustedTunnelOriginsByServer[serverOrigin] = list;
+      else delete trustedTunnelOriginsByServer[serverOrigin];
+    } else {
+      trustedTunnelOriginsByServer = normalizeTrustedTunnelOriginsByServer(
+        current.trustedTunnelOriginsByServer,
+      );
     }
+    const sanitized = {
+      serverUrlOverride:
+        typeof input.serverUrlOverride === 'string'
+          ? input.serverUrlOverride.trim()
+          : current.serverUrlOverride,
+      trustedTunnelOriginsByServer,
+    };
 
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     fs.writeFileSync(this.filePath, JSON.stringify(sanitized, null, 2), 'utf8');
     return sanitized;
+  }
+
+  getTrustedTunnelEntry(origin, serverOrigin) {
+    const normalized = normalizeTrustedTunnelOriginKey(origin);
+    if (!normalized) return null;
+    const current = this.load();
+    const resolvedServer = normalizeServerOriginForPrefs(serverOrigin, current.serverUrlOverride);
+    const bucket = current.trustedTunnelOriginsByServer[resolvedServer];
+    if (!Array.isArray(bucket)) return null;
+    const entry = bucket.find((item) => item.origin === normalized);
+    return entry ? Object.assign({}, entry) : null;
+  }
+
+  grantTrustedTunnelOrigin(origin, options = {}) {
+    const normalized = normalizeTrustedTunnelOriginKey(origin);
+    if (!normalized) {
+      throw new Error('无效的本机/内网模型地址');
+    }
+    const grantedAt = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+    let tlsMode;
+    if (options.tlsMode === 'strict' || options.tlsMode === 'insecure-allowed') {
+      tlsMode = options.tlsMode;
+    } else {
+      tlsMode = Boolean(options.allowInsecureTls) ? 'insecure-allowed' : 'strict';
+    }
+    const current = this.load();
+    const resolvedServer = normalizeServerOriginForPrefs(options.serverOrigin, current.serverUrlOverride);
+    const buckets = Object.assign({}, current.trustedTunnelOriginsByServer);
+    const list = Array.isArray(buckets[resolvedServer]) ? buckets[resolvedServer].slice() : [];
+    const existingIndex = list.findIndex((item) => item.origin === normalized);
+    if (existingIndex >= 0) {
+      list[existingIndex] = {
+        origin: normalized,
+        tlsMode,
+        grantedAt,
+      };
+    } else {
+      list.push({ origin: normalized, tlsMode, grantedAt });
+    }
+    const bounded = list.length > MAX_TRUSTED_TUNNEL_ORIGINS
+      ? list.slice(list.length - MAX_TRUSTED_TUNNEL_ORIGINS)
+      : list;
+    buckets[resolvedServer] = bounded;
+    this.save({
+      serverUrlOverride: current.serverUrlOverride,
+      trustedTunnelOriginsByServer: buckets,
+    });
+    return this.getTrustedTunnelEntry(normalized, resolvedServer);
+  }
+
+  revokeTrustedTunnelOrigin(origin, serverOrigin) {
+    const normalized = normalizeTrustedTunnelOriginKey(origin);
+    if (!normalized) return false;
+    const current = this.load();
+    const resolvedServer = normalizeServerOriginForPrefs(serverOrigin, current.serverUrlOverride);
+    const buckets = Object.assign({}, current.trustedTunnelOriginsByServer);
+    const list = Array.isArray(buckets[resolvedServer]) ? buckets[resolvedServer] : [];
+    const nextList = list.filter((item) => item.origin !== normalized);
+    if (nextList.length === list.length) return false;
+    if (nextList.length > 0) buckets[resolvedServer] = nextList;
+    else delete buckets[resolvedServer];
+    this.save({
+      serverUrlOverride: current.serverUrlOverride,
+      trustedTunnelOriginsByServer: buckets,
+    });
+    return true;
+  }
+
+  clearTrustedTunnelOrigins(serverOrigin) {
+    const current = this.load();
+    const resolvedServer = normalizeServerOriginForPrefs(serverOrigin, current.serverUrlOverride);
+    const buckets = Object.assign({}, current.trustedTunnelOriginsByServer);
+    if (!Object.prototype.hasOwnProperty.call(buckets, resolvedServer)) return false;
+    delete buckets[resolvedServer];
+    this.save({
+      serverUrlOverride: current.serverUrlOverride,
+      trustedTunnelOriginsByServer: buckets,
+    });
+    return true;
   }
 }
 
@@ -253,6 +499,7 @@ module.exports = {
   DEFAULT_SERVER_URL,
   PORTABLE_FLAG_NAME,
   OVERRIDE_CONFIG_NAME,
+  MAX_TRUSTED_TUNNEL_ORIGINS,
   parseAndValidateServerUrl,
   normalizeServerUrl,
   detectPortableMode,

@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Ownerless-copy registrations inside the assembled web client: the five
- * seats, the `settings` dictionaries, the locale-following nav label, the
- * loopback-only document action over the real settings mirror, and recovery
- * across Loader rebuilds of the declaring chain.
+ * Ownerless-copy registrations inside the assembled web client: the shell
+ * seats, the `settings` dictionaries, the locale-following nav label, and
+ * recovery across Loader rebuilds of the declaring chain.
  */
 import { describe, expect, onTestFinished, vi } from 'vitest'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -22,8 +21,6 @@ import type { DeveloperToolsRowInjected } from '../src/client/DeveloperToolsRow.
 import { HostReleasePrompt, type HostReleasePromptInjected } from '../src/client/HostReleasePrompt.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from '../src/client/chrome.tsx'
 import { GeneralSection } from '../src/client/GeneralSection.tsx'
-import { SettingsDocumentAction } from '../src/client/SettingsDocumentAction.tsx'
-import type { SettingsDocumentActionInjected } from '../src/client/SettingsDocumentAction.tsx'
 
 const SELF = '@deepseek-ai/dsh-client-ui-settings-general'
 const SIDEBAR = '@deepseek-ai/dsh-client-ui-sidebar'
@@ -33,11 +30,10 @@ const COLD_BOOT_TIMEOUT_MS = 60_000
 /** Dictionary namespace this plugin owns; every seat it fills declares it. */
 const NS = 'settings'
 
-/** The seats this plugin fills for a loopback browser (slot name → expected component). */
+/** The seats this plugin fills (slot name → expected component). */
 const SEATS = [
   ['settings.trigger', TriggerContent],
   ['settings.header', HeaderContent],
-  ['settings.action', SettingsDocumentAction],
   ['settings.close', CloseLabel],
   ['settings.section', GeneralSection],
 ] as const
@@ -72,9 +68,9 @@ function uiSettingsView(
   }
 }
 
-async function client(mock: RemoteMock, start: () => Promise<TestClient>, hasDocument = false) {
+async function client(mock: RemoteMock, start: () => Promise<TestClient>) {
   const settings = mock.remote.settings
-  settings.describe.mockResolvedValue(ok({ writable: true, hasDocument, namespaces: [localeView('zh')] }))
+  settings.describe.mockResolvedValue(ok({ writable: true, hasDocument: false, namespaces: [localeView('zh')] }))
   const c = await start()
   // The locale adopts the Host preference once the describe mirror holds the document.
   await c.ctx.configForms.describe().ensure()
@@ -99,11 +95,6 @@ function developerToolsRowOf(c: TestClient): DeveloperToolsRowInjected {
   return (developerRow.inject as unknown as () => DeveloperToolsRowInjected)()
 }
 
-function actionInjectedOf(c: TestClient): SettingsDocumentActionInjected {
-  const entry = ownEntries(c, 'settings.action')[0]!
-  return (entry.inject as unknown as () => SettingsDocumentActionInjected)()
-}
-
 function expectSeated(c: TestClient): void {
   for (const [name, component] of SEATS) {
     expect(ownEntries(c, name).map(entry => entry.component)).toEqual([component])
@@ -117,10 +108,10 @@ function setPageUrl(url: string): void {
 
 describe('ui-settings-general apply', () => {
   it('declares the services it uses', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
-  it('fills the five seats of the shell it declares, with the locale-following General label', async ({ mock, start }) => {
+  it('fills the shell seats it declares, with the locale-following General label', async ({ mock, start }) => {
     const { c } = await client(mock, start)
     expect(c.ctx.locale.getSnapshot().active).toBe('zh')
     expectSeated(c)
@@ -138,9 +129,6 @@ describe('ui-settings-general apply', () => {
     const setEnabled = vi.spyOn(c.ctx.configForms.developerTools, 'setEnabled').mockResolvedValue(undefined)
     await developer.setEnabled(true)
     expect(setEnabled).toHaveBeenCalledExactlyOnceWith(true)
-    const { controller, hooks } = actionInjectedOf(c)
-    expect(controller.store.getSnapshot().status).toBe('idle')
-    expect(hooks.snapshot).toBe(controller.store)
     // Copy rides the standard locale seat: every row this plugin seats declares the namespace.
     for (const [name, component] of SEATS) {
       expect(c.ctx.slots.entries(name).find(row => row.component === component)!.locale).toBe(NS)
@@ -257,30 +245,13 @@ describe('ui-settings-general apply', () => {
     })
   })
 
-  it('reads availability from the shared mirror and follows its reconnect refresh', async ({ mock, start }) => {
-    const { c } = await client(mock, start, true)
-    const { controller } = actionInjectedOf(c)
-    // Boot reads the document twice: the mirror's own `ensure` at apply, then
-    // the `connection/reset` of the first connection. The action's load adds none.
-    expect(c.mock.log.calls('settings/describe')).toHaveLength(2)
-    await controller.load()
-    expect(c.mock.log.calls('settings/describe')).toHaveLength(2)
-    expect(controller.store.getSnapshot().status).toBe('ready')
-    c.connection.reconnect()
-    await c.mock.streams.opened('$events', 2)
-    await vi.waitFor(() => { expect(c.mock.log.calls('settings/describe')).toHaveLength(3) })
-  })
-
-  it('keeps Host preferences off-loopback and withholds only the native document action', async ({ mock, start }) => {
+  it('keeps Host preferences off-loopback without a settings action contribution', async ({ mock, start }) => {
     const loopbackUrl = location.href
     setPageUrl('http://198.51.100.7:3000/')
     onTestFinished(() => { setPageUrl(loopbackUrl) })
     const { c, settings } = await client(mock, start)
     expect(c.connection.isLoopback).toBe(false)
-    // The stored Host locale applies off-loopback; only the native document
-    // action stays loopback-only.
     expect(c.ctx.locale.getSnapshot().active).toBe('zh')
-    expect(ownEntries(c, 'settings.action')).toEqual([])
     const english = localeView('en', 1)
     settings.mutate.mockResolvedValueOnce(ok(english))
     c.ctx.locale.setLocale('en')

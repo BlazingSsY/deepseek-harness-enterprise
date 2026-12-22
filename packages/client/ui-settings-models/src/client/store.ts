@@ -131,6 +131,19 @@ export function deriveKeyRef(provider: string): string {
 }
 
 /**
+ * Whether a URL string is an absolute HTTPS endpoint.
+ * @param value - URL string to parse and classify.
+ * @returns true when the URL parses with the HTTPS protocol.
+ */
+export function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
  * The wire protocols a hand-declared route may name, read out of the owning
  * namespace's own schema. This stays a schema read rather than a wire field so
  * the choices the page offers cannot drift from the ones the adapter accepts:
@@ -257,27 +270,20 @@ export class ModelsSettingsStore {
   /** Publish one joined answer; stale answers leave the current refresh in charge. */
   private async read(generation: number): Promise<void> {
     this.store.update((s) => { s.status = 'loading'; s.error = null })
-    if (this.enterpriseMode) {
-      const catalog = await this.ctx.remote.session.modelCatalog()
-      if (generation !== this.generation) return
-      if (!catalog.ok) { this.failLoad(catalog.error.message); return }
-      this.store.update((s) => {
-        s.status = 'ready'
-        s.error = null
-        s.credentialError = null
-        s.writable = false
-        s.enterpriseCatalog = catalog.value
-        s.rows = []
-        s.namespaces = new Map()
-      })
-      return
-    }
+    const enterpriseCatalogPromise = this.enterpriseMode ? this.ctx.remote.session.modelCatalog() : undefined
     const [registered, declared] = await Promise.all([
       this.ctx.remote.llm.listProviders(),
       this.ctx.remote.llm.listConfigurableProviders(),
       this.describeFace.ensure(),
     ])
     if (generation !== this.generation) return
+    let enterpriseCatalog: ModelCatalog | undefined
+    if (enterpriseCatalogPromise !== undefined) {
+      const catalog = await enterpriseCatalogPromise
+      if (generation !== this.generation) return
+      if (!catalog.ok) { this.failLoad(catalog.error.message); return }
+      enterpriseCatalog = catalog.value
+    }
     if (!registered.ok) { this.failLoad(registered.error.message); return }
     if (!declared.ok) { this.failLoad(declared.error.message); return }
     const mirrored = this.describeFace.getSnapshot()
@@ -308,7 +314,9 @@ export class ModelsSettingsStore {
       }
     })
     if (rows.some(row => row.entry.provider === 'deepseek-account')) {
-      const catalog = await this.ctx.remote.session.modelCatalog()
+      const catalog = enterpriseCatalog !== undefined
+        ? { ok: true as const, value: enterpriseCatalog }
+        : await this.ctx.remote.session.modelCatalog()
       for (const row of rows) {
         if (row.entry.provider === 'deepseek-account') row.accountAvailable = catalog.ok
           && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
@@ -333,6 +341,7 @@ export class ModelsSettingsStore {
       s.error = null
       s.credentialError = credentialError
       s.writable = writable
+      if (enterpriseCatalog !== undefined) s.enterpriseCatalog = enterpriseCatalog
       s.rows = rows.filter(row => row.entry.provider !== 'deepseek-account' || row.accountAvailable === true).map((row) => {
         if (row.entry.provider === 'deepseek-account') return row
         const named = row.apiKeyEnv === undefined ? undefined : credentials[row.apiKeyEnv]
@@ -384,6 +393,9 @@ export class ModelsSettingsStore {
 export function providerUsable(row: ProviderRow): boolean {
   if (!row.entry.active) return false
   if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
+  // A hand-declared custom route may target a keyless intranet service, so a
+  // missing or empty credential never blocks it from serving requests.
+  if (row.entry.declared === true) return true
   if (row.apiKeyEnv === undefined) return true
   return row.credential?.configured === true
 }

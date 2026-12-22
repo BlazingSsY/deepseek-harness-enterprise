@@ -16,7 +16,6 @@
   const usernameInput = document.getElementById('username-input');
   const passwordInput = document.getElementById('password-input');
   const togglePasswordBtn = document.getElementById('toggle-password-btn');
-  const rememberCheckbox = document.getElementById('remember-checkbox');
   const toggleServerBtn = document.getElementById('toggle-server-btn');
   const serverBox = document.getElementById('server-box');
   const serverUrlInput = document.getElementById('server-url-input');
@@ -31,9 +30,23 @@
   const metaMode = document.getElementById('meta-mode');
   const brandLogo = document.getElementById('brand-logo');
   const brandLogoFallback = document.getElementById('brand-logo-fallback');
+  const checkUpdateBtn = document.getElementById('check-update-btn');
+  const updateBanner = document.getElementById('update-banner');
 
-  let preferredCompanyId = '';
   let isSubmitting = false;
+
+  function renderUpdateBanner(state) {
+    if (!state || !state.updateAvailable || !state.release) {
+      updateBanner.textContent = '';
+      updateBanner.classList.add('hidden');
+      return;
+    }
+    const version = state.release.displayVersion || state.release.appVersion || '';
+    const rollbackSuffix = state.isRollback ? '（回滚版本）' : '';
+    const readySuffix = state.state === 'ready' ? '，已下载就绪' : '';
+    updateBanner.textContent = `发现新版本 v${version}${rollbackSuffix}${readySuffix}，点击查看更新详情`;
+    updateBanner.classList.remove('hidden');
+  }
 
   function showError(msg) {
     if (!msg) {
@@ -68,16 +81,22 @@
       label || (loading ? '正在修改密码并进入工作区...' : '确认修改并进入工作区');
   }
 
-  function switchToPasswordChangeMode(username, initialPassword) {
+  function switchToPasswordChangeMode(username, initialPassword, reason) {
     form.classList.add('hidden');
     changePasswordForm.classList.remove('hidden');
-    formTitle.textContent = '首次登录请修改初始密码';
-    formSubtitle.textContent = `账号 ${username} 需要设置新密码后方可激活工作区`;
     oldPasswordInput.value = initialPassword || '';
     newPasswordInput.value = '';
     confirmPasswordInput.value = '';
     showError('');
-    showNotice('为保障企业账号安全，请先修改您的初始密码。');
+    if (reason === 'expired') {
+      formTitle.textContent = '密码已到期，请修改密码';
+      formSubtitle.textContent = `账号 ${username} 的密码已超过有效期，请设置新密码后方可继续使用`;
+      showNotice('您的密码已超过有效期，为保障企业账号安全，请设置新密码。');
+    } else {
+      formTitle.textContent = '首次登录请修改初始密码';
+      formSubtitle.textContent = `账号 ${username} 需要设置新密码后方可激活工作区`;
+      showNotice('为保障企业账号安全，请先修改您的初始密码。');
+    }
     newPasswordInput.focus();
   }
 
@@ -100,7 +119,7 @@
     if (!Array.isArray(companies) || companies.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '默认单位（无需选择或未配置单位）';
+      opt.textContent = '暂无可选单位（管理员可直接登录，普通用户请联系管理员）';
       companySelect.appendChild(opt);
       return;
     }
@@ -110,19 +129,14 @@
     placeholder.textContent = '请选择所属单位';
     companySelect.appendChild(placeholder);
 
-    let matched = false;
     companies.forEach((company) => {
       const opt = document.createElement('option');
       opt.value = company.id || '';
       opt.textContent = company.name || company.code || company.id || '未命名单位';
-      if (preferredCompanyId && opt.value === preferredCompanyId) {
-        opt.selected = true;
-        matched = true;
-      }
       companySelect.appendChild(opt);
     });
 
-    if (!matched && companies.length === 1) {
+    if (companies.length === 1) {
       companySelect.value = companies[0].id || '';
     }
   }
@@ -184,6 +198,18 @@
     switchToLoginMode();
   });
 
+  if (checkUpdateBtn) {
+    checkUpdateBtn.addEventListener('click', () => {
+      window.win7Client.openUpdaterWindow({ check: true }).catch(() => {});
+    });
+  }
+
+  if (updateBanner) {
+    updateBanner.addEventListener('click', () => {
+      window.win7Client.openUpdaterWindow({ check: false }).catch(() => {});
+    });
+  }
+
   changePasswordForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (isSubmitting) return;
@@ -236,7 +262,6 @@
     const username = usernameInput.value.trim();
     const password = passwordInput.value;
     const companyId = companySelect.value;
-    const rememberUsername = rememberCheckbox.checked;
     const serverUrl = serverUrlInput.value.trim();
 
     if (!username) {
@@ -258,7 +283,6 @@
         username,
         password,
         companyId,
-        rememberUsername,
         serverUrl,
       });
       if (!result || !result.ok) {
@@ -268,7 +292,11 @@
       }
       if (result.mustChangePassword) {
         setLoading(false);
-        switchToPasswordChangeMode(result.username || username, password);
+        switchToPasswordChangeMode(
+          result.username || username,
+          password,
+          result.passwordChangeReason,
+        );
         return;
       }
       setLoading(true, '登录成功，正在进入工作区...');
@@ -305,22 +333,27 @@
     currentServerDisplay.textContent = info.serverUrl || 'https://harness.jz';
     serverUrlInput.value = info.serverUrl || 'https://harness.jz';
 
-    rememberCheckbox.checked = Boolean(info.rememberUsername);
-    if (info.rememberUsername && info.username) {
-      usernameInput.value = info.username;
-    }
-    preferredCompanyId = info.companyId || '';
-
     if (info.notice) {
       showNotice(info.notice);
     }
 
-    await loadCompanies();
-    if (usernameInput.value) {
-      passwordInput.focus();
-    } else {
-      usernameInput.focus();
+    if (typeof window.win7Client.onUpdaterState === 'function') {
+      window.win7Client.onUpdaterState((state) => {
+        renderUpdateBanner(state);
+      });
     }
+    if (typeof window.win7Client.getUpdaterState === 'function') {
+      window.win7Client.getUpdaterState()
+        .then((state) => { renderUpdateBanner(state); })
+        .catch(() => {});
+    }
+    if (typeof window.win7Client.checkForUpdate === 'function') {
+      // Non-blocking silent check on startup: never auto-downloads.
+      window.win7Client.checkForUpdate().catch(() => {});
+    }
+
+    await loadCompanies();
+    usernameInput.focus();
   }
 
   bootstrap().catch((err) => {

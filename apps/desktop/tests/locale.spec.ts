@@ -64,6 +64,23 @@ describe('desktop locale dictionaries', () => {
     }
   })
 
+  it('ships the finalized About copy in Chinese and no product-metadata residue in any dictionary', () => {
+    expect(zh.aboutMenu).toBe('关于 机载Harness办公助手')
+    expect(zh.aboutProduct).toBe('机载Harness办公助手')
+    expect(zh.aboutVersion).toBe('版本 V{version}')
+    expect(zh.aboutDescription).toBe('机载Harness办公助手是面向企业内网打造的智能办公与研发辅助平台，集成统一身份认证与多级单位模型管控，支持智能问答与深度推理、公文及 Office 文档（Word / Excel / PPT）生成与处理、代码编写与分析以及本地安全沙箱隔离等核心功能。')
+    for (const messages of Object.values({ en, zh, ja, es, fr, de, ru, pt })) {
+      expect('aboutContact' in messages).toBe(false)
+    }
+    for (const [id, messages] of Object.entries({ en, zh, ja, es, fr, de, ru, pt })) {
+      for (const [key, value] of Object.entries(messages)) {
+        expect(value, `${id}.${key}`).not.toContain('DeepSeek AI')
+        expect(value, `${id}.${key}`).not.toContain('MIT License')
+        expect(value, `${id}.${key}`).not.toContain('THIRD_PARTY_NOTICES')
+      }
+    }
+  })
+
   it('T23 falls back to English JZ Harness when a language is unsupported', () => {
     for (const resolved of [
       resolveDesktopLocale('ko-KR'),

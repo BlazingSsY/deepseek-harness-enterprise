@@ -10,6 +10,8 @@ import type {
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
+  WorkspaceDeleteArchivedSessionsRequest,
+  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteValue,
   WorkspaceInsertSessionBeforeRequest,
   WorkspaceOrderValue,
@@ -210,15 +212,40 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * Unarchive one Session and install the returned complete archive set.
    * A reply superseded by a later archive request or a pushed set installs nothing.
    * @param sessionId - Session to unarchive.
+   * @param targetWorkspaceId - Optional live Workspace for orphaned archives.
    * @returns generated Remote result.
    */
   async unarchiveSession(
     sessionId: WorkspaceUnarchiveSessionRequest['sessionId'],
+    targetWorkspaceId?: WorkspaceUnarchiveSessionRequest['targetWorkspaceId'],
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq
-    const result = await this.remote.unarchiveSession({ sessionId })
+    const result = await this.remote.unarchiveSession({
+      sessionId,
+      ...(targetWorkspaceId === undefined ? {} : { targetWorkspaceId }),
+    })
     if (result.ok && requestSeq === this.archiveRequestSeq) {
       this.installArchived(result.value.archivedSessionIds)
+    }
+    return result
+  }
+
+  /**
+   * Permanently delete archived Sessions and install the returned complete
+   * archive set. A reply superseded by a later archive request or a pushed set
+   * installs nothing.
+   * @param sessionIds - Archived Sessions to delete.
+   * @returns generated Remote result.
+   */
+  async deleteArchivedSessions(
+    sessionIds: WorkspaceDeleteArchivedSessionsRequest['sessionIds'],
+  ): Promise<RemoteResult<WorkspaceDeleteArchivedSessionsValue>> {
+    const requestSeq = ++this.archiveRequestSeq
+    const result = await this.remote.deleteArchivedSessions({ sessionIds })
+    if (result.ok && requestSeq === this.archiveRequestSeq) {
+      this.installArchived(result.value.archivedSessionIds)
+      const deleted = new Set(result.value.deletedSessionIds)
+      this.installPinned(this.pinnedSessionIds.filter(id => !deleted.has(id)))
     }
     return result
   }

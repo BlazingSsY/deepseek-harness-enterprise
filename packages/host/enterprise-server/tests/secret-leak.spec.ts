@@ -125,9 +125,12 @@ it('T35 keeps upstream credentials and routing fields out of the S8 responses', 
   })
   expect(await readSafeResponse(models, 'model list', 200, accountTokens)).toEqual({
     object: 'list',
+    providerDisplayName: '机载',
     data: [{
-      id: 'A', object: 'model', displayName: '模型 A', contextLength: 64000, maxOutputTokens: 8192,
+      id: 'A', object: 'model', displayName: '模型 A', display_name: '模型 A', description: '',
+      contextLength: 64000, maxOutputTokens: 8192,
       capabilities: { tools: true, image: false, reasoning: true },
+      input_modalities: ['text'],
     }],
   })
   expect(upstreamRequests).toBe(0)

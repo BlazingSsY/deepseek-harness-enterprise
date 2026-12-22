@@ -36,6 +36,10 @@ async function harness(options: {
     run() { throw new Error('permission tests do not execute bash') },
     start() { throw new Error('permission tests do not execute bash') },
   })
+  ctx.provide('sandboxPolicy', {
+    defaultMode: 'workspace-write',
+    allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
+  })
   await ctx.plugin(ApprovalService)
   if (options.withPermission !== false) await ctx.plugin(PermissionPresetService, options.config ?? {})
   const { agent } = await ctx.agents.create({ sessionId: SessionId('perm-projected') })

@@ -294,6 +294,7 @@ export const EVENT_WALK_EXEMPTIONS: Record<string, string> = {
   'command/executed': 'client-face local command acknowledgment — packages/client/ui-commands/README.md owns the API',
   'connection/reset': 'client-face transport signal — packages/api/session-controller/README.md owns the API',
   'locale/change': 'client-face locale switch signal — packages/client/locale/README.md owns the API',
+  'settings/models-custom-request': 'client-face models-settings navigation signal — packages/client/ui-model-selection/README.md owns the API',
   'slash/input-begin-command': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
   'slash/input-consume-token': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
   'slash/input-insert-reference': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
@@ -892,6 +893,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   EnterpriseSignInErrorCode: 'credentials.md',
   EnterpriseSignInPhase: 'credentials.md',
   EnterpriseSignOutReason: 'credentials.md',
+  EnterpriseNotificationId: 'credentials.md',
+  EnterpriseNotificationItem: 'credentials.md',
   EnterpriseUserId: 'credentials.md',
   AuthorizationPrompt: 'credentials.md',
   AuthorizationRequest: 'credentials.md',
@@ -934,10 +937,15 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   ArchiveSessionOptions: 'workspace.md',
   SessionActivity: 'workspace.md',
   SessionActivityRequest: 'workspace.md',
+  SessionEvictionRequest: 'workspace.md',
   WorkspaceArchiveSessionRequest: 'workspace.md',
+  ArchivedSessionInfo: 'workspace.md',
+  WorkspaceArchivedSessionsValue: 'workspace.md',
   WorkspaceArchiveValue: 'workspace.md',
   WorkspaceCreateRequest: 'workspace.md',
   WorkspaceCreateValue: 'workspace.md',
+  WorkspaceDeleteArchivedSessionsRequest: 'workspace.md',
+  WorkspaceDeleteArchivedSessionsValue: 'workspace.md',
   WorkspaceDeleteRequest: 'workspace.md',
   WorkspaceDeleteValue: 'workspace.md',
   WorkspaceFollowFrame: 'workspace.md',
@@ -1281,10 +1289,10 @@ export function localizePageRegion(region: string, pageRel: string, scanRoot: st
 export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkPartitionMaps): string[] {
   const problems: string[] = []
   for (const [key, source] of input.renderedKeys) {
-    if (!Object.hasOwn(maps.servicePage, key)) problems.push(`service ctx.${key} (${source}) has no SERVICE_PAGE entry; every service maps to exactly one subsystems page.`)
+    if (!Object.prototype.hasOwnProperty.call(maps.servicePage, key)) problems.push(`service ctx.${key} (${source}) has no SERVICE_PAGE entry; every service maps to exactly one subsystems page.`)
   }
   for (const scope of [...input.renderedScopes].sort()) {
-    if (!Object.hasOwn(maps.eventScopePage, scope)) problems.push(`event scope '${scope}/*' has no EVENT_SCOPE_PAGE entry; every event scope maps to exactly one subsystems page.`)
+    if (!Object.prototype.hasOwnProperty.call(maps.eventScopePage, scope)) problems.push(`event scope '${scope}/*' has no EVENT_SCOPE_PAGE entry; every event scope maps to exactly one subsystems page.`)
   }
   for (const key of Object.keys(maps.servicePage)) {
     if (!input.renderedKeys.has(key)) problems.push(`SERVICE_PAGE maps 'ctx.${key}' but the projection discovers no such service; remove the stale entry.`)
@@ -1298,7 +1306,7 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
   // carry a named SERVICE_WALK_EXEMPTIONS reason — never vanish silently.
   for (const [key, rel] of input.declaredKeys) {
     const rendered = input.renderedKeys.has(key)
-    const exempt = Object.hasOwn(maps.serviceWalkExemptions, key)
+    const exempt = Object.prototype.hasOwnProperty.call(maps.serviceWalkExemptions, key)
     if (!rendered && !exempt) {
       problems.push(`ctx.${key} (${rel}) is declared in a Context merge but invisible to the rendering projection; map it in SERVICE_PAGE (after making it renderable) or name it in SERVICE_WALK_EXEMPTIONS with its documentation owner.`)
     }
@@ -1312,7 +1320,7 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
   // Events merge would otherwise vanish without a trace.
   for (const [name, rel] of input.declaredEvents) {
     const rendered = input.renderedEventNames.has(name)
-    const exempt = Object.hasOwn(maps.eventWalkExemptions, name)
+    const exempt = Object.prototype.hasOwnProperty.call(maps.eventWalkExemptions, name)
     if (!rendered && !exempt) {
       problems.push(`event '${name}' (${rel}) is declared in an Events merge but invisible to the rendering projection; make it renderable (mapped via EVENT_SCOPE_PAGE) or name it in EVENT_WALK_EXEMPTIONS with its documentation owner.`)
     }

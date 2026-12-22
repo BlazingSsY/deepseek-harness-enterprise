@@ -5,6 +5,8 @@ import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, onTestFinished, test } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
+import { openEnterpriseDb } from '../src/db/schema.ts'
+import { ModelAdminService } from '../src/services/model-admin-service.ts'
 import {
   COMPANY_C1_ID, COMPANY_C2_ID, credential, DEPARTMENT_D1_ID, DEPARTMENT_D2_ID, expectApiError, START, tokenBody,
   userAdminFixture,
@@ -183,6 +185,104 @@ test('T70 a context-only edit keeps the upstream key used by inference', async (
   expect(fixture.upstreamCalls).toEqual(['Bearer ' + initial])
 })
 
+test('guards cross-origin upstream changes and clears credentials explicitly', async () => {
+  const fixture = await modelsFixture()
+  const initial = credential()
+  const original = fixture.model('M', initial)
+  await json(await fixture.manage('POST', '', original), 201)
+  const base = original.upstreamBaseUrl
+  const sameOriginPath = base.replace(/\/v1$/u, '/v2')
+
+  await expectApiError(await fixture.manage('PATCH', '/M', { clearUpstreamApiKey: 'yes' }),
+    400, 'invalid_request', 'clearUpstreamApiKey')
+  await expectApiError(await fixture.manage('PATCH', '/M', {
+    upstreamBaseUrl: 'https://other.test/v1', clearUpstreamApiKey: true, upstreamApiKey: credential(),
+  }), 400, 'invalid_request', 'upstreamApiKey')
+  await expectApiError(await fixture.manage('PATCH', '/M', { upstreamBaseUrl: 'https://other.test/v1' }),
+    400, 'cross_origin_api_key_required')
+  expect(await json(await fixture.manage('PATCH', '/M', { upstreamBaseUrl: sameOriginPath }), 200))
+    .toMatchObject({ hasUpstreamApiKey: true, upstreamKeyLast4: initial.slice(-4) })
+  expect(fixture.rows("SELECT upstream_base_url AS url, upstream_api_key AS key, upstream_key_last4 AS last4 FROM models WHERE id = 'M'"))
+    .toEqual([{ url: sameOriginPath, key: initial, last4: initial.slice(-4) }])
+
+  const replacement = credential()
+  expect(await json(await fixture.manage('PATCH', '/M', {
+    upstreamBaseUrl: 'https://second.test/v1', upstreamApiKey: replacement,
+  }), 200)).toMatchObject({ hasUpstreamApiKey: true, upstreamKeyLast4: replacement.slice(-4) })
+  expect(await json(await fixture.manage('PATCH', '/M', {
+    upstreamBaseUrl: 'https://third.test/v1', clearUpstreamApiKey: true,
+  }), 200)).toMatchObject({ hasUpstreamApiKey: false, upstreamKeyLast4: null })
+  expect(fixture.rows("SELECT upstream_base_url AS url, upstream_api_key AS key, upstream_key_last4 AS last4 FROM models WHERE id = 'M'"))
+    .toEqual([{ url: 'https://third.test/v1', key: '', last4: null }])
+  expect(await json(await fixture.manage('PATCH', '/M', { upstreamBaseUrl: 'https://fourth.test/v1' }), 200))
+    .toMatchObject({ hasUpstreamApiKey: false, upstreamKeyLast4: null })
+
+  const secondKey = credential()
+  await json(await fixture.manage('POST', '', fixture.model('N', secondKey)), 201)
+  expect(await json(await fixture.manage('PATCH', '/N', { clearUpstreamApiKey: true }), 200))
+    .toMatchObject({ hasUpstreamApiKey: false, upstreamKeyLast4: null })
+  expect(fixture.rows("SELECT upstream_api_key AS key, upstream_key_last4 AS last4 FROM models WHERE id = 'N'"))
+    .toEqual([{ key: '', last4: null }])
+})
+
+test('covers model rotation validation and probe capability sync edge cases', async () => {
+  const db = await openEnterpriseDb({
+    dbPath: ':memory:', bootstrapAdminUsername: 'admin', bootstrapAdminPassword: credential(),
+  })
+  onTestFinished(() => { if (db.isOpen) db.close() })
+  const service = new ModelAdminService(db, () => START)
+  const modelInput = {
+    id: 'M', displayName: 'M', upstreamBaseUrl: 'https://upstream.test/v1', upstreamApiKey: credential(),
+    contextLength: 1000, capabilities: { tools: false, image: false, reasoning: false }, visibility: 'all', status: 'online',
+  }
+  expect(service.create(modelInput).kind).toBe('success')
+  expect(service.syncProbeCapabilities('missing', true)).toBeUndefined()
+  expect(await service.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: '   ' }))
+    .toEqual({ kind: 'invalid_request', field: 'upstreamApiKey' })
+  expect(await service.rotateUpstreamKey({
+    modelIds: ['M'], upstreamBaseUrl: 'https://upstream.test/v1', upstreamApiKey: 'key',
+  })).toEqual({ kind: 'invalid_request', field: 'upstreamBaseUrl' })
+  expect(await service.rotateUpstreamKey({ upstreamApiKey: 'key' }))
+    .toEqual({ kind: 'invalid_request', field: 'modelIds' })
+  expect(await service.rotateUpstreamKey({ modelIds: ['', 'M'], upstreamApiKey: 'key' }))
+    .toEqual({ kind: 'invalid_request', field: 'modelIds' })
+  expect(await service.rotateUpstreamKey({ upstreamBaseUrl: 'not-a-url', upstreamApiKey: 'key' }))
+    .toEqual({ kind: 'invalid_request', field: 'upstreamBaseUrl' })
+  expect(await service.rotateUpstreamKey({ upstreamBaseUrl: 'https://other.test/v1', upstreamApiKey: 'key' }))
+    .toEqual({ kind: 'not_found' })
+  expect(await service.rotateUpstreamKey({ upstreamBaseUrl: 'https://upstream.test/v1', upstreamApiKey: 'key' }))
+    .toMatchObject({ kind: 'success', updated: 1 })
+  expect(await service.rotateUpstreamKey({ modelIds: ['missing'], upstreamApiKey: 'key' }))
+    .toEqual({ kind: 'not_found' })
+  expect(await service.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: 'key', probeFirst: true }))
+    .toEqual({ kind: 'invalid_request', field: 'probeFirst' })
+  const deletingProbe = new ModelAdminService(db, () => START, {
+    async probe() {
+      db.exec('DELETE FROM models')
+      return { ok: true }
+    },
+  })
+  expect(await deletingProbe.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: 'key', probeFirst: true }))
+    .toEqual({ kind: 'not_found' })
+  expect(service.create(modelInput).kind).toBe('success')
+  expect(await service.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: 'rotated-key' })).toMatchObject({
+    kind: 'success', updated: 1,
+  })
+  const failingProbe = new ModelAdminService(db, () => START, {
+    async probe() { return { ok: false } },
+  })
+  expect(await failingProbe.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: 'key', probeFirst: true }))
+    .toEqual({ kind: 'probe_failed' })
+  db.exec('CREATE TRIGGER vanish_on_update AFTER UPDATE ON models BEGIN DELETE FROM models WHERE id = NEW.id; END')
+  expect(await service.rotateUpstreamKey({ modelIds: ['M'], upstreamApiKey: 'latest-key' })).toMatchObject({
+    kind: 'success', updated: 1, models: [],
+  })
+  db.exec('DROP TRIGGER vanish_on_update')
+  db.exec('CREATE TRIGGER vanish_model AFTER INSERT ON models BEGIN DELETE FROM models WHERE id = NEW.id; END')
+  expect(() => service.create(modelInput)).toThrow(/disappeared/u)
+  db.exec('DROP TRIGGER vanish_model')
+})
+
 test('T71 rejects empty or unknown company grants and invalid URLs without writing rows', async () => {
   const fixture = await modelsFixture()
   const model = fixture.model('M')
@@ -315,6 +415,22 @@ test('validates fields, rejects malformed requests and wrong methods, and serves
   await expectApiError(await fixture.manage('PATCH', '/missing', { contextLength: 32_000 }), 404, 'not_found')
   await expectApiError(await fixture.manage('PATCH', '/M', { id: 'Other' }), 400, 'invalid_request', 'id')
   await expectApiError(await fixture.manage('PATCH', '/M', { upstreamApiKey: '  ' }), 400, 'invalid_request', 'upstreamApiKey')
+  const rotateGet = await fetch(fixture.origin + MODELS + '/rotate-upstream-key', {
+    headers: { authorization: 'Bearer ' + fixture.adminToken },
+  })
+  expect(rotateGet.status).toBe(405)
+  const rotateMalformed = await fetch(fixture.origin + MODELS + '/rotate-upstream-key', {
+    method: 'POST', headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' }, body: '{',
+  })
+  expect(rotateMalformed.status).toBe(400)
+  for (const [body, field] of [
+    [{}, 'upstreamApiKey'],
+    [{ upstreamApiKey: 'key', modelIds: 'bad' }, 'modelIds'],
+    [{ upstreamApiKey: 'key', upstreamBaseUrl: 1 }, 'upstreamBaseUrl'],
+    [{ upstreamApiKey: 'key', probeFirst: 'yes' }, 'probeFirst'],
+  ] as const) {
+    await expectApiError(await fixture.manage('POST', '/rotate-upstream-key', body), 400, 'invalid_request', field)
+  }
 
   const invalidJsonHeaders = { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' }
   await expectApiError(await fetch(fixture.origin + MODELS, { method: 'POST', headers: invalidJsonHeaders, body: '{' }),
@@ -334,7 +450,7 @@ test('validates fields, rejects malformed requests and wrong methods, and serves
 
   const memberToken = await fixture.member()
   await expectApiError(await fixture.manage('GET', '', undefined, ''), 401, 'unauthorized')
-  await expectApiError(await fixture.manage('GET', '', undefined, memberToken), 403, 'admin_required')
+  await expectApiError(await fixture.manage('GET', '', undefined, memberToken), 401, 'unauthorized')
   fixture.advance(900_000)
   await expectApiError(await fixture.manage('GET'), 401, 'token_expired')
 

@@ -27,6 +27,7 @@ function fixture() {
     retryStartupRefresh: vi.fn().mockResolvedValue(signedOut),
     signOut: vi.fn().mockResolvedValue(signedOut),
     watch: vi.fn(),
+    listNotifications: vi.fn().mockResolvedValue([]),
   }
   ctx.provide('enterpriseIdentity', provider as never)
   ctx.provide('agents', { list: () => [] } as never)
@@ -50,6 +51,11 @@ it('delegates enterprise sign-in, password change, startup retry and sign-out', 
   expect(provider.cancelSignIn).toHaveBeenCalledExactlyOnceWith(id)
   expect(provider.retryStartupRefresh).toHaveBeenCalledExactlyOnceWith()
   expect(provider.signOut).toHaveBeenCalledExactlyOnceWith()
+  const signal = new AbortController().signal
+  const items = [{ id: 'ntf_a', title: 'Update', versionTag: 'V0.1.1', content: 'Body', publishedAt: 1, updatedAt: 1 }]
+  provider.listNotifications.mockResolvedValueOnce(items)
+  await expect(controller.listNotifications(signal)).resolves.toEqual(items)
+  expect(provider.listNotifications).toHaveBeenCalledExactlyOnceWith(signal)
   expect(controller).not.toHaveProperty('getBalance')
   expect(controller).not.toHaveProperty('getUnnotifiedBonuses')
   expect(controller).not.toHaveProperty('ackBonusNotified')

@@ -37,6 +37,8 @@ export const remoteDefaultResponses: RemoteTable = {
     'permissionPresets/catalog': ok({ options: [] }),
     // ui-settings-account reads the cached enterprise profile when its page opens.
     'account/getProfile': ok(null),
+    // ui-settings-account notification bell pulls published updates after sign-in.
+    'account/listNotifications': ok([]),
   },
   // Stream endpoints the roster opens later than boot; declared so a spec that forgets the script gets a stream miss.
   streams: [

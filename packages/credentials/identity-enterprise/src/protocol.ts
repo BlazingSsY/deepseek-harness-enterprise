@@ -47,7 +47,11 @@ const accessFields = {
   accessExpiresAt: z.int().nonnegative(),
 }
 const tokenSet = z.discriminatedUnion('mustChangePassword', [
-  z.object({ ...accessFields, mustChangePassword: z.literal(true) }),
+  z.object({
+    ...accessFields,
+    mustChangePassword: z.literal(true),
+    passwordChangeReason: z.enum(['initial', 'expired']).optional(),
+  }),
   z.object({
     ...accessFields,
     mustChangePassword: z.literal(false),
@@ -100,6 +104,7 @@ function responseError(value: unknown): EnterpriseAuthError {
     case 'token_expired':
     case 'unauthorized': return new EnterpriseAuthError('session-expired')
     case 'password_unchanged': return new EnterpriseAuthError('password-unchanged')
+    case 'password_change_required': return new EnterpriseAuthError('session-expired')
     default: return new EnterpriseAuthError('protocol')
   }
 }

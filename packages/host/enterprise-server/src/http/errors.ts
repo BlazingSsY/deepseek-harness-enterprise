@@ -30,6 +30,15 @@ const ERRORS = {
   username_taken: { status: 409, message: '账号名已存在' },
   last_client_key: { status: 409, message: '请先新增一把客户端密钥，再停用最后一把有效密钥' },
   conflict: { status: 409, message: '数据已变更，请重新读取后重试' },
+  release_exists: { status: 409, message: '该版本号已存在' },
+  release_not_editable: { status: 409, message: '已作废的版本不可编辑或发布' },
+  release_has_no_artifacts: { status: 409, message: '请至少上传一个客户端安装包后再发布' },
+  release_currently_active: { status: 409, message: '该版本当前正处于生效状态，请先切换到其他版本后再下线或删除' },
+  upload_part_conflict: { status: 409, message: '分片序号或大小与当前上传进度不匹配' },
+  checksum_mismatch: { status: 400, message: '安装包完整性校验失败（SHA-256 不匹配）' },
+  payload_too_large: { status: 413, message: '上传文件或分片超过大小限制' },
+  too_many_requests: { status: 429, message: '请求过于频繁，请稍后重试' },
+  cross_origin_api_key_required: { status: 400, message: '上游网关地址已跨源变更，请重新输入新 API Key 或勾选清空原密钥' },
 } as const
 
 /** Stable error code carried on the enterprise HTTP wire. */
@@ -39,7 +48,7 @@ export type EnterpriseErrorCode = keyof typeof ERRORS
 export interface EnterpriseErrorDetails {
   /** Server-defined request field name for invalid_request. */
   readonly field?: string
-  /** Whole seconds of lock time remaining for account_locked. */
+  /** Whole seconds of lock or rate-limit time remaining for account_locked and too_many_requests. */
   readonly retryAfterSeconds?: number
   /** Internal cause retained by the caller and excluded from the response. */
   readonly cause?: unknown
@@ -68,9 +77,13 @@ export function serializeEnterpriseError(code: EnterpriseErrorCode, details: Ent
     body.error.field = details.field
   }
   const retryAfterSeconds = details.retryAfterSeconds
-  if (code === 'account_locked' && retryAfterSeconds !== undefined
+  if ((code === 'account_locked' || code === 'too_many_requests') && retryAfterSeconds !== undefined
       && Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds >= 0) {
     body.error.retryAfterSeconds = retryAfterSeconds
   }
-  return Response.json(body, { status })
+  const response = Response.json(body, { status })
+  if (code === 'too_many_requests' && body.error.retryAfterSeconds !== undefined) {
+    response.headers.set('retry-after', String(body.error.retryAfterSeconds))
+  }
+  return response
 }

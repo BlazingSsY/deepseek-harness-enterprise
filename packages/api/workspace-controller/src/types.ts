@@ -50,6 +50,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly sessionId: SessionId
       readonly beforeSessionId?: SessionId
     }
+    /** Permanent deletion named a Session that is not archived. */
+    'workspace/session-not-archived': { readonly sessionId: SessionId }
+    /** Permanent deletion named a Session id unsafe for physical storage paths. */
+    'workspace/invalid-session-id': { readonly sessionId: SessionId }
     /** The verb needs an interaction the composed backend does not serve. */
     'directory-picker/unavailable': { readonly capability: string }
     /** The target is not fully qualified, or the backend cannot list it. */
@@ -127,10 +131,40 @@ export interface WorkspaceArchiveSessionRequest {
 /** Session requested for restoration from the archived Session list. */
 export interface WorkspaceUnarchiveSessionRequest {
   readonly sessionId: SessionId
+  /** Live Workspace to move a restored session into, including orphaned archives from a deleted Workspace. */
+  readonly targetWorkspaceId?: WorkspaceId
 }
 
 /** Complete archived Session set after a mutation. */
 export interface WorkspaceArchiveValue {
+  readonly archivedSessionIds: readonly SessionId[]
+}
+
+/** One archived Session with metadata and live Workspace ownership facts. */
+export interface ArchivedSessionView {
+  readonly sessionId: SessionId
+  readonly title: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly workspaceId?: WorkspaceId
+  readonly workspaceTitle?: string
+  readonly workspacePath?: string
+  readonly workspaceExists: boolean
+}
+
+/** Complete archived Session list requested for the settings management panel. */
+export interface WorkspaceArchivedSessionsValue {
+  readonly items: readonly ArchivedSessionView[]
+}
+
+/** Archived Sessions requested for permanent deletion. */
+export interface WorkspaceDeleteArchivedSessionsRequest {
+  readonly sessionIds: readonly SessionId[]
+}
+
+/** Receipt after archived Sessions are permanently deleted. */
+export interface WorkspaceDeleteArchivedSessionsValue {
+  readonly deletedSessionIds: readonly SessionId[]
   readonly archivedSessionIds: readonly SessionId[]
 }
 

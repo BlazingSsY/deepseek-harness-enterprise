@@ -352,10 +352,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     }
     if (permissions === undefined) throw new Error('headless --permission-mode requires the permissionPresets service')
     try {
-      const resolved: unknown = permissions.resolve(permissionMode)
-      if (typeof resolved === 'object' && resolved !== null && 'sandbox' in resolved && resolved.sandbox === 'danger-full-access') {
-        throw new Error(`headless --permission-mode ${JSON.stringify(permissionMode)} is unavailable in release bundles (allowed: ${permissions.names.join(', ') || 'none'})`)
-      }
+      permissions.resolve(permissionMode)
     } catch (error: unknown) {
       ctx.logger.warn(
         `permission.preset.rejected preset=${JSON.stringify(permissionMode)} source=cli reason=${JSON.stringify(error instanceof Error ? error.message : String(error))}`,

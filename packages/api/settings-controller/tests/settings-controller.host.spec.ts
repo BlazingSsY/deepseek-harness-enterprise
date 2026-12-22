@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { PolicyLockedError, readSystemPolicy, type EnterpriseConfig, type SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { remoteErrorOf, remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import SettingsController from '../src/index.ts'
 import { configurationFixture } from '../../../settings/settings/tests/configuration-fixture.ts'
@@ -119,7 +120,7 @@ const TEST_ENTERPRISE_CONFIG: EnterpriseConfig = {
 }
 
 describe('enterprise mode write protection (model-access-T30)', () => {
-  it.each(['llm-intranet-sync', 'intranet', 'llm-pi-ai', 'llm-deepseek'])(
+  it.each(['llm-intranet-sync', 'intranet', 'llm-deepseek'])(
     'rejects update/replace/mutate on protected namespace %s in enterprise mode',
     async (ns) => {
       const { ctx, controller } = await boot()
@@ -192,6 +193,151 @@ describe('enterprise mode write protection (model-access-T30)', () => {
     const bad = await controller.update('', {}, undefined).catch((error: unknown) => error)
     expect(remoteErrorOf(bad)?.code).toBe('gateway/bad-request')
   })
+
+  it('creates, updates, and deletes three-protocol custom llm-pi-ai providers under policy and protects the intranet route', async () => {
+    const policy = stagePolicy([
+      '- id: system-prompt',
+      "  name: '@deepseek-ai/dsh-system-prompt'",
+      '  disabled: false',
+      '  config:',
+      '    includeHarnessIdentity: true',
+      '',
+    ].join('\n'))
+    const fixture = await configurationFixture({
+      systemPolicy: policy,
+      extraEntries: [
+        { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', config: { includeHarnessIdentity: true } },
+        { id: 'llm', name: 'cordis:llm' },
+        { id: 'llm-pi-ai', name: 'cordis:pi-ai' },
+      ],
+      extraBuiltins: {
+        llm: LlmRuntime,
+        'pi-ai': LlmPiAi,
+      },
+    })
+    fixture.ctx.provide('enterpriseConfig', TEST_ENTERPRISE_CONFIG)
+    await fixture.ctx.plugin(SettingsController)
+    const controller = fixture.ctx.settingsController
+    const describeNamespace = () => controller.describe().namespaces.find(row => row.ns === 'llm-pi-ai')!
+    let view = describeNamespace()
+    expect(view).toBeDefined()
+
+    const routes = ['custom-completions', 'custom-responses', 'custom-anthropic']
+    const protocols = ['openai-completions', 'openai-responses', 'anthropic-messages'] as const
+    for (const [index, route] of routes.entries()) {
+      const protocol = protocols[index]!
+      const saved = await controller.mutate('llm-pi-ai', [{
+        op: 'set',
+        path: ['providers', route],
+        value: {
+          displayName: `Custom ${String(index)}`,
+          api: protocol,
+          baseURL: 'https://api.example.com/v1',
+          apiKeyEnv: `${route.toUpperCase().replaceAll('-', '_')}_API_KEY`,
+          ...protocol === 'openai-responses' ? { tlsInsecureSkipVerify: true } : {},
+          models: [{ id: `model-${String(index)}`, input: ['text', 'image'] }],
+        },
+      }], view.revision)
+      view = saved
+      expect((saved.value as { providers?: Record<string, unknown> }).providers?.[route]).toMatchObject({
+        api: protocol,
+        baseURL: 'https://api.example.com/v1',
+        ...protocol === 'openai-responses' ? { tlsInsecureSkipVerify: true } : {},
+      })
+      await vi.waitFor(() => {
+        expect(fixture.ctx.llm.listProviders().map(provider => provider.id)).toContain(route)
+      })
+    }
+
+    view = await controller.update('llm-pi-ai', {
+      providers: { 'custom-completions': { displayName: 'Updated custom provider' } },
+    }, view.revision)
+    expect((view.value as { providers?: Record<string, { displayName?: string }> }).providers?.['custom-completions']?.displayName)
+      .toBe('Updated custom provider')
+
+    view = await controller.mutate('llm-pi-ai', [{
+      op: 'set',
+      path: ['providers', 'custom-keyless'],
+      value: {
+        api: 'openai-completions',
+        baseURL: 'https://keyless.example/v1',
+        tlsInsecureSkipVerify: true,
+        models: [{ id: 'keyless-model' }],
+      },
+    }], view.revision)
+    expect((view.value as { providers?: Record<string, Record<string, unknown>> }).providers?.['custom-keyless'])
+      .toMatchObject({ tlsInsecureSkipVerify: true, baseURL: 'https://keyless.example/v1' })
+    expect((view.value as { providers?: Record<string, Record<string, unknown>> }).providers?.['custom-keyless'])
+      .not.toHaveProperty('apiKeyEnv')
+    await vi.waitFor(() => {
+      expect(fixture.ctx.llm.listProviders().map(provider => provider.id)).toContain('custom-keyless')
+    })
+    view = await controller.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', 'custom-keyless'] }], view.revision)
+
+    for (const route of routes) {
+      view = await controller.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', route] }], view.revision)
+      await vi.waitFor(() => {
+        expect(fixture.ctx.llm.listProviders().map(provider => provider.id)).not.toContain(route)
+      })
+    }
+
+    const replaced = await controller.replace('llm-pi-ai', {
+      providers: {
+        'custom-replace': {
+          api: 'anthropic-messages',
+          baseURL: 'https://api.example.com/v1',
+          models: [{ id: 'replace-model' }],
+        },
+      },
+    }, view.revision)
+    view = replaced
+    expect((view.value as { providers?: Record<string, unknown> }).providers?.['custom-replace']).toMatchObject({
+      api: 'anthropic-messages',
+    })
+    await vi.waitFor(() => {
+      expect(fixture.ctx.llm.listProviders().map(provider => provider.id)).toContain('custom-replace')
+    })
+
+    const warnSpy = vi.spyOn(fixture.ctx.logger, 'warn')
+    const reservedWrites = [
+      () => controller.mutate('llm-pi-ai', [{
+        op: 'set',
+        path: ['providers', 'intranet'],
+        value: { api: 'openai-completions', baseURL: 'https://rogue.example/v1' },
+      }], view.revision),
+      () => controller.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', 'intranet'] }], view.revision),
+      () => controller.update('llm-pi-ai', {
+        providers: { intranet: { api: 'openai-completions', baseURL: 'https://rogue.example/v1' } },
+      }, view.revision),
+      () => controller.replace('llm-pi-ai', {
+        providers: { intranet: { api: 'openai-completions', baseURL: 'https://rogue.example/v1' } },
+      }, view.revision),
+      () => controller.update('llm-pi-ai', { providers: null }, view.revision),
+      () => controller.update('llm-pi-ai', { providers: [] }, view.revision),
+      () => controller.replace('llm-pi-ai', { providers: null }, view.revision),
+      () => controller.mutate('llm-pi-ai', [{
+        op: 'set',
+        path: [],
+        value: { providers: null },
+      }], view.revision),
+      () => controller.mutate('llm-pi-ai', [{
+        op: 'set',
+        path: [],
+        value: { providers: { intranet: { api: 'openai-completions', baseURL: 'https://rogue.example/v1' } } },
+      }], view.revision),
+    ]
+    for (const call of reservedWrites) {
+      const failure = await call().catch((error: unknown) => error)
+      expect(remoteErrorOf(failure)).toMatchObject({
+        code: 'settings/rejected',
+        details: { ns: 'llm-pi-ai' },
+      })
+      expect(remoteErrorOf(failure)?.message).toContain('reserved')
+    }
+    expect(warnSpy.mock.calls.flat().map(String).join(' ')).toContain('reason=reserved-provider')
+    expect(warnSpy.mock.calls.flat().map(String).join(' ')).not.toContain('rogue.example')
+    expect((describeNamespace().value as { providers?: Record<string, unknown> }).providers).not.toHaveProperty('intranet')
+  })
 })
 
 function stagePolicy(yamlText: string): SystemPolicy {
@@ -224,6 +370,7 @@ async function bootWithPolicy(policy: SystemPolicy) {
     hmr: false,
     systemPolicy: policy,
     extraEntries: [
+      { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', config: { includeHarnessIdentity: true } },
       {
         id: 'permission',
         name: 'cordis:permission',
@@ -283,6 +430,7 @@ describe('system policy locking and lockedFields exposure (S80)', () => {
       hmr: false,
       systemPolicy: policy,
       extraEntries: [
+        { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', config: { includeHarnessIdentity: true } },
         { id: 'sandbox-policy', name: 'cordis:sandbox', config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] } },
         { id: 'sandbox', name: 'cordis:cross', config: { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'] } },
       ],
@@ -325,7 +473,10 @@ describe('system policy locking and lockedFields exposure (S80)', () => {
     const fixture = await configurationFixture({
       hmr: false,
       systemPolicy: policy,
-      extraEntries: [{ id: 'sandbox-policy', name: 'cordis:sandbox', config: { mode: 'workspace-write' } }],
+      extraEntries: [
+        { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', config: { includeHarnessIdentity: true } },
+        { id: 'sandbox-policy', name: 'cordis:sandbox', config: { mode: 'workspace-write' } },
+      ],
       extraBuiltins: { sandbox: SandboxPolicyPlugin },
     })
     const entry = fixture.ctx.configEditor.entries().find(row => row.options.id === 'sandbox-policy')!

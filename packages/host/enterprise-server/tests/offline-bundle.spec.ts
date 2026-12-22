@@ -1,0 +1,614 @@
+/** Offline deployment bundle hygiene and container hardening assertions (temp fixtures only). */
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeAll, describe, expect, it, vi, type TestContext } from 'vitest'
+import { createTrustedProxyMatcher } from '../src/http/auth-routes.ts'
+interface BundleModule {
+  FORBIDDEN_BUNDLE_FILES: Set<string>
+  isForbiddenBundleFile: (relPath: string) => boolean
+  sanitizeAndWriteBundleChecksums: (
+    bundleDir: string,
+    options?: { quarantineDir?: string; logger?: (message: string) => void },
+  ) => string[]
+}
+
+interface HealthcheckDropDeps {
+  canDropPrivileges?: boolean
+  initgroups?: (group: string, gid: number) => void
+  setgid?: (gid: number) => void
+  setuid?: (uid: number) => void
+  fail?: () => void
+}
+
+interface EntrypointFsOps {
+  lstatSync: (path: string) => { isSymbolicLink: () => boolean; isDirectory: () => boolean; isFile: () => boolean }
+  chownSync: (path: string, uid: number, gid: number) => void
+  chmodSync: (path: string, mode: number) => void
+  readdirSync: (path: string) => string[]
+}
+
+interface EntrypointModule {
+  RUNTIME_CERT_DIR: string
+  ensureRuntimeCertDir: (dirPath?: string, uid?: number, gid?: number) => string
+  prepareStateDir: (dataDir: string) => void
+  migrateStateOwnership: (dataDir: string, dbPath: string, uid: number, gid: number, ops?: EntrypointFsOps) => void
+  bridgeTlsFile: (
+    sourcePath: string,
+    targetName: string,
+    mode: number,
+    uid: number,
+    gid: number,
+    runtimeCertDir?: string,
+  ) => string | undefined
+  dropHealthcheckPrivilegesIfRoot: (deps?: HealthcheckDropDeps) => boolean
+}
+
+let bundleModule: BundleModule
+let entrypointModule: EntrypointModule
+
+beforeAll(async () => {
+  const bundlePath = '../../../../deploy/enterprise-server/build-offline-bundle.mjs'
+  const entrypointPath = '../../../../deploy/enterprise-server/docker-entrypoint.mjs'
+  bundleModule = await import(bundlePath) as BundleModule
+  entrypointModule = await import(entrypointPath) as EntrypointModule
+})
+
+const deployDir = fileURLToPath(new URL('../../../../deploy/enterprise-server/', import.meta.url))
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function makeTempParent(): string {
+  const parent = mkdtempSync(join(tmpdir(), 'dsh-offline-bundle-'))
+  tempDirs.push(parent)
+  return parent
+}
+
+function createBundle(parent: string, name = 'bundle'): string {
+  const bundleDir = join(parent, name)
+  mkdirSync(join(bundleDir, 'nested'), { recursive: true })
+  mkdirSync(join(bundleDir, 'downloads'), { recursive: true })
+  writeFileSync(join(bundleDir, 'ca.pem'), 'PUBLIC CA CERT\n')
+  writeFileSync(join(bundleDir, 'server.crt'), 'SERVER CERT\n')
+  writeFileSync(join(bundleDir, 'server.key'), 'SERVER KEY\n')
+  writeFileSync(join(bundleDir, 'docker-compose.yml'), 'services: {}\n')
+  writeFileSync(join(bundleDir, 'downloads', 'README.txt'), 'readme\n')
+  writeFileSync(join(bundleDir, 'downloads', 'client-installer.bin'), 'large package\n')
+  writeFileSync(join(bundleDir, 'ca.key'), 'ROOT CA PRIVATE KEY\n')
+  writeFileSync(join(bundleDir, 'nested', 'legacy.ca.key'), 'LEGACY CA PRIVATE KEY\n')
+  return bundleDir
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+function createDirectoryLink(target: string, linkPath: string): void {
+  symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+}
+
+function detectRejectShell(): string | undefined {
+  const probeArgs = ['-c', 'set -euo pipefail; IFS= read -r -d "" x < <(printf "ok\\0"); [ "$x" = ok ]']
+  for (const shell of ['dash', 'sh', 'bash']) {
+    const probe = spawnSync(shell, probeArgs, { encoding: 'utf8' })
+    if (probe.status === 0) return shell
+  }
+  return undefined
+}
+
+describe('offline bundle ca.key hygiene', () => {
+  it('quarantines ca.key and *.ca.key outside the bundle and excludes them from SHA256SUMS.txt', () => {
+    const parent = makeTempParent()
+    const bundleDir = createBundle(parent)
+    const quarantineDir = join(parent, 'quarantine')
+    const logs: string[] = []
+
+    const files = bundleModule.sanitizeAndWriteBundleChecksums(bundleDir, {
+      quarantineDir,
+      logger: (message: string) => { logs.push(message) },
+    })
+
+    expect(bundleModule.FORBIDDEN_BUNDLE_FILES.has('ca.key')).toBe(true)
+    expect(existsSync(join(bundleDir, 'ca.key'))).toBe(false)
+    expect(existsSync(join(bundleDir, 'nested', 'legacy.ca.key'))).toBe(false)
+    expect(readFileSync(join(quarantineDir, 'ca.key'), 'utf8')).toBe('ROOT CA PRIVATE KEY\n')
+    expect(readFileSync(join(quarantineDir, 'nested', 'legacy.ca.key'), 'utf8')).toBe('LEGACY CA PRIVATE KEY\n')
+    expect(logs.filter(line => line.includes('WARNING'))).toHaveLength(2)
+
+    const checksumsText = readFileSync(join(bundleDir, 'SHA256SUMS.txt'), 'utf8')
+    const lines = checksumsText.trim().split('\n')
+    expect(lines.some(line => /(^|\/)ca\.key$|\.ca\.key$/u.test(line))).toBe(false)
+    expect(lines).toContain(`${sha256('SERVER KEY\n')}  server.key`)
+    expect(lines).toContain(`${sha256('PUBLIC CA CERT\n')}  ca.pem`)
+    expect(lines).toContain(`${sha256('SERVER CERT\n')}  server.crt`)
+    expect(lines).toContain(`${sha256('readme\n')}  downloads/README.txt`)
+    expect(lines.some(line => line.includes('client-installer.bin'))).toBe(false)
+    expect(lines.some(line => line.includes('SHA256SUMS.txt'))).toBe(false)
+    expect(files).toContain('ca.pem')
+    expect(files).not.toContain('ca.key')
+  })
+
+  it('uses the default sibling quarantine directory and no-op logger when options are omitted', () => {
+    const parent = makeTempParent()
+    const bundleDir = createBundle(parent, 'prod-bundle')
+    bundleModule.sanitizeAndWriteBundleChecksums(bundleDir)
+    const defaultQuarantine = join(parent, '.quarantined-ca-keys-prod-bundle')
+    expect(existsSync(join(bundleDir, 'ca.key'))).toBe(false)
+    expect(existsSync(join(defaultQuarantine, 'ca.key'))).toBe(true)
+  })
+
+  it('works on a clean bundle without creating a quarantine directory', () => {
+    const parent = makeTempParent()
+    const bundleDir = join(parent, 'clean')
+    mkdirSync(bundleDir, { recursive: true })
+    writeFileSync(join(bundleDir, 'ca.pem'), 'PUBLIC CA CERT\n')
+    writeFileSync(join(bundleDir, 'server.key'), 'SERVER KEY\n')
+    const files = bundleModule.sanitizeAndWriteBundleChecksums(bundleDir)
+    expect(files).toEqual(['ca.pem', 'server.key'])
+    expect(existsSync(join(parent, '.quarantined-ca-keys-clean'))).toBe(false)
+  })
+
+  it('refuses to continue when the CA private key cannot be moved out of the bundle', () => {
+    const parent = makeTempParent()
+    const bundleDir = createBundle(parent)
+    const blockingFile = join(parent, 'not-a-directory')
+    writeFileSync(blockingFile, 'block')
+    expect(() => bundleModule.sanitizeAndWriteBundleChecksums(bundleDir, { quarantineDir: blockingFile }))
+      .toThrow(/failed to quarantine CA private key/u)
+    expect(existsSync(join(bundleDir, 'ca.key'))).toBe(true)
+  })
+})
+
+describe('offline container hardening assets', () => {
+  it('Dockerfile keeps root entrypoint for smooth migration, makes /app readable, and uses unprivileged healthcheck', () => {
+    const dockerfile = readFileSync(join(deployDir, 'Dockerfile'), 'utf8')
+    expect(dockerfile).toContain('ENTRYPOINT ["node", "/app/docker-entrypoint.mjs"]')
+    expect(dockerfile).not.toMatch(/^\s*USER\s+node\s*$/mu)
+    expect(dockerfile).toContain('chmod -R a+rX /app')
+    expect(dockerfile).toContain('docker-entrypoint.mjs --healthcheck')
+    expect(dockerfile).toContain('VOLUME /var/lib/dsh-enterprise')
+  })
+
+  it('docker-entrypoint migrates ownership to 1000:1000, bridges TLS files, drops privileges, and kills on shutdown timeout', () => {
+    const entrypoint = readFileSync(join(deployDir, 'docker-entrypoint.mjs'), 'utf8')
+    expect(entrypoint).toContain('const NODE_UID = 1000')
+    expect(entrypoint).toContain('const NODE_GID = 1000')
+    expect(entrypoint).toContain('chownSync(target, uid, gid)')
+    expect(entrypoint).toContain("const downloadsDir = join(dataDir, 'downloads')")
+    expect(entrypoint).toContain("error.code === 'EROFS'")
+    expect(entrypoint).toContain('chmodSync(dbPath, 0o600)')
+    expect(entrypoint).toContain('lstatSync(dbPath)')
+    expect(entrypoint).not.toContain('existsSync(dbPath)')
+    expect(entrypoint).toContain("bridgeTlsFile(keySource, 'server.key', 0o400, uid, gid)")
+    expect(entrypoint).toContain("const RUNTIME_CERT_DIR = '/run/dsh-runtime-certs'")
+    expect(entrypoint).toContain('dropHealthcheckPrivilegesIfRoot')
+    expect(entrypoint).toContain('constants.O_NOFOLLOW')
+    expect(entrypoint).toContain('bridgeRuntimeTlsMaterial')
+    expect(entrypoint).toContain('ensureRuntimeCertDir')
+    expect(entrypoint).toContain('isSymbolicLink()')
+    expect(entrypoint).toContain("process.env['DSH_ENTERPRISE_TLS_KEY']")
+    expect(entrypoint).toContain('process.initgroups(NODE_GROUP_NAME, gid)')
+    expect(entrypoint).toContain('process.setgid(gid)')
+    expect(entrypoint).toContain('process.setuid(uid)')
+    expect(entrypoint).toContain('spawnOptions.uid = NODE_UID')
+    expect(entrypoint).toContain('spawnOptions.gid = NODE_GID')
+    expect(entrypoint).toContain('const STOP_GRACE_MS = 10_000')
+    expect(entrypoint).toContain("child.kill('SIGKILL')")
+    expect(entrypoint).toContain('--healthcheck')
+    expect(entrypoint).toContain("process.argv.includes('--healthcheck')")
+  })
+
+  it('docker-compose enables init: true, disables new privileges, and has no hardcoded user override', () => {
+    const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
+    expect(compose).toMatch(/^\s+init:\s*true\s*$/mu)
+    expect(compose).not.toMatch(/^\s+user:\s*/mu)
+    expect(compose).toContain('no-new-privileges:true')
+    expect(compose.match(/no-new-privileges:true/gu)).toHaveLength(2)
+  })
+
+  it('docker-compose pins nginx inside the dsh-intranet subnet and trusts only that proxy IP', () => {
+    const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
+    const enterpriseStart = compose.indexOf('\n  enterprise-server:')
+    const nginxStart = compose.indexOf('\n  nginx:')
+    const networksStart = compose.indexOf('\nnetworks:')
+    expect(enterpriseStart).toBeGreaterThanOrEqual(0)
+    expect(nginxStart).toBeGreaterThan(enterpriseStart)
+    expect(networksStart).toBeGreaterThan(nginxStart)
+    const enterpriseBlock = compose.slice(enterpriseStart, nginxStart)
+    const nginxBlock = compose.slice(nginxStart, networksStart)
+    const networkBlock = compose.slice(networksStart)
+    const trustedMatch = /\n\s+DSH_TRUSTED_PROXY_IPS:\s*"\$\{DSH_TRUSTED_PROXY_IPS:-([^}"]+)\}"/u.exec(enterpriseBlock)
+    const nginxIpMatch = /\n\s+ipv4_address:\s*"\$\{DSH_NGINX_INTRANET_IP:-([^}"]+)\}"/u.exec(nginxBlock)
+    const subnetMatch = /\n\s+- subnet:\s*"\$\{DSH_INTRANET_SUBNET:-([^}"]+)\}"/u.exec(networkBlock)
+    expect(trustedMatch?.[1]).toBe('172.30.0.10')
+    expect(nginxIpMatch?.[1]).toBe('172.30.0.10')
+    expect(subnetMatch?.[1]).toBe('172.30.0.0/24')
+    const trustedProxyIp = trustedMatch?.[1] ?? ''
+    const nginxIp = nginxIpMatch?.[1] ?? ''
+    expect(trustedProxyIp).toBe(nginxIp)
+    expect(createTrustedProxyMatcher(subnetMatch?.[1] ?? '').isTrusted(nginxIp)).toBe(true)
+    const trustedProxies = createTrustedProxyMatcher(trustedProxyIp)
+    expect(trustedProxies.isTrusted(nginxIp)).toBe(true)
+    expect(trustedProxies.isTrusted('172.30.0.11')).toBe(false)
+    expect(trustedProxies.isTrusted('172.31.0.11')).toBe(false)
+  })
+
+  it('nginx aligns per-path client_max_body_size limits with the frozen contract', () => {
+    const nginx = readFileSync(join(deployDir, 'nginx-harness.jz.conf'), 'utf8')
+    expect(nginx).toMatch(/^\s*client_max_body_size\s+2m\s*;/mu)
+    expect(nginx).not.toContain('client_max_body_size 20m')
+    const block = (path: string): string => {
+      const start = nginx.indexOf(`location ${path} {`)
+      expect(start).toBeGreaterThanOrEqual(0)
+      const end = nginx.indexOf('\n    }', start)
+      expect(end).toBeGreaterThan(start)
+      return nginx.slice(start, end)
+    }
+    expect(block('/app/')).toContain('client_max_body_size 100m;')
+    expect(block('^~ /admin/api/releases/uploads/')).toContain('client_max_body_size 32m;')
+    expect(block('^~ /admin/api/')).toContain('client_max_body_size 32m;')
+    expect(block('^~ /v1/')).toContain('client_max_body_size 32m;')
+    expect(block('^~ /v1/')).toContain('proxy_buffering off;')
+    expect(block('^~ /v1/')).toContain('add_header X-Accel-Buffering "no" always;')
+  })
+
+  it('rejects symlinked or non-directory runtime certificate bridge paths', () => {
+    const parent = makeTempParent()
+    const filePath = join(parent, 'runtime-certs-file')
+    writeFileSync(filePath, 'not a directory')
+    expect(() => entrypointModule.ensureRuntimeCertDir(filePath, 1000, 1000)).toThrow(/real directory/u)
+
+    const targetDir = join(parent, 'real-certs-target')
+    mkdirSync(targetDir)
+    const linkPath = join(parent, 'runtime-certs-link')
+    symlinkSync(targetDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(() => entrypointModule.ensureRuntimeCertDir(linkPath, 1000, 1000)).toThrow(/real directory/u)
+
+    const freshDir = join(parent, 'runtime-certs-fresh')
+    expect(entrypointModule.ensureRuntimeCertDir(freshDir, 1000, 1000)).toBe(freshDir)
+    expect(existsSync(freshDir)).toBe(true)
+  })
+
+  it('load-and-deploy rejects legacy CA keys, extended key names, symlinks, and manifests before integrity verification', () => {
+    const script = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    expect(script).toContain('reject_forbidden_ca_keys')
+    expect(script).not.toContain('quarantine_legacy_ca_keys')
+    expect(script).not.toMatch(/\bmv\s/u)
+    expect(script).toContain('-type l')
+    expect(script).toContain('-iname')
+    expect(script).toContain('-path "$DEPLOY_DIR/data"')
+    expect(script).toContain('-path "$DEPLOY_DIR/downloads"')
+    expect(script).toContain('-prune')
+    expect(script).not.toContain("'*ca*key*'")
+    expect(script).toContain('DEPLOY_DIR="${DEPLOY_DIR%/}"')
+    expect(script).toContain('DEPLOY_DIR="${DEPLOY_DIR:-/}"')
+    for (const pattern of [
+      "'ca.key'", "'*.ca.key'", "'ca.key.pem'", "'*.ca.key.pem'", "'ca-key.pem'", "'ca_key.pem'",
+      "'cakey.pem'", "'ca_private.key'", "'rootca.key'", "'root-ca.key'", "'root_ca.key'",
+      "'rootca-key.pem'", "'root-ca-key.pem'", "'root_ca_key.pem'", "'rootca_key.pem'",
+      "'intermediateca.key'", "'intermediate-ca.key'", "'intermediate_ca.key'",
+      "'intermediate-ca-key.pem'", "'intermediate_ca_key.pem'",
+      "'*.p12'", "'*.pfx'", "'*.p8'", "'*.jks'",
+    ]) {
+      expect(script).toContain(pattern)
+    }
+    expect(script).toContain(
+      "grep -Eqi '[[:space:]](\\*|\\./)?([^[:space:]]*/)?(([^[:space:]]*\\.)?ca\\.key(\\.pem)?|ca[-_]?key\\.pem|ca_private\\.key|(root|intermediate)[-_]?ca([-_]?key\\.pem|\\.key(\\.pem)?)|[^[:space:]]*\\.(p12|pfx|p8|jks))$' SHA256SUMS.txt",
+    )
+    expect(script).toContain('SHA256SUMS.txt references a forbidden CA private key')
+    expect(script.indexOf('reject_forbidden_ca_keys()')).toBeLessThan(script.indexOf('sha256sum -c SHA256SUMS.txt'))
+  })
+
+  it('runs reject_forbidden_ca_keys against pruned data and downloads directories and fail-closed cert locations', (ctx: TestContext) => {
+    const shell = detectRejectShell()
+    if (shell === undefined) {
+      ctx.skip()
+      return
+    }
+    const script = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    const start = script.indexOf('reject_forbidden_ca_keys() {')
+    const end = script.indexOf('\n}\n', start)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(end).toBeGreaterThan(start)
+    const functionSource = script.slice(start, end + 3)
+    const normalizeStart = script.indexOf('DEPLOY_DIR="${DEPLOY_DIR%/}"')
+    const normalizeEnd = script.indexOf('\ncd "$DEPLOY_DIR"', normalizeStart)
+    expect(normalizeStart).toBeGreaterThanOrEqual(0)
+    expect(normalizeEnd).toBeGreaterThan(normalizeStart)
+    const normalizeSource = script.slice(normalizeStart, normalizeEnd)
+    const runReject = (root: string, trailingSlash: boolean) => spawnSync(shell, ['-c', [
+      'set -euo pipefail',
+      trailingSlash ? 'DEPLOY_DIR="${PWD}/"' : 'DEPLOY_DIR="${PWD}"',
+      normalizeSource,
+      'die() { printf "[load-and-deploy] ERROR: %s\n" "$*" >&2; exit 1; }',
+      functionSource,
+      'reject_forbidden_ca_keys',
+    ].join('\n')], { cwd: root, encoding: 'utf8' })
+
+    const allowed = makeTempParent()
+    mkdirSync(join(allowed, 'data'), { recursive: true })
+    mkdirSync(join(allowed, 'downloads'), { recursive: true })
+    mkdirSync(join(allowed, 'link-target'), { recursive: true })
+    createDirectoryLink(join(allowed, 'link-target'), join(allowed, 'data', 'user-link'))
+    writeFileSync(join(allowed, 'data', 'ca.key'), 'KEY\n')
+    writeFileSync(join(allowed, 'data', 'rootca-key.pem'), 'KEY\n')
+    createDirectoryLink(join(allowed, 'link-target'), join(allowed, 'downloads', 'pkg-link'))
+    writeFileSync(join(allowed, 'downloads', 'ca-key.pem'), 'KEY\n')
+    writeFileSync(join(allowed, 'downloads', 'b.jks'), 'JKS\n')
+    writeFileSync(join(allowed, 'google-nexus-5-vertical-keyboard-1x.avif'), 'AVIF\n')
+    writeFileSync(join(allowed, 'google-nexus-5-vertical-keyboard-2x.avif'), 'AVIF\n')
+    writeFileSync(join(allowed, 'google-nexus-5x-vertical-keyboard-1x.avif'), 'AVIF\n')
+    writeFileSync(join(allowed, 'google-nexus-5x-vertical-keyboard-2x.avif'), 'AVIF\n')
+    writeFileSync(join(allowed, 'emailVerificationRequestKeyBindingSigningFailed.md'), 'MD\n')
+    writeFileSync(join(allowed, 'server.key'), 'SERVER KEY\n')
+    writeFileSync(join(allowed, 'ca.pem'), 'CA PEM\n')
+    for (const trailingSlash of [false, true]) {
+      const allowedResult = runReject(allowed, trailingSlash)
+      expect(allowedResult.stderr, `trailingSlash=${String(trailingSlash)}`).toBe('')
+      expect(allowedResult.status, `trailingSlash=${String(trailingSlash)}`).toBe(0)
+    }
+
+    const rejected = [
+      { name: 'top-level ca_private.key', setup: (root: string) => { writeFileSync(join(root, 'ca_private.key'), 'KEY\n') } },
+      { name: 'top-level rootca-key.pem', setup: (root: string) => { writeFileSync(join(root, 'rootca-key.pem'), 'KEY\n') } },
+      { name: 'top-level a.p8', setup: (root: string) => { writeFileSync(join(root, 'a.p8'), 'P8\n') } },
+      {
+        name: 'certs root_ca.key',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'certs'), { recursive: true })
+          writeFileSync(join(root, 'certs', 'root_ca.key'), 'KEY\n')
+        },
+      },
+      {
+        name: 'certs intermediate-ca.key',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'certs'), { recursive: true })
+          writeFileSync(join(root, 'certs', 'intermediate-ca.key'), 'KEY\n')
+        },
+      },
+      {
+        name: 'certs ca.key.pem',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'certs'), { recursive: true })
+          writeFileSync(join(root, 'certs', 'ca.key.pem'), 'KEY\n')
+        },
+      },
+      {
+        name: 'certs b.jks',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'certs'), { recursive: true })
+          writeFileSync(join(root, 'certs', 'b.jks'), 'JKS\n')
+        },
+      },
+      {
+        name: 'certs bundle.p12',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'certs'), { recursive: true })
+          writeFileSync(join(root, 'certs', 'bundle.p12'), 'P12\n')
+        },
+      },
+      {
+        name: 'top-level symlink',
+        setup: (root: string) => {
+          mkdirSync(join(root, 'target'), { recursive: true })
+          createDirectoryLink(join(root, 'target'), join(root, 'linked-dir'))
+        },
+      },
+    ]
+    for (const scenario of rejected) {
+      const root = makeTempParent()
+      scenario.setup(root)
+      const result = runReject(root, true)
+      expect(result.status, scenario.name).not.toBe(0)
+      expect(result.stderr, scenario.name).toContain('refusing to deploy')
+    }
+  })
+
+  it('rejects extended CA private key names and symlinks in bundle packaging without inspector false positives', () => {
+    const falsePositiveNames = [
+      'server.key', 'ca.pem',
+      'google-nexus-5-vertical-keyboard-1x.avif', 'google-nexus-5-vertical-keyboard-2x.avif',
+      'google-nexus-5x-vertical-keyboard-1x.avif', 'google-nexus-5x-vertical-keyboard-2x.avif',
+      'emailVerificationRequestKeyBindingSigningFailed.md',
+    ]
+    for (const name of falsePositiveNames) {
+      expect(bundleModule.isForbiddenBundleFile(name), name).toBe(false)
+    }
+    const newPrivateKeyNames = [
+      'rootca-key.pem', 'root-ca-key.pem', 'root_ca_key.pem', 'rootca_key.pem',
+      'intermediateca.key', 'intermediate-ca.key', 'intermediate_ca.key',
+      'intermediate-ca-key.pem', 'intermediate_ca_key.pem',
+      'ca.key.pem', 'legacy.ca.key.pem', 'a.p8', 'b.jks',
+    ]
+    for (const name of [
+      'ca.key', 'legacy.ca.key', 'rootCA.key', 'rootca.key', 'root-ca.key', 'root_ca.key',
+      'ca-key.pem', 'ca_key.pem', 'cakey.pem', 'ca_private.key', 'bundle.p12', 'bundle.pfx',
+      ...newPrivateKeyNames,
+    ]) {
+      expect(bundleModule.isForbiddenBundleFile(name), name).toBe(true)
+    }
+
+    const parent = makeTempParent()
+    const bundleDir = join(parent, 'extended')
+    mkdirSync(join(bundleDir, 'nested'), { recursive: true })
+    writeFileSync(join(bundleDir, 'ca.pem'), 'PUBLIC CA CERT\n')
+    writeFileSync(join(bundleDir, 'server.key'), 'SERVER KEY\n')
+    const forbiddenNames = [
+      'rootCA.key', 'root-ca.key', 'ca-key.pem', 'cakey.pem', 'ca_private.key', 'ca_key.pem', 'root_ca.key',
+      ...newPrivateKeyNames,
+    ]
+    for (const name of forbiddenNames) writeFileSync(join(bundleDir, 'nested', name), `${name}\n`)
+    for (const name of ['bundle.p12', 'bundle.pfx']) writeFileSync(join(bundleDir, 'nested', name), `${name}\n`)
+    const quarantineDir = join(parent, 'quarantine-extended')
+    const logs: string[] = []
+    const files = bundleModule.sanitizeAndWriteBundleChecksums(bundleDir, {
+      quarantineDir,
+      logger: (message: string) => { logs.push(message) },
+    })
+    const quarantinedNames = [...forbiddenNames, 'bundle.p12', 'bundle.pfx']
+    expect(logs.filter(line => line.includes('WARNING'))).toHaveLength(quarantinedNames.length)
+    expect(files).toEqual(['ca.pem', 'server.key'])
+    for (const name of quarantinedNames) {
+      expect(existsSync(join(bundleDir, 'nested', name)), name).toBe(false)
+      expect(existsSync(join(quarantineDir, 'nested', name)), name).toBe(true)
+    }
+    const checksums = readFileSync(join(bundleDir, 'SHA256SUMS.txt'), 'utf8')
+    for (const name of quarantinedNames) {
+      expect(checksums).not.toContain(name)
+    }
+
+    const linkParent = makeTempParent()
+    const linkBundle = join(linkParent, 'symlink-bundle')
+    mkdirSync(linkBundle, { recursive: true })
+    const targetDir = join(linkParent, 'link-target')
+    mkdirSync(targetDir, { recursive: true })
+    createDirectoryLink(targetDir, join(linkBundle, 'rootCA.key'))
+    expect(() => bundleModule.sanitizeAndWriteBundleChecksums(linkBundle)).toThrow(/symbolic link/u)
+  })
+
+  it('skips symlinks inside the dataDir subtree without touching links or external targets', () => {
+    const parent = makeTempParent()
+    const dataDir = join(parent, 'data')
+    mkdirSync(dataDir, { recursive: true })
+    writeFileSync(join(dataDir, 'real.txt'), 'REAL\n')
+    const victimDir = join(parent, 'victim')
+    mkdirSync(victimDir, { recursive: true })
+    const victimFile = join(victimDir, 'keep.txt')
+    writeFileSync(victimFile, 'KEEP VICTIM\n')
+    const victimBefore = statSync(victimFile)
+    createDirectoryLink(victimDir, join(dataDir, 'linked'))
+    const chownCalls: string[] = []
+    const chmodCalls: string[] = []
+    const spyOps: EntrypointFsOps = {
+      lstatSync: path => lstatSync(path),
+      chownSync: (path) => { chownCalls.push(path) },
+      chmodSync: (path) => { chmodCalls.push(path) },
+      readdirSync: path => readdirSync(path),
+    }
+    expect(() => {
+      entrypointModule.migrateStateOwnership(dataDir, join(dataDir, 'missing.sqlite'), 1000, 1000, spyOps)
+    }).not.toThrow()
+    expect(chownCalls).toContain(dataDir)
+    expect(chownCalls).toContain(join(dataDir, 'real.txt'))
+    for (const untouched of [join(dataDir, 'linked'), victimDir, victimFile]) {
+      expect(chownCalls).not.toContain(untouched)
+      expect(chmodCalls).not.toContain(untouched)
+    }
+    expect(readFileSync(victimFile, 'utf8')).toBe('KEEP VICTIM\n')
+    expect(statSync(victimFile).mtimeMs).toBe(victimBefore.mtimeMs)
+  })
+
+  it('fails closed on symlinked dataDir, dbPath parents and links, and runtime certificate links', () => {
+    const parent = makeTempParent()
+    const victimDir = join(parent, 'victim')
+    mkdirSync(victimDir, { recursive: true })
+    const victimFile = join(victimDir, 'keep.txt')
+    writeFileSync(victimFile, 'KEEP VICTIM\n')
+    const victimBefore = statSync(victimFile)
+    const realData = join(parent, 'real-data')
+    mkdirSync(realData, { recursive: true })
+    const dataLink = join(parent, 'data-link')
+    createDirectoryLink(realData, dataLink)
+    expect(() => { entrypointModule.prepareStateDir(dataLink) }).toThrow(/symlink|real directory/u)
+    expect(() => { entrypointModule.migrateStateOwnership(dataLink, join(realData, 'missing.sqlite'), 1000, 1000) })
+      .toThrow(/real directory/u)
+    expect(readdirSync(realData)).toEqual([])
+
+    const dataDir2 = join(parent, 'data2')
+    mkdirSync(dataDir2, { recursive: true })
+    const dbLink = join(parent, 'enterprise.sqlite')
+    createDirectoryLink(victimDir, dbLink)
+    expect(() => { entrypointModule.migrateStateOwnership(dataDir2, dbLink, 1000, 1000) }).toThrow(/regular file/u)
+    expect(readFileSync(victimFile, 'utf8')).toBe('KEEP VICTIM\n')
+    expect(statSync(victimFile).mtimeMs).toBe(victimBefore.mtimeMs)
+
+    const dbParentLink = join(parent, 'db-parent-link')
+    createDirectoryLink(victimDir, dbParentLink)
+    expect(() => { entrypointModule.migrateStateOwnership(dataDir2, join(dbParentLink, 'missing.sqlite'), 1000, 1000) })
+      .toThrow(/symbolic link/u)
+
+    const dbDirectory = join(parent, 'db-directory')
+    mkdirSync(dbDirectory, { recursive: true })
+    expect(() => { entrypointModule.migrateStateOwnership(dataDir2, dbDirectory, 1000, 1000) }).toThrow(/regular file/u)
+
+    const dataDir3 = join(parent, 'data3')
+    mkdirSync(dataDir3, { recursive: true })
+    const danglingTarget = join(parent, 'dangling-target')
+    mkdirSync(danglingTarget, { recursive: true })
+    const danglingDb = join(parent, 'dangling.sqlite')
+    createDirectoryLink(danglingTarget, danglingDb)
+    rmSync(danglingTarget, { recursive: true, force: true })
+    expect(existsSync(danglingDb)).toBe(false)
+    expect(lstatSync(danglingDb).isSymbolicLink()).toBe(true)
+    expect(() => { entrypointModule.migrateStateOwnership(dataDir3, danglingDb, 1000, 1000) }).toThrow(/regular file/u)
+
+    const runtimeDir = join(parent, 'runtime-certs')
+    mkdirSync(runtimeDir, { recursive: true })
+    const runtimeVictim = join(parent, 'runtime-victim')
+    mkdirSync(runtimeVictim, { recursive: true })
+    const runtimeKeep = join(runtimeVictim, 'keep.txt')
+    writeFileSync(runtimeKeep, 'KEEP RUNTIME VICTIM\n')
+    const runtimeBefore = statSync(runtimeKeep)
+    createDirectoryLink(runtimeVictim, join(runtimeDir, 'server.key'))
+    const sourceCert = join(parent, 'source.key')
+    writeFileSync(sourceCert, 'CERT MATERIAL\n')
+    const testUid = process.getuid?.() ?? 1000
+    const testGid = process.getgid?.() ?? 1000
+    expect(() => entrypointModule.bridgeTlsFile(sourceCert, 'server.key', 0o400, testUid, testGid, runtimeDir))
+      .toThrow(/regular file/u)
+    expect(readFileSync(runtimeKeep, 'utf8')).toBe('KEEP RUNTIME VICTIM\n')
+    expect(statSync(runtimeKeep).mtimeMs).toBe(runtimeBefore.mtimeMs)
+    expect(readdirSync(runtimeVictim)).toEqual(['keep.txt'])
+    const written = entrypointModule.bridgeTlsFile(sourceCert, 'server.crt', 0o444, testUid, testGid, runtimeDir)
+    expect(written).toBe(join(runtimeDir, 'server.crt'))
+    expect(readFileSync(join(runtimeDir, 'server.crt'), 'utf8')).toBe('CERT MATERIAL\n')
+    const runtimeKeyDir = join(parent, 'runtime-certs-key')
+    const writtenKey = entrypointModule.bridgeTlsFile(sourceCert, 'server.key', 0o400, testUid, testGid, runtimeKeyDir)
+    expect(writtenKey).toBe(join(runtimeKeyDir, 'server.key'))
+    expect(readFileSync(join(runtimeKeyDir, 'server.key'), 'utf8')).toBe('CERT MATERIAL\n')
+    if (process.platform !== 'win32') {
+      const keyStat = statSync(join(runtimeKeyDir, 'server.key'))
+      expect(keyStat.mode & 0o777).toBe(0o400)
+      expect(keyStat.uid).toBe(testUid)
+      expect(keyStat.gid).toBe(testGid)
+    }
+  })
+
+  it('drops root privileges in initgroups -> setgid -> setuid order for --healthcheck', () => {
+    const calls: string[] = []
+    const result = entrypointModule.dropHealthcheckPrivilegesIfRoot({
+      canDropPrivileges: true,
+      initgroups: (group, gid) => { calls.push(`initgroups:${group}:${String(gid)}`) },
+      setgid: (gid) => { calls.push(`setgid:${String(gid)}`) },
+      setuid: (uid) => { calls.push(`setuid:${String(uid)}`) },
+      fail: () => { calls.push('fail') },
+    })
+    expect(result).toBe(true)
+    expect(calls).toEqual(['initgroups:node:1000', 'setgid:1000', 'setuid:1000'])
+    expect(entrypointModule.dropHealthcheckPrivilegesIfRoot({ canDropPrivileges: false })).toBe(false)
+
+    const failures: string[] = []
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const failed = entrypointModule.dropHealthcheckPrivilegesIfRoot({
+        canDropPrivileges: true,
+        initgroups: () => { throw new Error('initgroups denied') },
+        setgid: () => { failures.push('setgid') },
+        setuid: () => { failures.push('setuid') },
+        fail: () => { failures.push('fail') },
+      })
+      expect(failed).toBe(false)
+      expect(failures).toEqual(['fail'])
+    } finally {
+      stderrSpy.mockRestore()
+    }
+  })
+})

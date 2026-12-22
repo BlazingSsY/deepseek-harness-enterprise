@@ -30,6 +30,7 @@ import {
   ApiSessionPresetConflict,
   ApiSessionSubagentOwnership,
   apiSessionSubagentOwnershipError,
+  assertHostedSessionCwd,
   hasApiSessionSubagentOwner,
   type ApiSessionCreated,
 } from './agent.ts'
@@ -130,7 +131,8 @@ export class SessionCommandController {
         })
       }
     }
-    const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    let cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    cwd = await assertHostedSessionCwd(cwd)
     let created: ApiSessionCreated
     try {
       created = await this.agents.createSession({

@@ -141,6 +141,39 @@ body {
   color: #fde68a;
 }
 
+.update-link-btn {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.35);
+  border: 1px solid rgba(147, 197, 253, 0.55);
+  color: #dbeafe;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.update-link-btn:hover {
+  background: rgba(37, 99, 235, 0.55);
+}
+
+.update-banner {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.update-banner:hover {
+  background: #d1fae5;
+}
+
 .form-panel {
   flex: 1 1 54%;
   display: flex;

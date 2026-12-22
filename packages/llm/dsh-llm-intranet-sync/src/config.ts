@@ -8,11 +8,11 @@ import { ENTERPRISE_LLM_PROVIDER_ID } from '@deepseek-ai/dsh-identity-enterprise
 export interface IntranetSyncConfig {
   /** Unique route id; defaults to intranet. */
   providerId?: string
-  /** Selector label; defaults to 企业内网大模型服务. */
+  /** Selector label; defaults to 机载. */
   displayName?: string
   /** Complete discovery deadline in milliseconds; defaults to 3000. */
   discoveryTimeoutMs?: number
-  /** Interval between catalog refreshes in milliseconds; defaults to 1800000. */
+  /** Interval between catalog refreshes in milliseconds; defaults to 180000 (3 minutes). */
   refreshIntervalMs?: number
   /** Initial probe backoff in milliseconds; defaults to 5000. */
   probeInitialBackoffMs?: number
@@ -28,9 +28,9 @@ export interface IntranetSyncConfig {
 
 const settings = {
   providerId: z.string().min(1).default(ENTERPRISE_LLM_PROVIDER_ID),
-  displayName: z.string().min(1).default('企业内网大模型服务'),
+  displayName: z.string().min(1).default('机载'),
   discoveryTimeoutMs: z.natural().min(1).max(2_147_483_647).default(3000),
-  refreshIntervalMs: z.natural().min(1).max(2_147_483_647).default(1_800_000),
+  refreshIntervalMs: z.natural().min(1).max(2_147_483_647).default(180_000),
   probeInitialBackoffMs: z.natural().min(1).max(2_147_483_647).default(5_000),
   probeMaxBackoffMs: z.natural().min(1).max(2_147_483_647).default(1_800_000),
   defaultContextWindow: z.natural().min(1).default(131072),

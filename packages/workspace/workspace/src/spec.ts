@@ -27,6 +27,8 @@ export const workspaceRecord = z.object({
   sessionIds: z.array(sessionId),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Sessions explicitly restored here across their recorded cwd; absent in older records. */
+  adoptedSessionIds: z.array(sessionId).optional(),
 })
 
 /** One stored workspace record, inferred from {@link workspaceRecord}. */

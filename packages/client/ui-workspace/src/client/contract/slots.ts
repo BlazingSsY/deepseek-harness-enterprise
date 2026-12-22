@@ -43,9 +43,12 @@ import type {
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type {
+  ArchivedSessionView, SessionActivity, WorkspaceId, WorkspaceView,
+} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
@@ -453,6 +456,22 @@ export interface SessionRenameDialogInjected {
   /** Rename a Session (explicit user title; resolves on host acceptance). */
   renameSession: (sessionId: SessionId, title: string) => Promise<void>
 }
+
+/** Archived sessions settings section share: data reads and permanent mutations. */
+export interface ArchivedSessionsInjected {
+  /** Read every archived session with metadata and owning workspace facts. */
+  listArchivedSessions: () => Promise<readonly ArchivedSessionView[]>
+  /** Restore one archived session, optionally into a chosen live target workspace. */
+  restoreArchivedSession: (sessionId: SessionId, targetWorkspaceId?: WorkspaceId) => Promise<void>
+  /** Permanently delete archived sessions from indexes and disk. */
+  deleteArchivedSessions: (sessionIds: readonly SessionId[]) => Promise<void>
+}
+
+/** Full archived-sessions settings section props. */
+export type ArchivedSessionsProps =
+  PropsRuntime<'settings.section'>
+  & PropsLocale<'workspace'>
+  & InjectFace<ArchivedSessionsInjected>
 
 /** Existing overlay share: the current notice and its dismissal. */
 export interface RowToastInjected {

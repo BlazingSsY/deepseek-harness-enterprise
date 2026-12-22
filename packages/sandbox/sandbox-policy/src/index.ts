@@ -26,6 +26,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { z as zod } from 'zod'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
+import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
@@ -248,15 +249,23 @@ export class SandboxPolicyService extends Service {
 
   /**
    * Return a mutable list of the currently permitted {@link SandboxMode}s after
+   * applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and
    * intersecting configured `allowedModes` with any active `systemPolicy`
-   * allowed-preset constraints.
+   * allowed-preset constraints. A hosted instance can never select
+   * `danger-full-access`; its filesystem tools additionally enforce the
+   * hosted workspace root as a hard path fence.
    * @returns permitted sandbox modes in configured declaration order.
    */
   allowedModes(): SandboxMode[] {
-    if (this.resolvingSystemPolicy) return [...this.configuredAllowedModes]
+    const hosted = hostedWorkspaceRoot() !== undefined
+    const configured = hosted
+      ? this.configuredAllowedModes.filter(mode => mode !== 'danger-full-access')
+      : this.configuredAllowedModes
+    const ceilingModes = configured.length > 0 ? configured : (hosted ? ['workspace-write' as const] : configured)
+    if (this.resolvingSystemPolicy) return [...ceilingModes]
     const systemPolicy = this.ctx.get('systemPolicy') as SystemPolicyView | undefined
     const allowedPresets = systemPolicy?.allowedPermissionPresets
-    if (allowedPresets === undefined) return [...this.configuredAllowedModes]
+    if (allowedPresets === undefined) return [...ceilingModes]
     const patchModes = new Map<string, SandboxMode>()
     collectPatchPresetSandboxModes(systemPolicy?.patches, patchModes)
     const policyModes = new Set<SandboxMode>()
@@ -285,7 +294,7 @@ export class SandboxPolicyService extends Service {
     } finally {
       this.resolvingSystemPolicy = false
     }
-    return this.configuredAllowedModes.filter(mode => policyModes.has(mode))
+    return ceilingModes.filter(mode => policyModes.has(mode))
   }
 
   /**

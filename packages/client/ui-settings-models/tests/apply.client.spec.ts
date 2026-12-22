@@ -452,6 +452,13 @@ describe('enterprise mode bootstrap and onboarding suppression', () => {
       rawInjected.openDiagnostics?.()
       expect(openSection).toHaveBeenCalledWith('intranet')
       expect(rawInjected.resolveText?.({ en: 'Fast', zh: '快速' })).toBe('快速')
+      expect(rawInjected.customModelRequests?.getSnapshot()).toEqual({ pending: false })
+      rawInjected.customModelRequests?.update((state) => { state.pending = true })
+      rawInjected.consumeCustomModelRequest?.()
+      expect(rawInjected.customModelRequests?.getSnapshot()).toEqual({ pending: false })
+      ctx.emit('settings/models-custom-request')
+      expect(rawInjected.customModelRequests?.getSnapshot()).toEqual({ pending: true })
+      rawInjected.consumeCustomModelRequest?.()
 
       remote.emit('llm/models-updated', ['intranet'])
       remote.emit('enterprise-identity/signed-out', ['user'])

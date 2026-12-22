@@ -15,7 +15,7 @@ import {
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
 import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
@@ -24,7 +24,8 @@ import {
   SessionPersistence, SessionPersistenceRevision, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
   SessionAlreadyExistsError, SessionPersistenceNotFoundError,
-  assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
+  SessionPersistencePathEscapeError,
+  assertSafeSessionId, assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
@@ -210,6 +211,12 @@ function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
 /** Whether a filesystem error means absence; every non-ENOENT failure must surface. */
 function isENOENT(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/** Whether `target` resolves strictly below `root` without traversing through `..`. */
+function isWithinRoot(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /**
@@ -511,6 +518,89 @@ class JsonlSessionPersistence extends SessionPersistence {
       if (isENOENT(error)) return undefined
       throw error
     }
+  }
+
+  /**
+   * Permanently remove one stored session's directory and legacy flat
+   * artifacts after validating its id and confining every target to the
+   * configured root. Open handles for the id are closed first. Absent sessions
+   * are an idempotent no-op.
+   * @param id - the stored session to remove permanently.
+   */
+  override async delete(id: SessionId): Promise<void> {
+    assertSafeSessionId(id)
+    const encoded = encodeSegment(id)
+    const projects = await this.listProjectDirs()
+    const rootResolved = resolve(this.root)
+    for (const project of projects) {
+      this.assertContainedPath(rootResolved, project, id)
+    }
+    if (projects.length === 0) {
+      this.tracker.dropPending(id)
+      this.forgetSession(id)
+      return
+    }
+    const rootReal = await realpath(this.root).catch((error: unknown) => {
+      /* v8 ignore next -- the root was listed just before this probe. */
+      if (isENOENT(error)) return undefined
+      throw error
+    })
+    if (rootReal === undefined) return
+    await this.tracker.closeHandlesFor(id)
+    this.forgetSession(id)
+    for (const project of projects) {
+      const projectReal = await realpath(project).catch((error: unknown) => {
+        /* v8 ignore next -- project directories may disappear concurrently. */
+        if (isENOENT(error)) return undefined
+        throw error
+      })
+      if (projectReal === undefined) continue
+      this.assertContainedPath(rootResolved, project, id)
+      this.assertContainedPath(rootReal, projectReal, id)
+      const dir = join(project, encoded)
+      this.assertContainedPath(rootResolved, dir, id)
+      const dirReal = await realpath(dir).catch((error: unknown) => {
+        /* v8 ignore next -- missing session directories are valid idempotent deletion. */
+        if (isENOENT(error)) return undefined
+        throw error
+      })
+      if (dirReal !== undefined) {
+        if (!isWithinRoot(rootReal, dirReal)) {
+          throw new SessionPersistencePathEscapeError(id, dirReal)
+        }
+        await rm(dir, { recursive: true, force: true })
+      }
+      for (const compression of ['zstd', 'none'] as const) {
+        const flat = join(project, encoded + logSuffix(compression))
+        this.assertContainedPath(rootResolved, flat, id)
+        const flatReal = await realpath(flat).catch((error: unknown) => {
+          if (isENOENT(error)) return undefined
+          throw error
+        })
+        if (flatReal === undefined) continue
+        if (!isWithinRoot(rootReal, flatReal)) {
+          throw new SessionPersistencePathEscapeError(id, flatReal)
+        }
+        await rm(flat, { force: true })
+      }
+    }
+    this.tracker.dropPending(id)
+  }
+
+  /** Reject one lexical path that leaves the backend root before touching it. */
+  private assertContainedPath(root: string, target: string, id: SessionId): void {
+    if (!isWithinRoot(root, resolve(target))) {
+      throw new SessionPersistencePathEscapeError(id, target)
+    }
+  }
+
+  /** Discard in-memory observations invalidated by a permanent deletion. */
+  private forgetSession(id: SessionId): void {
+    this.coldLogMemo.delete(id)
+    const preparation = this.migrationPreparations.get(id)
+    if (preparation === undefined) return
+    this.migrationPreparations.delete(id)
+    preparation.controller.abort(new Error(`session "${id}" was deleted`))
   }
 
   /**

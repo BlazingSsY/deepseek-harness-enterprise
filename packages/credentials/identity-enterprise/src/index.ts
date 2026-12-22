@@ -3,16 +3,18 @@ import { type Context, type Events, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { credentialKey, type GrantRecord } from '@deepseek-ai/dsh-credentials'
+import Schema from '@deepseek-ai/schemastery'
 import { installEnterpriseTaskCancellation } from './account-tasks.ts'
-import { revokeInBackground } from './logout.ts'
+import { revokeInBackground, revokeOnceBounded } from './logout.ts'
+import { EnterpriseNotificationsError, fetchEnterpriseNotifications } from './notifications.ts'
 import {
   assertHttpsAuthBase, AUTH_TIMEOUT_MS, EnterpriseAuthError, fetchEnterpriseCompanies, requestTokenSet, type TokenSet,
 } from './protocol.ts'
 import { exchangeRefreshGrant, readRefreshGrant, waitForAccessToken, type FullTokenSet, type RefreshGrant } from './refresh.ts'
 import type {
-  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseCompanyOption, EnterpriseProfile,
-  EnterpriseSignInAttemptId, EnterpriseSignInAttemptView, EnterpriseSignInErrorCode, EnterpriseSignInInput,
-  EnterpriseSignOutReason,
+  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseCompanyOption, EnterpriseNotificationItem,
+  EnterprisePasswordChangeReason, EnterpriseProfile, EnterpriseSignInAttemptId, EnterpriseSignInAttemptView,
+  EnterpriseSignInErrorCode, EnterpriseSignInInput, EnterpriseSignOutReason, EnterpriseUserId,
 } from './types.ts'
 
 export { isRunningEnterpriseTask } from './account-tasks.ts'
@@ -22,6 +24,9 @@ export type {
   EnterpriseAccountView,
   EnterpriseChangePasswordInput,
   EnterpriseCompanyOption,
+  EnterpriseNotificationId,
+  EnterpriseNotificationItem,
+  EnterprisePasswordChangeReason,
   EnterpriseProfile,
   EnterpriseSignInAttemptId,
   EnterpriseSignInAttemptView,
@@ -31,6 +36,17 @@ export type {
   EnterpriseSignOutReason,
   EnterpriseUserId,
 } from './types.ts'
+
+/** Configuration for the enterprise identity provider. */
+export interface Config {
+  /** Persist refresh grants in the local credential store across restarts. */
+  persistSession?: boolean
+}
+
+/** Validated enterprise identity provider configuration; sessions stay in memory unless persistence is requested. */
+export const Config = Schema.object({
+  persistSession: Schema.boolean().default(false),
+})
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -108,6 +124,13 @@ export abstract class EnterpriseIdentity extends Service {
   abstract refreshCompanies(): Promise<EnterpriseAccountView>
 
   /**
+   * Pull published client notifications for the signed-in account.
+   * @param signal - optional cancellation signal for the network request.
+   * @returns published notifications, or an empty list while signed out.
+   */
+  abstract listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]>
+
+  /**
    * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
    * @param signal - optional cancellation signal for the caller's wait.
    * @returns an access token for the Host request.
@@ -124,7 +147,7 @@ export abstract class EnterpriseIdentity extends Service {
    */
   abstract invalidateAccessToken(
     token: string,
-    serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled',
+    serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled' | 'password_change_required',
   ): Promise<void>
 }
 
@@ -159,17 +182,22 @@ interface Session {
   readonly profile: EnterpriseProfile
   readonly accessToken: string
   readonly accessExpiresAt: number
+  readonly passwordChangeReason?: EnterprisePasswordChangeReason
 }
 
 /** Enterprise authentication provider backed by the configured HTTPS service and local credential store. */
 export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
   static inject = ['credentials', 'enterpriseConfig']
+  static Config = Config
 
   private readonly authBase: string
+  private readonly clientKey: string
+  private readonly persistSession: boolean
   private readonly listeners = new Set<() => void>()
   private readonly revocationLifetime = new AbortController()
   private readonly revocations = new Set<Promise<void>>()
   private session: Session | undefined
+  private memoryGrant: RefreshGrant | undefined
   private active: Attempt | undefined
   private lastAttempt: EnterpriseSignInAttemptView | null = null
   private committing: Promise<void> | undefined
@@ -182,23 +210,33 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
   private nextAttemptId = 0
   private closed = false
 
-  /** @param ctx - context providing credentials and enterprise configuration. */
-  constructor(ctx: Context) {
+  /**
+   * @param ctx - context providing credentials and enterprise configuration.
+   * @param config - provider options; sessions stay in memory by default.
+   */
+  constructor(ctx: Context, config: Config = {}) {
     super(ctx)
     if (ctx.enterpriseConfig === undefined) throw new Error('enterprise identity requires enterpriseConfig')
     this.authBase = ctx.enterpriseConfig.authBase
+    this.clientKey = ctx.enterpriseConfig.clientKey
+    this.persistSession = Config(config).persistSession
     installEnterpriseTaskCancellation(ctx)
     ctx.effect(() => async () => {
       this.closed = true
       const active = this.active
       this.active = undefined
       this.session = undefined
+      const activeGrant = this.memoryGrant
+      this.memoryGrant = undefined
       this.supersedeRefresh()
       active?.controller.abort()
       this.revocationLifetime.abort()
       this.changed()
       await this.committing
       await Promise.all(this.revocations)
+      if (!this.persistSession && activeGrant?.authBase === this.authBase) {
+        await revokeOnceBounded(this.authBase, activeGrant.refreshToken, 2_500)
+      }
     }, 'enterprise identity: active attempt lifetime')
   }
 
@@ -208,6 +246,16 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
    */
   async [Service.init](): Promise<void> {
     const generation = this.sessionGeneration
+    if (!this.persistSession) {
+      const record = await this.ctx.credentials.readRecord(KEY)
+      if (record !== undefined) {
+        const grant = readRefreshGrant(record)
+        await this.settleCredentialChange(this.ctx.credentials.deleteRecord(KEY), () => undefined)
+        if (grant?.authBase === this.authBase) void revokeOnceBounded(this.authBase, grant.refreshToken)
+      }
+      void this.loadCompanies(false)
+      return
+    }
     const grant = readRefreshGrant(await this.ctx.credentials.readRecord(KEY))
     if (this.closed || generation !== this.sessionGeneration || grant === undefined) {
       void this.loadCompanies(false)
@@ -304,20 +352,22 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     const hadSession = this.session !== undefined
     const previousUsername = this.session?.profile.username
     const credentials = this.ctx.credentials
-    const write = Promise.resolve(this.committing).then(async () => {
+    const memoryGrant = this.memoryGrant
+    this.memoryGrant = undefined
+    const write = Promise.resolve(this.committing).then(async (): Promise<{ present: boolean; grant: RefreshGrant | undefined }> => {
+      if (!this.persistSession) return { present: memoryGrant !== undefined, grant: memoryGrant }
       const record = await credentials.readRecord(KEY)
       if (record !== undefined) await credentials.deleteRecord(KEY)
-      return record
+      return { present: record !== undefined, grant: readRefreshGrant(record) }
     })
-    const removal = this.settleCredentialChange(write, (record) => {
-      if (this.closed || (active === undefined && !hadSession && record === undefined)) return
+    const removal = this.settleCredentialChange(write, ({ present, grant }) => {
+      if (this.closed || (active === undefined && !hadSession && !present)) return
       this.session = undefined
       this.lastAttempt = null
       this.changed()
       // Signing out returns to the selector: load company options when they were never fetched.
       void this.loadCompanies(false)
-      const grant = readRefreshGrant(record)
-      if (hadSession || record !== undefined) {
+      if (hadSession || present) {
         this.notify('enterprise-identity/signed-out', 'user', previousUsername ?? grant?.profile.username)
       }
       if (grant?.authBase === this.authBase && !this.revocationLifetime.signal.aborted) {
@@ -374,6 +424,50 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     return this.snapshot()
   }
 
+  override async listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]> {
+    const owner = this.notificationOwner()
+    if (owner === undefined) return []
+    if (signal?.aborted) throw new DOMException('Enterprise notification request was aborted', 'AbortError')
+    for (let attempt = 0; ; attempt++) {
+      const token = await this.notificationToken(signal)
+      if (token === undefined) return []
+      try {
+        const items = await fetchEnterpriseNotifications(this.authBase, this.clientKey, token, signal)
+        return this.isNotificationOwner(owner) ? items : []
+      } catch (error) {
+        if (!(error instanceof EnterpriseNotificationsError)) throw error
+        if (error.code === 'account_disabled' || error.code === 'password_change_required') {
+          await this.invalidateAccessToken(token, error.code)
+          return []
+        }
+        if (attempt === 0 && (error.code === 'unauthorized' || error.code === 'token_expired')) {
+          await this.invalidateAccessToken(token, error.code)
+          if (!this.isNotificationOwner(owner)) return []
+          continue
+        }
+        throw new EnterpriseIdentityError('network')
+      }
+    }
+  }
+
+  private notificationOwner(): EnterpriseUserId | undefined {
+    if (this.session?.status !== 'signed-in' || this.removing !== undefined) return undefined
+    return this.session.profile.userId
+  }
+
+  private isNotificationOwner(owner: EnterpriseUserId): boolean {
+    return this.notificationOwner() === owner
+  }
+
+  private async notificationToken(signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      return await this.accessToken(signal)
+    } catch (error) {
+      if (error instanceof EnterpriseIdentityError && error.code === 'signed-out') return undefined
+      throw error
+    }
+  }
+
   override accessToken(signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) return Promise.reject(new DOMException('Enterprise token request was aborted', 'AbortError'))
     if (this.session?.status !== 'signed-in' || this.removing !== undefined) {
@@ -386,12 +480,13 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
 
   override async invalidateAccessToken(
     token: string,
-    serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled',
+    serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled' | 'password_change_required',
   ): Promise<void> {
     if (this.session?.status !== 'signed-in' || this.session.accessToken !== token || this.active !== undefined) return
     if (this.removing !== undefined) return this.removing
     this.session = { ...this.session, accessExpiresAt: 0 }
     if (serverCode === 'account_disabled') return this.expireSession('disabled')
+    if (serverCode === 'password_change_required') return this.expireSession('expired')
 
     const generation = this.sessionGeneration
     try {
@@ -434,7 +529,12 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     if (!this.isCurrentRefresh(generation, signal)) throw new EnterpriseIdentityError('signed-out')
     let grant: RefreshGrant | undefined
     try {
-      grant = saved ?? readRefreshGrant(await this.ctx.credentials.readRecord(KEY))
+      grant = saved
+      if (grant === undefined) {
+        grant = this.persistSession
+          ? readRefreshGrant(await this.ctx.credentials.readRecord(KEY))
+          : this.memoryGrant
+      }
       if (!this.isCurrentRefresh(generation, signal)) throw new EnterpriseIdentityError('signed-out')
       if (grant?.authBase !== this.authBase) throw new EnterpriseAuthError('session-expired')
       const tokens = await exchangeRefreshGrant(this.authBase, grant.refreshToken, signal)
@@ -475,8 +575,12 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     if (this.removing !== undefined) return this.removing
     const previousUsername = this.profile?.username
     const credentials = this.ctx.credentials
+    this.memoryGrant = undefined
     // Finish an admitted rotation before deleting its replacement grant.
-    const write = Promise.resolve(this.committing).then(() => credentials.deleteRecord(KEY))
+    const write = Promise.resolve(this.committing).then(async () => {
+      if (!this.persistSession) return
+      await credentials.deleteRecord(KEY)
+    })
     const removal = this.settleCredentialChange(write, () => {
       if (this.closed) return
       this.session = undefined
@@ -561,12 +665,21 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
     const generation = this.sessionGeneration
     const profile = profileFromTokens(tokens)
     if (attempt !== undefined) this.update({ ...attempt.view, phase: 'committing' })
+    const grant: RefreshGrant = {
+      version: 1, authBase: this.authBase, refreshToken: tokens.refreshToken,
+      refreshExpiresAt: tokens.refreshExpiresAt, profile,
+    }
+    if (!this.persistSession) {
+      return this.settleCredentialChange(Promise.resolve(grant), () => {
+        if (generation === this.sessionGeneration) {
+          this.memoryGrant = grant
+          this.establish(attempt, tokens, profile)
+        }
+      })
+    }
     const write = this.ctx.credentials.modifyRecord(KEY, () => Promise.resolve<GrantRecord>({
       kind: 'grant',
-      payload: {
-        version: 1, authBase: this.authBase, refreshToken: tokens.refreshToken,
-        refreshExpiresAt: tokens.refreshExpiresAt, profile,
-      },
+      payload: grant,
     }))
     return this.settleCredentialChange(write, () => {
       if (generation === this.sessionGeneration) this.establish(attempt, tokens, profile)
@@ -584,7 +697,11 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
 
   private establish(attempt: Attempt | undefined, tokens: TokenSet, profile: EnterpriseProfile): void {
     const status = tokens.mustChangePassword ? 'password-change-required' : 'signed-in'
-    this.session = { status, profile, accessToken: tokens.accessToken, accessExpiresAt: tokens.accessExpiresAt }
+    const passwordChangeReason = tokens.mustChangePassword ? tokens.passwordChangeReason : undefined
+    this.session = {
+      status, profile, accessToken: tokens.accessToken, accessExpiresAt: tokens.accessExpiresAt,
+      ...(passwordChangeReason === undefined ? {} : { passwordChangeReason }),
+    }
     if (attempt === undefined) {
       this.changed()
       return
@@ -638,6 +755,9 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       status: this.session?.status ?? 'signed-out',
       attempt: this.lastAttempt,
       profile: this.session?.profile ?? null,
+      ...(this.session?.status === 'password-change-required' && this.session.passwordChangeReason !== undefined
+        ? { passwordChangeReason: this.session.passwordChangeReason }
+        : {}),
       ...(this.companies === undefined ? {} : { companies: this.companies }),
       ...(this.canRetryStartupRefresh ? { canRetryStartupRefresh: true } : {}),
     }

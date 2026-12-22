@@ -1,14 +1,9 @@
 /** Serve the packaged management SPA, its local assets, and the admin route fallback. */
-import { createHash } from 'node:crypto'
-import { readFile, readdir, realpath } from 'node:fs/promises'
-import { extname, isAbsolute, join, relative, sep } from 'node:path'
+import { realpath } from 'node:fs/promises'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-
-interface StaticAsset {
-  content: Buffer
-  contentType: string
-  etag: string
-}
+import {
+  collectStaticAssets, hasAssetExtension, isStaticNotModified, loadStaticAsset, staticPath, type StaticAsset,
+} from './static-assets.ts'
 
 /**
  * Offline Ant Design v5 SPA policy: local scripts, styles, images, fonts, and
@@ -18,88 +13,8 @@ const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self'; style-sr
   + "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
   + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
-const CONTENT_TYPES: Record<string, string> = {
-  '.css': 'text/css; charset=utf-8',
-  '.gif': 'image/gif',
-  '.htm': 'text/html; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-}
-
-function contentTypeFor(file: string): string {
-  return CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream'
-}
-
-async function loadAsset(root: string, file: string): Promise<StaticAsset> {
-  const path = await realpath(join(root, file))
-  const fromRoot = relative(root, path)
-  if (fromRoot === '' || isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('..' + sep)) {
-    throw new Error('Enterprise administration static asset must be inside adminStaticDir: ' + file)
-  }
-
-  const content = await readFile(path)
-  return {
-    content,
-    contentType: contentTypeFor(file),
-    etag: 'W/"' + createHash('sha256').update(content).digest('base64url') + '"',
-  }
-}
-
-async function collectAssets(root: string): Promise<Map<string, StaticAsset>> {
-  const assets = new Map<string, StaticAsset>()
-  const walk = async (relativeDir: string): Promise<void> => {
-    for (const entry of await readdir(join(root, relativeDir), { withFileTypes: true })) {
-      const relativeFile = relativeDir === '' ? entry.name : relativeDir + '/' + entry.name
-      if (entry.isDirectory()) {
-        await walk(relativeFile)
-        continue
-      }
-      if (!entry.isFile()) continue
-      const asset = await loadAsset(root, relativeFile)
-      if (relativeFile === 'index.html') continue
-      // Each packaged file is reachable from the site root and the /admin SPA
-      // prefix so hashed Vite assets and legacy root-level scripts both work.
-      assets.set('/' + relativeFile, asset)
-      assets.set('/admin/' + relativeFile, asset)
-      // The original management page kept its scripts at the package root but
-      // referenced them under /assets/; keep that alias for compatibility.
-      if (relativeDir === '') assets.set('/assets/' + entry.name, asset)
-    }
-  }
-  await walk('')
-  return assets
-}
-
-function staticPath(url: string | undefined): string | undefined {
-  try {
-    const path = decodeURIComponent(url?.split('?', 1)[0] ?? '/')
-    if (!path.startsWith('/') || path.includes('\\') || path.includes('\0')
-      || path.split('/').some(part => part === '..' || part === '.')) return undefined
-    return path
-  } catch {
-    return undefined
-  }
-}
-
-function hasAssetExtension(path: string): boolean {
-  const lastSegment = path.slice(path.lastIndexOf('/') + 1)
-  return lastSegment.includes('.')
-}
-
 function isReservedPath(path: string): boolean {
-  return /^\/(?:auth|v1|admin\/api|healthz)(?:\/|$)/u.test(path)
+  return /^\/(?:auth|v1|admin\/api|healthz|api\/downloads|downloads|portal-assets|updates)(?:\/|$)/u.test(path)
 }
 
 /**
@@ -111,7 +26,21 @@ function isReservedPath(path: string): boolean {
  */
 export async function createAdminStatic(directory: string): Promise<WebRoute['handler']> {
   const root = await realpath(directory)
-  const [assets, page] = await Promise.all([collectAssets(root), loadAsset(root, 'index.html')])
+  const [rawAssets, page] = await Promise.all([
+    collectStaticAssets(root, 'administration'),
+    loadStaticAsset(root, 'index.html', 'administration'),
+  ])
+  const assets = new Map<string, StaticAsset>()
+  for (const [relativeFile, asset] of rawAssets) {
+    if (relativeFile === 'index.html') continue
+    // Each packaged file is reachable from the site root and the /admin SPA
+    // prefix so hashed Vite assets and legacy root-level scripts both work.
+    assets.set('/' + relativeFile, asset)
+    assets.set('/admin/' + relativeFile, asset)
+    // The original management page kept its scripts at the package root but
+    // referenced them under /assets/; keep that alias for compatibility.
+    if (!relativeFile.includes('/')) assets.set('/assets/' + relativeFile, asset)
+  }
 
   return (req, res) => {
     const path = staticPath(req.url)
@@ -143,8 +72,7 @@ export async function createAdminStatic(directory: string): Promise<WebRoute['ha
       'x-content-type-options': 'nosniff',
       etag: asset.etag,
     }
-    const candidates = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//u, ''))
-    if (candidates?.includes('*') === true || candidates?.includes(asset.etag.slice(2)) === true) {
+    if (isStaticNotModified(req.headers['if-none-match'], asset.etag)) {
       res.writeHead(304, headers).end()
       return
     }

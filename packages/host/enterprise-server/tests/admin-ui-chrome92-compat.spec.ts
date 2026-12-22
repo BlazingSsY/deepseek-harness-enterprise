@@ -38,7 +38,7 @@ const FORBIDDEN_JS_APIS: readonly [name: string, pattern: RegExp][] = [
 describe('admin-ui Chromium 92 compatibility', () => {
   it('validates upstream gateway URLs when URL.parse and URL.canParse are absent (Chromium 92)', async () => {
     const { validateUrl } = await import(new URL('../admin-ui/src/gateway-url.ts', import.meta.url).href) as GatewayUrlModule
-    const urlCtor = URL as unknown as { parse?: unknown; canParse?: unknown }
+    const urlCtor: { parse?: unknown; canParse?: unknown } = URL
     const savedParse = urlCtor.parse
     const savedCanParse = urlCtor.canParse
     Reflect.deleteProperty(urlCtor, 'parse')

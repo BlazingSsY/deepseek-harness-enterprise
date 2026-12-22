@@ -91,8 +91,14 @@ export function CompanyModal({ target, companies, models = [], onClose, onSaved,
           grantedModelIds = initialModels
         } catch (grantCause) {
           // The company record already exists; close the create modal and refresh instead of re-POSTing into 409.
-          void message.warning(`单位“${body.name}”已创建，但初始模型授权失败（${errorText(grantCause)}），请在列表中打开模型配置重试`)
-          onSaved({ id: saved.id, name: body.name, parentId: body.parentId, sortOrder: body.sortOrder, grantedModelIds: [] }, { openModels })
+          void message.warning(
+            `单位“${body.name}”已创建，但初始模型授权失败（${errorText(grantCause)}），`
+              + '请在列表中打开模型配置重试',
+          )
+          onSaved(
+            { id: saved.id, name: body.name, parentId: body.parentId, sortOrder: body.sortOrder, grantedModelIds: [] },
+            { openModels },
+          )
           return
         }
       }

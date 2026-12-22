@@ -4,10 +4,11 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import type { EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise'
-import { LlmError, type LlmDiscoveredModel } from '@deepseek-ai/dsh-llm'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
 import type { Config } from './config.ts'
 import { UserModelCache } from './model-cache.ts'
+import type { IntranetCatalogCache, IntranetCatalogSnapshot, IntranetDiscoveredModel } from './types.ts'
 
 type Profiles = ReadonlyMap<string, ResolvedPiAiProviderProfile>
 /** Trigger source recorded by {@link IntranetSyncController.sync}. */
@@ -34,11 +35,21 @@ function userDigest(userId: string): string {
   return createHash('sha256').update(userId).digest('hex').slice(0, 12)
 }
 
+function descriptionFingerprint(models: readonly IntranetDiscoveredModel[]): ReadonlyMap<string, string> {
+  const descriptions = new Map<string, string>()
+  for (const model of models) {
+    if (model.description !== undefined) descriptions.set(model.id, model.description)
+  }
+  return descriptions
+}
+
 interface AccountCatalog {
   userId: EnterpriseUserId
   lifetime: AbortController
   profiles: Profiles
   status: 'never-fetched' | 'cached' | 'ok' | 'invalid-client-config'
+  providerDisplayName: string
+  descriptions?: ReadonlyMap<string, string>
   cacheChecked?: boolean
   notifiedNeverFetched?: boolean
   retryDelayMs?: number
@@ -49,7 +60,7 @@ interface AccountCatalog {
 export class IntranetSyncController {
   private readonly empty: Profiles = new Map()
   private readonly lifetime = new AbortController()
-  private readonly pending = new Set<Promise<readonly LlmDiscoveredModel[]>>()
+  private readonly pending = new Set<Promise<unknown>>()
   private readonly activeSyncs = new Set<Promise<SyncOutcome>>()
   private readonly pendingWrites = new Set<Promise<void>>()
   private readonly allowedModelIds: ReadonlySet<string> | undefined
@@ -63,19 +74,21 @@ export class IntranetSyncController {
    * @param probe - discovery callback executed against the embedded gateway.
    * @param buildProfiles - profile builder merging discovery results with embedded capabilities.
    * @param cache - per-user offline model cache store.
+   * @param onCatalogChanged - optional callback invoked before catalog invalidation events publish.
    */
   constructor(
     private readonly ctx: Context,
     private readonly config: ReturnType<typeof Config>,
-    private readonly probe: (signal: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>,
-    private readonly buildProfiles: (models: readonly LlmDiscoveredModel[]) => Profiles,
+    private readonly probe: (signal: AbortSignal) => Promise<IntranetCatalogSnapshot>,
+    private readonly buildProfiles: (models: readonly IntranetDiscoveredModel[], providerDisplayName?: string) => Profiles,
     private readonly cache: UserModelCache = new UserModelCache(ctx.logger),
+    private readonly onCatalogChanged?: () => void,
   ) {
     const allowed = ctx.get('systemPolicy')?.allowedModelIds
     this.allowedModelIds = allowed === undefined ? undefined : new Set(allowed)
   }
 
-  private filterAllowedModels(models: readonly LlmDiscoveredModel[]): readonly LlmDiscoveredModel[] {
+  private filterAllowedModels(models: readonly IntranetDiscoveredModel[]): readonly IntranetDiscoveredModel[] {
     const allowed = this.allowedModelIds
     return allowed === undefined ? models : models.filter(model => allowed.has(model.id))
   }
@@ -88,6 +101,14 @@ export class IntranetSyncController {
   /** Model profiles visible to the current signed-in account. */
   get profiles(): Profiles {
     return this.currentAccount?.profiles ?? this.empty
+  }
+
+  /**
+   * Read the current provider display name resolved from discovery or cache.
+   * @returns the synchronized provider display name, falling back to configured displayName.
+   */
+  providerDisplayName(): string {
+    return this.currentAccount?.providerDisplayName ?? this.config.displayName
   }
 
   /**
@@ -124,6 +145,7 @@ export class IntranetSyncController {
       lifetime: new AbortController(),
       profiles: this.empty,
       status: 'never-fetched',
+      providerDisplayName: this.config.displayName,
       notifiedNeverFetched: previous !== undefined,
     }
     if (previous) this.notify()
@@ -142,14 +164,18 @@ export class IntranetSyncController {
    * @param signal - optional caller cancellation in addition to sign-out and unload.
    * @returns models available to the initiating account.
    */
-  discover(signal?: AbortSignal): Promise<readonly LlmDiscoveredModel[]> {
+  discover(signal?: AbortSignal): Promise<readonly IntranetDiscoveredModel[]> {
+    return this.discoverCatalog(signal).then(snapshot => snapshot.models)
+  }
+
+  private discoverCatalog(signal?: AbortSignal): Promise<IntranetCatalogSnapshot> {
     const signals = [this.lifetime.signal]
     if (this.account) signals.push(this.account.lifetime.signal)
     if (signal) signals.push(signal)
     const operation = AbortSignal.any(signals)
-    const run = this.probe(operation).then((models) => {
+    const run = Promise.resolve().then(() => this.probe(operation)).then((snapshot) => {
       if (operation.aborted) throw new LlmError('intranet model discovery cancelled', 'ABORTED')
-      return models
+      return snapshot
     })
     this.pending.add(run)
     void run.then(() => this.pending.delete(run), () => this.pending.delete(run))
@@ -249,8 +275,8 @@ export class IntranetSyncController {
   }
 
   private async pull(account: AccountCatalog, manualSignal?: AbortSignal): Promise<SyncOutcome> {
-    let models: readonly LlmDiscoveredModel[]
-    try { models = await this.discover(manualSignal) }
+    let snapshot: IntranetCatalogSnapshot
+    try { snapshot = await this.discoverCatalog(manualSignal) }
     catch (error) {
       if (this.currentAccount !== account) return { status: 'superseded' }
       if (!(error instanceof LlmError) || error.code === 'INVALID_CONFIG') throw error
@@ -278,8 +304,11 @@ export class IntranetSyncController {
         const cached = await this.readCacheSafe(account.userId)
         if (this.currentAccount !== account) return { status: 'superseded' }
         if (cached !== undefined) {
-          const visible = this.filterAllowedModels(cached)
-          account.profiles = visible.length === 0 ? this.empty : this.buildProfiles(visible)
+          const visible = this.filterAllowedModels(cached.models)
+          const cachedName = cached.providerDisplayName ?? this.config.displayName
+          account.profiles = visible.length === 0 ? this.empty : this.buildProfiles(visible, cachedName)
+          account.descriptions = descriptionFingerprint(visible)
+          account.providerDisplayName = cachedName
           account.status = 'cached'
           account.notifiedNeverFetched = true
           this.notify()
@@ -297,34 +326,42 @@ export class IntranetSyncController {
       return { status: 'unavailable' }
     }
     if (this.currentAccount !== account) return { status: 'superseded' }
+    const models = snapshot.models
     const visible = this.filterAllowedModels(models)
-    const profiles = visible.length === 0 ? this.empty : this.buildProfiles(visible)
+    const nextProviderDisplayName = snapshot.providerDisplayName ?? this.config.displayName
+    const profiles = visible.length === 0 ? this.empty : this.buildProfiles(visible, nextProviderDisplayName)
     const { providerId } = this.config
     const current = catalogSummary(account.profiles.get(providerId))
     const next = catalogSummary(profiles.get(providerId))
+    const nextDescriptions = descriptionFingerprint(visible)
+    const nameChanged = account.providerDisplayName !== nextProviderDisplayName
     const changed = !isDeepStrictEqual(current, next)
+      || !isDeepStrictEqual(account.descriptions, nextDescriptions)
+      || nameChanged
     const previousStatus = account.status
     if (previousStatus !== 'ok' || changed) {
       if (changed || previousStatus === 'never-fetched') {
-        this.queueCacheWrite(account.userId, models)
+        this.queueCacheWrite(account.userId, models, snapshot.providerDisplayName)
       }
       account.profiles = profiles
+      account.descriptions = nextDescriptions
+      account.providerDisplayName = nextProviderDisplayName
       account.status = 'ok'
       this.notify()
     }
     return { status: 'ok', modelCount: visible.length }
   }
 
-  private queueCacheWrite(userId: EnterpriseUserId, models: readonly LlmDiscoveredModel[]): void {
-    const task = this.writeCacheSafe(userId, models).finally(() => {
+  private queueCacheWrite(userId: EnterpriseUserId, models: readonly IntranetDiscoveredModel[], providerDisplayName?: string): void {
+    const task = this.writeCacheSafe(userId, models, providerDisplayName).finally(() => {
       this.pendingWrites.delete(task)
     })
     this.pendingWrites.add(task)
   }
 
-  private async readCacheSafe(userId: EnterpriseUserId): Promise<readonly LlmDiscoveredModel[] | undefined> {
+  private async readCacheSafe(userId: EnterpriseUserId): Promise<IntranetCatalogCache | undefined> {
     try {
-      return await this.cache.read(userId)
+      return await this.cache.readCatalog(userId)
     } catch {
       // Invalid user ids are refused by UserModelCache; surface a redacted warning without crashing sync.
       this.ctx.logger.warn(`intranet.cache.corrupted user=${userDigest(userId)} code=INVALID_USER_ID`)
@@ -332,9 +369,13 @@ export class IntranetSyncController {
     }
   }
 
-  private async writeCacheSafe(userId: EnterpriseUserId, models: readonly LlmDiscoveredModel[]): Promise<void> {
+  private async writeCacheSafe(
+    userId: EnterpriseUserId,
+    models: readonly IntranetDiscoveredModel[],
+    providerDisplayName?: string,
+  ): Promise<void> {
     try {
-      await this.cache.write(userId, models)
+      await this.cache.writeCatalog(userId, models, providerDisplayName)
     } catch (error) {
       const code = typeof error === 'object'
         && error !== null
@@ -348,6 +389,8 @@ export class IntranetSyncController {
   }
 
   private notify(): void {
+    try { this.onCatalogChanged?.() }
+    catch (_syncFailure) { this.ctx.logger.warn('intranet provider registration update failed') }
     try { this.ctx.emit('llm/models-updated', this.config.providerId) }
     catch (_listenerFailure) { this.ctx.logger.warn('intranet catalog update listener failed') }
   }

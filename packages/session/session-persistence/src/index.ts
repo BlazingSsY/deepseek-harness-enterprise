@@ -11,6 +11,7 @@ import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
+import { assertSafeSessionId } from './storage-contract.ts'
 
 // Re-export the metadata vocabulary so Consumers import it from the Service Definition.
 export type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -30,13 +31,16 @@ export {
   SessionHandleClosedError,
   SessionOwnershipLostError,
   SessionPersistenceCorruptionError,
+  SessionPersistenceInvalidSessionIdError,
   SessionPersistenceNotFoundError,
+  SessionPersistencePathEscapeError,
   SessionReadOnlyError,
   sessionFormatVersionRefusal,
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'
 export {
   assertContiguous,
+  assertSafeSessionId,
   assertStoredId,
   assertVersion,
   materializeAppendBatch,
@@ -208,6 +212,19 @@ export abstract class SessionPersistence extends Service {
    * @returns one snapshot per stored session.
    */
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+  /**
+   * Permanently remove one stored session's backend artifacts. The operation is
+   * idempotent for absent sessions; backends with physical files must validate
+   * the Session id and confine every deletion target to their storage root.
+   * Backends without deletion support reject with an unsupported-operation error.
+   * @param id - the stored session to remove permanently.
+   * @returns resolution after the session no longer exists in storage.
+   */
+  delete(id: SessionId): Promise<void> {
+    assertSafeSessionId(id)
+    return Promise.reject(new Error(`session persistence ${this.name} does not support deletion`))
+  }
 }
 
 export default SessionPersistence

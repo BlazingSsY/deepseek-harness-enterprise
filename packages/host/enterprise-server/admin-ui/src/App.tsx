@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { App as AntApp, Button, Dropdown } from 'antd'
 import {
-  AppstoreOutlined, AuditOutlined, ControlOutlined, DashboardOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined,
-  MenuUnfoldOutlined, SafetyOutlined, TeamOutlined, UserOutlined,
+  AppstoreOutlined, AuditOutlined, BarChartOutlined, CloudUploadOutlined, ControlOutlined, DashboardOutlined, HomeOutlined, KeyOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, NotificationOutlined, SafetyOutlined, TeamOutlined, UserOutlined,
 } from '@ant-design/icons'
-import logoHorizontal from './assets/logo-horizontal.png'
 import logoMark from './assets/logo-mark.png'
 import { CONSOLE_NAME } from './brand.ts'
 import { Link } from './components.tsx'
@@ -12,20 +12,27 @@ import { ApiKeysPage } from './pages/ApiKeys.tsx'
 import { AuditPage } from './pages/Audit.tsx'
 import { ChangePasswordModal, LoginPage } from './pages/Login.tsx'
 import { ModelsPage } from './pages/Models.tsx'
+import { NotificationsPage } from './pages/Notifications.tsx'
 import { QueuePage } from './pages/Queue.tsx'
+import { ReleasesPage } from './pages/Releases.tsx'
 import { SettingsPage } from './pages/Settings.tsx'
+import { TokenUsagePage } from './pages/TokenUsage.tsx'
 import { UsersPage } from './pages/Users.tsx'
+import { logoutAdmin, refreshAdminSession } from './api.ts'
 import { navigate, useLocation } from './router.ts'
-import { endSession, useSession, type Session } from './session.ts'
+import { onUserActivity, useSession, type Session } from './session.ts'
 
 const NAV = [
   { group: '运维', items: [
     { path: '/admin/queue', label: '运维总览', icon: <DashboardOutlined />, page: QueuePage },
+    { path: '/admin/token-usage', label: 'Token 用量看板', icon: <BarChartOutlined />, page: TokenUsagePage },
+    { path: '/admin/notifications', label: '通知推送', icon: <NotificationOutlined />, page: NotificationsPage },
   ] },
   { group: '资源', items: [
     { path: '/admin/users', label: '组织与用户', icon: <TeamOutlined />, page: UsersPage },
     { path: '/admin/models', label: '模型目录', icon: <AppstoreOutlined />, page: ModelsPage },
     { path: '/admin/api-keys', label: 'API Key 中心', icon: <KeyOutlined />, page: ApiKeysPage },
+    { path: '/admin/releases', label: '客户端版本', icon: <CloudUploadOutlined />, page: ReleasesPage },
   ] },
   { group: '系统', items: [
     { path: '/admin/settings', label: '运行参数', icon: <ControlOutlined />, page: SettingsPage },
@@ -39,6 +46,7 @@ const LOGIN = '/admin/login'
 const LEGACY: Record<string, string> = { '/admin/client-keys': '/admin/api-keys?tab=client' }
 const COLLAPSE_KEY = 'dsh.enterprise.admin.sidebar'
 const EXPIRY_WARNING_MS = 120_000
+const REFRESH_TICK_MS = 30_000
 const NARROW = '(max-width: 960px)'
 
 function storedCollapse(): boolean {
@@ -93,6 +101,20 @@ function useExpiryWarning(session: Session): void {
   }, [session.accessExpiresAt, notification])
 }
 
+/** Renew the access token while the console is in use: a periodic tick plus throttled user activity. */
+function useSessionKeepalive(): void {
+  useEffect(() => {
+    const tick = (): void => { void refreshAdminSession() }
+    const interval = setInterval(tick, REFRESH_TICK_MS)
+    // Activity updates are already throttled to one per 30 s; the refresh itself only fires in the last 5 minutes.
+    const unsubscribe = onUserActivity(tick)
+    return () => {
+      clearInterval(interval)
+      unsubscribe()
+    }
+  }, [])
+}
+
 function Shell({ session, path, search }: { session: Session; path: string; search: string }): ReactNode {
   const [collapsed, setCollapsed] = useState(storedCollapse)
   const [changing, setChanging] = useState(false)
@@ -100,6 +122,7 @@ function Shell({ session, path, search }: { session: Session; path: string; sear
   const Page = item?.page ?? QueuePage
   const label = item?.label ?? '运维总览'
   useExpiryWarning(session)
+  useSessionKeepalive()
   useEffect(() => { document.title = `${label} - ${CONSOLE_NAME}` }, [label])
 
   const toggle = (): void => {
@@ -112,58 +135,65 @@ function Shell({ session, path, search }: { session: Session; path: string; sear
     }
   }
 
+  const group = NAV.find(entry => entry.items.some(page => page.path === path))?.group
   return (
     <div className={'shell' + (collapsed ? ' is-collapsed' : '')}>
       <a className="skip-link" href="#main">跳至主要内容</a>
-      <aside className="side">
-        <div className="side-head">
-          <Link to={HOME} className="side-brand">
-            {collapsed
-              ? <img src={logoMark} alt={CONSOLE_NAME} width={36} height={36} />
-              : <img src={logoHorizontal} alt="" width={148} height={46} />}
-            {!collapsed && <span>{CONSOLE_NAME}</span>}
-          </Link>
-        </div>
-        <nav className="side-nav" aria-label="主导航">
-          {NAV.map(section => (
-            <div key={section.group}>
-              <div className="side-group">{collapsed ? '' : section.group}</div>
-              {section.items.map(entry => (
-                <Link key={entry.path} to={entry.path} className={'side-item' + (entry.path === path ? ' is-active' : '')}>
-                  <span className="side-icon" title={collapsed ? entry.label : undefined}>{entry.icon}</span>
-                  <span className={collapsed ? 'visually-hidden' : ''}>{entry.label}</span>
-                </Link>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="side-foot">
-          <Button
-            type="text" block icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} onClick={toggle}
-          >
-            {collapsed ? null : '收起侧边栏'}
-          </Button>
-        </div>
-      </aside>
-      <div className="col">
-        <div className="top">
-          <span className="top-title">{label}</span>
+      <header className="top">
+        <Link to={HOME} className="top-brand">
+          <img src={logoMark} alt="" width={32} height={32} />
+          <span>{CONSOLE_NAME}</span>
+        </Link>
+        <span className="top-divider" aria-hidden="true" />
+        <span className="top-title">
+          {group !== undefined && <span className="top-section">{group}</span>}
+          <span className="top-page">{label}</span>
+        </span>
+        <div className="top-actions">
+          <a className="top-portal" href="/">
+            <HomeOutlined aria-hidden="true" />
+            <span>门户首页</span>
+          </a>
           <Dropdown
             trigger={['click']}
             menu={{
               items: [
                 { key: 'password', icon: <SafetyOutlined />, label: '修改密码', onClick: () => { setChanging(true) } },
                 { type: 'divider' },
-                { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: () => { endSession() } },
+                { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: () => { void logoutAdmin() } },
               ],
             }}
           >
-            <Button type="text" icon={<UserOutlined />}>
+            <Button type="text" className="top-user" icon={<UserOutlined />}>
               {session.displayName === session.username ? session.username : `${session.displayName}（${session.username}）`}
             </Button>
           </Dropdown>
         </div>
+      </header>
+      <div className="body">
+        <aside className="side">
+          <nav className="side-nav" aria-label="主导航">
+            {NAV.map(section => (
+              <div key={section.group}>
+                <div className="side-group">{collapsed ? '' : section.group}</div>
+                {section.items.map(entry => (
+                  <Link key={entry.path} to={entry.path} className={'side-item' + (entry.path === path ? ' is-active' : '')}>
+                    <span className="side-icon" title={collapsed ? entry.label : undefined}>{entry.icon}</span>
+                    <span className={collapsed ? 'visually-hidden' : ''}>{entry.label}</span>
+                  </Link>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <div className="side-foot">
+            <Button
+              type="text" block icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} onClick={toggle}
+            >
+              {collapsed ? null : '收起侧边栏'}
+            </Button>
+          </div>
+        </aside>
         <main id="main" className="main" tabIndex={-1}>
           <Page key={path + search} />
         </main>

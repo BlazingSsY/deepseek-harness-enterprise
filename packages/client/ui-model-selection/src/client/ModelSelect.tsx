@@ -37,13 +37,14 @@ import clsx from 'clsx'
 import type { ModelReasoningEffort, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseFillRegular,
-  IconDataOutlineRegular, IconRefreshOutlineRegular, IconWarningOutlineRegular, Input, isMobileDevice, rankByName,
-  StateDot, Tag, Toast,
+  IconDataOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconWarningOutlineRegular, Input,
+  isMobileDevice, rankByName, StateDot, Tag, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelLabelOwner, ModelSelectInjected } from './slots.ts'
 import css from './ModelSelect.module.css'
 import { orderModelProviders } from './provider-order.ts'
+import { modelDescription, modelSupportsImage } from './presentation.ts'
 
 /** Which pane the dropdown shows: the two-row root or one drilled-in list. */
 type Pane = 'root' | 'model' | 'effort'
@@ -58,6 +59,9 @@ interface EffortChoice {
 /** Unplaced portal card: hidden but laid out at a fixed origin so offsetWidth/offsetHeight are real (Menu primitive's measure pass). */
 const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
 
+/** Minimum interval between background model-catalog syncs triggered by opening the menu. */
+export const MODEL_SYNC_THROTTLE_MS = 15_000
+
 /**
  * Render the composer model seat.
  * @param props - owner share (locked) + injected face (shared directory
@@ -65,7 +69,7 @@ const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
  * @returns the trigger and, while open, the two-level menu.
  */
 export function ModelSelect(
-  { locked, available, directory, load, refresh, openDiagnostics, select, resolveText, t, renderSlot }:
+  { locked, available, directory, load, refresh, select, resolveText, openCustomModels, t, renderSlot }:
   ModelSelectInjected & Pick<PropsRuntime<'conversation.input.model'>, 'locked'> & PropsLocale<'model'>
     & Omit<PropsRenderSlots<'conversation.input.model.label'>, 'SessionProvider'>,
 ) {
@@ -84,6 +88,8 @@ export function ModelSelect(
   // action was a load.
   const lastActionRef = useRef<'load' | 'select'>('load')
   const refreshingRef = useRef(false)
+  const activeRefreshRef = useRef<Promise<void> | null>(null)
+  const lastSyncAtRef = useRef<number | undefined>(undefined)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null)
@@ -169,15 +175,41 @@ export function ModelSelect(
     load()
   }
 
-  const triggerRefresh = (): void => {
-    if (refreshingRef.current) return
-    refreshingRef.current = true
-    setRefreshing(true)
-    setRefreshError(null)
-    lastActionRef.current = 'load'
-    const operation = refresh === undefined
-      ? Promise.resolve().then(() => { load() })
-      : refresh()
+  const runSync = (silent: boolean): void => {
+    if (silent) {
+      if (refresh === undefined || activeRefreshRef.current !== null) return
+      const now = Date.now()
+      const last = lastSyncAtRef.current
+      if (last !== undefined && now - last < MODEL_SYNC_THROTTLE_MS) return
+      lastSyncAtRef.current = now
+    } else {
+      if (refreshingRef.current) return
+      refreshingRef.current = true
+      setRefreshing(true)
+      setRefreshError(null)
+      lastActionRef.current = 'load'
+    }
+    const existing = activeRefreshRef.current
+    let operation: Promise<void>
+    if (existing !== null) {
+      operation = existing
+    } else if (refresh === undefined) {
+      operation = Promise.resolve().then(() => { load() })
+    } else {
+      lastSyncAtRef.current = Date.now()
+      operation = refresh()
+    }
+    activeRefreshRef.current = operation
+    if (silent) {
+      // Background sync failures stay silent; the explicit refresh button owns error display.
+      void operation.then(
+        () => { lastSyncAtRef.current = Date.now() },
+        () => { lastSyncAtRef.current = Date.now() },
+      ).finally(() => {
+        if (activeRefreshRef.current === operation) activeRefreshRef.current = null
+      })
+      return
+    }
     void operation.then(
       () => { setRefreshError(null) },
       (error: unknown) => {
@@ -185,10 +217,15 @@ export function ModelSelect(
         setRefreshError(code === 'intranet/not-signed-in' ? t('refresh.notSignedIn') : t('refresh.failed'))
       },
     ).finally(() => {
+      lastSyncAtRef.current = Date.now()
+      if (activeRefreshRef.current === operation) activeRefreshRef.current = null
       refreshingRef.current = false
       setRefreshing(false)
     })
   }
+
+  const triggerRefresh = (): void => { runSync(false) }
+  const syncOnOpen = (): void => { runSync(true) }
 
   useEffect(() => {
     if (!open) return
@@ -261,6 +298,7 @@ export function ModelSelect(
     setPane(currentChoice === undefined ? 'model' : 'root')
     setOpen(true)
     reload()
+    syncOnOpen()
   }
 
   const changeQuery = (next: string): void => {
@@ -627,6 +665,9 @@ export function ModelSelect(
                       {group.models.map((model) => {
                         const index = modelIndex++
                         const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const supportsImage = modelSupportsImage(model)
+                        const description = modelDescription(model)
+                        const modality = supportsImage ? t('modality.textImage') : t('modality.text')
                         return (
                           <button
                             ref={itemRef()}
@@ -651,6 +692,12 @@ export function ModelSelect(
                           >
                             <span className={css.optionCopy}>
                               <span className={css.modelName}>{renderModelLabel(group.provider, model, 'option', selected)}</span>
+                              {description !== undefined && (
+                                <span className={css.modelDescription} title={description} aria-hidden="true">{description}</span>
+                              )}
+                            </span>
+                            <span className={css.modalityBadge} aria-hidden="true">
+                              <Tag className={css.modalityTag} tone={supportsImage ? 'info' : 'neutral'}>{modality}</Tag>
                             </span>
                             <span className={css.check}>
                               {pending?.provider === group.id && pending.model === model.id
@@ -673,8 +720,8 @@ export function ModelSelect(
                         <div className={css.empty} role="status">
                           {t(state.catalogStatus === 'never-fetched' ? 'empty.unreachable' : 'empty.invalidClientConfig')}
                         </div>
-                        <div className={css.emptyActions}>
-                          {state.catalogStatus === 'never-fetched' && (
+                        {state.catalogStatus === 'never-fetched' && (
+                          <div className={css.emptyActions}>
                             <button
                               type="button"
                               className={css.emptyAction}
@@ -683,18 +730,8 @@ export function ModelSelect(
                             >
                               {t('retry')}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            className={css.emptyAction}
-                            onClick={() => {
-                              close(false)
-                              openDiagnostics?.()
-                            }}
-                          >
-                            {t('empty.openDiagnostics')}
-                          </button>
-                        </div>
+                          </div>
+                        )}
                       </div>
                     )
                     : (
@@ -708,6 +745,19 @@ export function ModelSelect(
                       </>
                     )
               )}
+              <div className={css.customModelsFooter}>
+                <button
+                  type="button"
+                  className={css.customModelsButton}
+                  onClick={() => {
+                    close()
+                    openCustomModels?.()
+                  }}
+                >
+                  <IconPlusOutlineRegular size={14} />
+                  <span>{t('customModels.action')}</span>
+                </button>
+              </div>
             </>
           )}
 

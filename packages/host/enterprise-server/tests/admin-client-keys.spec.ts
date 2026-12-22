@@ -235,13 +235,13 @@ describe('enterprise client key administration', () => {
       await expectError(await server.request(PATH, 'POST', token, { name: 'Blocked' }), status, code)
       await expectError(await server.request(disablePath(existing.id), 'POST', token), status, code)
     }
-    for (const [token, code] of [
-      [await accessToken(await server.login('u1001', 'client')), 'admin_required'],
-      [await accessToken(await server.login('limited', 'admin')), 'password_change_required'],
+    for (const [token, status, code] of [
+      [await accessToken(await server.login('u1001', 'client')), 401, 'unauthorized'],
+      [await accessToken(await server.login('limited', 'admin')), 403, 'password_change_required'],
     ] as const) {
-      await expectError(await server.request(PATH, 'GET', token), 403, code)
-      await expectError(await server.request(PATH, 'POST', token, { name: 'Blocked' }), 403, code)
-      await expectError(await server.request(disablePath(existing.id), 'POST', token), 403, code)
+      await expectError(await server.request(PATH, 'GET', token), status, code)
+      await expectError(await server.request(PATH, 'POST', token, { name: 'Blocked' }), status, code)
+      await expectError(await server.request(disablePath(existing.id), 'POST', token), status, code)
     }
     expect(server.readRows('SELECT name, status FROM client_keys')).toEqual([{ name: 'K1', status: 'active' }])
 
@@ -252,5 +252,24 @@ describe('enterprise client key administration', () => {
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
     expect(await view.text()).toContain('/client-keys')
+  })
+
+  it('rejects malformed client key bodies, methods, and bad disable ids', async () => {
+    const server = await fixture()
+    const admin = await accessToken(await server.login('admin', 'admin'))
+    const malformed = await fetch(server.origin + PATH, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + admin, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectError(malformed, 400, 'invalid_request')
+    const listMethod = await server.request(PATH, 'PUT', admin)
+    expect(listMethod.status).toBe(405)
+    expect(listMethod.headers.get('allow')).toBe('GET, POST')
+    await expectError(await server.request(PATH + '/extra/path', 'GET', admin), 404, 'not_found')
+    await expectError(await server.request(PATH + '/%E0%A4%A/disable', 'GET', admin), 404, 'not_found')
+    const disableGet = await server.request(PATH + '/missing/disable', 'GET', admin)
+    expect(disableGet.status).toBe(405)
+    expect(disableGet.headers.get('allow')).toBe('POST')
   })
 })

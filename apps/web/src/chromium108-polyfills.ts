@@ -472,7 +472,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
       defineMethod(arrayProto, 'with', function arrayWith<T>(this: readonly T[], index: number, value: T): T[] {
         const copy = Array.from(this)
         const len = copy.length
-        const relative = Math.trunc(Number(index)) || 0
+        const relative = Math.trunc(index) || 0
         const actual = relative >= 0 ? relative : len + relative
         if (actual < 0 || actual >= len) {
           throw new RangeError(`Invalid index : ${String(index)}`)
@@ -569,27 +569,25 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
     }
 
     const mapProto = MapCtor.prototype
-    if (mapProto !== undefined) {
-      if (typeof mapProto.getOrInsert !== 'function') {
-        defineMethod(mapProto, 'getOrInsert', function getOrInsert<K, V>(this: Map<K, V>, key: K, defaultValue: V): V {
-          if (this.has(key)) return this.get(key) as V
-          this.set(key, defaultValue)
-          return defaultValue
-        })
-      }
+    if (typeof mapProto.getOrInsert !== 'function') {
+      defineMethod(mapProto, 'getOrInsert', function getOrInsert<K, V>(this: Map<K, V>, key: K, defaultValue: V): V {
+        if (this.has(key)) return this.get(key) as V
+        this.set(key, defaultValue)
+        return defaultValue
+      })
+    }
 
-      if (typeof mapProto.getOrInsertComputed !== 'function') {
-        defineMethod(
-          mapProto,
-          'getOrInsertComputed',
-          function getOrInsertComputed<K, V>(this: Map<K, V>, key: K, callbackFn: (key: K) => V): V {
-            if (this.has(key)) return this.get(key) as V
-            const value = callbackFn(key)
-            this.set(key, value)
-            return value
-          },
-        )
-      }
+    if (typeof mapProto.getOrInsertComputed !== 'function') {
+      defineMethod(
+        mapProto,
+        'getOrInsertComputed',
+        function getOrInsertComputed<K, V>(this: Map<K, V>, key: K, callbackFn: (key: K) => V): V {
+          if (this.has(key)) return this.get(key) as V
+          const value = callbackFn(key)
+          this.set(key, value)
+          return value
+        },
+      )
     }
   }
 
@@ -611,17 +609,15 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
     }
 
     const u8Proto = Uint8ArrayCtor.prototype
-    if (u8Proto !== undefined) {
-      if (typeof u8Proto.toBase64 !== 'function') {
-        defineMethod(u8Proto, 'toBase64', function toBase64(this: Uint8Array, options?: Base64Options): string {
-          return encodeBase64(this, options)
-        })
-      }
-      if (typeof u8Proto.toHex !== 'function') {
-        defineMethod(u8Proto, 'toHex', function toHex(this: Uint8Array): string {
-          return encodeHex(this)
-        })
-      }
+    if (typeof u8Proto.toBase64 !== 'function') {
+      defineMethod(u8Proto, 'toBase64', function toBase64(this: Uint8Array, options?: Base64Options): string {
+        return encodeBase64(this, options)
+      })
+    }
+    if (typeof u8Proto.toHex !== 'function') {
+      defineMethod(u8Proto, 'toHex', function toHex(this: Uint8Array): string {
+        return encodeHex(this)
+      })
     }
   }
 
@@ -636,7 +632,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
     const transferBuffer = function transfer(this: ArrayBuffer, newByteLength?: number): ArrayBuffer {
       const targetLen = newByteLength === undefined
         ? this.byteLength
-        : Math.max(0, Math.trunc(Number(newByteLength)) || 0)
+        : Math.max(0, Math.trunc(newByteLength) || 0)
       const next = new ArrayBufferCtor(targetLen)
       const copyLen = Math.min(this.byteLength, targetLen)
       if (copyLen > 0) {
@@ -688,14 +684,14 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
       configurable: true,
       enumerable: false,
     })
-    IteratorCtor = Ctor as PolyfillIteratorConstructor
+    IteratorCtor = Ctor
   }
   if (typeof IteratorCtor.from !== 'function') {
     defineMethod(
       IteratorCtor,
       'from',
       function* iteratorFrom<T>(iterable: Iterable<T> | Iterator<T>): IterableIterator<T> {
-        if (iterable !== null && (typeof iterable === 'object' || typeof iterable === 'function')
+        if ((typeof iterable === 'object' || typeof iterable === 'function')
           && Symbol.iterator in iterable && typeof iterable[Symbol.iterator] === 'function') {
           yield* iterable
           return
@@ -741,7 +737,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
           const step = this.next()
           if (step.done === true) return
           const inner = mapper(step.value, index++)
-          if (inner !== null && (typeof inner === 'object' || typeof inner === 'function')
+          if ((typeof inner === 'object' || typeof inner === 'function')
             && Symbol.iterator in inner && typeof inner[Symbol.iterator] === 'function') {
             yield* inner
           } else {
@@ -758,7 +754,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
   }
   if (typeof iterProto.take !== 'function') {
     defineMethod(iterProto, 'take', function* iterTake<T>(this: Iterator<T>, limit: number): IterableIterator<T> {
-      const n = Math.trunc(Number(limit))
+      const n = Math.trunc(limit)
       if (Number.isNaN(n) || n < 0) throw new RangeError('Iterator.prototype.take limit must be non-negative')
       let remaining = n
       while (remaining > 0) {
@@ -771,7 +767,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
   }
   if (typeof iterProto.drop !== 'function') {
     defineMethod(iterProto, 'drop', function* iterDrop<T>(this: Iterator<T>, limit: number): IterableIterator<T> {
-      const n = Math.trunc(Number(limit))
+      const n = Math.trunc(limit)
       if (Number.isNaN(n) || n < 0) throw new RangeError('Iterator.prototype.drop limit must be non-negative')
       let remaining = n
       while (remaining > 0) {

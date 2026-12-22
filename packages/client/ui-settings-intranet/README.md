@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Open **Settings → Intranet diagnostics** to read runtime information or request a model-directory check. Opening the page performs neither operation. Reports can be previewed and exported locally as JSON.
+The browser plugin registers the `settings.intranet` dictionaries but no longer renders a **Settings → Intranet diagnostics** entry. The package-local diagnostics component and the `intranetDiagnostics.report` Host Remote remain available for direct embedding and targeted use; reports cover runtime information and an explicit model-directory check and can be previewed and exported locally as JSON.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ The page previews the complete report and offers **Export JSON**. Reports contai
 <details>
 <summary>Host collection and Client rendering</summary>
 
-The Host service exposes `intranetDiagnostics.report(probe, signal)` through a generated Remote contribution mounted by `api-remotes`. `probe: false` reads local facts only; `true` additionally calls the configured LLM discovery namespace. Structured error codes become fixed diagnosis values; the Client owns their translations. Service disposal aborts and awaits pending discovery operations. The browser registers one `settings.section` entry and receives only the generated report operation.
+The Host service exposes `intranetDiagnostics.report(probe, signal)` through a generated Remote contribution mounted by `api-remotes`. `probe: false` reads local facts only; `true` additionally calls the configured LLM discovery namespace. Structured error codes become fixed diagnosis values; the Client owns their translations. Service disposal aborts and awaits pending discovery operations. The browser entry registers only the `settings.intranet` dictionary; no `settings.section` entry is registered, and the component receives only the generated report operation when mounted directly.
 
 </details>
 

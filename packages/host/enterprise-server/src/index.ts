@@ -1,5 +1,8 @@
 /** SQLite-backed health, authentication, administrator shell, model discovery, and token maintenance for the enterprise server profile. */
-import { dirname } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-timer'
@@ -8,23 +11,34 @@ import z from '@deepseek-ai/schemastery'
 import { readUpstreamTimeoutMs } from './db/repository.ts'
 import { ENTERPRISE_SERVER_SCHEMA_VERSION, openEnterpriseDb } from './db/schema.ts'
 import {
-  adminRoutes, auditLogsRoute, clientKeysRoute, modelsRoute, orgRoutes, overviewRoute, sessionsRoute, settingsRoute,
-  usersRoute,
+  adminRoutes, auditLogsRoute, clientKeysRoute, modelsRoute, notificationsRoute, orgRoutes, overviewRoute, sessionsRoute,
+  settingsRoute, tokenUsageRoutes, usersRoute,
 } from './http/admin-routes.ts'
 import { createAdminStatic } from './http/admin-static.ts'
 import { createChangePasswordHandler, createCompaniesHandler, createLoginHandler, createLogoutHandler, createRefreshHandler } from './http/auth-routes.ts'
-import { gatewayRoutes } from './http/gateway-routes.ts'
+import { downloadRoutes } from './http/download-routes.ts'
+import { gatewayRoutes, resolveGatewayMaxJsonBodyBytes } from './http/gateway-routes.ts'
 import { hostedWebRoutes } from './http/hosted-web-routes.ts'
+import { localLlmTunnelUpgradeRoute } from './http/local-llm-tunnel-routes.ts'
+import { createClientNotificationsHandler } from './http/notification-routes.ts'
+import { createPortalStatic } from './http/portal-static.ts'
+import { updateRoutes } from './http/update-routes.ts'
 import { AdminAuditRecorder, AuditLogService } from './services/audit-log-service.ts'
 import { AuthService } from './services/auth-service.ts'
 import { ClientKeyService } from './services/client-key-service.ts'
+import { DownloadCatalog } from './services/download-catalog.ts'
 import { HostedWebManager, type HostedWebConfig } from './services/hosted-web-manager.ts'
 import { ModelAdminService } from './services/model-admin-service.ts'
+import { NotificationAdminService } from './services/notification-service.ts'
 import { OrgAdminService } from './services/org-admin-service.ts'
 import { OverviewService } from './services/overview-service.ts'
 import { ProxyService } from './services/proxy-service.ts'
+import {
+  RELEASE_MAX_ARTIFACT_BYTES, RELEASE_MAX_CHUNK_BYTES, RELEASE_UPLOAD_TTL_MS, ReleaseService,
+} from './services/release-service.ts'
 import { SessionService } from './services/session-service.ts'
 import { SettingsService } from './services/settings-service.ts'
+import { TokenUsageService } from './services/token-usage-service.ts'
 import { UpstreamProbeService } from './services/upstream-probe-service.ts'
 import { UserAdminService } from './services/user-admin-service.ts'
 import type { EnterpriseDbConfig } from './types.ts'
@@ -37,17 +51,32 @@ export {
   assertSafeHostedUserId, buildIsolatedChildEnv, renderHostedWebPatchYaml,
 } from './services/hosted-web-manager.ts'
 export type {
-  HostedInstanceHandle, HostedInstanceState, HostedSessionClaims, HostedUserProfile,
-  HostedUserSeed, HostedUserWorkspace, HostedWebConfig, HostedWebLaunchContext,
-  HostedWebLaunchedProcess, HostedWebLauncher,
+  HostedInstanceHandle, HostedInstanceState, HostedLocalLlmBridgeEnv, HostedSessionClaims,
+  HostedUserProfile, HostedUserSeed, HostedUserWorkspace, HostedWebConfig,
+  HostedWebLaunchContext, HostedWebLaunchedProcess, HostedWebLauncher,
 } from './services/hosted-web-manager.ts'
-export type { ClientKeyId, EnterpriseDbConfig, EnterpriseUserId } from './types.ts'
+export { LocalLlmBridge } from './services/local-llm-bridge.ts'
+export type { LocalLlmBridgeOptions } from './services/local-llm-bridge.ts'
+export { LocalLlmTunnelRegistry, parseLocalLlmTunnelMessage } from './services/local-llm-tunnel.ts'
+export type {
+  LocalLlmDispatchRequest, LocalLlmDispatchResult, LocalLlmReqAbortMessage, LocalLlmReqBodyMessage,
+  LocalLlmReqEndMessage, LocalLlmReqStartMessage, LocalLlmResChunkMessage, LocalLlmResEndMessage,
+  LocalLlmResErrorMessage, LocalLlmResHeadMessage, LocalLlmResponseHandlers, LocalLlmTunnelConnection,
+  LocalLlmTunnelMessage,
+} from './services/local-llm-tunnel.ts'
+export { WebSocketPeer, computeWebSocketAccept, WEBSOCKET_GUID } from './services/local-llm-ws.ts'
+export type { WebSocketMessage, WebSocketPeerOptions } from './services/local-llm-ws.ts'
+export { localLlmTunnelUpgradeRoute } from './http/local-llm-tunnel-routes.ts'
+export type { LocalLlmTunnelRouteOptions } from './http/local-llm-tunnel-routes.ts'
+export type { ClientKeyId, EnterpriseDbConfig, EnterpriseUserId, NotificationId } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context { enterpriseServer: EnterpriseServer }
 }
 
 const DEFAULT_ADMIN_STATIC_DIR = fileURLToPath(new URL('../static/', import.meta.url))
+const DEFAULT_PORTAL_STATIC_DIR = fileURLToPath(new URL('../portal-static/', import.meta.url))
+const DEFAULT_DOWNLOADS_DIR = '/var/lib/dsh-enterprise/downloads'
 
 /** Enterprise listener resources and the limits used by its HTTP handlers. */
 export interface Config extends EnterpriseDbConfig {
@@ -61,8 +90,30 @@ export interface Config extends EnterpriseDbConfig {
   cleanupIntervalMs: number
   /** Directory for the administrator's static files. */
   adminStaticDir?: string
+  /** Directory holding the public portal homepage and its static assets. */
+  portalStaticDir?: string
+  /** Public client installer download center backed by a read-only directory. */
+  downloads?: {
+    /** Serve `/api/downloads` and `/downloads/*`. Default: true. */
+    enabled?: boolean
+    /** Read-only directory containing client installers. Default: `/var/lib/dsh-enterprise/downloads`. */
+    dir?: string
+    /** Optional override manifest filename inside `dir`. Default: `manifest.json`. */
+    manifestFile?: string
+  }
   /** Optional per-user hosted `dsh web` workspace configuration. */
   hostedWeb?: HostedWebConfig
+  /** Optional writable client release artifact storage and upload limits. */
+  releases?: {
+    /** Writable artifact root. Defaults to a `releases` directory beside `dbPath`, or tmpdir for `:memory:`. */
+    dir?: string
+    /** Maximum accepted artifact size in bytes. Default: 1 GiB. */
+    maxArtifactBytes?: number
+    /** Maximum accepted single chunk size in bytes. Default: 16 MiB. */
+    maxChunkBytes?: number
+    /** Upload session lifetime in milliseconds. Default: 1 hour. */
+    uploadTtlMs?: number
+  }
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }
@@ -79,6 +130,12 @@ export default class EnterpriseServer extends Service {
     maxCsvBodyBytes: z.natural().min(1).default(10_485_760),
     cleanupIntervalMs: z.natural().min(1).max(2_147_483_647).default(3_600_000),
     adminStaticDir: z.string().default(DEFAULT_ADMIN_STATIC_DIR),
+    portalStaticDir: z.string().default(DEFAULT_PORTAL_STATIC_DIR),
+    downloads: z.object({
+      enabled: z.boolean().default(true),
+      dir: z.string().default(DEFAULT_DOWNLOADS_DIR),
+      manifestFile: z.string().default('manifest.json'),
+    }),
     hostedWeb: z.object({
       enabled: z.boolean().default(true),
       dataDir: z.string(),
@@ -93,6 +150,12 @@ export default class EnterpriseServer extends Service {
       sessionSecret: z.string(),
       launcher: z.function(),
       stopGraceMs: z.natural().min(1),
+    }),
+    releases: z.object({
+      dir: z.string().min(1),
+      maxArtifactBytes: z.natural().min(1).default(RELEASE_MAX_ARTIFACT_BYTES),
+      maxChunkBytes: z.natural().min(1).default(RELEASE_MAX_CHUNK_BYTES),
+      uploadTtlMs: z.natural().min(1).default(RELEASE_UPLOAD_TTL_MS),
     }),
     clock: z.function(),
   })
@@ -126,6 +189,20 @@ export default class EnterpriseServer extends Service {
       })
 
       const now = config.clock ?? Date.now
+      const releasesConfig = config.releases as {
+        readonly dir?: string
+        readonly maxArtifactBytes: number
+        readonly maxChunkBytes: number
+        readonly uploadTtlMs: number
+      }
+      const configuredReleasesDir = releasesConfig.dir
+      const autoReleasesDir = configuredReleasesDir === undefined && config.dbPath === ':memory:'
+      const releasesDir = configuredReleasesDir
+        ?? (autoReleasesDir
+          ? join(tmpdir(), 'dsh-enterprise-releases-' + randomBytes(16).toString('hex'))
+          : join(dirname(resolve(config.dbPath)), 'releases'))
+      await mkdir(releasesDir, { recursive: true, mode: 0o700 })
+      if (autoReleasesDir) yield () => rm(releasesDir, { recursive: true, force: true })
       const auth = new AuthService(db, now)
       yield () => auth.close()
       yield ctx.webServer.register({
@@ -153,14 +230,28 @@ export default class EnterpriseServer extends Service {
         path: '/auth/change-password',
         handler: createChangePasswordHandler(auth, config.maxJsonBodyBytes),
       })
+      yield ctx.webServer.register({
+        kind: 'exact',
+        path: '/auth/notifications',
+        handler: createClientNotificationsHandler(db, now),
+      })
 
-      const proxy = new ProxyService(db, () => readUpstreamTimeoutMs(db, config.upstreamTimeoutMs), ctx.logger)
+      const proxy = new ProxyService(db, () => readUpstreamTimeoutMs(db, config.upstreamTimeoutMs), ctx.logger, now)
       yield () => proxy.close()
-      for (const route of gatewayRoutes(db, proxy, config.maxJsonBodyBytes, now, ctx.logger)) {
+      for (const route of gatewayRoutes(db, proxy, resolveGatewayMaxJsonBodyBytes(config.maxJsonBodyBytes), now, ctx.logger)) {
         yield ctx.webServer.register(route)
       }
 
       const audit = new AdminAuditRecorder(ctx.logger, new AuditLogService(db, now))
+      const releaseService = new ReleaseService(db, {
+        dir: releasesDir,
+        maxArtifactBytes: releasesConfig.maxArtifactBytes,
+        maxChunkBytes: releasesConfig.maxChunkBytes,
+        uploadTtlMs: releasesConfig.uploadTtlMs,
+      }, now)
+      for (const route of updateRoutes(db, auth, releaseService, config.maxJsonBodyBytes, audit, now)) {
+        yield ctx.webServer.register(route)
+      }
       const upstreamProbe = new UpstreamProbeService(db)
       const users = new UserAdminService(db, now)
       yield () => users.close()
@@ -179,6 +270,12 @@ export default class EnterpriseServer extends Service {
       ))
       yield ctx.webServer.register(auditLogsRoute(auth, new AuditLogService(db, now)))
       yield ctx.webServer.register(sessionsRoute(auth, new SessionService(db, now), audit))
+      yield ctx.webServer.register(notificationsRoute(
+        auth, new NotificationAdminService(db, now), config.maxJsonBodyBytes, audit,
+      ))
+      for (const route of tokenUsageRoutes(auth, new TokenUsageService(db, now))) {
+        yield ctx.webServer.register(route)
+      }
 
       const hostedWebConfig: HostedWebConfig = config.hostedWeb ?? {}
       if (hostedWebConfig.enabled !== false) {
@@ -187,12 +284,28 @@ export default class EnterpriseServer extends Service {
         const hostedRoutes = hostedWebRoutes(db, hostedWeb, config.maxJsonBodyBytes, now, ctx.logger)
         for (const route of hostedRoutes.httpRoutes) yield ctx.webServer.register(route)
         yield ctx.webServer.registerUpgrade(hostedRoutes.upgradeRoute)
+        yield ctx.webServer.registerUpgrade(localLlmTunnelUpgradeRoute(
+          db, hostedWeb, hostedWeb.localLlmTunnelRegistry, ctx.logger, { clock: now },
+        ))
         const reapIntervalMs = Math.min(60_000, Math.max(1_000, Math.floor(hostedWeb.idleTimeoutMs / 2)))
         yield ctx.interval(() => {
           void hostedWeb.reapIdleInstances().catch((error: unknown) => {
             ctx.logger.warn('Hosted web idle reaper failed', error)
           })
         }, reapIntervalMs)
+      }
+
+      const portal = await createPortalStatic(config.portalStaticDir ?? DEFAULT_PORTAL_STATIC_DIR)
+      yield ctx.webServer.register({ kind: 'exact', path: '/', handler: portal.index })
+      yield ctx.webServer.register({ kind: 'prefix', path: '/portal-assets', handler: portal.assets })
+
+      if (config.downloads?.enabled !== false) {
+        const catalog = new DownloadCatalog(config.downloads?.dir ?? DEFAULT_DOWNLOADS_DIR, {
+          manifestFile: config.downloads?.manifestFile ?? 'manifest.json',
+          logger: ctx.logger,
+        })
+        yield () => catalog.close()
+        for (const route of downloadRoutes(catalog)) yield ctx.webServer.register(route)
       }
 
       const adminStatic = await createAdminStatic(config.adminStaticDir ?? DEFAULT_ADMIN_STATIC_DIR)

@@ -1,6 +1,7 @@
 /** Manage account profiles, credentials, bulk imports, and administrative safety invariants. */
 import type { DatabaseSync } from 'node:sqlite'
 import { hashPasswordAsync } from '../crypto/password.ts'
+import { isValidPasswordLength, MAX_COMPANY_ID_LENGTH, MAX_USERNAME_LENGTH } from './auth-service.ts'
 import { mapUserImportHeaders, parseUserCsv, USER_IMPORT_FIELDS, type UserImportField } from '../csv/user-csv.ts'
 import {
   clearLoginFailures, findLoginUserById, findUserIdByEmployeeNo, findUserIdByUsername, hasOtherActiveAdmin,
@@ -41,6 +42,7 @@ export type UserAdminResult =
   | {
     kind: 'username_taken' | 'employee_no_taken' | 'company_not_found' | 'invalid_department' | 'last_admin' | 'not_found' | 'service_unavailable'
   }
+  | { kind: 'invalid_request'; field: string }
 
 type CreateUserResult =
   | { kind: 'success'; user: AdminUser }
@@ -122,12 +124,17 @@ export function parseNewUser(values: Record<string, unknown>):
     required[field] = value.trim()
   }
   // The account name is the login credential: it is trimmed and may never
-  // contain internal whitespace of any kind.
-  if (hasInternalWhitespace(required.username)) return { kind: 'invalid_request', field: 'username' }
+  // contain internal whitespace of any kind or exceed the shared length limit.
+  if (required.username.length > MAX_USERNAME_LENGTH || hasInternalWhitespace(required.username)) {
+    return { kind: 'invalid_request', field: 'username' }
+  }
+  if (required.companyId.length > MAX_COMPANY_ID_LENGTH) {
+    return { kind: 'invalid_request', field: 'companyId' }
+  }
   // The credential itself is kept verbatim (leading and trailing characters
   // included); only emptiness and the minimum length are validated.
   const submittedPassword = values['password']
-  if (typeof submittedPassword !== 'string' || submittedPassword.trim().length === 0 || submittedPassword.length < 8) {
+  if (typeof submittedPassword !== 'string' || !isValidPasswordLength(submittedPassword)) {
     return { kind: 'invalid_request', field: 'password' }
   }
   const departmentId = values['departmentId']
@@ -166,7 +173,7 @@ export function parseNewUser(values: Record<string, unknown>):
 function parseCsvRows(csv: string): { rows: UserImportRow[] } | { missing: UserImportField | 'csv' } {
   const records = parseUserCsv(csv)
   if (records === undefined) return { missing: 'csv' }
-  const headers = (records[0] ?? []).map(header => header.trim())
+  const headers = (records[0] as string[]).map(header => header.trim())
   const mapped = mapUserImportHeaders(headers)
   if ('missing' in mapped) return mapped
   const rows: UserImportRow[] = []
@@ -336,12 +343,12 @@ export class UserAdminService {
       if (values['username'].trim() !== '') seenUsernames.add(values['username'].trim())
       if (values['employeeNo'].trim() !== '') seenEmployeeNos.add(values['employeeNo'].trim())
       if (failure !== undefined) {
-        preview.push({ ...base, status: 'error', code: failure.code, field: failure.field, message: CHECK_MESSAGES[failure.code] ?? '' })
+        preview.push({ ...base, status: 'error', code: failure.code, field: failure.field, message: CHECK_MESSAGES[failure.code] as string })
         continue
       }
       const company = findCompanyByName(this.db, values['company'].trim())
       if (company === undefined) {
-        preview.push({ ...base, status: 'error', code: 'company_not_found', field: 'company', message: CHECK_MESSAGES['company_not_found'] ?? '' })
+        preview.push({ ...base, status: 'error', code: 'company_not_found', field: 'company', message: CHECK_MESSAGES['company_not_found'] as string })
         continue
       }
       const department = findDepartmentByName(this.db, company.id, values['department'].trim())
@@ -433,6 +440,9 @@ export class UserAdminService {
    * @returns The updated user or the reason the reset was refused.
    */
   resetPassword(id: EnterpriseUserId, password: string, mustChangePassword: boolean): Promise<UserAdminResult> {
+    if (!isValidPasswordLength(password)) {
+      return Promise.resolve({ kind: 'invalid_request', field: 'password' })
+    }
     return this.withPassword(password, hash => this.write(() => {
       const user = findLoginUserById(this.db, id)
       if (user === undefined) return { kind: 'not_found' }
@@ -545,7 +555,7 @@ export class UserAdminService {
       this.db.exec('COMMIT')
       return result
     } catch (error) {
-      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK')
       throw error
     }
   }

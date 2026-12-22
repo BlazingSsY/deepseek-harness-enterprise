@@ -27,8 +27,8 @@ function artwork(glyph: IconGlyph, weight: IconWeight): Document {
 }
 
 describe('product icon set', () => {
-  it('exports regular and medium variants for all 97 public glyphs', () => {
-    expect(iconNames.length).toBe(194)
+  it('exports regular and medium variants for all 98 public glyphs', () => {
+    expect(iconNames.length).toBe(196)
     expect(iconNames.some(name => /\d+$/.test(name))).toBe(false)
     const regular = iconNames.filter(name => name.endsWith('Regular')).map(name => name.slice(0, -'Regular'.length))
     const medium = iconNames.filter(name => name.endsWith('Medium')).map(name => name.slice(0, -'Medium'.length))
@@ -66,7 +66,7 @@ describe('product icon set', () => {
     expect(svg.getAttribute('aria-hidden')).toBe('true')
     const id = svg.getAttribute('data-icon')!
     expect([...svg.children].map(child => [child.localName, child.getAttribute('href')])).toEqual([['use', `#${id}`]])
-    expect(Object.hasOwn(primitives.ICON_SYMBOLS, id)).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(primitives.ICON_SYMBOLS, id)).toBe(true)
   })
 
   it.each(glyphs)('%s artwork is a standalone currentColor SVG without a hardcoded palette', (glyph) => {

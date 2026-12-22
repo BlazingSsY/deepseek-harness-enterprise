@@ -10,8 +10,46 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
+import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder } from '@deepseek-ai/dsh-sandbox'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
+
+/**
+ * Reject a Session working directory that escapes the hosted workspace root
+ * before any filesystem mutation occurs, and return the canonical spelling to
+ * consume for subsequent filesystem calls in hosted mode.
+ * @param cwd - candidate Session working directory.
+ * @returns the canonical path inside the hosted fence, or the input outside hosted mode.
+ */
+export async function assertHostedSessionCwd(cwd: string): Promise<string> {
+  const hostedRoot = hostedWorkspaceRoot()
+  if (hostedRoot === undefined) return cwd
+  let canonicalCandidate = cwd
+  let allowed = false
+  try {
+    const [canonicalRoot, canonicalCwd] = await Promise.all([
+      canonicalizePathForFence(hostedRoot),
+      canonicalizePathForFence(cwd),
+    ])
+    canonicalCandidate = canonicalCwd
+    allowed = await isPathUnder(canonicalCwd, canonicalRoot)
+  } catch (error: unknown) {
+    throw new RemoteError(
+      'workspace/invalid-path',
+      `cannot use "${cwd}": path could not be verified against the allowed workspace root`,
+      { path: cwd },
+      { cause: error },
+    )
+  }
+  if (!allowed) {
+    throw new RemoteError(
+      'workspace/invalid-path',
+      `cannot use "${cwd}": path is outside the allowed workspace root`,
+      { path: cwd },
+    )
+  }
+  return canonicalCandidate
+}
 
 /** Cold Session identity absent from persistence. */
 export class ApiSessionNotFound extends Error {}
@@ -169,6 +207,24 @@ export class ApiSessionAgentController {
    */
   async resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
     return this.resolve(observation.header.id, observation)
+  }
+
+  /**
+   * Await any in-flight resolve for one Session identity, then dispose its live
+   * Agent and detach any remaining live Session. Used when the durable log is
+   * about to be permanently deleted so no resident instance can run a step.
+   * @param sessionId - Session identity to evict.
+   * @returns resolution after the Agent and Session are no longer live.
+   */
+  async evictSession(sessionId: SessionId): Promise<void> {
+    const pending: Promise<unknown>[] = []
+    const resume = this.resumes.get(sessionId)
+    if (resume !== undefined) pending.push(resume.then(() => undefined, () => undefined))
+    const claim = this.claims.get(sessionId)
+    if (claim !== undefined) pending.push(claim)
+    await Promise.all(pending)
+    if (this.ctx.agents.get(sessionId) !== undefined) await this.ctx.agents.dispose(sessionId)
+    if (this.ctx.sessions.get(sessionId) !== undefined) this.ctx.sessions.remove(sessionId)
   }
 
   private async resolve(
@@ -445,16 +501,17 @@ export class ApiSessionAgentController {
   }
 
   private async createAgent(sessionId: SessionId, cwd: string, composition: ApiSessionComposition): Promise<Agent> {
+    const effectiveCwd = await assertHostedSessionCwd(cwd)
     try {
-      await mkdir(cwd, { recursive: true })
+      await mkdir(effectiveCwd, { recursive: true })
     } catch (error: unknown) {
-      throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
+      throw new Error(`failed to ensure project directory "${effectiveCwd}": ${String(error)}`, { cause: error })
     }
     return (await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
       meta: {
-        cwd,
+        cwd: effectiveCwd,
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
       },
       setup: composition.setup,

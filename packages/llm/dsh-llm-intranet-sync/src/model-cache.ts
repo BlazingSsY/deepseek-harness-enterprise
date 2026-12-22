@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { dshCachePath } from '@deepseek-ai/dsh-home-paths'
-import type { LlmDiscoveredModel, ModelModality } from '@deepseek-ai/dsh-llm'
+import type { ModelModality } from '@deepseek-ai/dsh-llm'
+import type { IntranetCatalogCache, IntranetDiscoveredModel } from './types.ts'
 
 /** Allowed character set and length bound for user ids used as cache file stems. */
 export const SAFE_USER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
@@ -54,7 +55,7 @@ function resolveUserCachePath(userId: string, dshHome?: string): string {
   return file
 }
 
-function sanitizeModel(value: unknown): LlmDiscoveredModel | undefined {
+function sanitizeModel(value: unknown): IntranetDiscoveredModel | undefined {
   if (!isPlainObject(value)) return undefined
   const id = own(value, 'id')
   if (typeof id !== 'string' || id.length === 0) return undefined
@@ -69,7 +70,7 @@ function sanitizeModel(value: unknown): LlmDiscoveredModel | undefined {
   if (maxTokens !== undefined && !isPositiveInteger(maxTokens)) return undefined
 
   const rawModalities = own(value, 'inputModalities')
-  let inputModalities: ModelModality[] | undefined
+  let inputModalities: ModelModality[] = ['text']
   if (rawModalities !== undefined) {
     if (!Array.isArray(rawModalities)) return undefined
     const validated: ModelModality[] = []
@@ -80,6 +81,10 @@ function sanitizeModel(value: unknown): LlmDiscoveredModel | undefined {
     inputModalities = validated
   }
 
+  const rawDescription = own(value, 'description')
+  if (rawDescription !== undefined && typeof rawDescription !== 'string') return undefined
+  const description = rawDescription?.trim()
+
   const reasoning = own(value, 'reasoning')
   if (reasoning !== undefined && typeof reasoning !== 'boolean') return undefined
 
@@ -88,14 +93,15 @@ function sanitizeModel(value: unknown): LlmDiscoveredModel | undefined {
     ...name === undefined ? {} : { name },
     ...contextWindow === undefined ? {} : { contextWindow },
     ...maxTokens === undefined ? {} : { maxTokens },
-    ...inputModalities === undefined ? {} : { inputModalities },
+    inputModalities,
+    ...description === undefined || description.length === 0 ? {} : { description: description.slice(0, 500) },
     ...reasoning === undefined ? {} : { reasoning },
   }
 }
 
-function dedupeSanitizedModels(models: readonly LlmDiscoveredModel[]): LlmDiscoveredModel[] {
+function dedupeSanitizedModels(models: readonly IntranetDiscoveredModel[]): IntranetDiscoveredModel[] {
   const seen = new Set<string>()
-  const result: LlmDiscoveredModel[] = []
+  const result: IntranetDiscoveredModel[] = []
   for (const model of models) {
     if (seen.has(model.id)) continue
     seen.add(model.id)
@@ -104,25 +110,38 @@ function dedupeSanitizedModels(models: readonly LlmDiscoveredModel[]): LlmDiscov
       ...model.name === undefined ? {} : { name: model.name },
       ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
       ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
-      ...model.inputModalities === undefined ? {} : { inputModalities: [...model.inputModalities] },
+      inputModalities: [...model.inputModalities ?? ['text']],
+      ...model.description === undefined ? {} : { description: model.description },
       ...model.reasoning === undefined ? {} : { reasoning: model.reasoning },
     })
   }
   return result
 }
 
-function parseCachePayload(parsed: unknown): LlmDiscoveredModel[] | undefined {
+function normalizeProviderDisplayName(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? null : trimmed.slice(0, 40)
+}
+
+function parseCachePayload(parsed: unknown): IntranetCatalogCache | undefined {
   if (!isPlainObject(parsed)) return undefined
   if (own(parsed, 'schema') !== CACHE_SCHEMA_VERSION) return undefined
   const rawModels = own(parsed, 'models')
   if (!Array.isArray(rawModels)) return undefined
-  const models: LlmDiscoveredModel[] = []
+  const models: IntranetDiscoveredModel[] = []
   for (const item of rawModels) {
     const model = sanitizeModel(item)
     if (model === undefined) return undefined
     models.push(model)
   }
-  return dedupeSanitizedModels(models)
+  const providerDisplayName = normalizeProviderDisplayName(own(parsed, 'providerDisplayName'))
+  if (providerDisplayName === null) return undefined
+  return {
+    models: dedupeSanitizedModels(models),
+    ...providerDisplayName === undefined ? {} : { providerDisplayName },
+  }
 }
 
 /** Persists each user's last successful model listing in an isolated, owner-only JSON file. */
@@ -139,12 +158,12 @@ export class UserModelCache {
   ) {}
 
   /**
-   * Read the cached model listing for `userId`, returning `undefined` when absent or corrupted.
+   * Read the cached catalog snapshot for `userId`, returning `undefined` when absent or corrupted.
    * @param userId - enterprise user identifier validated against {@link SAFE_USER_ID_RE}.
-   * @returns the cached models in gateway order, or `undefined` if no valid cache exists.
+   * @returns the cached models and synchronized provider display name, or `undefined` if no valid cache exists.
    * @throws when `userId` fails path-traversal validation.
    */
-  async read(userId: string): Promise<readonly LlmDiscoveredModel[] | undefined> {
+  async readCatalog(userId: string): Promise<IntranetCatalogCache | undefined> {
     const file = resolveUserCachePath(userId, this.dshHome)
     let raw: string
     try {
@@ -163,24 +182,41 @@ export class UserModelCache {
       this.logger?.warn(`intranet.cache.corrupted user=${userDigest(userId)} code=INVALID_JSON`)
       return undefined
     }
-    const models = parseCachePayload(parsed)
-    if (models === undefined) {
+    const snapshot = parseCachePayload(parsed)
+    if (snapshot === undefined) {
       this.logger?.warn(`intranet.cache.corrupted user=${userDigest(userId)} code=INVALID_FORMAT`)
       return undefined
     }
-    return models
+    return snapshot
   }
 
   /**
-   * Atomically persist `models` for `userId` with `0600` file and `0700` directory permissions.
-   * Concurrent writes for the same user serialize in submission order; distinct users write independently.
+   * Read the cached model listing for `userId`, returning `undefined` when absent or corrupted.
+   * @param userId - enterprise user identifier validated against {@link SAFE_USER_ID_RE}.
+   * @returns the cached models in gateway order, or `undefined` if no valid cache exists.
+   * @throws when `userId` fails path-traversal validation.
+   */
+  async read(userId: string): Promise<readonly IntranetDiscoveredModel[] | undefined> {
+    return (await this.readCatalog(userId))?.models
+  }
+
+  /**
+   * Atomically persist `models` and the synchronized provider display name for `userId` with `0600` file
+   * and `0700` directory permissions. Concurrent writes for the same user serialize in submission order;
+   * distinct users write independently.
    * @param userId - enterprise user identifier validated against {@link SAFE_USER_ID_RE}.
    * @param models - discovered models to store without credentials or gateway URLs.
+   * @param providerDisplayName - gateway-configured provider display name synchronized with `models`, when known.
    * @throws when `userId` fails path-traversal validation or the atomic replacement fails.
    */
-  async write(userId: string, models: readonly LlmDiscoveredModel[]): Promise<void> {
+  async write(userId: string, models: readonly IntranetDiscoveredModel[], providerDisplayName?: string): Promise<void> {
     const file = resolveUserCachePath(userId, this.dshHome)
-    const payload = `${JSON.stringify({ schema: CACHE_SCHEMA_VERSION, models: dedupeSanitizedModels(models) })}\n`
+    const normalizedName = normalizeProviderDisplayName(providerDisplayName)
+    const payload = `${JSON.stringify({
+      schema: CACHE_SCHEMA_VERSION,
+      ...normalizedName === undefined || normalizedName === null ? {} : { providerDisplayName: normalizedName },
+      models: dedupeSanitizedModels(models),
+    })}\n`
     const previous = this.writes.get(file) ?? Promise.resolve()
     const writeTask = previous.catch(() => undefined).then(() =>
       writeFileAtomic(file, payload, { mode: 0o600, dirMode: 0o700 }),
@@ -191,5 +227,16 @@ export class UserModelCache {
     )
     this.writes.set(file, settled)
     await writeTask
+  }
+
+  /**
+   * Atomically persist one catalog snapshot for `userId`.
+   * @param userId - enterprise user identifier validated against {@link SAFE_USER_ID_RE}.
+   * @param models - discovered models to store without credentials or gateway URLs.
+   * @param providerDisplayName - gateway-configured provider display name synchronized with `models`, when known.
+   * @throws when `userId` fails path-traversal validation or the atomic replacement fails.
+   */
+  async writeCatalog(userId: string, models: readonly IntranetDiscoveredModel[], providerDisplayName?: string): Promise<void> {
+    return this.write(userId, models, providerDisplayName)
   }
 }

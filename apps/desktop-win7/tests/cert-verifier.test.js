@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { createTestCertificate } = require('./x509-test-helper');
 const {
   parseX509Certificates,
@@ -38,6 +39,9 @@ const chainedLeaf = createTestCertificate({
   issuerCommonName: intermediateCa.commonName,
   issuerPrivateKey: intermediateCa.privateKey,
   dnsNames: ['harness.jz'],
+  // Regression guard: leading zero byte followed by a low high-bit byte used to produce
+  // a non-minimal DER INTEGER serial that OpenSSL 3 rejects as illegal padding.
+  serialNumber: Buffer.from([0x00, 0x7f, 0x01]),
 });
 
 const rogueLeaf = createTestCertificate({
@@ -235,4 +239,128 @@ test('B3: rejects non-CA certificate placed directly in caCerts list (-2)', () =
   });
   assert.equal(result.code, -2);
   assert.equal(result.reason, 'no_valid_ca');
+});
+
+test('P2: rejects leaf certificate with EKU present but missing serverAuth (-2)', () => {
+  const clientAuthOnlyLeaf = createTestCertificate({
+    commonName: 'harness.jz',
+    issuerCommonName: rootCa.commonName,
+    issuerPrivateKey: rootCa.privateKey,
+    dnsNames: ['harness.jz'],
+    extendedKeyUsage: ['clientAuth'],
+  });
+  const rejected = verifyCertificateForHost({
+    hostname: 'harness.jz',
+    certificateData: clientAuthOnlyLeaf.pem,
+    targetHostnames: ['harness.jz'],
+    caCerts: trustedCas,
+  });
+  assert.equal(rejected.code, -2);
+  assert.equal(rejected.reason, 'leaf_eku_missing_server_auth');
+
+  const codeSigningOnlyLeaf = createTestCertificate({
+    commonName: 'harness.jz',
+    issuerCommonName: rootCa.commonName,
+    issuerPrivateKey: rootCa.privateKey,
+    dnsNames: ['harness.jz'],
+    eku: ['codeSigning'],
+  });
+  const codeSigningRejected = verifyCertificateForHost({
+    hostname: 'harness.jz',
+    certificateData: codeSigningOnlyLeaf.pem,
+    targetHostnames: ['harness.jz'],
+    caCerts: trustedCas,
+  });
+  assert.equal(codeSigningRejected.code, -2);
+  assert.equal(codeSigningRejected.reason, 'leaf_eku_missing_server_auth');
+
+  const verifyProc = createElectronCertVerifyProc({
+    getTargetHostnames: () => ['harness.jz'],
+    getCaPem: () => rootCa.pem,
+  });
+  const procCodes = [];
+  verifyProc(
+    {
+      hostname: 'harness.jz',
+      certificate: { data: clientAuthOnlyLeaf.pem },
+    },
+    (code) => procCodes.push(code),
+  );
+  assert.deepEqual(procCodes, [-2]);
+});
+
+test('DER INTEGER serial encoding handles zero-prefixed and high-bit boundary lengths deterministically', () => {
+  const serialCases = [
+    Buffer.from([0x00]),
+    Buffer.from([0x00, 0x00]),
+    Buffer.from([0x00, 0x01]),
+    Buffer.from([0x00, 0x7f, 0x01]),
+    Buffer.from([0x00, 0x80, 0x01]),
+    Buffer.from([0x00, 0x00, 0x80]),
+    Buffer.from([0x00, 0x00, 0x7f]),
+    Buffer.from([0x7f]),
+    Buffer.from([0x80]),
+    Buffer.from([0xff]),
+    Buffer.from([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from([0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09]),
+  ];
+  for (const serialNumber of serialCases) {
+    const leaf = createTestCertificate({
+      commonName: 'harness.jz',
+      issuerCommonName: intermediateCa.commonName,
+      issuerPrivateKey: intermediateCa.privateKey,
+      dnsNames: ['harness.jz'],
+      serialNumber,
+    });
+    assert.doesNotThrow(
+      () => new crypto.X509Certificate(leaf.pem),
+      `serial ${serialNumber.toString('hex')} must be valid DER`,
+    );
+    const result = verifyCertificateForHost({
+      hostname: 'harness.jz',
+      certificateData: leaf.pem,
+      issuerCertChain: [intermediateCa.pem],
+      targetHostnames: ['harness.jz'],
+      caCerts: trustedCas,
+    });
+    assert.equal(
+      result.code,
+      0,
+      `serial ${serialNumber.toString('hex')} should verify via intermediate CA (got ${result.reason})`,
+    );
+    assert.equal(result.reason, 'verified_chain');
+  }
+});
+
+test('P2: accepts leaf certificate whose EKU includes serverAuth (explicit or combined)', () => {
+  const serverAuthLeaf = createTestCertificate({
+    commonName: 'harness.jz',
+    issuerCommonName: rootCa.commonName,
+    issuerPrivateKey: rootCa.privateKey,
+    dnsNames: ['harness.jz'],
+    extendedKeyUsage: ['serverAuth'],
+  });
+  const accepted = verifyCertificateForHost({
+    hostname: 'harness.jz',
+    certificateData: serverAuthLeaf.pem,
+    targetHostnames: ['harness.jz'],
+    caCerts: trustedCas,
+  });
+  assert.equal(accepted.code, 0);
+  assert.equal(accepted.reason, 'verified_direct');
+
+  const combinedLeaf = createTestCertificate({
+    commonName: 'harness.jz',
+    issuerCommonName: rootCa.commonName,
+    issuerPrivateKey: rootCa.privateKey,
+    dnsNames: ['harness.jz'],
+    extendedKeyUsage: ['clientAuth', 'serverAuth'],
+  });
+  const combined = verifyCertificateForHost({
+    hostname: 'harness.jz',
+    certificateData: combinedLeaf.pem,
+    targetHostnames: ['harness.jz'],
+    caCerts: trustedCas,
+  });
+  assert.equal(combined.code, 0);
 });

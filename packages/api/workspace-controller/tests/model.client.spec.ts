@@ -3,10 +3,13 @@ import {
   ClientWorkspaceModel, type WorkspaceRemote,
 } from '../src/client/index.ts'
 import type {
+  WorkspaceArchivedSessionsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
+  WorkspaceDeleteArchivedSessionsRequest,
+  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
@@ -94,6 +97,12 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     request: WorkspaceUnarchiveSessionRequest,
   ) => Promise<RemoteResult<WorkspaceArchiveValue>> = request =>
     Promise.resolve(remoteOk({ archivedSessionIds: [request.sessionId] }))
+  onListArchivedSessions: () => Promise<RemoteResult<WorkspaceArchivedSessionsValue>> = () =>
+    Promise.resolve(remoteOk({ items: [] }))
+  onDeleteArchivedSessions: (
+    request: WorkspaceDeleteArchivedSessionsRequest,
+  ) => Promise<RemoteResult<WorkspaceDeleteArchivedSessionsValue>> = request =>
+    Promise.resolve(remoteOk({ deletedSessionIds: request.sessionIds, archivedSessionIds: [] }))
   onPinSession: (
     request: WorkspacePinSessionRequest,
   ) => Promise<RemoteResult<WorkspacePinValue>> = request =>
@@ -136,6 +145,18 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
   unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<RemoteResult<WorkspaceArchiveValue>> {
     this.record('unarchiveSession', request)
     return this.onUnarchiveSession(request)
+  }
+
+  listArchivedSessions(): Promise<RemoteResult<WorkspaceArchivedSessionsValue>> {
+    this.record('listArchivedSessions', {})
+    return this.onListArchivedSessions()
+  }
+
+  deleteArchivedSessions(
+    request: WorkspaceDeleteArchivedSessionsRequest,
+  ): Promise<RemoteResult<WorkspaceDeleteArchivedSessionsValue>> {
+    this.record('deleteArchivedSessions', request)
+    return this.onDeleteArchivedSessions(request)
   }
 
   pinSession(request: WorkspacePinSessionRequest): Promise<RemoteResult<WorkspacePinValue>> {
@@ -372,6 +393,65 @@ describe('ClientWorkspaceModel', () => {
     await expect(model.unarchiveSession(sid('fresh'))).resolves.toMatchObject({ ok: true })
     expect(model.getSnapshot().archivedSessionIds).toEqual([])
     expect(remote.calls).toContainEqual({ method: 'unarchiveSession', request: { sessionId: 'fresh' } })
+    await expect(model.unarchiveSession(sid('orphan'), wid('target'))).resolves.toMatchObject({ ok: true })
+    expect(remote.calls).toContainEqual({
+      method: 'unarchiveSession',
+      request: { sessionId: 'orphan', targetWorkspaceId: 'target' },
+    })
+  })
+
+  it('applies archived deletion echoes, clears deleted pins, and leaves failures unchanged', async () => {
+    const remote = new FakeWorkspaceRemote()
+    const model = modelFor(remote)
+    baseline(model, [], [sid('first'), sid('second')], [sid('first'), sid('kept')])
+    remote.onDeleteArchivedSessions = () => Promise.resolve(workspaceError(
+      new RemoteError('workspace/session-not-archived', 'still active', { sessionId: sid('first') }),
+    ))
+    await expect(model.deleteArchivedSessions([sid('first')])).resolves.toMatchObject({ ok: false })
+    expect(model.getSnapshot()).toMatchObject({
+      archivedSessionIds: ['first', 'second'],
+      pinnedSessionIds: ['first', 'kept'],
+    })
+    remote.onDeleteArchivedSessions = request => Promise.resolve(remoteOk({
+      deletedSessionIds: request.sessionIds,
+      archivedSessionIds: [sid('second')],
+    }))
+    await expect(model.deleteArchivedSessions([sid('first')])).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot()).toMatchObject({
+      archivedSessionIds: ['second'],
+      pinnedSessionIds: ['kept'],
+    })
+    expect(remote.calls).toContainEqual({
+      method: 'deleteArchivedSessions',
+      request: { sessionIds: ['first'] },
+    })
+  })
+
+  it('keeps the latest archived deletion reply when overlapping requests or a pushed set supersede it', async () => {
+    const remote = new FakeWorkspaceRemote()
+    const model = modelFor(remote)
+    baseline(model, [], [sid('first'), sid('second')])
+    const firstGate = deferred<RemoteResult<WorkspaceDeleteArchivedSessionsValue>>()
+    const secondGate = deferred<RemoteResult<WorkspaceDeleteArchivedSessionsValue>>()
+    let request = 0
+    remote.onDeleteArchivedSessions = () => request++ === 0 ? firstGate.promise : secondGate.promise
+
+    const first = model.deleteArchivedSessions([sid('first')])
+    const second = model.deleteArchivedSessions([sid('second')])
+    secondGate.resolve(remoteOk({ deletedSessionIds: [sid('second')], archivedSessionIds: [sid('first')] }))
+    await expect(second).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().archivedSessionIds).toEqual(['first'])
+    firstGate.resolve(remoteOk({ deletedSessionIds: [sid('first')], archivedSessionIds: [sid('second')] }))
+    await expect(first).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().archivedSessionIds).toEqual(['first'])
+
+    const pushedGate = deferred<RemoteResult<WorkspaceDeleteArchivedSessionsValue>>()
+    remote.onDeleteArchivedSessions = () => pushedGate.promise
+    const pushedPending = model.deleteArchivedSessions([sid('first')])
+    model.replaceArchived([sid('first'), sid('second'), sid('third')])
+    pushedGate.resolve(remoteOk({ deletedSessionIds: [sid('first')], archivedSessionIds: [sid('second')] }))
+    await expect(pushedPending).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().archivedSessionIds).toEqual(['first', 'second', 'third'])
   })
 
   it('keeps the latest unarchive reply when overlapping requests settle out of order', async () => {

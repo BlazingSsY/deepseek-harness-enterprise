@@ -213,8 +213,11 @@ The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mo
 ```ts cordis-catalog
 /**
  * Return a mutable list of the currently permitted {@link SandboxMode}s after
+ * applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and
  * intersecting configured `allowedModes` with any active `systemPolicy`
- * allowed-preset constraints.
+ * allowed-preset constraints. A hosted instance can never select
+ * `danger-full-access`; its filesystem tools additionally enforce the
+ * hosted workspace root as a hard path fence.
  * @returns permitted sandbox modes in configured declaration order.
  */
 allowedModes(): SandboxMode[]

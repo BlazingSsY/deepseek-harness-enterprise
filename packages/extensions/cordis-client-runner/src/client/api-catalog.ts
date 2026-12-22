@@ -423,9 +423,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with running work fails as `workspace/session-active`, its details naming what runs.'],
       },
       {
-        signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
+        signature: 'unarchiveSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>',
         description: 'Unarchive a Session from the archived Session list.',
-        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }],
+        parameters: [{ name: 'sessionId', description: 'Session to unarchive.' }, { name: 'targetWorkspaceId', description: 'Optional live Workspace for orphaned archives.' }],
       },
       {
         signature: 'insertSessionBefore( workspaceId: WorkspaceId, sessionId: SessionId, beforeSessionId?: SessionId, ): Promise<WorkspaceView>',

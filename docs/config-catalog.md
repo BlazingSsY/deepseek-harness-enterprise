@@ -263,7 +263,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-api-settings-controller`
 
-- `source`: [`packages/api/settings-controller/src/index.ts:489`](../packages/api/settings-controller/src/index.ts)
+- `source`: [`packages/api/settings-controller/src/index.ts:523`](../packages/api/settings-controller/src/index.ts)
 
 ```ts config-catalog
 /** Host integrations replaceable by direct unit tests. */
@@ -326,7 +326,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-workspace-controller`
 
 - `inject`: `remoteAccess` · `typert` · `workspaceRegistry`
-- `source`: [`packages/api/workspace-controller/src/index.ts:39`](../packages/api/workspace-controller/src/index.ts)
+- `source`: [`packages/api/workspace-controller/src/index.ts:42`](../packages/api/workspace-controller/src/index.ts)
 
 ```ts config-catalog
 /** First-use directory policy for the Host account. */
@@ -910,7 +910,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-enterprise-server`
 
 - `inject`: `webServer` · `timer`
-- `source`: [`packages/host/enterprise-server/src/index.ts:53`](../packages/host/enterprise-server/src/index.ts)
+- `source`: [`packages/host/enterprise-server/src/index.ts:82`](../packages/host/enterprise-server/src/index.ts)
 
 ```ts config-catalog
 /** Enterprise listener resources and the limits used by its HTTP handlers. */
@@ -925,8 +925,30 @@ export interface Config extends EnterpriseDbConfig {
   cleanupIntervalMs: number
   /** Directory for the administrator's static files. */
   adminStaticDir?: string
+  /** Directory holding the public portal homepage and its static assets. */
+  portalStaticDir?: string
+  /** Public client installer download center backed by a read-only directory. */
+  downloads?: {
+    /** Serve `/api/downloads` and `/downloads/*`. Default: true. */
+    enabled?: boolean
+    /** Read-only directory containing client installers. Default: `/var/lib/dsh-enterprise/downloads`. */
+    dir?: string
+    /** Optional override manifest filename inside `dir`. Default: `manifest.json`. */
+    manifestFile?: string
+  }
   /** Optional per-user hosted `dsh web` workspace configuration. */
   hostedWeb?: HostedWebConfig
+  /** Optional writable client release artifact storage and upload limits. */
+  releases?: {
+    /** Writable artifact root. Defaults to a `releases` directory beside `dbPath`, or tmpdir for `:memory:`. */
+    dir?: string
+    /** Maximum accepted artifact size in bytes. Default: 1 GiB. */
+    maxArtifactBytes?: number
+    /** Maximum accepted single chunk size in bytes. Default: 16 MiB. */
+    maxChunkBytes?: number
+    /** Upload session lifetime in milliseconds. Default: 1 hour. */
+    uploadTtlMs?: number
+  }
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }
@@ -1762,7 +1784,7 @@ export interface Config {
 
 - `inject`: `sandboxPolicy`
 - `refs`: [`LocalConfig`](#deepseek-aidsh-fs-local)
-- `source`: [`packages/fs/fs-sandbox/src/index.ts:50`](../packages/fs/fs-sandbox/src/index.ts)
+- `source`: [`packages/fs/fs-sandbox/src/index.ts:47`](../packages/fs/fs-sandbox/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -2063,6 +2085,23 @@ export interface TlsConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-webserver -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-identity-enterprise -->
+<a id="deepseek-aidsh-identity-enterprise"></a>
+
+## `@deepseek-ai/dsh-identity-enterprise`
+
+- `inject`: `credentials` · `enterpriseConfig`
+- `source`: [`packages/credentials/identity-enterprise/src/index.ts:41`](../packages/credentials/identity-enterprise/src/index.ts)
+
+```ts config-catalog
+/** Configuration for the enterprise identity provider. */
+export interface Config {
+  /** Persist refresh grants in the local credential store across restarts. */
+  persistSession?: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-identity-enterprise -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-jobs-local -->
 <a id="deepseek-aidsh-jobs-local"></a>
 
@@ -2141,11 +2180,11 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 export interface IntranetSyncConfig {
   /** Unique route id; defaults to intranet. */
   providerId?: string
-  /** Selector label; defaults to 企业内网大模型服务. */
+  /** Selector label; defaults to 机载. */
   displayName?: string
   /** Complete discovery deadline in milliseconds; defaults to 3000. */
   discoveryTimeoutMs?: number
-  /** Interval between catalog refreshes in milliseconds; defaults to 1800000. */
+  /** Interval between catalog refreshes in milliseconds; defaults to 180000 (3 minutes). */
   refreshIntervalMs?: number
   /** Initial probe backoff in milliseconds; defaults to 5000. */
   probeInitialBackoffMs?: number
@@ -2168,7 +2207,7 @@ export interface IntranetSyncConfig {
 
 - `inject`: `llm`
 - `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:251`](../packages/llm/llm-pi-ai/src/config.ts)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:260`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -2247,6 +2286,13 @@ export interface PiAiProviderProfile {
   reasoning?: ModelThinkingLevel
   /** Token budgets used by reasoning providers that support them. */
   thinkingBudgets?: ThinkingBudgets
+  /**
+   * Skip TLS certificate verification for this provider's HTTPS requests only
+   * (default false). Intended for a trusted intranet self-signed endpoint; the
+   * process-wide TLS validation is never changed. Applies per provider/request
+   * through the custom fetch transport.
+   */
+  tlsInsecureSkipVerify?: boolean
   /** Prompt-cache retention preference. */
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
@@ -2740,9 +2786,9 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-permission-presets`
 
-- `inject`: `shell` · `approval` · `sessions` · `agents` · `sessionProjections`
+- `inject`: `sandboxPolicy` · `approval` · `sessions` · `agents` · `sessionProjections`
 - `refs`: [`ApprovalPolicy`](subsystems/approval.md) · [`SandboxMode`](subsystems/sandbox.md) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/interaction/permission-presets/src/index.ts:153`](../packages/interaction/permission-presets/src/index.ts)
+- `source`: [`packages/interaction/permission-presets/src/index.ts:150`](../packages/interaction/permission-presets/src/index.ts)
 
 ```ts config-catalog
 /** The {@link PermissionPresetService} config: preset table and composition default. */
@@ -3113,7 +3159,7 @@ export interface Config {
 
 - `inject`: `sessionProjections`
 - `refs`: [`SandboxMode`](subsystems/sandbox.md)
-- `source`: [`packages/sandbox/sandbox-policy/src/index.ts:143`](../packages/sandbox/sandbox-policy/src/index.ts)
+- `source`: [`packages/sandbox/sandbox-policy/src/index.ts:144`](../packages/sandbox/sandbox-policy/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -3295,7 +3341,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:94`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:95`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
@@ -5197,7 +5243,6 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | `@deepseek-ai/dsh-host-directory-picker-auto` | `webServer` · `connection` · `loader` | [`packages/host/directory-picker-auto/src/index.ts`](../packages/host/directory-picker-auto/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-native` | — | [`packages/host/directory-picker-native/src/index.ts`](../packages/host/directory-picker-native/src/index.ts) |
 | `@deepseek-ai/dsh-host-plugin-inventory` | `loader` | [`packages/host/plugin-inventory/src/index.ts`](../packages/host/plugin-inventory/src/index.ts) |
-| `@deepseek-ai/dsh-identity-enterprise` | `credentials` · `enterpriseConfig` | [`packages/credentials/identity-enterprise/src/index.ts`](../packages/credentials/identity-enterprise/src/index.ts) |
 | `@deepseek-ai/dsh-llm` | — | [`packages/llm/llm/src/index.ts`](../packages/llm/llm/src/index.ts) |
 | `@deepseek-ai/dsh-lsp` | — | [`packages/lsp/lsp/src/index.ts`](../packages/lsp/lsp/src/index.ts) |
 | `@deepseek-ai/dsh-mcp-resources` | `tools` | [`packages/mcp/mcp-resources/src/index.ts`](../packages/mcp/mcp-resources/src/index.ts) |

@@ -194,10 +194,11 @@ test('T90 overview returns counts, service queue, runtime summary, and recent au
   expect(queue['activeAdminCount']).toBe(1)
   expect(queue['staleClientKeys']).toEqual([])
   const runtime = overview['runtime'] as Record<string, unknown>
-  expect(runtime['schemaVersion']).toBe(3)
+  expect(runtime['schemaVersion']).toBe(8)
   expect(runtime['healthy']).toBe(true)
   expect(runtime['settings']).toEqual({
     lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000, upstreamTimeoutMs: 30_000,
+    passwordMaxAgeDays: 90, providerDisplayName: '机载',
   })
   const recent = overview['recentAuditLogs'] as unknown[]
   expect(recent.length).toBeGreaterThanOrEqual(1)
@@ -265,7 +266,9 @@ test('T91 probes upstream gateways with sanitized outcomes and no secret leakage
   expect(adHoc['ok']).toBe(true)
   expect(adHoc['statusCode']).toBe(200)
   expect(typeof adHoc['latencyMs']).toBe('number')
-  expect(adHoc['detail']).toBe('连通正常')
+  expect(adHoc['detail']).toBe('连通正常，支持图片输入')
+  expect(adHoc['supportsImage']).toBe(true)
+  expect(adHoc['modalityLabel']).toBe('文本、图片')
 
   // Stored model probes reuse the persisted credential.
   const stored = await readOk(await fixture.json('/admin/api/models/A/probe', 'POST', {}, fixture.adminToken))
@@ -287,7 +290,8 @@ test('T91 probes upstream gateways with sanitized outcomes and no secret leakage
   // An unreachable gateway yields the sanitized network reason.
   const unreachablePort = 1
   const network = await readOk(await fixture.json('/admin/api/models/probe', 'POST', {
-    upstreamBaseUrl: 'http://127.0.0.1:' + String(unreachablePort) + '/v1', upstreamApiKey: fixture.upstreamKey,
+    upstreamBaseUrl: 'http://127.0.0.1:' + String(unreachablePort) + '/v1',
+    upstreamApiKey: fixture.upstreamKey, upstreamModel: 'upstream-a',
   }, fixture.adminToken))
   expect(network['ok']).toBe(false)
   expect(network['statusCode']).toBeNull()
@@ -330,7 +334,7 @@ test('T91b refuses to send a stored model key to a different base URL', async ()
   for (const path of ['/admin/api/models/probe', '/admin/api/models/A/probe']) {
     const hijack = await fixture.json(path, 'POST', { modelId: 'A', upstreamBaseUrl: attackerBaseUrl }, fixture.adminToken)
     expect(hijack.status, path).toBe(400)
-    expect(await hijack.json()).toMatchObject({ error: { code: 'invalid_request', field: 'upstreamApiKey' } })
+    expect(await hijack.json()).toMatchObject({ error: { code: 'cross_origin_api_key_required' } })
   }
   await delay(150)
   expect(attackerHits).toEqual([])
@@ -356,7 +360,7 @@ test('T91b refuses to send a stored model key to a different base URL', async ()
     upstreamBaseUrl: attackerBaseUrl, upstreamApiKey: fixture.upstreamKey,
   }, fixture.adminToken))
   expect(redirected['ok']).toBe(true)
-  expect(attackerHits).toEqual(['Bearer ' + fixture.upstreamKey])
+  expect(attackerHits).toEqual(['Bearer ' + fixture.upstreamKey, 'Bearer ' + fixture.upstreamKey])
 })
 
 test('T92 rotates upstream keys atomically with an optional probe-first check', async () => {

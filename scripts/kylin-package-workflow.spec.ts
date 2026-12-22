@@ -192,7 +192,7 @@ export function verifyKylinDraftReleaseUpload(yamlText: string): void {
   if (!isRecord(packageJob) || !Array.isArray(packageJob.steps)) {
     throw new Error('Kylin workflow: missing package job')
   }
-  const uploadStep = packageJob.steps.find(step =>
+  const hasUpload = packageJob.steps.some(step =>
     isRecord(step)
     && typeof step.run === 'string'
     && /\bgh\s+release\s+upload\b/u.test(step.run)
@@ -200,7 +200,7 @@ export function verifyKylinDraftReleaseUpload(yamlText: string): void {
     && /SHA256SUMS-\$\{arch\}\.txt/u.test(step.run)
     && /kylin-build-\$\{arch\}\.json/u.test(step.run),
   )
-  if (!uploadStep) {
+  if (!hasUpload) {
     throw new Error('Kylin workflow: package job must upload arch-scoped SHA256SUMS and build metadata via gh release upload --clobber')
   }
 }

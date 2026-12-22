@@ -2821,6 +2821,45 @@ describe('JsonlSessionPersistence: edge cases', () => {
     await handle.close()
   })
 
+  it('permanently deletes a materialized session directory and is idempotent', async () => {
+    const m = meta('delete-me', '/delete-project')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    await writeFile(join(dir, 'attachment.bin'), 'payload')
+    expect((await stat(join(dir, generationLogFilename(SESSION_FORMAT_VERSION, 'none')))).isFile()).toBe(true)
+
+    await ctx.sessionPersistence.delete(m.id)
+    await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await ctx.sessionPersistence.list()).map(item => item.header.id)).not.toContain(m.id)
+    // Repeated deletion of an absent artifact is an idempotent no-op.
+    await expect(ctx.sessionPersistence.delete(m.id)).resolves.toBeUndefined()
+  })
+
+  it('closes an active write handle before deleting the session', async () => {
+    const m = meta('delete-live', '/delete-live')
+    const handle = await ctx.sessionPersistence.create(m)
+    await handle.append(oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    expect((await stat(dir)).isDirectory()).toBe(true)
+
+    await ctx.sessionPersistence.delete(m.id)
+    await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(handle.append([{ type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }]))
+      .rejects.toThrow(/closed handle/)
+    await handle.close()
+  })
+
+  it('rejects path traversal and control characters in session ids before touching disk', async () => {
+    const m = meta('safe-victim', '/delete-safe')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    for (const raw of ['../safe-victim', 'nested/child', 'nested\\child', '..', '.', '', 'bad\u0000id', 'bad\nid']) {
+      await expect(ctx.sessionPersistence.delete(SessionId(raw)))
+        .rejects.toMatchObject({ name: 'SessionPersistenceInvalidSessionIdError' })
+    }
+    expect((await stat(dir)).isDirectory()).toBe(true)
+  })
+
   it('backend teardown closes handles left open and fails later operations loudly', async () => {
     const m = meta('teardown')
     const handle = await ctx.sessionPersistence.create(m)

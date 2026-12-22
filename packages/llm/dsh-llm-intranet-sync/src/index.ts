@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type { EnterpriseModelCapability } from '@deepseek-ai/dsh-app-boot'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-llm'
+import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm-pi-ai'
 import { createContextAdapter, MODEL_NOT_FOUND_CODE, resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
 import type { PiAiModelProfile } from '@deepseek-ai/dsh-llm-pi-ai/provider-support'
@@ -12,9 +12,10 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 
 import { Config, gatewayBase } from './config.ts'
 import type { IntranetSyncConfig } from './config.ts'
-import { probeIntranetModels } from './discovery.ts'
+import { probeIntranetCatalog } from './discovery.ts'
 import { gatewayCredentials } from './gateway-credentials.ts'
 import { IntranetSyncController } from './sync-controller.ts'
+import type { IntranetDiscoveredModel } from './types.ts'
 
 export { Config } from './config.ts'
 export type { IntranetSyncConfig } from './config.ts'
@@ -51,7 +52,17 @@ export class IntranetModels extends TypertRemoteService {
     if (signal.aborted) {
       throw new RemoteError('gateway/cancelled', 'Intranet model refresh was cancelled', {})
     }
-    const outcome = await this.controller.sync('manual', signal)
+    let outcome
+    try {
+      outcome = await this.controller.sync('manual', signal)
+    } catch (error: unknown) {
+      throw new RemoteError(
+        'intranet/refresh-failed',
+        'Intranet model refresh failed: model gateway is unavailable',
+        { reason: 'unavailable' },
+        { cause: error },
+      )
+    }
     if (outcome.status === 'ok') {
       return { modelCount: outcome.modelCount }
     }
@@ -96,7 +107,7 @@ export class IntranetModels extends TypertRemoteService {
 
 /** Fill missing model capabilities from the embedded configuration. */
 function configuredModels(
-  discovered: readonly LlmDiscoveredModel[],
+  discovered: readonly IntranetDiscoveredModel[],
   embedded: readonly EnterpriseModelCapability[],
   defaultMaxTokens: number,
 ): PiAiModelProfile[] {
@@ -136,19 +147,39 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
   requestHeaders.delete('x-dsh-client-key')
   const headers = Object.fromEntries(requestHeaders)
   const credentials = gatewayCredentials(ctx.enterpriseIdentity)
+  const modelDescriptions = new Map<string, string>()
+  const buildProfiles = (models: readonly IntranetDiscoveredModel[], providerDisplayName = config.displayName) => {
+    modelDescriptions.clear()
+    for (const model of models) {
+      if (model.description !== undefined) modelDescriptions.set(model.id, model.description)
+    }
+    return resolveProfiles({
+      [config.providerId]: {
+        displayName: providerDisplayName, api: 'openai-completions', baseURL, headers,
+        models: configuredModels(models, enterprise.models, config.defaultMaxTokens),
+        defaultContextWindow: config.defaultContextWindow, defaultMaxTokens: config.defaultMaxTokens,
+      },
+    })
+  }
+  const registration: { current?: AdapterRegistrationHandle } = {}
+  let registeredProviderName = config.displayName
+  const syncProviderRegistration = (): void => {
+    const active = registration.current
+    if (active === undefined) return
+    const nextName = controller.providerDisplayName()
+    if (nextName === registeredProviderName) return
+    active.replace([config.providerId])
+    registeredProviderName = nextName
+  }
   const controller = new IntranetSyncController(ctx, config,
-    signal => credentials.discover(token => probeIntranetModels({
+    signal => credentials.discover(token => probeIntranetCatalog({
       baseURL, accessToken: token, clientKey: enterprise.clientKey, headers,
       discoveryTimeoutMs: config.discoveryTimeoutMs,
       onInvalidCapability: (id, field) => { ctx.logger.warn(`intranet.capability.invalid ${id} ${field}`) },
     }, signal), signal),
-    models => resolveProfiles({
-      [config.providerId]: {
-        displayName: config.displayName, api: 'openai-completions', baseURL, headers,
-        models: configuredModels(models, enterprise.models, config.defaultMaxTokens),
-        defaultContextWindow: config.defaultContextWindow, defaultMaxTokens: config.defaultMaxTokens,
-      },
-    }),
+    buildProfiles,
+    undefined,
+    syncProviderRegistration,
   )
   ctx.effect(() => () => controller.dispose(), 'intranet discovery lifetime')
 
@@ -159,22 +190,35 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
   const adapter = createContextAdapter(ctx, {
     profiles: () => controller.profiles,
     resolveApiKey: credentials.accessToken,
+    allowLocalBridge: false,
     async * withStreamCredential(send, signal) {
       for await (const chunk of credentials.stream(send, signal)) {
         if (chunk.type === 'finish' && chunk.reason.kind === 'error'
           && chunk.reason.failure.code === MODEL_NOT_FOUND_CODE) {
-          void controller.sync('model-rejected')
+          void controller.sync('model-rejected').catch((error: unknown) => {
+            ctx.logger.warn('intranet.sync.model-rejected.failed', error)
+          })
         }
         yield chunk
       }
     },
   })
   adapter.listModels = provider => Promise.resolve(
-    (controller.profiles.get(provider)?.piProvider?.getModels() ?? []).map(model => ({
-      provider, id: model.id, name: model.name, inputModalities: [...model.input],
-    })),
+    (controller.profiles.get(provider)?.piProvider?.getModels() ?? []).map((model) => {
+      const description = modelDescriptions.get(model.id)
+      return {
+        provider, id: model.id, name: model.name, inputModalities: [...model.input],
+        ...description === undefined ? {} : { description },
+      }
+    }),
   )
-  adapter.providerInfo = () => ({ id: config.providerId, name: config.displayName })
+  const resolveModel = adapter.resolveModel.bind(adapter)
+  adapter.resolveModel = async (provider, model, signal) => {
+    const resolved = await resolveModel(provider, model, signal)
+    const description = modelDescriptions.get(model)
+    return description === undefined ? resolved : { ...resolved, description }
+  }
+  adapter.providerInfo = () => ({ id: config.providerId, name: controller.providerDisplayName() })
   if (allowedModels !== undefined) {
     const assertAllowedModel = (model: string): void => {
       if (!allowedModels.has(model)) {
@@ -199,7 +243,7 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
       return baseStream(options)
     }
   }
-  ctx.llm.registerAdapter([config.providerId], adapter)
+  registration.current = ctx.llm.registerAdapter([config.providerId], adapter)
   ctx.llm.registerModelDiscovery(ctx.fiber.entry?.options.id ?? name, (request, signal) => {
     if (request.api !== undefined && request.api !== 'openai-completions') {
       throw new LlmError('intranet discovery requires the configured OpenAI-compatible protocol', 'INVALID_DISCOVERY')
@@ -215,7 +259,7 @@ export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<vo
     }
     return controller.discover(signal)
   })
-  new IntranetModels(ctx, controller)
+  await ctx.plugin(IntranetModels, controller)
   await controller.start()
 }
 

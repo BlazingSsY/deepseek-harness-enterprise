@@ -4,6 +4,9 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
 
+/** DSH kernel API versions the compatibility layer supports independently of the product version. */
+export const HOST_COMPAT_KERNEL_VERSIONS: readonly string[] = ['0.2.2', '0.2.2-rc.1']
+
 /** Unmet dsh requirements and the exact plugin/runtime exemption decision. */
 export interface PluginCompatibility {
   name: string
@@ -74,25 +77,32 @@ function unmetRequirements(fields: Record<string, unknown>, runtimeVersion: stri
 }
 
 /**
- * Check the plugin's dsh requirements against the runtime. An own `engines.dsh` range decides alone and
- * peerDependencies are ignored; otherwise every @deepseek-ai/dsh or @deepseek-ai/dsh-* peer must match.
- * Prereleases participate in ranges. For peers only, workspace:^, workspace:~, and workspace:* refer to
- * the current runtime; other empty or invalid ranges, including any workspace: `engines.dsh`, are unmet.
+ * Check the plugin's dsh requirements against the runtime and every compatible kernel API baseline. An own
+ * `engines.dsh` range decides alone and peerDependencies are ignored; otherwise every @deepseek-ai/dsh or
+ * @deepseek-ai/dsh-* peer must match. A plugin is compatible when the running runtime or any baseline satisfies
+ * all its requirements, so a 0.2.x plugin works on the 0.1.1 product while >=0.3.0 remains refused.
+ * Prereleases participate in ranges. For peers only, workspace:^, workspace:~, and workspace:* refer to the
+ * candidate runtime; other empty or invalid ranges, including any workspace: `engines.dsh`, are unmet.
  * @param manifest - parsed plugin package.json; inherited fields are ignored.
  * @param exemptions - exact plugin name@version keys mapped to exact runtime versions.
  * @param runtimeVersion - running dsh version, defaulting to this app-boot package.
- * @returns unmet requirements and exemption status, or undefined when every requirement is met.
+ * @param compatibleRuntimeVersions - additional kernel API versions to accept, defaulting to {@link HOST_COMPAT_KERNEL_VERSIONS}.
+ * @returns unmet requirements at the running runtime and exemption status, or undefined when every requirement is met.
  * @throws for malformed manifest engines or peer fields, invalid runtime versions, or missing identity on a mismatch.
  */
 export function evaluatePluginCompatibility(
   manifest: object,
   exemptions: Readonly<Record<string, readonly string[]>> = {},
   runtimeVersion = getDshRuntimeVersion(),
+  compatibleRuntimeVersions: readonly string[] = HOST_COMPAT_KERNEL_VERSIONS,
 ): PluginCompatibility | undefined {
   runtimeVersionOf(runtimeVersion)
+  const candidates = [runtimeVersion, ...compatibleRuntimeVersions.map(runtimeVersionOf).filter(candidate => candidate !== runtimeVersion)]
   const fields = objectOf(manifest, 'Plugin manifest')
+  for (const candidate of candidates) {
+    if (Object.keys(unmetRequirements(fields, candidate)).length === 0) return undefined
+  }
   const requirements = unmetRequirements(fields, runtimeVersion)
-  if (Object.keys(requirements).length === 0) return undefined
   const name = identityField(fields, 'name')
   const version = identityField(fields, 'version')
   const key = `${name}@${version}`

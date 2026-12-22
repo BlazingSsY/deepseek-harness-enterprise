@@ -89,6 +89,30 @@ export interface SessionLocation {
   readonly path: string
 }
 
+/** A persistence operation named a Session id that is unsafe to use as a storage path segment. */
+export class SessionPersistenceInvalidSessionIdError extends Error {
+  /**
+   * @param sessionId - The rejected raw Session id.
+   * @param reason - Concrete safety violation.
+   */
+  constructor(readonly sessionId: string, reason: string) {
+    super(`session id ${JSON.stringify(sessionId)} is not safe for storage: ${reason}`)
+    this.name = 'SessionPersistenceInvalidSessionIdError'
+  }
+}
+
+/** A storage operation resolved a path outside the backend-owned root directory. */
+export class SessionPersistencePathEscapeError extends Error {
+  /**
+   * @param sessionId - The Session id whose artifact path escaped containment.
+   * @param path - The offending path.
+   */
+  constructor(readonly sessionId: SessionId, readonly path: string) {
+    super(`session "${sessionId}": artifact path ${JSON.stringify(path)} escapes the persistence root`)
+    this.name = 'SessionPersistencePathEscapeError'
+  }
+}
+
 /** Durable session contents failed validation after a successful backend read. */
 export class SessionPersistenceCorruptionError extends Error {
   /**

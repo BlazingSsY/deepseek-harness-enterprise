@@ -31,6 +31,20 @@ export class WorkspaceArchiveError extends Error {
   }
 }
 
+/**
+ * Permanent deletion of archived Sessions failed on the Host. `rpcError.code`
+ * distinguishes a stale non-archived id (`workspace/session-not-archived`),
+ * an invalid id (`workspace/invalid-session-id`), and transport faults.
+ */
+export class WorkspaceSessionDeleteError extends Error {
+  override readonly name = 'WorkspaceSessionDeleteError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace session delete failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
 /** Bare observable source for the Workspace Controller snapshot. */
 export interface WorkspaceSource {
   /** Read the identity-stable current snapshot. */
@@ -88,8 +102,16 @@ export interface IWorkspaces {
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
+   * @param targetWorkspaceId - Optional live Workspace for orphaned archives.
    */
-  unarchiveSession(sessionId: SessionId): Promise<void>
+  unarchiveSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>
+  /**
+   * Permanently delete archived Sessions from the Host and update the archive
+   * and pin sets from the Host-confirmed result.
+   * @param sessionIds - Archived Sessions to delete.
+   * @throws {WorkspaceSessionDeleteError} when the Host refuses the deletion.
+   */
+  deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void>
   /**
    * Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces.
    * @param sessionId - Session to pin.
@@ -160,9 +182,14 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    const result = await this.model.unarchiveSession(sessionId)
+  async unarchiveSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void> {
+    const result = await this.model.unarchiveSession(sessionId, targetWorkspaceId)
     if (!result.ok) throw commandError('session unarchive', result.error)
+  }
+
+  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
+    const result = await this.model.deleteArchivedSessions(sessionIds)
+    if (!result.ok) throw new WorkspaceSessionDeleteError(result.error)
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {

@@ -224,6 +224,10 @@ interface AgentEntry {
   announced: boolean
   announcing: boolean
   detachRequested: boolean
+  /** Factory-returned teardown capability, bound once a created or resumed handle resolves. */
+  dispose?: () => Promise<void>
+  /** Entry detach closure, retained for controlled eviction of registered agents. */
+  remove?: () => void
 }
 
 /** One tracked boundary plus its inherited nesting chain. */
@@ -422,7 +426,9 @@ export class AgentRegistry extends Service {
     const { target } = this.requireFactory()
     const receiver = getTraceable(ownerCtx, target)
     // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply intentionally supplies the caller-traced receiver
-    return Reflect.apply(target.createAgent, receiver, [ownerCtx, options])
+    const handle = await Reflect.apply(target.createAgent, receiver, [ownerCtx, options])
+    this.bindHandle(handle)
+    return handle
   }
 
   /**
@@ -437,7 +443,44 @@ export class AgentRegistry extends Service {
     const { target } = this.requireFactory()
     const receiver = getTraceable(ownerCtx, target)
     // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply intentionally supplies the caller-traced receiver
-    return Reflect.apply(target.resume, receiver, [ownerCtx, options])
+    const handle = await Reflect.apply(target.resume, receiver, [ownerCtx, options])
+    this.bindHandle(handle)
+    return handle
+  }
+
+  /**
+   * Dispose one live Agent and remove its registry entry. Factory-created
+   * Agents use the handle disposer returned by `create`/`resume`; a
+   * manually registered Agent falls back to a disposed-cause cancel, idle wait,
+   * and entry detach.
+   * @param id - live Agent/Session identity to evict.
+   * @returns true when a live entry existed and was disposed, false when absent.
+   */
+  async dispose(id: SessionId): Promise<boolean> {
+    const entry = this.store.get(id)
+    if (entry === undefined) return false
+    if (entry.dispose !== undefined) {
+      try {
+        await entry.dispose()
+      } finally {
+        if (this.store.get(id) === entry) {
+          if (entry.remove !== undefined) entry.remove()
+          else this.detachEntered(entry)
+        }
+      }
+      return true
+    }
+    entry.agent.cancel({ kind: 'disposed' }, { keepInbox: true })
+    await entry.agent.whenIdle()
+    if (entry.remove !== undefined) entry.remove()
+    else this.detachEntered(entry)
+    return true
+  }
+
+  /** Bind one resolved factory handle's teardown to its still-live registry entry. */
+  private bindHandle(handle: AgentHandle): void {
+    const entry = this.store.get(handle.agent.id)
+    if (entry !== undefined && entry.agent === handle.agent) entry.dispose = async () => { await handle.dispose() }
   }
 
   /**
@@ -515,6 +558,7 @@ export class AgentRegistry extends Service {
       }
       this.detachEntered(entry)
     }
+    entry.remove = detach
     return detach
   }
 

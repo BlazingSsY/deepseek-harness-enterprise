@@ -84,11 +84,6 @@ export class ModelDirectoryResolver extends Service {
     return this.catalog.refreshIntranet()
   }
 
-  /** Open the Settings → Intranet diagnostics page when the settings shell is active. */
-  openIntranetDiagnostics(): void {
-    this.ctx.get('settingsNavigation')?.openSection('intranet')
-  }
-
   /**
    * Resolve the per-session shared directory (lazy; the scope disposer
    * removes and disposes it). Unknown sessions fail loud.

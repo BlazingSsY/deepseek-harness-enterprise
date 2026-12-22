@@ -69,7 +69,7 @@ import { authContextFrom, credentialStoreFrom } from './auth.ts'
 import { catalogProvider, catalogProviderIds } from './catalog.ts'
 import { assertServiceable, Config, resolveProfiles } from './config.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
-import { discoverModels } from './discovery.ts'
+import { decodeDiscoveryProvider, discoverModels } from './discovery.ts'
 import type { StoredModelDiscoveryProfile } from './discovery.ts'
 import { registerPiAiFlows } from './login.ts'
 import { providerDefaultsOf } from './provider-data.ts'
@@ -224,6 +224,12 @@ export function apply(ctx: Context, config: Config): void {
       // Without the seam the environment is the whole credential plane.
       : launchEnvironmentOf(ctx).get(ref)?.value
     if (hit !== undefined && hit.length > 0) return assertUsableApiKey(hit, 'llm-pi-ai', ref)
+    // A hand-declared custom route may target a keyless intranet service
+    // (Ollama, vLLM, SGLang): a missing or empty credential is not a blocking
+    // fault there, and the request transport omits the auth header entirely.
+    // Catalog routes keep their fail-loud reference semantics so an empty
+    // named reference can never fall back to an unrelated ambient key.
+    if (catalogProvider(provider) === undefined) return undefined
     throw new LlmError(
       `llm-pi-ai: no credential for provider route "${provider}"; its profile resolves ${ref}, which is not`
       + ` set — store ${ref} through the credentials service (the web Models page writes it) or export it,`
@@ -278,6 +284,7 @@ export function apply(ctx: Context, config: Config): void {
     return {
       headers: profile.headers,
       resolveApiKey: () => resolveApiKey(provider, profile),
+      tlsInsecureSkipVerify: profile.tlsInsecureSkipVerify,
     }
   }
   // Interrogating an endpoint is a configuration-time action over a draft, so
@@ -288,7 +295,7 @@ export function apply(ctx: Context, config: Config): void {
   // Host rather than widening the discovery request.
   ctx.llm.registerModelDiscovery(settingsNs, (request, signal) => discoverModels(
     { ...request, ...signal === undefined ? {} : { signal } },
-    () => storedDiscoveryProfile(request.provider),
+    () => storedDiscoveryProfile(decodeDiscoveryProvider(request.provider).provider),
   ))
   // Route effects bind to this apply fiber via the stable `ctx` reference,
   // even when a swap runs inside the scoped settings callback below. A bare

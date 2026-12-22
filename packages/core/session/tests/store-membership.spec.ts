@@ -222,4 +222,47 @@ describe('Session store membership', () => {
       .toThrow('cannot append outside a SessionStore')
     expect(session.seq).toBe(1)
   })
+
+  it('reads an asynchronous event snapshot and removes live sessions by id', async () => {
+    const session = ctx.sessions.create(SessionId('async-events'))
+    session.append('turn/start', { turn: 1 })
+    const events = await session.events()
+    expect(events.map(event => event.type)).toEqual(['turn/start'])
+    expect(Object.isFrozen(events)).toBe(true)
+    expect(await session.events()).toBe(events)
+
+    expect(ctx.sessions.remove(session.id)).toBe(true)
+    expect(ctx.sessions.get(session.id)).toBeUndefined()
+    expect(ctx.sessions.remove(session.id)).toBe(false)
+  })
+
+  it('defers remove during creation announcement and append notification until the boundary settles', () => {
+    const announced = ctx.sessions.prepare(SessionId('remove-during-announce'))
+    const announcedLeave = ctx.effect(() => ctx.sessions.enter(announced))
+    const disposed: SessionId[] = []
+    ctx.on('session/disposed', (session) => { disposed.push(session.id) })
+    ctx.on('session/created', (session) => {
+      if (session === announced) {
+        expect(ctx.sessions.remove(session.id)).toBe(true)
+        expect(ctx.sessions.get(session.id)).toBe(session)
+      }
+    })
+    ctx.sessions.announce(announced)
+    expect(ctx.sessions.get(announced.id)).toBeUndefined()
+    expect(disposed).toEqual([announced.id])
+    void announcedLeave()
+
+    const appending = ctx.sessions.create(SessionId('remove-during-append'))
+    let inAppend = true
+    ctx.on('session/event', (session) => {
+      if (session === appending && inAppend) {
+        expect(ctx.sessions.remove(session.id)).toBe(true)
+        expect(ctx.sessions.get(session.id)).toBe(session)
+      }
+    })
+    appending.append('turn/start', { turn: 1 })
+    inAppend = false
+    expect(ctx.sessions.get(appending.id)).toBeUndefined()
+    expect(disposed).toEqual([announced.id, appending.id])
+  })
 })

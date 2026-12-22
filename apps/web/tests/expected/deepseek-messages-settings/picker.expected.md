@@ -4,3 +4,4 @@
       - text: DeepSeek
       - menuitemradio "Messages Flash" [checked]
       - menuitemradio "DeepSeek-V4-Pro"
+  - button "自定义模型"

@@ -311,6 +311,7 @@ async function expectLlmErrorCode(promise: Promise<unknown>, code: string): Prom
 const emptyAgents = (): AgentRegistry => ({ list: (): Agent[] => [] }) as AgentRegistry
 
 it('mounts intranet sync and aligns diagnostics in the desktop and web compositions (intranet-gateway-T46)', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline fixture failure'))
   expect(PROFILE_TEMPLATES.web?.bundles).toEqual(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
   const { identity, accountController, intranetSync, diagnostics, webAppPatches } = shippedEnterpriseRows()
 
@@ -364,7 +365,7 @@ it('mounts intranet sync and aligns diagnostics in the desktop and web compositi
     expect(signedOutReport.gateway.diagnosis).toBe('authentication')
   }
 
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  fetchSpy.mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : input.toString()
     if (url !== `${gatewayBase}/models`) throw new Error(`unexpected fetch URL: ${url}`)
     return new Response(JSON.stringify({ data: [{ id: 'deepseek-r1' }, { id: 'deepseek-v3' }] }))

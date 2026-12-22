@@ -167,6 +167,13 @@ export interface PiAiProviderProfile {
   reasoning?: ModelThinkingLevel
   /** Token budgets used by reasoning providers that support them. */
   thinkingBudgets?: ThinkingBudgets
+  /**
+   * Skip TLS certificate verification for this provider's HTTPS requests only
+   * (default false). Intended for a trusted intranet self-signed endpoint; the
+   * process-wide TLS validation is never changed. Applies per provider/request
+   * through the custom fetch transport.
+   */
+  tlsInsecureSkipVerify?: boolean
   /** Prompt-cache retention preference. */
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
@@ -209,13 +216,15 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName'> {
+  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'tlsInsecureSkipVerify'> {
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
   displayName: string
   /** Validated credential reference, when one is configured. */
   apiKeyEnv?: CredentialRef
+  /** Whether this route skips TLS certificate verification on its own HTTPS requests. */
+  tlsInsecureSkipVerify: boolean
   /** Positive finite provider-idle interval after defaulting. */
   streamIdleTimeoutMs: number
   /** Positive request-level base64 image payload bound after defaulting. */
@@ -367,6 +376,7 @@ const profile = z.object({
   headers: z.dict(z.string()),
   reasoning: z.union(THINKING_LEVELS),
   thinkingBudgets,
+  tlsInsecureSkipVerify: z.boolean().default(false),
   cacheRetention: z.union(['none', 'short', 'long']),
   transport: z.union(['sse', 'websocket', 'websocket-cached', 'auto']),
   timeoutMs: z.natural(),
@@ -458,6 +468,10 @@ export function resolveProfiles(
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
     }
     assertValidHeaders(provider, source.headers)
+    if (source.tlsInsecureSkipVerify !== undefined && typeof source.tlsInsecureSkipVerify !== 'boolean') {
+      throw new Error(`llm-pi-ai: provider "${provider}" tlsInsecureSkipVerify must be a boolean`)
+    }
+    const tlsInsecureSkipVerify = source.tlsInsecureSkipVerify ?? false
     const streamIdleTimeoutMs = source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
     if (!Number.isFinite(streamIdleTimeoutMs)
       || streamIdleTimeoutMs <= 0
@@ -533,6 +547,7 @@ export function resolveProfiles(
       provider,
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
+      tlsInsecureSkipVerify,
       streamIdleTimeoutMs,
       maxRequestImageBytes,
       maxRequestImages,

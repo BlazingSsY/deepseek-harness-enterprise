@@ -66,6 +66,14 @@ describe('providerUsable', () => {
   it('treats a reference-free registered route as provider-native authentication', () => {
     expect(providerUsable(otherRow({ apiKeyEnv: undefined, credential: undefined }))).toBe(true)
   })
+
+  it('treats a declared custom route as usable even without a stored key', () => {
+    const declared = otherRow({
+      entry: { ...otherRow().entry, declared: true },
+      credential: missingCredential,
+    })
+    expect(providerUsable(declared)).toBe(true)
+  })
 })
 
 describe('onboardingReadiness', () => {

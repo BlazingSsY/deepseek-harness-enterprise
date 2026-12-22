@@ -1,28 +1,12 @@
 [
   {
-    "label": "关于 机载Harness办公助手",
-    "role": "about"
+    "label": "关于 机载Harness办公助手"
   },
   {
     "type": "separator"
   },
   {
     "label": "检查更新…"
-  },
-  {
-    "label": "创建应用菜单快捷方式…",
-    "enabled": true
-  },
-  {
-    "label": "清理语音模型…",
-    "enabled": true
-  },
-  {
-    "type": "separator"
-  },
-  {
-    "role": "toggleDevTools",
-    "label": "开发者工具"
   },
   {
     "type": "separator"

@@ -122,6 +122,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * the lights or the controls.
      */
     'shell.leading': { kind: 'single'; scope: 'root' }
+    /**
+     * Window-chrome seat at the frame's top-right, sharing the confidentiality
+     * banner row above every main panel. The row reserves inline space for the
+     * seat so the centered warning never runs beneath it, and the seat stays
+     * below the Windows/Linux caption row and clear of session header utilities
+     * and corner controls. The row publishes no drag region; the seat subtracts
+     * itself from any drag geometry beneath it. OCCUPIED by the enterprise
+     * notification bell.
+     */
+    'shell.trailing': { kind: 'single'; scope: 'root' }
   }
 }
 
@@ -211,6 +221,7 @@ export function apply(ctx: ClientContext): void {
         'shell.bottom': { kind: 'single', scope: 'root' },
         'shell.overlay': { kind: 'list', scope: 'root' },
         'shell.leading': { kind: 'single', scope: 'root' },
+        'shell.trailing': { kind: 'single', scope: 'root' },
       },
       store,
       inject: (): AppFrameInjected => ({ hooks: { foldedLandscape, classifiedWarning } }),

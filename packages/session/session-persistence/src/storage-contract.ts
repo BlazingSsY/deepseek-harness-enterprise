@@ -15,6 +15,7 @@ import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-se
 import {
   SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
+  SessionPersistenceInvalidSessionIdError,
   sessionFormatVersionRefusal,
   type SessionLocation,
 } from './errors.ts'
@@ -134,6 +135,30 @@ export function materializeAppendBatch(events: readonly SessionEvent[]): readonl
     throw new TypeError('session event batch is not losslessly JSON-serializable because it contains non-JSON-serializable data')
   }
   return batch
+}
+
+/**
+ * Refuse a Session id whose raw spelling cannot safely participate in a storage path.
+ * Backends still encode accepted ids injectively before path construction; this
+ * check rejects path separators, traversal segments, NUL/control characters, and
+ * empty ids before any filesystem access.
+ * @param id - raw branded Session id.
+ * @throws {SessionPersistenceInvalidSessionIdError} when the id is unsafe.
+ */
+export function assertSafeSessionId(id: SessionId): void {
+  const raw = String(id)
+  if (raw.length === 0) {
+    throw new SessionPersistenceInvalidSessionIdError(raw, 'id is empty')
+  }
+  if (raw === '.' || raw === '..' || raw.includes('..')) {
+    throw new SessionPersistenceInvalidSessionIdError(raw, 'id contains a traversal segment')
+  }
+  if (raw.includes('/') || raw.includes('\\')) {
+    throw new SessionPersistenceInvalidSessionIdError(raw, 'id contains a path separator')
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    throw new SessionPersistenceInvalidSessionIdError(raw, 'id contains a control character')
+  }
 }
 
 /**

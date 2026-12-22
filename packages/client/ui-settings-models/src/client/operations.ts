@@ -11,6 +11,15 @@ import type {
   SettingsNamespaceView, SettingsPathOpView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 
+/** Draft discovery request carrying the optional per-provider TLS override. */
+export type CustomModelDiscoveryRequest = LlmModelDiscoveryRequest & {
+  /** Skip TLS certificate verification for this draft probe only. */
+  readonly tlsInsecureSkipVerify?: boolean
+}
+
+/** Marker understood by llm-pi-ai discovery to carry the TLS toggle over the strict Remote codec. */
+const TLS_DISCOVERY_PROVIDER_MARKER = '\u0000dsh-tls-insecure-skip-verify'
+
 /** What one namespace write answered. */
 export type SettingsWriteOutcome =
   /** Committed; the view carries the stored user subtree and the new revision. */
@@ -64,7 +73,7 @@ export interface ModelsOperations {
    * @param request - endpoint facts as the form currently shows them.
    * @returns the candidates, or the refusal.
    */
-  discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest): Promise<ModelDiscoveryOutcome>
+  discoverModels(settingsNs: string, request: CustomModelDiscoveryRequest): Promise<ModelDiscoveryOutcome>
 }
 
 /**
@@ -90,7 +99,14 @@ export function createModelsOperations(ctx: ClientContext): ModelsOperations {
       return code === 'settings/conflict' ? { kind: 'conflict', message } : { kind: 'refused', message }
     },
     discoverModels: async (settingsNs, request) => {
-      const response = await ctx.remote.llm.discoverModels(settingsNs, request)
+      const tls = request.tlsInsecureSkipVerify
+      const wireRequest: LlmModelDiscoveryRequest = tls === undefined
+        ? request
+        : {
+          ...request,
+          provider: `${request.provider ?? ''}${TLS_DISCOVERY_PROVIDER_MARKER}${tls ? '1' : '0'}`,
+        }
+      const response = await ctx.remote.llm.discoverModels(settingsNs, wireRequest)
       return response.ok
         ? { kind: 'found', models: response.value }
         : { kind: 'refused', message: response.error.message }

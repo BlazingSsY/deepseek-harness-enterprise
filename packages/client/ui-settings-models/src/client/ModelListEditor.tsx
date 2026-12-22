@@ -65,6 +65,8 @@ export interface ProbeTarget {
   api?: string
   /** Key typed into the form and not yet stored, when there is one. */
   apiKey?: string
+  /** Per-provider TLS override for this draft probe, when the card exposes it. */
+  tlsInsecureSkipVerify?: boolean
 }
 
 /** Props of {@link ModelListEditor}. */
@@ -215,6 +217,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
         ...probe.baseURL === undefined || probe.baseURL.length === 0 ? {} : { baseURL: probe.baseURL },
         ...probe.api === undefined ? {} : { api: probe.api },
         ...probe.apiKey === undefined ? {} : { apiKey: probe.apiKey },
+        ...probe.tlsInsecureSkipVerify === undefined ? {} : { tlsInsecureSkipVerify: probe.tlsInsecureSkipVerify },
       })
       if (answer.kind === 'refused') {
         setFailure(answer.message)

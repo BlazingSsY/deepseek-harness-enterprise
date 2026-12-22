@@ -3,7 +3,10 @@ import { createHash } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import { verifyJwt } from '../crypto/jwt.ts'
-import { findActiveClientKeyId, findGatewayAccount, readAuthSetting, recordClientKeyUsage } from '../db/repository.ts'
+import {
+  findActiveClientKeyId, findGatewayAccount, readAuthSetting, readPasswordMaxAgeDays, recordClientKeyUsage,
+  resolvePasswordChangeRequirement,
+} from '../db/repository.ts'
 import type { ClientKeyId, EnterpriseCompanyId, EnterpriseUserId } from '../types.ts'
 import { readBearerToken } from './auth-routes.ts'
 
@@ -29,7 +32,7 @@ export function authenticateGatewayRequest(db: DatabaseSync, headers: IncomingHt
   const token = readBearerToken(headers.authorization)
   if (token === undefined) return { kind: 'unauthorized' }
   const claims = verifyJwt(token, readAuthSetting(db, 'jwt_secret'))
-  if (claims === undefined) return { kind: 'unauthorized' }
+  if (claims === undefined || claims.aud !== 'client') return { kind: 'unauthorized' }
   if (claims.exp <= Math.floor(now / 1000)) return { kind: 'token_expired' }
 
   const account = findGatewayAccount(db, claims.sub)
@@ -37,6 +40,9 @@ export function authenticateGatewayRequest(db: DatabaseSync, headers: IncomingHt
   if (account.status !== 'active') return { kind: 'account_disabled' }
   if (account.tokenVersion !== claims.tv) return { kind: 'unauthorized' }
   if (claims.scope !== 'full') return { kind: 'password_change_required' }
+  if (resolvePasswordChangeRequirement(account, readPasswordMaxAgeDays(db), now) !== undefined) {
+    return { kind: 'password_change_required' }
+  }
 
   recordClientKeyUsage(db, keyId, now)
   return { kind: 'authorized', userId: claims.sub, companyId: account.companyId, clientKeyId: keyId }

@@ -7,6 +7,7 @@
 # --appimage-extract-and-run when the FUSE launch dies immediately, and shows a
 # Chinese error dialog naming the log file when startup still fails.
 set -u
+HOME="${HOME:-}"
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 
@@ -63,18 +64,22 @@ fi
 app="$root/@APPIMAGE@"
 entry="$root/JZ Harness.desktop"
 icon_source="$here/.launcher/jz-harness.png"
-icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+icon_dir="$data_home/icons/hicolor/256x256/apps"
 icon="$icon_dir/jz-harness-portable.png"
+apps_dir="$data_home/applications"
+menu_entry="$apps_dir/jz-harness-appimage.desktop"
+legacy_entry="$apps_dir/deepseek-harness-appimage.desktop"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/jz-harness"
 
 # Startup log: the state home first, a per-user temporary file when the home
 # is read-only, and /dev/null only when nothing at all is writable. Startup
 # output is never discarded silently while a writable location exists.
 log_file=""
-if mkdir -p "$state_dir" 2>/dev/null && : >"$state_dir/last-run.log" 2>/dev/null; then
+if mkdir -p "$state_dir" 2>/dev/null && true 2>/dev/null >"$state_dir/last-run.log"; then
   log_file="$state_dir/last-run.log"
 elif tmp_log="${TMPDIR:-/tmp}/jz-harness-$(id -u 2>/dev/null || printf 0)-last-run.log" \
-  && : >"$tmp_log" 2>/dev/null; then
+  && true 2>/dev/null >"$tmp_log"; then
   log_file="$tmp_log"
 fi
 log_target=${log_file:-/dev/null}
@@ -108,14 +113,137 @@ fi
 # Icon installation is cosmetic; a read-only home must not prevent startup.
 # The bundled icon is installed under the hicolor theme as the pure icon name
 # referenced by the shortcut, and the shortcut is pointed at the installed file.
-if mkdir -p "$icon_dir" 2>/dev/null && cp -f "$icon_source" "$icon" 2>/dev/null \
-  && [ -f "$entry" ] && [ -w "$entry" ] && ! grep -qxF "Icon=$icon" "$entry"; then
+icon_installed=0
+if mkdir -p "$icon_dir" 2>/dev/null && cp -f "$icon_source" "$icon" 2>/dev/null; then
+  icon_installed=1
+fi
+
+if [ "$icon_installed" -eq 1 ] && [ -f "$entry" ] && [ -w "$entry" ] \
+  && ! grep -qxF "Icon=$icon" "$entry"; then
   tmp="$entry.tmp.$$"
   replacement=$(printf '%s\n' "$icon" | sed 's/[\\&|]/\\&/g')
   if sed "s|^Icon=.*|Icon=$replacement|" "$entry" >"$tmp" 2>/dev/null; then
     chmod 755 "$tmp" && mv -f "$tmp" "$entry" || rm -f "$tmp"
   else
     rm -f "$tmp"
+  fi
+fi
+
+# Escape a Desktop Entry string value (backslash and control characters).
+desktop_value() {
+  DSH_DESKTOP_VALUE=$1 LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["DSH_DESKTOP_VALUE"]
+    n = length(s); out = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\"
+      else if (c == "\n") out = out "\\n"
+      else if (c == "\r") out = out "\\r"
+      else if (c == "\t") out = out "\\t"
+      else out = out c
+    }
+    printf "%s", out
+  }'
+}
+
+# Build the Exec value with the same two-stage escaping as appimage-shortcut.ts:
+# quote the launcher path (percent doubled, then \, ", `, $ escaped), then apply
+# Desktop Entry string escaping. /usr/bin/env -- keeps %-bearing paths intact.
+desktop_exec() {
+  DSH_DESKTOP_PATH=$1 LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["DSH_DESKTOP_PATH"]
+    n = length(s); p = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "%") p = p "%%"
+      else p = p c
+    }
+    n = length(p); q = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(p, i, 1)
+      if (c == "\\" || c == "\"" || c == "`" || c == "$") q = q "\\" c
+      else q = q c
+    }
+    s = "\"" q "\""
+    n = length(s); out = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\"
+      else if (c == "\n") out = out "\\n"
+      else if (c == "\r") out = out "\\r"
+      else if (c == "\t") out = out "\\t"
+      else out = out c
+    }
+    printf "/usr/bin/env -- %s %%U", out
+  }'
+}
+
+# Register or update the per-user application menu entry so it shares the same
+# ownership marker and desktop ID as the in-app shortcut. Registration is
+# best-effort: read-only homes, conflicting files, and symlinks never block
+# startup or overwrite unrelated files.
+menu_owned=0
+if [ -e "$menu_entry" ] || [ -L "$menu_entry" ]; then
+  if [ ! -L "$menu_entry" ] && [ -f "$menu_entry" ] \
+    && grep -qxF 'X-DeepSeek-Harness-AppImage=true' "$menu_entry" 2>/dev/null; then
+    menu_owned=1
+  fi
+else
+  menu_owned=1
+fi
+
+menu_changed=0
+if [ "$menu_owned" -eq 1 ] && mkdir -p "$apps_dir" 2>/dev/null; then
+  menu_icon="$icon_source"
+  [ "$icon_installed" -eq 1 ] && menu_icon="$icon"
+  menu_icon_value=$(desktop_value "$menu_icon")
+  menu_exec_value=$(desktop_exec "$root/.launcher/launch.sh")
+  menu_tmp="$apps_dir/.jz-harness-appimage.desktop.tmp.$$"
+  menu_ready=0
+  if {
+    printf '%s\n' \
+      '[Desktop Entry]' \
+      'Type=Application' \
+      'Version=1.0' \
+      'Name=JZ Harness' \
+      'Name[zh_CN]=机载Harness办公助手' \
+      "Exec=$menu_exec_value" \
+      "Icon=$menu_icon_value" \
+      'Terminal=false' \
+      'Categories=Development;' \
+      'StartupWMClass=jz-harness-appimage' \
+      'MimeType=x-scheme-handler/dsh;' \
+      'X-DeepSeek-Harness-AppImage=true'
+  } >"$menu_tmp" 2>/dev/null; then
+    if [ -f "$menu_entry" ] && [ ! -L "$menu_entry" ] \
+      && cmp -s "$menu_tmp" "$menu_entry" 2>/dev/null; then
+      rm -f "$menu_tmp" 2>/dev/null
+      menu_ready=1
+    elif chmod 644 "$menu_tmp" 2>/dev/null && mv -f "$menu_tmp" "$menu_entry" 2>/dev/null; then
+      menu_ready=1
+      menu_changed=1
+    else
+      rm -f "$menu_tmp" 2>/dev/null
+    fi
+  else
+    rm -f "$menu_tmp" 2>/dev/null
+  fi
+
+  if [ "$menu_ready" -eq 1 ] && [ ! -L "$legacy_entry" ] && [ -f "$legacy_entry" ] \
+    && grep -qxF 'X-DeepSeek-Harness-AppImage=true' "$legacy_entry" 2>/dev/null; then
+    if rm -f "$legacy_entry" 2>/dev/null; then
+      menu_changed=1
+    fi
+    for legacy_icon in "$icon_dir"/deepseek-harness-appimage-*.png; do
+      [ -f "$legacy_icon" ] && [ ! -L "$legacy_icon" ] || continue
+      if rm -f "$legacy_icon" 2>/dev/null; then
+        menu_changed=1
+      fi
+    done
+  fi
+
+  if [ "$menu_changed" -eq 1 ] && command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
   fi
 fi
 

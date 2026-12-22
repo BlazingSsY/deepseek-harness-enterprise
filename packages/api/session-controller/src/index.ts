@@ -172,6 +172,7 @@ export class SessionController extends TypertRemoteService {
   private clearSeq = 0
   private clearedSelection: ModelCatalog['clearedSelection'] | undefined
   private readonly offlineClearedSessionModels = new Map<SessionId, { readonly provider: string; readonly model: string }>()
+  private readonly evictingSessions = new Set<SessionId>()
   private readonly pendingDefaultSaves = new Set<Promise<void>>()
   private activeEnterpriseUserId: string | undefined
   private authEpoch = 0
@@ -261,7 +262,11 @@ export class SessionController extends TypertRemoteService {
     })
     ctx.on('session/disposed', (session) => {
       this.offlineClearedSessionModels.delete(session.id)
+      if (this.evictingSessions.has(session.id)) return
       ctx.emit('api-session/removed', session.id)
+    })
+    ctx.on('workspace/session-evict', async ({ sessionId }) => {
+      await this.evictSession(sessionId)
     })
     ctx.on('agent/created', ({ agent }) => {
       if (ctx.get('intranetModels')?.catalogStatus() === 'ok' && agent.model.current() !== undefined) {
@@ -316,6 +321,62 @@ export class SessionController extends TypertRemoteService {
       if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
       ctx.emit('api-session/activity', session.id, event.time)
     })
+  }
+
+  /**
+   * Release every resident Agent, Session, and derived cache for one Session
+   * and its live subagent descendants, then broadcast one `api-session/removed`
+   * event per released identity so connected Clients drop the rows instead of
+   * reclassifying them as Ungrouped. A live Agent is disposed through its
+   * factory handle; a stale Session without an Agent is detached directly.
+   * @param sessionId - Session identity being permanently deleted.
+   * @returns resolution after all resident state is released and announced.
+   */
+  async evictSession(sessionId: SessionId): Promise<void> {
+    const ids = new Set<SessionId>([sessionId])
+    let added = true
+    while (added) {
+      added = false
+      for (const session of this.ctx.sessions.list()) {
+        if (ids.has(session.id)) continue
+        const parent = session.header.parentSession
+        if (parent !== undefined && ids.has(parent)) {
+          ids.add(session.id)
+          added = true
+        }
+      }
+      for (const agent of this.ctx.agents.list()) {
+        if (ids.has(agent.id)) continue
+        const parent = agent.session.header.parentSession
+        if (parent !== undefined && ids.has(parent)) {
+          ids.add(agent.id)
+          added = true
+        }
+      }
+    }
+    for (const id of ids) this.evictingSessions.add(id)
+    const failures: unknown[] = []
+    try {
+      for (const id of ids) {
+        try {
+          await this.agents.evictSession(id)
+        } catch (error: unknown) {
+          failures.push(error)
+        }
+      }
+      for (const id of ids) {
+        if (this.ctx.sessions.get(id) === undefined && this.ctx.agents.get(id) === undefined) {
+          this.offlineClearedSessionModels.delete(id)
+          this.ctx.emit('api-session/removed', id)
+        }
+      }
+    } finally {
+      for (const id of ids) this.evictingSessions.delete(id)
+    }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `session-controller: evicting session "${sessionId}" failed`)
+    }
   }
 
   /**

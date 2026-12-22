@@ -16,6 +16,11 @@ services:
   enterprise-server:
     image: dsh-enterprise-server:0.1.1-offline
     pull_policy: never
+    # Docker init (tini) acts as PID 1 to reap zombie hosted `dsh web` children.
+    # The container deliberately has no hardcoded `user:`: it starts as root so
+    # the entrypoint can migrate legacy root-owned data volumes to 1000:1000 and
+    # then irreversibly drop privileges to the unprivileged `node` account.
+    init: true
     env_file:
       - ./enterprise-server.env
     environment:
@@ -26,14 +31,22 @@ services:
       # so an empty value here is only a hard startup error on a first start
       # with no database — exactly what load-and-deploy.sh pre-checks.
       DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}"
+      # Trust only the nginx reverse proxy in front of this service so it can
+      # forward the real client IP via X-Real-IP (仅信任前置 nginx 容器的固定
+      # 私有 IP，运维可通过 .env 覆写；同网段其他 IP 不被信任).
+      DSH_TRUSTED_PROXY_IPS: "${DSH_TRUSTED_PROXY_IPS:-172.30.0.10}"
     volumes:
       # SQLite database + Harness home survive upgrades on this bind mount.
       - ./data:/var/lib/dsh-enterprise
+      # Client installers published by ops; read-only and hot-swappable without restart.
+      - ./downloads:/var/lib/dsh-enterprise/downloads:ro
       # Native TLS on the container listener (the enterprise server rejects
       # plain HTTP on non-loopback binds); nginx verifies this hop with ca.pem.
       - ./server.crt:/certs/server.crt:ro
       - ./server.key:/certs/server.key:ro
       - ./ca.pem:/certs/ca.pem:ro
+    security_opt:
+      - no-new-privileges:true
     networks:
       - dsh-intranet
     restart: unless-stopped
@@ -51,6 +64,8 @@ services:
       - ./server.crt:/etc/nginx/certs/server.crt:ro
       - ./server.key:/etc/nginx/certs/server.key:ro
       - ./ca.pem:/etc/nginx/certs/ca.pem:ro
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       enterprise-server:
         condition: service_healthy
@@ -58,6 +73,7 @@ services:
       dsh-intranet:
         aliases:
           - harness.jz
+        ipv4_address: "${DSH_NGINX_INTRANET_IP:-172.30.0.10}"
     restart: unless-stopped
 
 networks:
@@ -67,3 +83,8 @@ networks:
     # 443. The network is NOT `internal: true` because the server must reach
     # intranet model upstream hosts; it still needs zero internet access at
     # deploy time (all images are pre-loaded with pull_policy: never).
+    # Fixed private IPAM subnet so nginx keeps a stable proxy address that
+    # enterprise-server can trust for X-Real-IP forwarding.
+    ipam:
+      config:
+        - subnet: "${DSH_INTRANET_SUBNET:-172.30.0.0/24}"

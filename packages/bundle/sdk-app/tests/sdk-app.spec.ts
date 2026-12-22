@@ -25,8 +25,9 @@ describe('dsh-sdk-app bundle', () => {
     expect(patches.find(patch => patch.id === 'tool-plugin-manager')).toMatchObject({ disabled: false })
     expect(patches.find(patch => patch.id === 'session-title-llm')).toMatchObject({ disabled: true })
     expect(patches.find(patch => patch.id === 'system-prompt')).toMatchObject({
-      config: { personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.' },
+      config: { personaPrefix: '你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。' },
     })
+    expect(JSON.stringify(patches.find(patch => patch.id === 'system-prompt'))).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     const rows = patches.flatMap(patch => patch.insert ?? [])
     expect(rows.find(row => row.id === 'sdk-app-startup')?.name).toBe('@deepseek-ai/dsh-sdk-app')
     expect(rows.find(row => row.id === 'sdk-jsonrpc-server')?.inject).toEqual(['sdkAppStartup', 'loader'])

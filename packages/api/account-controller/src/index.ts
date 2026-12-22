@@ -4,8 +4,8 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { isRunningEnterpriseTask } from '@deepseek-ai/dsh-identity-enterprise'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {
-  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseProfile,
-  EnterpriseSignInAttemptId, EnterpriseSignInInput,
+  EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseNotificationItem,
+  EnterpriseProfile, EnterpriseSignInAttemptId, EnterpriseSignInInput,
 } from '@deepseek-ai/dsh-identity-enterprise/types'
 
 /** Account commands and reconnect-safe state stream. */
@@ -29,6 +29,16 @@ export class AccountController extends TypertRemoteService {
   @Remote
   getProfile(): Promise<EnterpriseProfile | null> {
     return Promise.resolve(this.ctx.enterpriseIdentity.profile ?? null)
+  }
+
+  /**
+   * Pull published notifications for the signed-in account.
+   * @param signal - optional cancellation signal for the network request.
+   * @returns published notifications, or an empty list while signed out.
+   */
+  @Remote
+  listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]> {
+    return this.ctx.enterpriseIdentity.listNotifications(signal)
   }
 
   /**

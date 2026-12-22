@@ -24,11 +24,27 @@ const ACTION_LABELS: Record<string, string> = {
   'client_key.disable': '停用客户端密钥',
   'settings.update': '修改运行参数',
   'sessions.prune': '清理会话令牌',
+  'notification.create': '新建通知',
+  'notification.edit': '编辑通知',
+  'notification.publish': '发布推送通知',
+  'notification.unpublish': '下线通知',
+  'notification.delete': '删除通知',
+  'release.create': '新建客户端版本',
+  'release.update': '编辑版本说明',
+  'release.upload_init': '开始上传安装包',
+  'release.upload_complete': '完成上传安装包',
+  'release.upload_cancel': '取消上传安装包',
+  'release.artifact_delete': '删除安装包',
+  'release.publish': '发布客户端版本',
+  'release.rollback': '回滚客户端版本',
+  'release.deprecate': '下线作废客户端版本',
+  'release.delete': '删除客户端版本',
 }
 
 const CATEGORIES: [string, string][] = [
   ['admin', '管理员认证'], ['user', '用户'], ['company', '组织单位'], ['department', '部门'], ['model', '模型与上游 Key'],
-  ['client_key', '客户端密钥'], ['settings', '运行参数'], ['sessions', '会话维护'],
+  ['client_key', '客户端密钥'], ['settings', '运行参数'], ['sessions', '会话维护'], ['notification', '通知推送'],
+  ['release', '客户端版本'],
 ]
 
 /** Grouped select options for every recorded action. */
@@ -45,7 +61,9 @@ export function actionLabel(action: string): string {
 
 const SUMMARY_LABELS: Record<string, string> = {
   created: '成功', failed: '失败', pruned: '清理', active: '剩余有效', updated: '已更新', granted: '可用模型',
-  total: '共', errors: '异常',
+  total: '共', errors: '异常', description: '模型描述', modality: '识别模态', providerDisplayName: '供应商显示名称',
+  version: '版本', targetKey: '渠道', targetKeys: '渠道', filename: '文件', sizeBytes: '字节数', reason: '原因',
+  detachActivePointers: '强制解除生效',
 }
 
 /** Translate the server's `key=value` summaries. */
@@ -54,6 +72,8 @@ export function summaryText(summary: string | null): string {
   return summary.split(', ').map((part) => {
     if (part === 'ok=true') return '连通正常'
     if (part === 'ok=false') return '连通失败'
+    if (part === 'supportsImage=true') return '支持图片输入'
+    if (part === 'supportsImage=false') return '仅支持文本'
     const [key = '', value] = part.split('=', 2)
     const label = SUMMARY_LABELS[key]
     return label === undefined || value === undefined ? part : `${label} ${value}`
@@ -76,6 +96,9 @@ const ERROR_LABELS: Record<string, string> = {
   company_cycle: '上级单位成环', company_in_use: '单位仍被引用', company_not_found: '单位不存在',
   invalid_department: '部门不属于该单位', department_exists: '部门重名', department_in_use: '部门仍被引用',
   model_not_found: '模型不存在',
+  release_exists: '版本号重复', release_not_editable: '版本已作废', release_has_no_artifacts: '版本无安装包',
+  release_currently_active: '版本正在生效', upload_part_conflict: '分片序号冲突', checksum_mismatch: '校验和不匹配',
+  payload_too_large: '文件超出大小限制',
 }
 
 export function errorLabel(code: string | null): string {

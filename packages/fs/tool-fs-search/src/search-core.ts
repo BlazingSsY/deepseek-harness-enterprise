@@ -20,10 +20,10 @@
  */
 
 import { existsSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder } from '@deepseek-ai/dsh-sandbox'
 import { ItemRetainer, TextRetainer } from '@deepseek-ai/dsh-output-retention'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessOutputRead, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -220,48 +220,23 @@ export function resolveRgPath(): Promise<string> {
  * @param stderrMaxBytes - cap on the retained stderr diagnostic tail.
  * @returns the complete stdout, the zero-result flag, and the resolved workdir.
  */
-async function canonicalizeSearchPath(candidate: string): Promise<string> {
-  const abs = resolve(candidate)
-  const missing: string[] = []
-  let current = abs
-  while (true) {
-    try {
-      const real = await realpath(current)
-      return missing.length === 0 ? real : join(real, ...missing.reverse())
-    } catch {
-      const parent = dirname(current)
-      if (parent === current) return abs
-      missing.push(current.slice(parent.length).replace(/^[\\/]+/u, ''))
-      current = parent
-    }
-  }
-}
-
-function isSearchPathUnder(target: string, root: string): boolean {
-  const rel = process.platform === 'win32'
-    ? relative(root.toLowerCase(), target.toLowerCase())
-    : relative(root, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-}
-
 async function assertSearchWithinWorkspaceFence(toolName: string, workdir: string, argv: readonly string[]): Promise<void> {
-  const fenceRaw = process.env['DSH_WORKSPACE_ROOT']?.trim()
-  if (!fenceRaw) return
-  const fenceRoot = await canonicalizeSearchPath(fenceRaw)
-  const canonicalWorkdir = await canonicalizeSearchPath(workdir)
-  if (!isSearchPathUnder(canonicalWorkdir, fenceRoot)) {
+  const fenceRaw = hostedWorkspaceRoot()
+  if (fenceRaw === undefined) return
+  const fenceRoot = await canonicalizePathForFence(fenceRaw)
+  const canonicalWorkdir = await canonicalizePathForFence(workdir)
+  if (!(await isPathUnder(canonicalWorkdir, fenceRoot))) {
     throw new SearchError(`${toolName} search denied: working directory is outside hosted workspace root`, 'SEARCH_FAILED')
   }
   const sepIdx = argv.indexOf('--')
   if (sepIdx === -1) return
-  const positional = argv.slice(sepIdx + 1)
-  // In `grep`, the first positional argument after `--` is the pattern; remaining args are paths.
-  // In `glob` (`--files`), every positional argument after `--` is a search path.
-  const pathArgs = toolName === 'grep' ? positional.slice(1) : positional
+  // Both commands carry the pattern in a flag (`--regexp=...` or `--files`),
+  // so every positional argument after `--` is a search path.
+  const pathArgs = argv.slice(sepIdx + 1)
   for (const rawPath of pathArgs) {
     const candidate = isAbsolute(rawPath) ? rawPath : resolve(canonicalWorkdir, rawPath)
-    const canonical = await canonicalizeSearchPath(candidate)
-    if (!isSearchPathUnder(canonical, fenceRoot)) {
+    const canonical = await canonicalizePathForFence(candidate)
+    if (!(await isPathUnder(canonical, fenceRoot))) {
       throw new SearchError(`${toolName} search denied: path "${rawPath}" is outside hosted workspace root`, 'SEARCH_FAILED')
     }
   }

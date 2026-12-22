@@ -29,12 +29,27 @@ function derSet(items) {
 function derInteger(numOrBuf) {
   let buf;
   if (Buffer.isBuffer(numOrBuf)) {
-    buf = numOrBuf;
+    buf = Buffer.from(numOrBuf);
   } else {
-    let hex = numOrBuf.toString(16);
-    if (hex.length % 2 !== 0) hex = `0${hex}`;
-    buf = Buffer.from(hex, 'hex');
+    const num = Number(numOrBuf);
+    if (!Number.isFinite(num) || num < 0) {
+      throw new Error('DER INTEGER requires a non-negative number or Buffer');
+    }
+    if (Math.trunc(num) === 0) {
+      buf = Buffer.from([0x00]);
+    } else {
+      let hex = Math.trunc(num).toString(16);
+      if (hex.length % 2 !== 0) hex = `0${hex}`;
+      buf = Buffer.from(hex, 'hex');
+    }
   }
+  if (buf.length === 0) buf = Buffer.from([0x00]);
+  // DER INTEGER must be minimally encoded: strip redundant leading zero octets,
+  // then prepend a single 0x00 only when the first significant byte has its high bit set.
+  let start = 0;
+  while (start < buf.length - 1 && buf[start] === 0x00) start += 1;
+  buf = buf.subarray(start);
+  if (buf.length === 0) buf = Buffer.from([0x00]);
   if (buf[0] & 0x80) {
     buf = Buffer.concat([Buffer.from([0x00]), buf]);
   }
@@ -118,6 +133,22 @@ function buildBasicConstraintsExtension(isCa) {
   return encodeExtension('2.5.29.19', seq, true);
 }
 
+const EKU_NAME_TO_OID = {
+  serverAuth: '1.3.6.1.5.5.7.3.1',
+  clientAuth: '1.3.6.1.5.5.7.3.2',
+  codeSigning: '1.3.6.1.5.5.7.3.3',
+  emailProtection: '1.3.6.1.5.5.7.3.4',
+  timeStamping: '1.3.6.1.5.5.7.3.8',
+  anyExtendedKeyUsage: '2.5.29.37.0',
+};
+
+function buildExtendedKeyUsageExtension(purposeList) {
+  const oids = (Array.isArray(purposeList) ? purposeList : [purposeList])
+    .map((item) => EKU_NAME_TO_OID[item] || String(item))
+    .filter((item) => /^\d+(?:\.\d+)+$/u.test(item));
+  return encodeExtension('2.5.29.37', derSequence(oids.map((oid) => derOid(oid))), false);
+}
+
 function derToPem(derBuf) {
   const b64 = derBuf.toString('base64');
   const lines = b64.match(/.{1,64}/g) || [];
@@ -134,6 +165,9 @@ function createTestCertificate({
   isCa = false,
   dnsNames = [],
   ipAddresses = [],
+  extendedKeyUsage = null,
+  eku = null,
+  serialNumber = null,
   notBefore = new Date(Date.now() - 60 * 60 * 1000),
   notAfter = new Date(Date.now() + 24 * 60 * 60 * 1000),
 }) {
@@ -148,10 +182,17 @@ function createTestCertificate({
   if (dnsNames.length > 0 || ipAddresses.length > 0) {
     extensions.push(buildSanExtension(dnsNames, ipAddresses));
   }
+  const ekuValue = extendedKeyUsage !== null && extendedKeyUsage !== undefined ? extendedKeyUsage : eku;
+  if (ekuValue !== null && ekuValue !== undefined) {
+    extensions.push(buildExtendedKeyUsageExtension(ekuValue));
+  }
 
+  const serialValue = serialNumber !== null && serialNumber !== undefined
+    ? serialNumber
+    : crypto.randomBytes(12);
   const tbs = derSequence([
     derTag(0xa0, derInteger(2)), // v3
-    derInteger(crypto.randomBytes(12)),
+    derInteger(serialValue),
     derSha256WithRsaAlgId(),
     derName(issuerCommonName),
     derSequence([derUtcTime(notBefore), derUtcTime(notAfter)]),

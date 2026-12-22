@@ -21,6 +21,8 @@
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+DEPLOY_DIR="${DEPLOY_DIR%/}"
+DEPLOY_DIR="${DEPLOY_DIR:-/}"
 cd "$DEPLOY_DIR"
 
 log() { printf '[load-and-deploy] %s\n' "$*"; }
@@ -28,6 +30,37 @@ die() { printf '[load-and-deploy] ERROR: %s\n' "$*" >&2; exit 1; }
 
 command -v docker >/dev/null 2>&1 || die "docker is not installed"
 docker compose version >/dev/null 2>&1 || die "docker compose v2 is not available"
+
+# ---------------------------------------- CA private key hygiene (fail-closed)
+# Root CA private keys and PKCS#12/PFX containers MUST NEVER be present in the
+# server deployment bundle. Any legacy copy, extended key filename, or symlink
+# aborts deployment BEFORE integrity verification; nothing is moved or copied
+# to another location on the production server.
+reject_forbidden_ca_keys() {
+  while IFS= read -r -d '' hit; do
+    local rel="${hit#"$DEPLOY_DIR"/}"
+    if [ -L "$hit" ]; then
+      die "refusing to deploy: symbolic link found in bundle: $rel"
+    fi
+    die "refusing to deploy: forbidden CA private key found in bundle: $rel"
+  done < <(find "$DEPLOY_DIR" \
+    \( -path "$DEPLOY_DIR/data" -o -path "$DEPLOY_DIR/downloads" \) -prune \
+    -o \( -type l -o \( -type f \( \
+      -iname 'ca.key' -o -iname '*.ca.key' \
+      -o -iname 'ca.key.pem' -o -iname '*.ca.key.pem' \
+      -o -iname 'ca-key.pem' -o -iname 'ca_key.pem' \
+      -o -iname 'cakey.pem' -o -iname 'ca_private.key' \
+      -o -iname 'rootca.key' -o -iname 'root-ca.key' -o -iname 'root_ca.key' \
+      -o -iname 'rootca-key.pem' -o -iname 'root-ca-key.pem' -o -iname 'root_ca_key.pem' -o -iname 'rootca_key.pem' \
+      -o -iname 'intermediateca.key' -o -iname 'intermediate-ca.key' -o -iname 'intermediate_ca.key' \
+      -o -iname 'intermediate-ca-key.pem' -o -iname 'intermediate_ca_key.pem' \
+      -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.p8' -o -iname '*.jks' \
+    \) \) \) -print0)
+}
+reject_forbidden_ca_keys
+if [ -f SHA256SUMS.txt ] && grep -Eqi '[[:space:]](\*|\./)?([^[:space:]]*/)?(([^[:space:]]*\.)?ca\.key(\.pem)?|ca[-_]?key\.pem|ca_private\.key|(root|intermediate)[-_]?ca([-_]?key\.pem|\.key(\.pem)?)|[^[:space:]]*\.(p12|pfx|p8|jks))$' SHA256SUMS.txt; then
+  die "refusing to deploy: SHA256SUMS.txt references a forbidden CA private key; regenerate the bundle without the CA private key"
+fi
 
 # ---------------------------------------------------------------- integrity
 log "verifying SHA256SUMS.txt against the bundle contents"
@@ -91,6 +124,18 @@ done
   # e.g. Windows bind mounts, cannot represent it).
   chmod 700 data 2>/dev/null || log "NOTE: could not chmod 700 ./data on this host; the container entrypoint enforces it"
 }
+
+# Client installer mount: create ./downloads and keep files world-readable
+# inside the container. An empty directory is fine; the portal shows the
+# friendly "no package uploaded yet" state instead of blocking deployment.
+mkdir -p ./downloads
+chmod 755 ./downloads 2>/dev/null || log "NOTE: could not chmod 755 ./downloads on this host"
+find ./downloads -maxdepth 1 -type f -exec chmod 644 {} + 2>/dev/null \
+  || log "NOTE: could not chmod 644 files in ./downloads on this host"
+if ! find ./downloads -maxdepth 1 -type f \( -name 'jz-harness_*.deb' -o -name 'jz-harness-*.AppImage.tar.gz' \
+  -o -name 'jizai-harness-win*-setup-x64.exe' -o -name 'jizai-harness-win*-portable-x64.zip' \) | grep -q .; then
+  log "NOTE: ./downloads has no recognized client installers yet; the portal will show 暂未上传安装包 until packages are added"
+fi
 
 # -------------------------------------------------------------------- start
 log "starting docker compose up -d (no image pulls: pull_policy never)"

@@ -1,23 +1,12 @@
 [
   {
-    "label": "About JZ Harness",
-    "role": "about"
+    "label": "About JZ Harness"
   },
   {
     "type": "separator"
   },
   {
     "label": "Check for Updates…"
-  },
-  {
-    "label": "Manage dsh Command…"
-  },
-  {
-    "type": "separator"
-  },
-  {
-    "role": "toggleDevTools",
-    "label": "Developer tools"
   },
   {
     "type": "separator"

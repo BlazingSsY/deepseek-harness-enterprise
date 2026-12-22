@@ -435,6 +435,13 @@ abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
 abstract refreshCompanies(): Promise<EnterpriseAccountView>
 
 /**
+ * Pull published client notifications for the signed-in account.
+ * @param signal - optional cancellation signal for the network request.
+ * @returns published notifications, or an empty list while signed out.
+ */
+abstract listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]>
+
+/**
  * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
  * @param signal - optional cancellation signal for the caller's wait.
  * @returns an access token for the Host request.
@@ -449,7 +456,7 @@ abstract accessToken(signal?: AbortSignal): Promise<string>
  * @param serverCode - rejection code from the gateway, when available.
  * @throws EnterpriseIdentityError when the local credential cannot be removed.
  */
-abstract invalidateAccessToken( token: string, serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled', ): Promise<void>
+abstract invalidateAccessToken( token: string, serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled' | 'password_change_required', ): Promise<void>
 ```
 
 Source: [`packages/credentials/identity-enterprise/src/index.ts`](../../packages/credentials/identity-enterprise/src/index.ts)

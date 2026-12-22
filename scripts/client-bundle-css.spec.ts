@@ -258,7 +258,7 @@ describe('client bundle CSS Modules', () => {
       }).code.toString()
       // Verify every custom property with color-mix()/light-dark() is inside @supports.
       const withoutSupports = compiled.replace(/@supports\s*\([^)]*color-mix\([^)]*\)[^)]*\)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '')
-      expect(withoutSupports, `${file} has unguarded custom property color-mix()`).not.toMatch(/--[a-zA-Z0-9_-]+:[^;}]*(?:color-mix|light-dark)\(/i)
+      expect(withoutSupports, `${file} has unguarded custom property color-mix()`).not.toMatch(/--[a-z0-9_-]+:[^;}]*(?:color-mix|light-dark)\(/i)
     }
     expect(checked).toBeGreaterThanOrEqual(28)
   })

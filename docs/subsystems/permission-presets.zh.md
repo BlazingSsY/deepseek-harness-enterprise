@@ -86,7 +86,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.permissionPresets` — `PermissionPresetService`
 
-Owns the deployment's configured permission presets, the fixed Auto integration hook, and their write path. Requires a confining `ctx.shell` executor and `ctx.approval`; unmatched knob values are reported as CUSTOM_PRESET, not an error.
+Owns the deployment's configured permission presets, the fixed Auto integration hook, and their write path. Requires the shared `ctx.sandboxPolicy`, `ctx.approval`, and Agent registry; an optional confining `ctx.shell` executor supplies the boot-time default sandbox mode when present, otherwise the policy service's deployment default is used. Unmatched knob values are reported as CUSTOM_PRESET, not an error.
 
 ```ts cordis-catalog
 /**

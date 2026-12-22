@@ -10,6 +10,7 @@ import { SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client
 import type { WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type { HostObservable, PropsRenderSlots, StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ShortcutCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { RemoteError, StaticRemoteAccess, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
@@ -17,6 +18,7 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
+  type ArchivedSessionsInjected,
   type ArchiveSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type RowToastInjected, type SessionArchiveConfirmInjected, type SessionRenameDialogInjected,
   type WorkspaceViewStoreHandle,
@@ -28,6 +30,7 @@ import { SessionRenameDialog } from '../src/client/session-actions/RenameSession
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
 import type { ArchiveToastInjected, ToastDisplayInjected } from '../src/client/contract/toast.ts'
 import { WorkspacePicker } from '../src/client/WorkspacePicker.tsx'
+import { ArchivedSessionsSection } from '../src/client/ArchivedSessionsSection.tsx'
 import { FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
 import { apply as hostApply } from '../src/index.ts'
@@ -130,6 +133,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   const subscribe = () => () => {}
   const workspacesSubscribe = vi.fn(subscribe)
   const initializeDefault = vi.fn(async (): Promise<WorkspaceView | undefined> => undefined)
+  const unarchiveSession = vi.fn(async () => undefined)
+  const deleteArchivedSessions = vi.fn(async () => undefined)
   ctx.provide('workspaces', {
     list: { getSnapshot: () => workspaceSnapshot, subscribe: workspacesSubscribe },
     create,
@@ -138,7 +143,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     delete: vi.fn(async () => undefined),
     insertBefore: vi.fn(async () => undefined),
     archiveSession: vi.fn(async () => undefined),
-    unarchiveSession: vi.fn(async () => undefined),
+    unarchiveSession,
+    deleteArchivedSessions,
     pinSession,
     unpinSession,
     insertSessionBefore: vi.fn(async () => ({})),
@@ -170,13 +176,13 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   return {
     ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, commands, accessSource, whenResourceAccess, stopGuard,
     retain, using, selectPanel, search, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
-    workspacesSubscribe, initializeDefault, history, scope, sessionOf,
+    workspacesSubscribe, initializeDefault, unarchiveSession, deleteArchivedSessions, history, scope, sessionOf,
     setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaceSnapshot = snapshot },
     setSessions: (snapshot: SessionListState): void => { sessionSnapshot = snapshot },
   }
 }
 
-type HoleName = 'sidebar.workspaces' | 'conversation.hero.workspace' | 'conversation.empty.workspace' | 'shell.overlay'
+type HoleName = 'sidebar.workspaces' | 'conversation.hero.workspace' | 'conversation.empty.workspace' | 'shell.overlay' | 'settings.section'
 
 const MENU_ITEM = 'sidebar.workspaces.session.menu.item'
 const ROW_ACTION = 'sidebar.workspaces.session.row.action'
@@ -185,7 +191,7 @@ type RowListName = typeof MENU_ITEM | typeof ROW_ACTION | 'shell.overlay'
 /** Declare any subset of the holes with a single root registration ('root' is a single slot); the overlay is a list. */
 function declare(slots: SlotRegistry, ...names: HoleName[]): () => void {
   const children = Object.fromEntries([...names, 'contextMenu.content', 'contextMenu.icon'].map(name => [
-    name, { kind: name === 'shell.overlay' ? 'list' : name.startsWith('contextMenu.') ? 'keyed' : 'single', scope: 'root',
+    name, { kind: name === 'shell.overlay' || name === 'settings.section' ? 'list' : name.startsWith('contextMenu.') ? 'keyed' : 'single', scope: 'root',
       ...name === 'contextMenu.icon' ? { inline: true } : {} },
   ]))
   return slots.register({ name: 'root', children } as never, () => null)
@@ -308,6 +314,40 @@ describe('ui-workspace apply', () => {
     expect(after.slots.entries(MENU_ITEM)).toHaveLength(0)
     expect(after.slots.entries(ROW_ACTION)).toHaveLength(2)
     expect(after.slots.entries('shell.overlay')).toHaveLength(3)
+  })
+
+  it('registers the archived-sessions settings section and wires its remote callbacks', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    const items = [{
+      sessionId: sid('archived'), title: 'Archived', createdAt: 1, updatedAt: 2,
+      workspaceExists: false,
+    }]
+    const listArchivedSessions = vi.fn()
+      .mockResolvedValueOnce({ ok: true, value: { items } })
+      .mockResolvedValueOnce({ ok: false, error: { code: 'gateway/internal', message: 'list down' } })
+    Object.assign(b.ctx.remote, { workspace: { listArchivedSessions } })
+    declare(b.slots, 'sidebar.workspaces', 'settings.section')
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+
+    const section = b.slots.entries('settings.section').find(row => row.options.id === 'archived-sessions')!
+    expect(section.component).toBe(ArchivedSessionsSection)
+    expect(section.locale).toBe('workspace')
+    expect(resolveSlotLabel(section.options.label)).toBe('已归档会话')
+    const face = faceOf(section) as ArchivedSessionsInjected
+    await expect(face.listArchivedSessions()).resolves.toEqual(items)
+    await expect(face.listArchivedSessions()).rejects.toThrow('gateway/internal: list down')
+    await face.restoreArchivedSession(sid('archived'))
+    expect(b.unarchiveSession).toHaveBeenCalledWith(sid('archived'), undefined)
+    await face.restoreArchivedSession(sid('archived'), 'target' as WorkspaceId)
+    expect(b.unarchiveSession).toHaveBeenLastCalledWith(sid('archived'), 'target')
+    await expect(face.deleteArchivedSessions([sid('archived')])).resolves.toBeUndefined()
+    expect(b.deleteArchivedSessions).toHaveBeenLastCalledWith([sid('archived')])
+    b.deleteArchivedSessions.mockRejectedValueOnce(new Error('delete refused'))
+    await expect(face.deleteArchivedSessions([sid('archived')])).rejects.toThrow('delete refused')
+    await fiber.dispose()
+    expect(b.slots.entries('settings.section')).toEqual([])
   })
 
   it('declares the two Session row lists and registers the shipped actions and overlay surfaces into them', async () => {

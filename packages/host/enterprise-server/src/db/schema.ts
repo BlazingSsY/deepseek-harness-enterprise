@@ -7,10 +7,25 @@ import type { EnterpriseDbConfig } from '../types.ts'
 import { seedEnterpriseDb } from './repository.ts'
 
 /** Enterprise SQLite layout version stored in PRAGMA user_version. */
-export const ENTERPRISE_SERVER_SCHEMA_VERSION = 3
+export const ENTERPRISE_SERVER_SCHEMA_VERSION = 8
+
+/** Default maximum password age in days before a forced change. */
+export const DEFAULT_PASSWORD_MAX_AGE_DAYS = 90
+
+/** Inclusive minimum accepted for the password maximum age setting in days. */
+export const PASSWORD_MAX_AGE_DAYS_MIN = 1
+
+/** Inclusive maximum accepted for the password maximum age setting in days. */
+export const PASSWORD_MAX_AGE_DAYS_MAX = 3650
 
 /** Default upstream request timeout seeded into settings when no startup value is configured. */
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 30_000
+
+/** Default provider display name shown in the clients' model catalog. */
+export const DEFAULT_PROVIDER_DISPLAY_NAME = '机载'
+
+/** Inclusive maximum character length accepted for the client provider display name. */
+export const PROVIDER_DISPLAY_NAME_MAX_LENGTH = 40
 
 const BUSY_TIMEOUT_MS = 5_000
 
@@ -273,6 +288,27 @@ const MODELS_V3_TABLE_SQL = `
   ) STRICT;
 `
 
+/** Model table with the schema v6 administrator description column. */
+const MODELS_V6_TABLE_SQL = `
+  CREATE TABLE __NAME__ (
+    id TEXT PRIMARY KEY,
+    display_name TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    upstream_base_url TEXT NOT NULL,
+    upstream_api_key TEXT NOT NULL,
+    upstream_key_last4 TEXT,
+    upstream_model TEXT NOT NULL,
+    context_length INTEGER NOT NULL,
+    max_output_tokens INTEGER,
+    supports_tools INTEGER NOT NULL,
+    supports_image INTEGER NOT NULL,
+    supports_reasoning INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('online', 'offline')),
+    visibility TEXT NOT NULL CHECK (visibility IN ('all', 'companies')),
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+`
+
 const MODEL_GRANTS_V3_TABLE_SQL = `
   CREATE TABLE model_grants (
     model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
@@ -313,8 +349,11 @@ const SETTINGS_TABLE_SQL = `
   ) STRICT;
 `
 
-/** Complete schema v3 layout applied to a fresh version-zero database. */
-const SCHEMA_V3_SQL = `
+/**
+ * Complete schema v3 layout. Exported so the v3 -> v4 migration regression test
+ * can build a real v3 database file and upgrade it through {@link openEnterpriseDb}.
+ */
+export const SCHEMA_V3_SQL = `
   ${ORG_TABLES_SQL}
 
   ${USERS_V3_TABLE_SQL.replace('__NAME__', 'users')}
@@ -332,9 +371,248 @@ const SCHEMA_V3_SQL = `
   ${AUDIT_LOGS_TABLE_SQL}
 `
 
+/** Notification tables introduced in schema v4, shared by the fresh layout and the migration. */
+const SYSTEM_NOTIFICATIONS_TABLE_SQL = `
+  CREATE TABLE system_notifications (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    version_tag TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'published', 'unpublished')),
+    published_at INTEGER,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX idx_system_notifications_published ON system_notifications(status, published_at DESC);
+`
+
+/** Token usage daily aggregate table introduced in schema v5, shared by the fresh layout and the migration. */
+const TOKEN_USAGE_DAILY_TABLE_SQL = `
+  CREATE TABLE token_usage_daily (
+    day_key TEXT NOT NULL,
+    company_id TEXT NOT NULL,
+    department_id TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    model_display_name TEXT NOT NULL DEFAULT '',
+    company_name_snapshot TEXT NOT NULL DEFAULT '',
+    department_name_snapshot TEXT NOT NULL DEFAULT '',
+    request_count INTEGER NOT NULL DEFAULT 0,
+    exact_request_count INTEGER NOT NULL DEFAULT 0,
+    estimated_request_count INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    first_request_at INTEGER NOT NULL,
+    last_request_at INTEGER NOT NULL,
+    PRIMARY KEY (day_key, company_id, department_id, user_id, model_id)
+  ) STRICT;
+
+  CREATE INDEX idx_token_usage_daily_day_company ON token_usage_daily(day_key, company_id, department_id);
+  CREATE INDEX idx_token_usage_daily_model ON token_usage_daily(model_id, day_key);
+  CREATE INDEX idx_token_usage_daily_company ON token_usage_daily(company_id, day_key);
+`
+
+/**
+ * Complete schema v4 layout. Exported so the v4 -> v5 migration regression test
+ * can build a real v4 database file and upgrade it through {@link openEnterpriseDb}.
+ */
+export const SCHEMA_V4_SQL = `
+  ${SCHEMA_V3_SQL}
+
+  ${SYSTEM_NOTIFICATIONS_TABLE_SQL}
+`
+
+/** Complete schema v5 layout. Exported so the v5 -> v6 migration regression test
+ * can build a real v5 database file and upgrade it through {@link openEnterpriseDb}. */
+export const SCHEMA_V5_SQL = `
+  ${SCHEMA_V4_SQL}
+
+  ${TOKEN_USAGE_DAILY_TABLE_SQL}
+`
+
+/**
+ * Historical schema v6 layout. Exported so the v6 -> v7 migration regression test
+ * can build a real v6 database file and upgrade it through {@link openEnterpriseDb}.
+ */
+export const SCHEMA_V6_SQL = `
+  ${ORG_TABLES_SQL}
+
+  ${USERS_V3_TABLE_SQL.replace('__NAME__', 'users')}
+
+  ${MODELS_V6_TABLE_SQL.replace('__NAME__', 'models')}
+
+  ${MODEL_GRANTS_V3_TABLE_SQL}
+
+  ${CLIENT_KEYS_TABLE_SQL}
+
+  ${REFRESH_TOKENS_TABLE_SQL}
+
+  ${SETTINGS_TABLE_SQL}
+
+  ${AUDIT_LOGS_TABLE_SQL}
+
+  ${SYSTEM_NOTIFICATIONS_TABLE_SQL}
+
+  ${TOKEN_USAGE_DAILY_TABLE_SQL}
+`
+
+/** Users table template with the schema v7 credential change timestamp column. */
+const USERS_V7_TABLE_SQL = USERS_V3_TABLE_SQL.replace(
+  '    must_change_password INTEGER NOT NULL,\n',
+  '    must_change_password INTEGER NOT NULL,\n    password_changed_at INTEGER NOT NULL DEFAULT 0,\n',
+)
+
+const SETTINGS_V7_CHECK = `
+    CHECK (
+      key NOT IN (
+        'lock_threshold',
+        'lock_seconds',
+        'access_ttl_seconds',
+        'refresh_ttl_seconds',
+        'upstream_timeout_ms',
+        'password_max_age_days'
+      )
+      OR (value NOT GLOB '*[^0-9]*' AND CAST(value AS INTEGER) >= 1)
+    )
+`
+
+const SETTINGS_V7_TABLE_SQL = `
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    ${SETTINGS_V7_CHECK}
+  ) STRICT;
+`
+
+/**
+ * Complete schema v7 layout. Exported so migration tests can inspect the fresh
+ * layout with the password change timestamp and maximum age setting.
+ */
+export const SCHEMA_V7_SQL = `
+  ${ORG_TABLES_SQL}
+
+  ${USERS_V7_TABLE_SQL.replace('__NAME__', 'users')}
+
+  ${MODELS_V6_TABLE_SQL.replace('__NAME__', 'models')}
+
+  ${MODEL_GRANTS_V3_TABLE_SQL}
+
+  ${CLIENT_KEYS_TABLE_SQL}
+
+  ${REFRESH_TOKENS_TABLE_SQL}
+
+  ${SETTINGS_V7_TABLE_SQL}
+
+  ${AUDIT_LOGS_TABLE_SQL}
+
+  ${SYSTEM_NOTIFICATIONS_TABLE_SQL}
+
+  ${TOKEN_USAGE_DAILY_TABLE_SQL}
+`
+
+/** Client release tables introduced in schema v8, shared by the fresh layout and the migration. */
+const CLIENT_RELEASE_TABLES_SQL = `
+  CREATE TABLE client_releases (
+    id TEXT PRIMARY KEY,
+    app_version TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    display_version TEXT NOT NULL UNIQUE,
+    release_notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('draft', 'published', 'deprecated')),
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    published_at INTEGER,
+    UNIQUE (app_version, revision)
+  ) STRICT;
+
+  CREATE INDEX client_releases_status_updated ON client_releases(status, updated_at DESC);
+
+  CREATE TABLE client_release_artifacts (
+    id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL REFERENCES client_releases(id) ON DELETE CASCADE,
+    target_key TEXT NOT NULL CHECK (target_key IN (
+      'win-x64-nsis', 'win-x64-portable-zip',
+      'kylin-x64-deb', 'kylin-x64-appimage',
+      'kylin-arm64-deb', 'kylin-arm64-appimage'
+    )),
+    platform TEXT NOT NULL CHECK (platform IN ('windows', 'linux')),
+    arch TEXT NOT NULL CHECK (arch IN ('x64', 'arm64')),
+    package_type TEXT NOT NULL CHECK (package_type IN ('nsis', 'portable-zip', 'deb', 'appimage')),
+    filename TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    uploaded_by TEXT NOT NULL,
+    uploaded_at INTEGER NOT NULL,
+    UNIQUE (release_id, target_key)
+  ) STRICT;
+
+  CREATE INDEX client_release_artifacts_release ON client_release_artifacts(release_id);
+
+  CREATE TABLE client_release_pointers (
+    target_key TEXT PRIMARY KEY CHECK (target_key IN (
+      'win-x64-nsis', 'win-x64-portable-zip',
+      'kylin-x64-deb', 'kylin-x64-appimage',
+      'kylin-arm64-deb', 'kylin-arm64-appimage'
+    )),
+    release_id TEXT NOT NULL REFERENCES client_releases(id),
+    artifact_id TEXT NOT NULL REFERENCES client_release_artifacts(id),
+    is_rollback INTEGER NOT NULL DEFAULT 0 CHECK (is_rollback IN (0, 1)),
+    updated_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE client_release_uploads (
+    id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL REFERENCES client_releases(id) ON DELETE CASCADE,
+    target_key TEXT NOT NULL CHECK (target_key IN (
+      'win-x64-nsis', 'win-x64-portable-zip',
+      'kylin-x64-deb', 'kylin-x64-appimage',
+      'kylin-arm64-deb', 'kylin-arm64-appimage'
+    )),
+    filename TEXT NOT NULL,
+    declared_size_bytes INTEGER NOT NULL CHECK (declared_size_bytes > 0),
+    expected_sha256 TEXT CHECK (expected_sha256 IS NULL OR length(expected_sha256) = 64),
+    received_bytes INTEGER NOT NULL DEFAULT 0 CHECK (received_bytes >= 0),
+    next_part_index INTEGER NOT NULL DEFAULT 0 CHECK (next_part_index >= 0),
+    temp_relative_path TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX client_release_uploads_expires ON client_release_uploads(expires_at);
+`
+
+/**
+ * Complete schema v8 layout. Exported so migration tests can inspect the fresh
+ * layout containing the client release, artifact, pointer, and upload tables.
+ */
+export const SCHEMA_V8_SQL = `
+  ${SCHEMA_V7_SQL}
+
+  ${CLIENT_RELEASE_TABLES_SQL}
+`
+
+/**
+ * Apply the v7 -> v8 client release migration inside the caller's transaction:
+ * create the four release tables and their indexes without touching any
+ * existing enterprise data.
+ * @param db - Open database with the v7 layout and an active transaction.
+ */
+export function migrateV7ToV8(db: DatabaseSync): void {
+  db.exec(CLIENT_RELEASE_TABLES_SQL)
+}
+
 function readSupportedVersion(db: DatabaseSync): number {
   const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
-  if (version !== 0 && version !== 1 && version !== 2 && version !== ENTERPRISE_SERVER_SCHEMA_VERSION) {
+  if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5
+      && version !== 6 && version !== 7 && version !== ENTERPRISE_SERVER_SCHEMA_VERSION) {
     throw new EnterpriseDbError(
       'schema-version-mismatch',
       'Enterprise database schema version ' + String(version)
@@ -467,10 +745,10 @@ function newOrgId(prefix: string): string {
 function migrateV2ToV3(db: DatabaseSync): void {
   // Read every legacy row first: the rebuilt tables are swapped in below, so
   // the migration computes all derived data from this in-memory snapshot.
-  const users = db.prepare('SELECT * FROM users').all() as unknown as LegacyUserRow[]
-  const models = db.prepare('SELECT * FROM models').all() as unknown as LegacyModelRow[]
-  const grants = db.prepare('SELECT model_id, kind, value FROM model_grants').all() as unknown as LegacyGrantRow[]
-  const refreshTokens = db.prepare('SELECT * FROM refresh_tokens').all() as unknown as LegacyRefreshTokenRow[]
+  const users = db.prepare('SELECT * FROM users').all() as LegacyUserRow[]
+  const models = db.prepare('SELECT * FROM models').all() as LegacyModelRow[]
+  const grants = db.prepare('SELECT model_id, kind, value FROM model_grants').all() as LegacyGrantRow[]
+  const refreshTokens = db.prepare('SELECT * FROM refresh_tokens').all() as LegacyRefreshTokenRow[]
   const now = Date.now()
 
   // Normalize company and department text into organization records.
@@ -598,6 +876,62 @@ function migrateV2ToV3(db: DatabaseSync): void {
   }
 }
 
+/**
+ * Apply the v3 -> v4 notification migration inside the caller's transaction:
+ * create the notification table and its published index without touching any
+ * existing enterprise data.
+ * @param db - Open database with the v3 layout and an active transaction.
+ */
+function migrateV3ToV4(db: DatabaseSync): void {
+  db.exec(SYSTEM_NOTIFICATIONS_TABLE_SQL)
+}
+
+/**
+ * Apply the v4 -> v5 token usage migration inside the caller's transaction:
+ * create the daily aggregate table and its query indexes without touching any
+ * existing enterprise data.
+ * @param db - Open database with the v4 layout and an active transaction.
+ */
+function migrateV4ToV5(db: DatabaseSync): void {
+  db.exec(TOKEN_USAGE_DAILY_TABLE_SQL)
+}
+
+/**
+ * Apply the v5 -> v6 model description migration inside the caller's transaction:
+ * add the administrator description column with an empty default so every
+ * existing model retains its configuration and grants.
+ * @param db - Open database with the v5 layout and an active transaction.
+ */
+function migrateV5ToV6(db: DatabaseSync): void {
+  db.exec("ALTER TABLE models ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+}
+
+/**
+ * Apply the v6 -> v7 password age migration inside the caller's transaction:
+ * add the credential change timestamp column, backfill existing accounts to the
+ * migration time so upgrades never lock them immediately, rebuild settings with
+ * the widened numeric CHECK constraint, and seed the 90-day maximum age policy.
+ * @param db - Open database with the v6 layout and an active transaction.
+ * @param now - Migration time in Unix milliseconds used to backfill existing accounts.
+ */
+export function migrateV6ToV7(db: DatabaseSync, now: number = Date.now()): void {
+  db.exec('ALTER TABLE users ADD COLUMN password_changed_at INTEGER NOT NULL DEFAULT 0')
+  db.prepare('UPDATE users SET password_changed_at = ?').run(now)
+  db.exec(`
+    CREATE TABLE settings_v7 (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      ${SETTINGS_V7_CHECK}
+    ) STRICT;
+    INSERT INTO settings_v7 (key, value) SELECT key, value FROM settings;
+    DROP TABLE settings;
+    ALTER TABLE settings_v7 RENAME TO settings;
+  `)
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES ('password_max_age_days', '90') ON CONFLICT(key) DO NOTHING",
+  ).run()
+}
+
 function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
   if (readSupportedVersion(db) === ENTERPRISE_SERVER_SCHEMA_VERSION) return
 
@@ -614,13 +948,43 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
           'Set bootstrapAdminPassword to initialize the enterprise database.',
         )
       }
-      db.exec(SCHEMA_V3_SQL)
+      db.exec(SCHEMA_V8_SQL)
       seedEnterpriseDb(db, bootstrapAdminUsername, bootstrapAdminPassword, config.upstreamTimeoutMs)
     } else if (version === 1) {
       migrateV1ToV2(db, config)
       migrateV2ToV3(db)
+      migrateV3ToV4(db)
+      migrateV4ToV5(db)
+      migrateV5ToV6(db)
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
     } else if (version === 2) {
       migrateV2ToV3(db)
+      migrateV3ToV4(db)
+      migrateV4ToV5(db)
+      migrateV5ToV6(db)
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
+    } else if (version === 3) {
+      migrateV3ToV4(db)
+      migrateV4ToV5(db)
+      migrateV5ToV6(db)
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
+    } else if (version === 4) {
+      migrateV4ToV5(db)
+      migrateV5ToV6(db)
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
+    } else if (version === 5) {
+      migrateV5ToV6(db)
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
+    } else if (version === 6) {
+      migrateV6ToV7(db)
+      migrateV7ToV8(db)
+    } else {
+      migrateV7ToV8(db)
     }
     db.exec('PRAGMA user_version = ' + String(ENTERPRISE_SERVER_SCHEMA_VERSION))
     db.exec('COMMIT')
@@ -632,8 +996,8 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
 
 /**
  * Open enterprise persistence with foreign keys enabled and WAL on disk.
- * Bootstrap a version-zero database atomically and migrate version-one and
- * version-two databases to the current layout in one transaction. On POSIX,
+ * Bootstrap a version-zero database atomically and migrate version-one through
+ * version-seven databases to the current layout in one transaction. On POSIX,
  * validate ownership, permissions, and entry types before creating a file or
  * opening an existing file. Read an existing file's schema version before
  * opening it for writing. A failed open closes its connection and rolls back

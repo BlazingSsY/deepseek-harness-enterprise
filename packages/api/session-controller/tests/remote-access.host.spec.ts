@@ -87,8 +87,8 @@ async function harness(): Promise<{
   await ctx.plugin(TypertRegistry)
   await mountAgentLoopTestDependencies(ctx)
   const loop = await mountAgentLoopTestHarness(ctx)
-  const shared = await loop.create(SHARED, {}, { cwd: '/tmp' })
-  const hidden = await loop.create(PRIVATE, {}, { cwd: '/tmp' })
+  const shared = await loop.create(SHARED, { provider: 'p', model: 'm' }, { cwd: '/tmp' })
+  const hidden = await loop.create(PRIVATE, { provider: 'p', model: 'm' }, { cwd: '/tmp' })
   const controller = await createSessionTestController(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
   const as = (principal: Principal, method: string): Context => {
     const invocation: RemoteInvocation = {
@@ -250,7 +250,9 @@ describe('Session Controller access', () => {
   })
 
   it('records a non-owner caller on the prompt source and leaves owner sources unchanged', async () => {
-    const { shared, as } = await harness()
+    const { ctx, shared, as } = await harness()
+    vi.spyOn(ctx.llm, 'listProviders').mockReturnValue([{ id: 'p', name: 'P' }] as never)
+    vi.spyOn(ctx.llm, 'listModels').mockResolvedValue([{ id: 'm', name: 'M' }] as never)
     const signal = new AbortController().signal
     const prompt = (principal: Principal, requestId: string) => as(principal, 'prompt').sessionController.prompt({
       sessionId: SHARED,

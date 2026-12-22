@@ -90,7 +90,15 @@ COPY --from=builder /out /app
 #   docker compose exec enterprise-server node /app/register-client-key.mjs
 COPY docker-entrypoint.mjs register-client-key.mjs /app/
 
-# State volume: SQLite database, Harness home (profile state).
+# Ensure every runtime file is readable/executable by the unprivileged node
+# account (UID/GID 1000:1000). The container intentionally starts as root via
+# the entrypoint (no hardcoded USER node) so legacy root-owned data volumes
+# can be migrated before privileges are irreversibly dropped for the server
+# process and all hosted `dsh web` children.
+RUN chmod -R a+rX /app
+
+# State volume: SQLite database, Harness home (profile state). The entrypoint
+# migrates ownership to 1000:1000 and enforces mode 0700/0600 at startup.
 RUN mkdir -p /var/lib/dsh-enterprise && chmod 700 /var/lib/dsh-enterprise
 VOLUME /var/lib/dsh-enterprise
 
@@ -99,12 +107,13 @@ VOLUME /var/lib/dsh-enterprise
 # published to the host directly (nginx terminates TLS on 443 in front).
 EXPOSE 18088
 
-# Healthcheck: same interface discovery as the entrypoint, hitting
-# https://<container-ipv4>:18088/healthz (native TLS; a liveness probe may
-# skip certificate-name verification because the certificate is issued for
-# harness.jz, not the dynamic container IP — nginx verifies the real hop
-# with ca.pem). Answers 200 {"ok":true}.
+# Healthcheck: the entrypoint's --healthcheck path drops privileges to
+# 1000:1000 first when invoked as root (never touches the data directory) using
+# the same interface discovery, hitting https://<container-ipv4>:18088/healthz
+# (native TLS; a liveness probe skips certificate-name verification because the
+# certificate is issued for harness.jz, not the dynamic container IP — nginx verifies the
+# real hop with ca.pem). Answers 200 {"ok":true}.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=5 \
-  CMD node -e "process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';const a=Object.values(require('os').networkInterfaces()).flat().find(i=>i&&i.family==='IPv4'&&!i.internal);if(!a)process.exit(1);fetch('https://'+a.address+':'+(process.env.DSH_ENTERPRISE_PORT||'18088')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node /app/docker-entrypoint.mjs --healthcheck
 
 ENTRYPOINT ["node", "/app/docker-entrypoint.mjs"]

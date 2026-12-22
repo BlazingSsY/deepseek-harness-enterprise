@@ -118,7 +118,7 @@
         # Enterprise office-assistant persona (IDN-02): pure literal default
         # with no template variables; DSH_SYSTEM_PROMPT keeps letting a
         # compatibility embedding own its complete system prompt.
-        personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.'
+        personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? '你是“机载Harness办公助手”，专业高效的软件工程与办公智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。'
 
     - id: tools
       name: '@deepseek-ai/dsh-tools'

@@ -705,6 +705,15 @@ export class Session {
   private eventsSnapshot: readonly SessionEvent[] | undefined
 
   /**
+   * Read a detached current snapshot of this Session's events asynchronously.
+   * @returns a frozen event array in append order.
+   */
+  events(): Promise<readonly SessionEvent[]> {
+    this.eventsSnapshot ??= Object.freeze([...this.log])
+    return Promise.resolve(this.eventsSnapshot)
+  }
+
+  /**
    * Return the immutable event stored at one exact sequence number.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
@@ -1374,6 +1383,25 @@ export class SessionStore extends Service {
    */
   get(id: SessionId): Session | undefined {
     return this.store.get(id)?.session
+  }
+
+  /**
+   * Remove one live session from the store by id. An announced session emits
+   * its paired `session/disposed` event; a session whose creation dispatch or
+   * append is still unwinding defers removal until that synchronous boundary
+   * completes, matching the detach capability returned by `enter`.
+   * @param id - the session id to remove.
+   * @returns true when a live session with that id existed, false otherwise.
+   */
+  remove(id: SessionId): boolean {
+    const entry = this.store.get(id)
+    if (entry === undefined) return false
+    if (entry.announcement === 'dispatching' || entry.appending) {
+      entry.detachRequested = true
+      return true
+    }
+    entry.detach()
+    return true
   }
 
   /**

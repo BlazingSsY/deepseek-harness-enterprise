@@ -151,6 +151,25 @@ async function drainWithin(collectors: readonly Promise<void>[], ms: number): Pr
 /** Install commands that take the packages to install as positionals. */
 const INSTALL_COMMANDS = new Set(['add', 'install', 'i'])
 
+/** Config flag that keeps pnpm from rejecting plugins whose peers target the host kernel's 0.2.x API. */
+export const STRICT_PEER_DEPENDENCIES_ARG = '--config.strict-peer-dependencies=false'
+
+const STRICT_PEER_CONFIG = /^--(?:config\.)?strict-peer-dependencies(?:=|$)/
+
+/**
+ * Add the peer-compatibility flag to a pnpm install/add invocation unless the caller already chose its own setting.
+ * Lifecycle-script protection and every other caller argument stay untouched.
+ * @param args - pnpm arguments, before executable prefix arguments.
+ * @returns The same arguments with the compatibility flag for install-like commands.
+ */
+export function withPeerCompatibility(args: readonly string[]): string[] {
+  const command = args.find(argument => !argument.startsWith('-'))
+  if (command === undefined || !INSTALL_COMMANDS.has(command) || args.some(argument => STRICT_PEER_CONFIG.test(argument))) {
+    return [...args]
+  }
+  return [...args, STRICT_PEER_DEPENDENCIES_ARG]
+}
+
 /** Bound on a pre-install registry lookup when the caller names none. */
 const LOOKUP_TIMEOUT_MS = 20_000
 
@@ -312,6 +331,7 @@ export async function runProfilePnpm(
     return { exitCode: 1, output: bytes.subarray(Math.max(0, bytes.length - options.outputBytes)).toString('utf8'), truncated: bytes.length > options.outputBytes, logPath }
   }
   const before = readProfileManifest('dsh', dir)
+  const runArgs = withPeerCompatibility(args)
   const savedFiles = ['package.json', 'pnpm-lock.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }))
   const beforeDependencies = directDependencies(before)
   const installedBefore = new Map(Object.keys(beforeDependencies).map(name => [name, optionalFile(join(dir, 'node_modules', name, 'package.json'))]))
@@ -346,8 +366,8 @@ export async function runProfilePnpm(
   const preflight: string[] = []
   const exemptions = readProfileVersionExemptions(dir)
   // The run's own registry flags, so the lookup asks the registry the installation will use.
-  const registryFlags = args.filter(argument => argument.startsWith('--registry='))
-  for (const raw of namedSpecs(args)) {
+  const registryFlags = runArgs.filter(argument => argument.startsWith('--registry='))
+  for (const raw of namedSpecs(runArgs)) {
     // A spec whose manifest cannot be read or validated is left to the run itself and to the check
     // after installation, which reports what it could not validate.
     try {
@@ -366,7 +386,7 @@ export async function runProfilePnpm(
   // run is killed: a lifecycle script outlives the pnpm process that started it.
   // The CLI keeps the caller's process group, so an interrupt still reaches it.
   const grouped = leadsOwnGroup(options.execution)
-  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...args.map(arg => anchorPathSpec(arg, context.cwd))], {
+  const child = execa(options.command ?? 'pnpm', [...options.args ?? [], ...runArgs.map(arg => anchorPathSpec(arg, context.cwd))], {
     cwd: dir, env: environment, extendEnv: false, reject: false,
     stdout: options.execution === 'cli' ? 'inherit' : 'pipe',
     stderr: options.execution === 'cli' ? 'inherit' : 'pipe',
@@ -517,7 +537,7 @@ export async function runProfilePnpm(
         // from its restored manifest without creating one, which removes what this run added.
         await restore()
         const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined)
-        const repair = ['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false']
+        const repair = withPeerCompatibility(['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false'])
         const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
           cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
           ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },

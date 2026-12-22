@@ -29,8 +29,9 @@ describe('dsh-acp-app bundle', () => {
     expect(patches.find(patch => patch.id === 'session-title-llm')).toMatchObject({ disabled: true })
     // IDN-02: the deployment persona is the enterprise office assistant.
     expect(patches.find(patch => patch.id === 'system-prompt')).toMatchObject({
-      config: { personaPrefix: 'You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.' },
+      config: { personaPrefix: '你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。' },
     })
+    expect(JSON.stringify(patches.find(patch => patch.id === 'system-prompt'))).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     const patchContent = readFileSync(resolve(root, manifest.dsh!.bundle!.patch!), 'utf8')
     expect(patchContent).not.toContain('powered by the {{model}} model')
     const rows = patches.flatMap(patch => patch.insert ?? [])

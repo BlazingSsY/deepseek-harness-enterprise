@@ -3,20 +3,20 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/client/ui-settings-plugin-inventory/README.md
 /:
-  en: 9121298d88fe8ea6
-  zh: 5da705491f951d0e
+  en: 708166ae84c851d9
+  zh: 1e2c1700abdc8dc5
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory:
   en: 463eecf002ec0f54
   zh: b8dc6003ddccd14a
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/summary:
-  en: f52353cf99816eb8
-  zh: e172c1751289882f
+  en: f379ce6f5c69010d
+  zh: 65942d4c9d1a963f
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/use-this-package:
-  en: 67637808e7940157
-  zh: d4d0716ea4d33e4a
+  en: 97912aa5eb0113a0
+  zh: 77d07db1eace686a
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/use-this-package/reading-a-card:
   en: 3cb7d3a63d5c0fea
   zh: d127dfbb58e50e4b
@@ -30,8 +30,8 @@
   en: cab883d26642c932
   zh: 54e7321bd781b400
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/understand-the-implementation/registration:
-  en: e4792880c5916ce0
-  zh: 4c8171a446dd153f
+  en: f322f08503568fda
+  zh: c274e757c1f54a1f
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/understand-the-implementation/rendering:
   en: 779146e3d3732803
   zh: 0dfafa328dfeda75
@@ -45,8 +45,8 @@
   en: ca75c51c89c2c9b0
   zh: de54f3467ef3b9be
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/known-limitations-and-deferred-work:
-  en: 3d3343d97eb73762
-  zh: 5fc9d1c1f0c4055d
+  en: 52dbae1fe8918fd3
+  zh: 3d1ce9ad9abfe60d
 /deepseek-ai-dsh-client-ui-settings-plugin-inventory/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

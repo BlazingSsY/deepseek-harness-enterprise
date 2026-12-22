@@ -420,6 +420,16 @@ abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<S
  * @returns one snapshot per stored session.
  */
 abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+/**
+ * Permanently remove one stored session's backend artifacts. The operation is
+ * idempotent for absent sessions; backends with physical files must validate
+ * the Session id and confine every deletion target to their storage root.
+ * Backends without deletion support reject with an unsupported-operation error.
+ * @param id - the stored session to remove permanently.
+ * @returns resolution after the session no longer exists in storage.
+ */
+delete(id: SessionId): Promise<void>
 ```
 
 Types: [SessionId](core.md)

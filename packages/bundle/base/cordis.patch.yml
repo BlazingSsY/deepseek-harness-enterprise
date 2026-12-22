@@ -203,7 +203,8 @@
         allowedModes:
           - read-only
           - workspace-write
-        mode: !!js "['read-only', 'workspace-write'].includes(process.env.DSH_PERMISSION_MODE ?? '') ? process.env.DSH_PERMISSION_MODE : 'workspace-write'"
+          - danger-full-access
+        mode: !!js "['read-only', 'workspace-write', 'danger-full-access'].includes(process.env.DSH_PERMISSION_MODE ?? '') ? process.env.DSH_PERMISSION_MODE : 'workspace-write'"
         workspaceRoot: !!js process.cwd()
 
     - id: bash-sandbox
@@ -220,7 +221,7 @@
       name: '@deepseek-ai/dsh-user-approval'
       config:
         policy: ask
-        allowRuntimeNever: false
+        allowRuntimeNever: true
 
     - id: permission
       name: '@deepseek-ai/dsh-permission-presets'
@@ -232,6 +233,9 @@
           workspace-write:
             sandbox: workspace-write
             approval: ask
+          danger-full-access:
+            sandbox: danger-full-access
+            approval: never
 
     - id: shell-env
       name: '@deepseek-ai/dsh-shell-env'

@@ -30,7 +30,7 @@ export function gatewayCredentials(identity: EnterpriseIdentity): {
   async function recover(owner: ReturnType<typeof user>, usedToken: string, status: number | undefined,
     code: string | undefined, canRetry: boolean, signal?: AbortSignal): Promise<string | undefined> {
     if (signal?.aborted || !owner || user() !== owner) return
-    if (status === 403 && code === 'account_disabled') {
+    if (status === 403 && (code === 'account_disabled' || code === 'password_change_required')) {
       await identity.invalidateAccessToken(usedToken, code)
       return
     }

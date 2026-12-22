@@ -199,7 +199,7 @@ const harness = await vi.hoisted(async () => {
     setPath: vi.fn(),
     getLocale: (): string => 'en-US',
     getPreferredSystemLanguages: () => ['en-US'],
-    getVersion: () => '1.0.0',
+    getVersion: (): string => '1.0.0',
     getAppPath: (): string => 'desktop-test-app',
     setAppLogsPath: vi.fn(),
     isHardwareAccelerationEnabled: () => true,
@@ -311,12 +311,11 @@ const portableStorage = vi.hoisted(() => ({
 vi.mock('../src/linux-portable-storage.ts', () => ({ prepareLinuxPortableStorage: portableStorage.prepare }))
 
 const voiceStorage = vi.hoisted(() => ({
-  prepare: vi.fn(async () => {}), clear: vi.fn(async () => {}),
+  prepare: vi.fn(async () => {}),
 }))
 vi.mock('../src/voice-model-storage.ts', () => ({
   resolveDesktopVoiceStorage: (edition: 'deb' | 'appimage') => ({ edition, home: '/test/voice-home', root: `/test/voice/${edition}`, uid: 1000, customHome: false }),
   prepareDesktopVoiceStorage: voiceStorage.prepare,
-  clearDesktopVoiceStorage: voiceStorage.clear,
 }))
 vi.mock('../src/policy-test-auth.ts', () => ({ DesktopPolicyTestAuth: class {
   readonly login = testAuth.login
@@ -462,7 +461,6 @@ beforeEach(() => {
     vi.stubEnv(name, process.env[name])
   }
   voiceStorage.prepare.mockReset().mockResolvedValue()
-  voiceStorage.clear.mockReset().mockResolvedValue()
   vi.useFakeTimers()
   harness.reset()
   const userData = mkdtempSync(join(tmpdir(), 'dsh-main-user-data-'))
@@ -720,7 +718,7 @@ describe('desktop main startup', () => {
     ['darwin', 'en'], ['darwin', 'zh-CN'], ['win32', 'en'], ['win32', 'zh-CN'], ['linux', 'en'], ['linux', 'zh-CN'],
   ] as const).flatMap(([platform, locale]) => [
     [platform, locale, true] as const, [platform, locale, false] as const,
-  ]))('groups localized DevTools before quit on %s (%s, packaged=%s)', async (platform, locale, packaged) => {
+  ]))('keeps only hidden DevTools shortcuts and a separator-clean application menu on %s (%s, packaged=%s)', async (platform, locale, packaged) => {
     vi.stubGlobal('process', { ...process, platform })
     harness.app.isPackaged = packaged
     vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue([locale])
@@ -730,23 +728,25 @@ describe('desktop main startup', () => {
     const visible = menu.filter(item => item.visible !== false)
     expect(visible.map(item => item.role === 'quit' ? 'quit' : item.label ?? item.type)).toEqual([
       messages.aboutMenu, 'separator', messages.checkUpdatesMenu,
-      ...platform === 'linux' ? packaged ? [messages.voiceCleanupMenu] : [] : [messages.cliCommandMenu],
-      'separator', ...packaged ? [] : [messages.reloadPageMenu, messages.restartAppHostMenu],
-      messages.toggleDevToolsMenu, 'separator',
+      'separator',
+      ...packaged ? [] : [messages.reloadPageMenu, messages.restartAppHostMenu, 'separator'],
       ...platform === 'darwin' ? [messages.hideApplication, messages.hideOtherApplications, messages.showAllApplications, 'separator'] : [],
       'quit',
     ])
-    expect(visible.filter(item => item.role === 'toggleDevTools')).toEqual([
-      { role: 'toggleDevTools', label: messages.toggleDevToolsMenu },
-    ])
+    // The removed commands must not return, in any form.
+    expect(visible.some(item => item.role === 'toggleDevTools')).toBe(false)
+    const separators = visible.map(item => item.type)
+    expect(separators[0]).not.toBe('separator')
+    expect(separators.at(-1)).not.toBe('separator')
+    expect(separators.some((type, index) => type === 'separator' && separators[index - 1] === 'separator')).toBe(false)
     if (platform === 'win32' || platform === 'linux') {
-      expect(harness.menu.mock.calls[0]![0]).toEqual([
+      expect(harness.menu.mock.calls[0]![0]).toEqual(packaged ? [] : [
         { role: 'toggleDevTools', visible: false },
         { role: 'toggleDevTools', visible: false, accelerator: 'F12' },
       ])
       expect(menu.every(item => item.visible !== false)).toBe(true)
     } else {
-      expect(menu.filter(item => item.visible === false)).toEqual([
+      expect(menu.filter(item => item.visible === false)).toEqual(packaged ? [] : [
         { role: 'toggleDevTools', visible: false, accelerator: 'F12' },
       ])
     }
@@ -757,10 +757,10 @@ describe('desktop main startup', () => {
     )
     const refreshed = platform === 'win32' || platform === 'linux' ? applicationMenuItems()
       : harness.menu.mock.lastCall![0][0]!.submenu as MenuItemConstructorOptions[]
-    expect(refreshed.filter(item => item.role === 'toggleDevTools' && item.visible !== false)).toEqual([
-      { role: 'toggleDevTools', label: nextLocale === 'en' ? en.toggleDevToolsMenu : zh.toggleDevToolsMenu },
-    ])
-    expect(harness.windows[0]!.options).toMatchObject({ webPreferences: { devTools: true } })
+    expect(refreshed.some(item => item.role === 'toggleDevTools' && item.visible !== false)).toBe(false)
+    expect(refreshed.filter(item => item.visible !== false).map(item => item.label))
+      .toContain(nextLocale === 'en' ? en.aboutMenu : zh.aboutMenu)
+    expect(harness.windows[0]!.options).toMatchObject({ webPreferences: { devTools: !packaged } })
   })
 
   it.each([
@@ -768,47 +768,40 @@ describe('desktop main startup', () => {
     ['darwin', false, 'zh-CN'],
     ['win32', true, 'zh-CN'],
     ['win32', false, 'en-US'],
-  ] as const)('offers the About command before other commands on %s (packaged=%s, locale=%s)', async (platform, packaged, locale) => {
+    ['linux', true, 'zh-CN'],
+    ['linux', false, 'en-US'],
+  ] as const)('opens the shell-owned About dialog without a native panel on %s (packaged=%s, locale=%s)', async (platform, packaged, locale) => {
     vi.stubGlobal('process', { ...process, platform })
     harness.app.isPackaged = packaged
     vi.spyOn(harness.app, 'getLocale').mockReturnValue(locale)
     vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue([locale])
-    vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue([locale])
     await readyForUpdate()
     const submenu = applicationMenuItems()
-    const options = harness.app.setAboutPanelOptions.mock.calls[0]![0]
-    const expected = JSON.parse(readFileSync(new URL('./expected/about-panel.json', import.meta.url), 'utf8')) as Record<string, unknown>
     const [about, separator] = submenu
-    const expectedNoticesPath = packaged
-      ? join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')
-      : join('desktop-test-app', '..', '..', 'THIRD_PARTY_NOTICES.md')
-    expect(options.copyright).toBe(`Copyright © 2026 DeepSeek AI (MIT License)\n${expectedNoticesPath}`)
-    expect({
-      menu: [{ label: about!.label, role: about!.role }, separator],
-      options: {
-        ...options,
-        copyright: (options.copyright ?? '').replace(expectedNoticesPath, '<third-party notices>'),
-        iconPath: '<app icon>',
-      },
-    }).toEqual(expected[`${platform}:${locale}`])
-    expect(options.iconPath).toBe(packaged ? join(process.resourcesPath, 'icon.png')
-      : join('desktop-test-app', 'resources', platform === 'win32' ? 'icon-windows.png' : 'icon.png'))
-    if (platform !== 'win32') { expect(about!.click).toBeUndefined(); return }
-    // Windows reuses the dimmed update dialog because Electron's fallback is a bare message box.
-    const zh = locale === 'zh-CN'
+    const messages = locale === 'zh-CN' ? zh : en
+    // The native panel is gone on every platform, so no Credits button or product metadata can appear.
+    expect(harness.app.setAboutPanelOptions).not.toHaveBeenCalled()
+    expect(submenu.some(item => item.role === 'about')).toBe(false)
+    expect(separator).toEqual({ type: 'separator' })
+    expect(about!.label).toBe(messages.aboutMenu)
+    expect(about!.click).toBeTypeOf('function')
     const expectedDialog = {
       type: 'info',
-      title: zh ? '关于 机载Harness办公助手' : 'About JZ Harness',
-      message: zh ? '机载Harness办公助手' : 'JZ Harness',
-      detail: `${zh ? '版本 V1.0.0' : 'Version V1.0.0'}\nCopyright © 2026 DeepSeek AI (MIT License)\n${expectedNoticesPath}`,
-      buttons: [zh ? '确定' : 'OK'],
+      title: messages.aboutProduct,
+      message: messages.aboutProduct,
+      detail: `${messages.aboutVersion.replace('{version}', '1.0.0')}\n\n${messages.aboutDescription}`,
+      buttons: [messages.updateAcknowledge],
       cancelId: 0,
     }
     harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
     ;(about!.click as () => void)()
     await vi.advanceTimersByTimeAsync(0)
     expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining(expectedDialog))
-    // T24: Opening the About panel twice produces identical copyright, MIT license, and notices path.
+    const shown = harness.dialog.showMessageBox.mock.lastCall![0] as MessageBoxOptions
+    expect(shown.detail).not.toContain('DeepSeek')
+    expect(shown.detail).not.toContain('MIT License')
+    expect(shown.detail).not.toContain('THIRD_PARTY_NOTICES')
+    // Opening the dialog twice produces identical copy.
     harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
     ;(about!.click as () => void)()
     await vi.advanceTimersByTimeAsync(0)
@@ -818,6 +811,37 @@ describe('desktop main startup', () => {
     ;(about!.click as () => void)()
     await vi.advanceTimersByTimeAsync(0)
     expect(console.error).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'overlay unavailable' }))
+  })
+
+  it('shows the finalized Chinese About copy and strips a duplicate version prefix', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    vi.spyOn(harness.app, 'getVersion').mockReturnValue('v0.1.1')
+    vi.spyOn(harness.app, 'getLocale').mockReturnValue('zh-CN')
+    vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue(['zh-CN'])
+    await readyForUpdate()
+    const about = applicationMenuItems()[0]!
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    ;(about.click as () => void)()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: '机载Harness办公助手',
+      message: '机载Harness办公助手',
+      detail: [
+        '版本 V0.1.1',
+        '机载Harness办公助手是面向企业内网打造的智能办公与研发辅助平台，集成统一身份认证与多级单位模型管控，支持智能问答与深度推理、公文及 Office 文档（Word / Excel / PPT）生成与处理、代码编写与分析以及本地安全沙箱隔离等核心功能。',
+      ].join('\n\n'),
+      buttons: ['确定'],
+      cancelId: 0,
+    }))
+  })
+
+  it('ignores an embedded mandatory update policy on Linux instead of failing platform validation', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux', arch: 'x64', resourcesPath: process.resourcesPath })
+    harness.app.isPackaged = true
+    harness.embeddedPolicy = { origin: 'https://policy.example.com', allowedPageOrigins: ['https://downloads.example.com'] }
+    await readyForUpdate()
+    expect(harness.windows[0]!.isDestroyed()).toBe(false)
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalledWith(expect.objectContaining({ title: en.startupFailed }))
   })
 
   it.each(['missing-file', 'missing-field', 'disabled'] as const)('suppresses every test auth dialog for %s while continuing update checks', async (configuration) => {
@@ -1096,10 +1120,7 @@ describe('desktop main startup', () => {
         expect(window.options).not.toHaveProperty('titleBarOverlay')
       }
       expect(window.options).not.toHaveProperty('vibrancy')
-      expect(harness.menu.mock.calls[0]![0]).toEqual([
-        { role: 'toggleDevTools', visible: false },
-        { role: 'toggleDevTools', visible: false, accelerator: 'F12' },
-      ])
+      expect(harness.menu.mock.calls[0]![0]).toEqual([])
     }
     expect(harness.hosts).toHaveLength(0)
   })
@@ -1322,9 +1343,8 @@ describe('desktop main startup', () => {
       const window = harness.windows[0]!
       const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
       const application = harness.handlers.get(DESKTOP_IPC.windowsMenu)!(event, 'application', 48, 34)
-      expect(harness.menu.buildFromTemplate.mock.lastCall![0]).toContainEqual(expect.objectContaining({
-        label: locale === 'zh-CN' ? zh.appImageShortcutMenu : en.appImageShortcutMenu, enabled: true,
-      }))
+      expect(harness.menu.buildFromTemplate.mock.lastCall![0].some(item =>
+        item.label === (locale === 'zh-CN' ? zh.appImageShortcutMenu : en.appImageShortcutMenu))).toBe(false)
       await expect(JSON.stringify(harness.menu.buildFromTemplate.mock.lastCall![0], null, 2) + '\n')
         .toMatchFileSnapshot(`./expected/application-menu-appimage-${locale}.json`)
       harness.popup.mock.lastCall![0].callback!()
@@ -1348,8 +1368,7 @@ describe('desktop main startup', () => {
     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
     const application = handler(event, 'application', 48, 34)
     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
-      '关于 机载Harness办公助手', 'separator', '检查更新…',
-      ...(platform === 'win32' ? ['管理 dsh 命令…'] : ['清理语音模型…']), 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
+      '关于 机载Harness办公助手', 'separator', '检查更新…', 'separator', '退出',
     ])
     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
     expect(harness.popup.mock.lastCall![0].callback).toBeTypeOf('function')
@@ -1386,8 +1405,8 @@ describe('desktop main startup', () => {
       : ['Application', 'editMenu'])
     const application = template[0]!.submenu as MenuItemConstructorOptions[]
     expect(application.filter(item => item.visible !== false).map(describeItem)).toEqual(platform === 'darwin'
-      ? ['about', 'separator', en.checkUpdatesMenu, en.cliCommandMenu, 'separator', 'toggleDevTools', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
-      : ['about', 'separator', en.checkUpdatesMenu, 'separator', 'toggleDevTools', 'separator', 'quit'])
+      ? [en.aboutMenu, 'separator', en.checkUpdatesMenu, 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']
+      : [en.aboutMenu, 'separator', en.checkUpdatesMenu, 'separator', 'quit'])
     expect(harness.menu.setApplicationMenu).toHaveBeenCalledOnce()
   })
 
@@ -1745,96 +1764,6 @@ describe('desktop main startup', () => {
     expect(host.environment?.DSH_DESKTOP_VOICE_EDITION).toBeUndefined()
     expect(host.environment?.DSH_DESKTOP_VOICE_HOME).toBeUndefined()
     expect(process.env.DSH_DESKTOP_VOICE_EDITION).toBe('deb')
-    expect(applicationMenuItems().some(item => item.label === en.voiceCleanupMenu)).toBe(false)
-  })
-
-  it.each(['deb', 'appimage'] as const)('clears only %s models after graceful Host shutdown and then exits', async (edition) => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    vi.stubEnv('APPIMAGE', edition === 'appimage' ? '/portable/DeepSeek.AppImage' : undefined)
-    const host = await readyWorkspace()
-    harness.dialog.showMessageBox.mockResolvedValue({ response: 0 })
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    ;(clear.click as () => void)()
-    await host.stopping.promise
-    expect(harness.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
-      message: edition === 'deb' ? 'Clear voice models for the DEB installation?' : 'Clear voice models for AppImage?',
-    }))
-    expect(host.stop).toHaveBeenCalledExactlyOnceWith(true)
-    expect(voiceStorage.clear).not.toHaveBeenCalled()
-    expect(harness.windows[0]!.isDestroyed()).toBe(false)
-    harness.windows[0]!.close()
-    harness.app.quit()
-    expect(harness.windows[0]!.isDestroyed()).toBe(false)
-    expect(harness.shellDialog.focus).toHaveBeenCalled()
-    host.exited.resolve()
-    await harness.quitCompleted.promise
-    expect(voiceStorage.clear).toHaveBeenCalledExactlyOnceWith({ edition, home: '/test/voice-home', root: `/test/voice/${edition}`, uid: 1000, customHome: false })
-    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ message: en.voiceCleanupComplete }))
-  })
-
-  it('preserves voice models when the Host cannot acknowledge a graceful stop', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    const host = await readyWorkspace()
-    const stopped = new DesktopHostUncleanExitError('shutdown acknowledgement missing')
-    host.stop.mockImplementation(async () => { host.exited.resolve(); throw stopped })
-    harness.dialog.showMessageBox.mockResolvedValue({ response: 0 })
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    ;(clear.click as () => void)()
-    await harness.quitCompleted.promise
-    expect(voiceStorage.clear).not.toHaveBeenCalled()
-    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ detail: en.voiceCleanupStopFailed }))
-  })
-
-  it('leaves the Host and models intact when voice cleanup is cancelled', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    const host = await readyWorkspace()
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    ;(clear.click as () => void)()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(host.stop).not.toHaveBeenCalled()
-    expect(voiceStorage.clear).not.toHaveBeenCalled()
-  })
-
-  it('refuses update installation while a voice cleanup confirmation is pending', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    const host = await readyWorkspace()
-    const decision = Promise.withResolvers<{ response: number }>()
-    harness.dialog.showMessageBox.mockReturnValueOnce(decision.promise)
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    ;(clear.click as () => void)()
-    await expect(harness.prepareUpdate()).resolves.toBe(false)
-    expect(host.updateTasks).not.toHaveBeenCalled()
-    decision.resolve({ response: 1 })
-    await vi.advanceTimersByTimeAsync(0)
-  })
-
-  it('waits for pending startup preparation before cleanup without launching a late Host', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    await import('../src/main.ts')
-    await harness.preparing.promise
-    harness.dialog.showMessageBox.mockResolvedValue({ response: 0 })
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    ;(clear.click as () => void)()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(voiceStorage.clear).not.toHaveBeenCalled()
-    expect(harness.hosts).toHaveLength(0)
-    harness.prepared.resolve()
-    await harness.quitCompleted.promise
-    expect(harness.hosts).toHaveLength(0)
-    expect(voiceStorage.clear).toHaveBeenCalledOnce()
-  })
-
-  it('disables and rejects voice cleanup while update installation owns the application', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    const host = await readyWorkspace()
-    harness.publishUpdate({ phase: 'installing', version: '2.0.0' })
-    const clear = applicationMenuItems().find(item => item.label === en.voiceCleanupMenu)!
-    expect(clear.enabled).toBe(false)
-    ;(clear.click as () => void)()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
-    expect(host.stop).not.toHaveBeenCalled()
-    expect(voiceStorage.clear).not.toHaveBeenCalled()
   })
 
   it('hides the workspace before intentional Host shutdown can look like reconnection', async () => {
@@ -1857,89 +1786,55 @@ describe('desktop main startup', () => {
     expect(harness.trays[0]!.destroy).toHaveBeenCalledOnce()
   })
 
-  it('routes closing through the tray confirmation and keeps the Host running', async () => {
+  it('keeps the tray and closes the window through the standard quit flow', async () => {
     const host = await readyWorkspace()
     const window = harness.windows[0]!
     expect(harness.trays).toHaveLength(1)
     expect(harness.trays[0]!.image).toEqual({ path: join(process.resourcesPath, 'tray.ico') })
-    expect(harness.backgroundNotice.markerPath).toBe(join(harness.app.getPath('userData'), 'background-close-confirmed'))
-    window.show.mockClear()
-    window.close()
-    expect(window.isDestroyed()).toBe(false)
-    expect(window.hide).toHaveBeenCalledOnce()
-    expect(host.stop).not.toHaveBeenCalled()
-    expect(harness.app.quit).not.toHaveBeenCalled()
-    expect(harness.backgroundNotice.close).toHaveBeenCalledOnce()
-    harness.trays[0]!.emit('click')
-    expect(window.show).toHaveBeenCalledOnce()
-    expect(window.focus).toHaveBeenCalled()
-    harness.app.emit('second-instance')
-    expect(window.show).toHaveBeenCalledTimes(2)
     // Locale changes relabel the tray together with the application menu.
     const relabels = harness.trays[0]!.setContextMenu.mock.calls.length
     harness.ipcOn.mock.calls.find(call => call[0] === DESKTOP_IPC.localeChanged)![1]({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'zh')
     expect(harness.trays[0]!.setContextMenu.mock.calls.length).toBe(relabels + 1)
-  })
-
-  it('offers Linux close choices, minimizes without hiding, and permits another choice after restoring', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'linux' })
-    const host = await readyWorkspace()
-    const window = harness.windows[0]!
-    const choice = Promise.withResolvers<{ response: number }>()
-    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
     window.close()
-    window.close()
-    expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      message: en.linuxCloseTitle, buttons: [en.linuxCloseMinimize, en.linuxCloseQuit], cancelId: -1,
-    }))
-    expect(harness.shellDialog.focus).toHaveBeenCalledOnce()
-    expect(window.hide).not.toHaveBeenCalled()
-    choice.resolve({ response: 0 })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(window.minimize).toHaveBeenCalledOnce()
-    expect(host.stop).not.toHaveBeenCalled()
-    expect(harness.app.quit).not.toHaveBeenCalled()
-    harness.app.emit('second-instance')
-    expect(window.restore).toHaveBeenCalledOnce()
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: -1 })
-    window.close()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
-    expect(window.minimize).toHaveBeenCalledOnce()
-    expect(window.hide).not.toHaveBeenCalled()
     expect(window.isDestroyed()).toBe(false)
-  })
-
-  it.each(['en-US', 'zh-CN'])('records Linux close choices in %s', async (language) => {
-    vi.stubGlobal('process', { ...process, platform: 'linux' })
-    vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue([language])
-    await readyWorkspace()
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: -1 })
-    harness.windows[0]!.close()
-    const { message, detail, buttons, cancelId } = harness.dialog.showMessageBox.mock.lastCall![0] as MessageBoxOptions
-    await expect(JSON.stringify({ message, detail, buttons, cancelId }, null, 2) + '\n')
-      .toMatchFileSnapshot(`./expected/linux-close-${language}.json`)
-  })
-
-  it('routes the Linux exit choice through task confirmation and lets a cancelled exit be retried', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'linux' })
-    const host = await readyWorkspace()
-    const window = harness.windows[0]!
-    const inspection = Promise.withResolvers<{ activeTasks: boolean; scheduledTasks: boolean }>()
-    host.inspectQuit.mockReturnValueOnce(inspection.promise)
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
-    window.close()
+    expect(harness.app.quit).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(0)
     expect(host.inspectQuit).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(window.hide).toHaveBeenCalledOnce()
+    expect(harness.trays[0]!.destroy).toHaveBeenCalledOnce()
+    expect(harness.backgroundNotice.close).not.toHaveBeenCalled()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('closes a Linux window through the standard quit flow without the removed close-choice dialog', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
     window.close()
-    expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(1)
-    inspection.resolve({ activeTasks: true, scheduledTasks: false })
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    expect(window.isDestroyed()).toBe(false)
     await vi.advanceTimersByTimeAsync(0)
-    expect(harness.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ message: en.quitTitle }))
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(window.hide).toHaveBeenCalledOnce()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('lets a cancelled window close stay open and retries on the next close', async () => {
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    host.inspectQuit.mockResolvedValueOnce({ activeTasks: true, scheduledTasks: false })
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    window.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: en.quitTitle }))
     expect(window.hide).not.toHaveBeenCalled()
     expect(host.stop).not.toHaveBeenCalled()
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 })
     window.close()
     await vi.advanceTimersByTimeAsync(0)
     expect(host.inspectQuit).toHaveBeenCalledTimes(2)
@@ -1947,71 +1842,6 @@ describe('desktop main startup', () => {
     await host.stopping.promise
     host.exited.resolve()
     await harness.quitCompleted.promise
-  })
-
-  it('keeps the Linux window visible and reports close-dialog failures without stopping the Host', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'linux' })
-    const host = await readyWorkspace()
-    const window = harness.windows[0]!
-    harness.dialog.showMessageBox.mockRejectedValueOnce(new Error('close dialog unavailable'))
-    window.close()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(harness.dialog.showErrorBox).toHaveBeenCalledWith(en.aboutProduct, en.linuxCloseFailed)
-    expect(window.hide).not.toHaveBeenCalled()
-    expect(window.minimize).not.toHaveBeenCalled()
-    expect(host.stop).not.toHaveBeenCalled()
-    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
-    window.close()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(window.minimize).toHaveBeenCalledOnce()
-  })
-
-  it('ignores a Linux close choice after its window was destroyed', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'linux' })
-    const host = await readyWorkspace()
-    const window = harness.windows[0]!
-    const choice = Promise.withResolvers<{ response: number }>()
-    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
-    window.close()
-    window.destroy()
-    choice.resolve({ response: 1 })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(harness.app.quit).not.toHaveBeenCalled()
-    expect(host.stop).not.toHaveBeenCalled()
-  })
-
-  it('hides a macOS owner with a mandatory view without quitting or stopping the Host', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'darwin' })
-    harness.embeddedPolicy = { origin: 'https://policy.example.com', allowedPageOrigins: ['https://downloads.example.com'] }
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code: 40005, data: {
-      show_content: { title: 'Update required', detail: 'Please update' }, desktop_app_link: 'https://downloads.example.com/',
-    } })))
-    const host = await readyWorkspace()
-    await harness.policyBlocked.promise
-    const window = harness.windows[0]!
-    const hides = window.hide.mock.calls.length
-    window.close()
-    expect(window.hide).toHaveBeenCalledTimes(hides + 1)
-    expect(window.isDestroyed()).toBe(false)
-    expect(harness.app.quit).not.toHaveBeenCalled()
-    expect(harness.backgroundNotice.close).not.toHaveBeenCalled()
-    expect(host.inspectQuit).not.toHaveBeenCalled()
-    expect(host.stop).not.toHaveBeenCalled()
-    harness.app.emit('activate')
-    expect(window.show).toHaveBeenCalled()
-  })
-
-  it('keeps the workspace visible while acknowledgement is pending and ignores a destroyed window', async () => {
-    await readyWorkspace()
-    const window = harness.windows[0]!
-    const approval = Promise.withResolvers<() => void>()
-    harness.backgroundNotice.close.mockImplementationOnce((hide) => { approval.resolve(hide) })
-    window.close()
-    const hide = await approval.promise
-    expect(window.hide).not.toHaveBeenCalled()
-    window.destroy()
-    hide()
-    expect(window.hide).not.toHaveBeenCalled()
   })
 
   it('focuses an existing shell dialog instead of replacing it with a close confirmation', async () => {
@@ -2024,21 +1854,19 @@ describe('desktop main startup', () => {
     expect(window.hide).not.toHaveBeenCalled()
   })
 
-  it('leaves macOS fullscreen before hiding on close and reopens the hidden window on activate', async () => {
+  it('quits from a fullscreen macOS window through the standard quit flow', async () => {
     vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath: process.resourcesPath })
-    await readyWorkspace()
+    const host = await readyWorkspace()
     const window = harness.windows[0]!
     expect(harness.trays).toHaveLength(0)
     window.fullscreen = true
     window.close()
-    expect(window.setFullScreen).toHaveBeenCalledWith(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
     expect(window.hide).toHaveBeenCalledOnce()
-    expect(harness.backgroundNotice.close).not.toHaveBeenCalled()
-    window.show.mockClear()
-    harness.app.emit('activate', {}, false)
-    expect(window.show).toHaveBeenCalledOnce()
-    harness.app.emit('activate', {}, true)
-    expect(window.show).toHaveBeenCalledOnce()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
   })
 
   it('skips the confirmation during a macOS shutdown but asks again once a cancelled shutdown returns focus', async () => {
@@ -2133,23 +1961,26 @@ describe('desktop main startup', () => {
     await harness.quitCompleted.promise
   })
 
-  it('does not block a Windows session end on the quit confirmation', async () => {
+  it('asks for confirmation on query-session-end but does not block a Windows session end', async () => {
     const host = await readyWorkspace()
     const window = harness.windows[0]!
     host.inspectQuit.mockResolvedValue({ activeTasks: true, scheduledTasks: false })
+    harness.dialog.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
     // The session-end question alone proves nothing: another application can veto it silently.
     window.emit('query-session-end', { reasons: ['shutdown'] })
     window.close()
+    await vi.advanceTimersByTimeAsync(0)
     expect(window.isDestroyed()).toBe(false)
-    expect(window.hide).toHaveBeenCalledOnce()
+    expect(window.hide).not.toHaveBeenCalled()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: en.quitTitle }))
     window.emit('session-end', { reasons: ['shutdown'] })
     window.close()
     expect(window.isDestroyed()).toBe(true)
     // Electron follows the last closed window with window-all-closed, which quits on Windows.
     harness.app.quit()
     await vi.advanceTimersByTimeAsync(0)
-    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
-    expect(host.inspectQuit).not.toHaveBeenCalled()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
     await host.stopping.promise
     host.exited.resolve()
     await harness.quitCompleted.promise
@@ -2160,7 +1991,6 @@ describe('desktop main startup', () => {
     const window = harness.windows[0]!
     harness.updateState = { phase: 'available', version: '1.0.1' }
     harness.updateDownload.mockImplementation(async () => { harness.updateState = { phase: 'ready', version: '1.0.1' }; return harness.updateState })
-    window.close()
     window.visible = false
     const opened = invoke(DESKTOP_IPC.updatesOpen, 'app') as Promise<void>
     await vi.advanceTimersByTimeAsync(0)
@@ -3251,7 +3081,6 @@ describe('desktop main startup', () => {
     const host = harness.hosts[0]!
     host.stop.mockImplementation(() => { host.stopping.resolve(); return host.exited.promise })
     window.close()
-    harness.app.quit()
     await host.stopping.promise
     expect(harness.app.quit).toHaveBeenCalledTimes(1)
     host.ready.resolve()
@@ -3314,7 +3143,7 @@ it('initializes native menu locale from Host settings and guards localeBootstrap
   host.ready.resolve()
   await Promise.resolve(invoke(DESKTOP_IPC.boot))
   expect(readFileSync(join(harness.app.getPath('userData'), 'desktop', 'locale-cache'), 'utf8')).toBe('zh-CN\n')
-  expect(applicationMenuItems().some(item => item.label === zh.toggleDevToolsMenu)).toBe(true)
+  expect(applicationMenuItems().some(item => item.label === zh.aboutMenu)).toBe(true)
 
   const window = harness.windows[0]!
   const bootstrap = harness.handlers.get(DESKTOP_IPC.localeBootstrap)!

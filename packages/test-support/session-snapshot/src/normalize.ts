@@ -121,7 +121,15 @@ function cwdSpellings(ctx: NormalizeContext): string[] {
   const macAliases = spellings
     .filter(spelling => spelling.startsWith('/') && !spelling.startsWith('/private/'))
     .map(spelling => `/private${spelling}`)
-  return [...new Set([...spellings, ...macAliases])]
+  // Windows cwd values also appear JSON-escaped inside rendered runtime
+  // context text and escaped fixture JSON, plus slash-form spellings emitted
+  // by file-URL consumers. Cover every spelling so normalization is host-neutral.
+  const platformVariants = spellings.flatMap(spelling => [
+    spelling,
+    spelling.replaceAll('\\', '\\\\'),
+    spelling.replaceAll('\\', '/'),
+  ])
+  return [...new Set([...platformVariants, ...macAliases])]
     .sort((left, right) => right.length - left.length)
 }
 

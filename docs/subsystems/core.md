@@ -785,6 +785,16 @@ async create(options: CreateAgentOptions): Promise<AgentHandle>
 async resume(options: ResumeAgentOptions): Promise<AgentHandle>
 
 /**
+ * Dispose one live Agent and remove its registry entry. Factory-created
+ * Agents use the handle disposer returned by `create`/`resume`; a
+ * manually registered Agent falls back to a disposed-cause cancel, idle wait,
+ * and entry detach.
+ * @param id - live Agent/Session identity to evict.
+ * @returns true when a live entry existed and was disposed, false when absent.
+ */
+async dispose(id: SessionId): Promise<boolean>
+
+/**
  * Register a live agent with source `startup`. Rejects if the id is already registered or a
  * serial `agent/created` listener fails. Emits `agent/disposed`
  * when the calling fiber is disposed — both with the agent's scope carrier

@@ -29,6 +29,7 @@ import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type ModelKey } from './locales.ts'
 import { orderModelProviders } from './provider-order.ts'
+import { modelDescription, modelSupportsImage } from './presentation.ts'
 
 export { ModelDirectory } from './directory.ts'
 export type { ModelDirectoryState } from './directory.ts'
@@ -54,9 +55,12 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): Sel
   for (const group of orderModelProviders(directory.groups)) {
     const name = group.id === 'deepseek-account' ? t('provider.account') : group.name
     for (const model of group.models) {
+      const description = modelDescription(model)
       rows.push({
         id: rowId(group.id, model.id),
         label: model.name,
+        badge: modelSupportsImage(model) ? t('modality.textImage') : t('modality.text'),
+        ...(description === undefined ? {} : { detail: description }),
         group: { name: group.id, label: name },
         ...(directory.current !== null
           && directory.current.provider === group.id
@@ -192,11 +196,16 @@ export function apply(ctx: ClientContext): void {
             if (available) directory.load().catch(() => { /* surfaced on the store */ })
           },
           refresh: () => available ? models.refresh() : Promise.resolve(),
-          openDiagnostics: () => { models.openIntranetDiagnostics() },
           resolveText: text => ctx.locale.resolveText(text),
           select: (selection: ModelSelection) => available
             ? directory.select(selection)
             : Promise.resolve(undefined),
+          openCustomModels: () => {
+            const navigation = ctx.get('settingsNavigation')
+            if (navigation === undefined) return
+            ctx.emit('settings/models-custom-request')
+            navigation.openSection('models')
+          },
         }
       },
     }, ModelSelect))

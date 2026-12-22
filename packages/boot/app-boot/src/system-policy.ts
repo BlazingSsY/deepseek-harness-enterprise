@@ -89,19 +89,6 @@ const INTRANET_SYNC_LOCKED_PATHS: readonly (readonly string[])[] = [
   ['gatewayBase'],
   ['allowedModelIds'],
 ]
-const PRESET_SHELL_APPROVAL_MODULES: readonly string[] = [
-  '@deepseek-ai/dsh-tool-bash',
-  '@deepseek-ai/dsh-tool-pwsh',
-  '@deepseek-ai/dsh-tool-bash-persistent',
-  '@deepseek-ai/dsh-tool-pwsh-persistent',
-]
-const PRESET_SHELL_APPROVAL_MODULE_SET = new Set(PRESET_SHELL_APPROVAL_MODULES)
-const PRESET_SHELL_APPROVAL_TARGET_IDS = new Set([
-  'tool-bash',
-  'tool-pwsh',
-  'persistent-bash',
-  'persistent-pwsh',
-])
 const CORDIS_GROUP_MODULE_NAMES = new Set(['cordis:group', '@deepseek-ai/cordis-plugin-group'])
 const CORDIS_INCLUDE_MODULE_NAMES = new Set(['cordis:include', '@deepseek-ai/cordis-plugin-include'])
 const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
@@ -363,14 +350,6 @@ function isGroupCarrierName(name: unknown, baseUrl?: string): boolean {
   return canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)
 }
 
-function isShellApprovalTarget(id: unknown, name: unknown, baseUrl?: string): boolean {
-  if (isNonEmptyString(id) && PRESET_SHELL_APPROVAL_TARGET_IDS.has(stripIncludePrefix(id))) return true
-  if (!isNonEmptyString(name)) return false
-  if (PRESET_SHELL_APPROVAL_MODULE_SET.has(name)) return true
-  const canonical = canonicalModuleName(name, baseUrl)
-  return canonical !== undefined && PRESET_SHELL_APPROVAL_MODULE_SET.has(canonical)
-}
-
 /**
  * Reserved sandbox fields keyed by the union of the row's identities: the id and the module
  * name both contribute, so a cross-identity entry (`id: sandbox` + sandbox-policy module)
@@ -423,16 +402,6 @@ function assertGroupMarkerAllowed(row: object, baseUrl: string | undefined, poli
   if (isAgentPreset(row, baseUrl) || isCordisInclude(row, baseUrl)) {
     throw new SystemPolicyError(policy.sourcePath, field, 'invalid-value', `entry "${field}" cannot carry group: true; ${reserved}`)
   }
-}
-
-/** Force `requireApprovalPerCommand: true` onto a user-layer top-level shell tool config. */
-function lockTopLevelShellApproval(entry: object): void {
-  const config: unknown = readProp(entry, 'config')
-  if (isRecord(config) && !isJsExpr(config)) {
-    if (config.requireApprovalPerCommand !== true) config.requireApprovalPerCommand = true
-    return
-  }
-  Reflect.set(entry, 'config', { requireApprovalPerCommand: true })
 }
 
 /** Remove sandbox-reserved fields a user layer is never allowed to configure. */
@@ -834,6 +803,21 @@ function validateEntryConfig(
   return { sanitizedConfig, children: [] }
 }
 
+function commonOptionalFields(
+  raw: Record<string, unknown>,
+  common: ReturnType<typeof validateCommonFields>,
+  sanitizedConfig: unknown,
+): Omit<SanitizedEntry, 'id' | 'name'> {
+  return {
+    ...(Object.hasOwn(raw, 'config') ? { config: sanitizedConfig } : {}),
+    ...(common.group !== undefined ? { group: common.group } : {}),
+    ...(common.disabled !== undefined ? { disabled: common.disabled } : {}),
+    ...(common.inject !== undefined ? { inject: common.inject } : {}),
+    ...(common.intercept !== undefined ? { intercept: common.intercept } : {}),
+    ...(common.isolate !== undefined ? { isolate: common.isolate } : {}),
+  }
+}
+
 function validateEntry(raw: unknown, filePath: string, field: string): { entry: EntryOptions; node: ValidatedNode } {
   if (!isRecord(raw)) {
     throw new SystemPolicyError(filePath, field, 'invalid-format', 'loader entry must be an object')
@@ -850,12 +834,7 @@ function validateEntry(raw: unknown, filePath: string, field: string): { entry: 
   const sanitized: SanitizedEntry = {
     id: common.id,
     name: common.name,
-    ...(Object.hasOwn(raw, 'config') ? { config: sanitizedConfig } : {}),
-    ...(common.group !== undefined ? { group: common.group } : {}),
-    ...(common.disabled !== undefined ? { disabled: common.disabled } : {}),
-    ...(common.inject !== undefined ? { inject: common.inject } : {}),
-    ...(common.intercept !== undefined ? { intercept: common.intercept } : {}),
-    ...(common.isolate !== undefined ? { isolate: common.isolate } : {}),
+    ...commonOptionalFields(raw, common, sanitizedConfig),
   }
   const entry: EntryOptions = sanitized
   Object.freeze(entry)
@@ -903,12 +882,7 @@ function validatePatchList(list: readonly unknown[], filePath: string, prefix: s
       ...(common.id !== undefined ? { id: common.id } : {}),
       ...(insert !== undefined ? { insert } : {}),
       ...(common.name !== undefined ? { name: common.name } : {}),
-      ...(Object.hasOwn(raw, 'config') ? { config: sanitizedConfig } : {}),
-      ...(common.group !== undefined ? { group: common.group } : {}),
-      ...(common.disabled !== undefined ? { disabled: common.disabled } : {}),
-      ...(common.inject !== undefined ? { inject: common.inject } : {}),
-      ...(common.intercept !== undefined ? { intercept: common.intercept } : {}),
-      ...(common.isolate !== undefined ? { isolate: common.isolate } : {}),
+      ...commonOptionalFields(raw, common, sanitizedConfig),
     }
     const patch: PatchOptions = sanitized
     Object.freeze(patch)
@@ -954,7 +928,7 @@ function walkLockedConfigEntries(
     for (const [key, value] of Object.entries(node)) {
       if (isPreset && prefix.length === 0 && key === 'plugins') continue
       const next = [...prefix, key]
-      // Lock permission.presets as a whole dictionary so users cannot add new presets (e.g. danger-full-access).
+      // Lock permission.presets as a whole dictionary so user layers cannot replace the policy-owned preset table.
       if (isPermission && prefix.length === 0 && key === 'presets') {
         visit(next, value)
         continue
@@ -1040,6 +1014,7 @@ function extractPolicyLocks(
       addConfigPath(configPathsByNs, 'llm-intranet-sync', path)
     }
   }
+  addConfigPath(configPathsByNs, 'llm-pi-ai', ['providers', 'intranet'])
 
   const frozenPathsRecord: Record<string, readonly (readonly string[])[]> = {}
   for (const [ns, entry] of configPathsByNs.entries()) {
@@ -1216,16 +1191,8 @@ interface CompiledPolicy {
   readonly requiredRules: readonly CompiledRequiredRule[]
   readonly configLocks: readonly CompiledConfigLock[]
   readonly presetPolicies: ReadonlyMap<string | undefined, CompiledPresetPolicy>
-  readonly lockShellApprovalInAllPresets: boolean
   readonly locksSandboxPlugins: boolean
 }
-
-const PRESET_SHELL_APPROVAL_LOCKS: readonly CompiledConfigLock[] = PRESET_SHELL_APPROVAL_MODULES.map(moduleName => ({
-  id: undefined,
-  moduleName,
-  entries: [{ path: ['requireApprovalPerCommand'], value: true }],
-  stripPaths: [],
-}))
 
 interface KnownEntryTarget {
   name: string | undefined
@@ -1378,25 +1345,11 @@ function compilePolicyRules(policy: SystemPolicy): CompiledPolicy {
   pluginRules.push(BUILT_IN_IDENTITY_PLUGIN_RULE)
   requiredRules.push(BUILT_IN_IDENTITY_PLUGIN_RULE)
 
-  const lockShellApprovalInAllPresets = [...presetPolicies.values()].some(preset =>
-    preset.configLocks.some((lock) => {
-      const targetsShellModule = lock.moduleName !== undefined
-        ? PRESET_SHELL_APPROVAL_MODULE_SET.has(lock.moduleName)
-        : lock.id !== undefined && PRESET_SHELL_APPROVAL_TARGET_IDS.has(lock.id)
-      return targetsShellModule && lock.entries.some(entry =>
-        entry.path.length === 1
-        && entry.path[0] === 'requireApprovalPerCommand'
-        && entry.value === true,
-      )
-    }),
-  )
-
   const compiled: CompiledPolicy = {
     pluginRules,
     requiredRules,
     configLocks,
     presetPolicies,
-    lockShellApprovalInAllPresets,
     locksSandboxPlugins: pluginRules.some(rule => targetsSandboxPlugin(rule.id, rule.moduleName))
       || configLocks.some(lock => targetsSandboxPlugin(lock.id, lock.moduleName)),
   }
@@ -1550,21 +1503,16 @@ function applyConfigLocksToValue(rawConfig: unknown, locks: readonly CompiledCon
 function effectiveScopedRules(
   compiled: CompiledPolicy,
   presetId: string | undefined,
-  insidePreset: boolean,
 ): { readonly pluginRules: readonly CompiledPluginRule[]; readonly configLocks: readonly CompiledConfigLock[] } {
   const preset = presetId === undefined ? undefined : compiled.presetPolicies.get(presetId)
-  const extraShellLocks = insidePreset && compiled.lockShellApprovalInAllPresets
-    ? PRESET_SHELL_APPROVAL_LOCKS
-    : []
-  if (preset === undefined && extraShellLocks.length === 0) {
+  if (preset === undefined) {
     return { pluginRules: compiled.pluginRules, configLocks: compiled.configLocks }
   }
   return {
-    pluginRules: preset === undefined ? compiled.pluginRules : [...compiled.pluginRules, ...preset.pluginRules],
+    pluginRules: [...compiled.pluginRules, ...preset.pluginRules],
     configLocks: [
       ...compiled.configLocks,
-      ...(preset === undefined ? [] : preset.configLocks),
-      ...extraShellLocks,
+      ...preset.configLocks,
     ],
   }
 }
@@ -1755,8 +1703,6 @@ function verifyTreeCompliance(
 ): void {
   const rootRequiredCounts = new Map<CompiledRequiredRule, number>()
   const visitedFiles = new Set<string>()
-  const enabledPresetLabels: string[] = []
-  const topLevelShellApprovalViolations: string[] = []
 
   // One enabled sandbox and one enabled sandbox-policy instance is the shape every profile
   // composes; a second enabled instance of either (top level, inside a group, or inside an
@@ -1787,7 +1733,7 @@ function verifyTreeCompliance(
     insidePreset: boolean,
     insideInclude = false,
   ): void => {
-    const { pluginRules, configLocks } = effectiveScopedRules(compiled, presetId, insidePreset)
+    const { pluginRules, configLocks } = effectiveScopedRules(compiled, presetId)
     for (const [index, row] of items.entries()) {
       const rawId = readProp(row, 'id')
       const rawName = readProp(row, 'name')
@@ -1812,15 +1758,6 @@ function verifyTreeCompliance(
       if (compiled.locksSandboxPlugins && !insidePreset && !looseDisabled) {
         countSandboxInstance(id, rawName, label, currentBaseUrl)
       }
-      if (isAgentPreset(row, currentBaseUrl) && !looseDisabled) enabledPresetLabels.push(label)
-      if (!insidePreset && compiled.lockShellApprovalInAllPresets && !looseDisabled
-        && isShellApprovalTarget(id, rawName, currentBaseUrl)) {
-        const shellConfig = readProp(row, 'config')
-        if (!isRecord(shellConfig) || isJsExpr(shellConfig) || shellConfig.requireApprovalPerCommand !== true) {
-          topLevelShellApprovalViolations.push(label)
-        }
-      }
-
       if (disabledLock === true && (!looseDisabled || isJsExpr(rawDisabled))) {
         throw new SystemPolicyError(
           policy.sourcePath,
@@ -2028,17 +1965,6 @@ function verifyTreeCompliance(
 
   inspect(rows, baseUrl, undefined, false, false, 'entries', rootRequiredCounts, initialInsidePreset)
 
-  if (enabledPresetLabels.length > 0) {
-    for (const label of topLevelShellApprovalViolations) {
-      throw new SystemPolicyError(
-        policy.sourcePath,
-        label,
-        'invalid-value',
-        `top-level shell tool "${label}" must require approval per command while an agent preset is active`,
-      )
-    }
-  }
-
   if (requireAllRootRules) {
     for (const rule of compiled.requiredRules) {
       if ((rootRequiredCounts.get(rule) ?? 0) === 0) {
@@ -2084,13 +2010,12 @@ function inspectUserIncludeRow(
   const visited = new Set<string>()
   const resolved = resolveIncludeChildren(rawConfig, state.rootBaseUrl, state.policy, `${field}.config`, visited)
   visited.add(resolved.canonical)
-  const { pluginRules, configLocks } = effectiveScopedRules(state.compiled, presetId, insidePreset)
+  const { pluginRules, configLocks } = effectiveScopedRules(state.compiled, presetId)
   const effectiveCompiled: CompiledPolicy = {
     pluginRules,
     requiredRules: state.compiled.requiredRules,
     configLocks,
     presetPolicies: state.compiled.presetPolicies,
-    lockShellApprovalInAllPresets: state.compiled.lockShellApprovalInAllPresets,
     locksSandboxPlugins: state.compiled.locksSandboxPlugins,
   }
   verifyTreeCompliance(resolved.children, resolved.childBaseUrl, effectiveCompiled, state.policy, false, insidePreset)
@@ -2102,7 +2027,7 @@ function sanitizeUserPresetPlugins(
   presetId: string | undefined,
   field: string,
 ): void {
-  const { pluginRules, configLocks } = effectiveScopedRules(state.compiled, presetId, true)
+  const { pluginRules, configLocks } = effectiveScopedRules(state.compiled, presetId)
 
   const walk = (items: readonly unknown[], prefix: string): void => {
     for (const [index, item] of items.entries()) {
@@ -2160,34 +2085,12 @@ function sanitizePresetPatchConfig(row: object, id: string, state: SanitizeState
   }
 }
 
-/** Whether any agent preset known so far is enabled in the composition being sanitized. */
-function hasEnabledPresetTarget(state: SanitizeState): boolean {
-  for (const target of state.knownTargets.values()) {
-    if (target.isPreset && target.disabled !== true) return true
-  }
-  return false
-}
-
-/** Whether the given patch layer itself inserts an agent preset that is not disabled. */
-function layerIntroducesEnabledPreset(rows: readonly unknown[]): boolean {
-  return rows.some((row) => {
-    if (!isRecord(row)) return false
-    const insert = Reflect.get(row, 'insert')
-    if (isUnknownArray(insert) && layerIntroducesEnabledPreset(insert)) return true
-    const config = Reflect.get(row, 'config')
-    if (isCordisGroup(row) && isUnknownArray(config) && layerIntroducesEnabledPreset(config)) return true
-    if (Reflect.get(row, 'disabled') === true) return false
-    return isAgentPreset(row)
-  })
-}
-
 function sanitizeInsertEntries(
   entries: readonly object[],
   state: SanitizeState,
   layerTag: string,
   isUserLayer: boolean,
   pathPrefix: readonly number[],
-  presetInComposition: boolean,
   registerInMap: boolean,
 ): void {
   for (const [index, rawEntry] of entries.entries()) {
@@ -2204,12 +2107,6 @@ function sanitizeInsertEntries(
 
     if (isUserLayer) {
       assertGroupMarkerAllowed(rawEntry, state.rootBaseUrl, state.policy, id)
-      // Only compositions carrying an enabled agent preset force top-level shell approval:
-      // preset-free (headless) patches keep their ordinary tool configuration untouched.
-      if (presetInComposition && state.compiled.lockShellApprovalInAllPresets && rawDisabled !== true
-        && isShellApprovalTarget(id, rawName, state.rootBaseUrl)) {
-        lockTopLevelShellApproval(rawEntry)
-      }
       if (state.compiled.locksSandboxPlugins && Object.hasOwn(rawEntry, 'config')) {
         stripSandboxReservedConfig(rawEntry, id, rawName, state.rootBaseUrl)
       }
@@ -2236,7 +2133,7 @@ function sanitizeInsertEntries(
       if (isUserLayer) assertLiteralGroupConfig(rawConfig, state.policy, id)
       if (isUnknownArray(rawConfig)) {
         // patch.ts only maps children of a `group: true` carrier, so neither does this mirror.
-        sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, path, presetInComposition,
+        sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, path,
           registerInMap && Boolean(readProp(rawEntry, 'group')))
       }
       continue
@@ -2265,9 +2162,6 @@ function sanitizeLayerPatches(
   layerTag: string,
   isUserLayer: boolean,
 ): PatchOptions[] {
-  // Top-level shell approval is forced only when this layer's composition carries an enabled
-  // agent preset: known targets from earlier layers, or one this layer inserts itself.
-  const presetInComposition = hasEnabledPresetTarget(state) || layerIntroducesEnabledPreset(rawPatches)
   const patches = structuredClone([...rawPatches])
   for (const [index, patch] of patches.entries()) {
     const rawId = readProp(patch, 'id')
@@ -2289,7 +2183,7 @@ function sanitizeLayerPatches(
       // target. Lists the Loader would skip are cleared so no dead rows linger in the patch.
       const anchor = id === undefined ? undefined : state.knownTargets.get(id)
       if (id === undefined || anchor?.hasGroupFlag === true) {
-        sanitizeInsertEntries(rawInsert.filter(isRecord), state, layerTag, isUserLayer, [index], presetInComposition, true)
+        sanitizeInsertEntries(rawInsert.filter(isRecord), state, layerTag, isUserLayer, [index], true)
       } else {
         Reflect.set(patch, 'insert', [])
       }
@@ -2303,11 +2197,6 @@ function sanitizeLayerPatches(
 
     if (isUserLayer) {
       assertGroupMarkerAllowed(patch, state.rootBaseUrl, state.policy, id)
-      const entryDisabled = Object.hasOwn(patch, 'disabled') ? rawDisabled : known?.disabled
-      if (presetInComposition && state.compiled.lockShellApprovalInAllPresets && entryDisabled !== true
-        && isShellApprovalTarget(id, targetName, state.rootBaseUrl)) {
-        lockTopLevelShellApproval(patch)
-      }
       if (state.compiled.locksSandboxPlugins && Object.hasOwn(patch, 'config')) {
         stripSandboxReservedConfig(patch, id, targetName, state.rootBaseUrl)
       }
@@ -2336,7 +2225,7 @@ function sanitizeLayerPatches(
         if (isUserLayer) assertLiteralGroupConfig(rawConfig, state.policy, id)
         if (isUnknownArray(rawConfig)) {
           // A replaced group config is written by override; patch.ts never maps its children.
-          sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, [index], presetInComposition, false)
+          sanitizeInsertEntries(rawConfig.filter(isRecord), state, layerTag, isUserLayer, [index], false)
         }
       }
       continue
@@ -2380,7 +2269,7 @@ function enforceEntryList(
   seenScopeIds: Set<string>,
   insidePreset = false,
 ): EnforceResult {
-  const { pluginRules, configLocks } = effectiveScopedRules(compiled, presetId, insidePreset)
+  const { pluginRules, configLocks } = effectiveScopedRules(compiled, presetId)
   const patches: PatchOptions[] = []
   let anyChanged = false
   let hasRequiredDescendant = false

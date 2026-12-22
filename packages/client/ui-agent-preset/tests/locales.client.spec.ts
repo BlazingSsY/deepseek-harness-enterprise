@@ -1,7 +1,8 @@
 /** Web-localized copy for the four shipped presets and declared copy for every other row. */
 
 import { describe, expect, it } from 'vitest'
-import { en, ja, presetDisplayText, zh } from '../src/client/locales.ts'
+import { de, en, es, fr, ja, presetDisplayText, pt, ru, zh } from '../src/client/locales.ts'
+import { guideDe, guideEn, guideEs, guideFr, guideJa, guidePt, guideRu, guideZh } from '../src/client/guide-locales.ts'
 
 const translate = (bundle: typeof en) => (key: keyof typeof en): string => bundle[key]
 
@@ -31,5 +32,14 @@ describe('preset display copy', () => {
       .toEqual(fileCopy)
     expect(presetDisplayText({ id: 'bare' }, translate(en)))
       .toEqual({ name: 'bare' })
+  })
+
+  it('keeps product-facing copy free of the internal DSH and DeepSeek Harness names in all eight locales', () => {
+    const bundles = [en, zh, ja, es, fr, de, ru, pt, guideEn, guideZh, guideJa, guideEs, guideFr, guideDe, guideRu, guidePt]
+    for (const bundle of bundles) {
+      for (const value of Object.values(bundle)) {
+        expect(value).not.toMatch(/\bDSH\b|DeepSeek Harness/u)
+      }
+    }
   })
 })

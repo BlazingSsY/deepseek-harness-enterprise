@@ -31,9 +31,10 @@ const settingsNamespaceRequestSchema = z.object({ ns: z.string().min(1) })
 const PROTECTED_MODEL_NAMESPACES = new Set([
   'llm-intranet-sync',
   'intranet',
-  'llm-pi-ai',
   'llm-deepseek',
 ])
+const CUSTOM_MODEL_NAMESPACE = 'llm-pi-ai'
+const RESERVED_CUSTOM_PROVIDER_PATH = ['providers', 'intranet'] as const
 const INTRANET_FORBIDDEN_FIELDS = ['baseUrl', 'gatewayBase', 'allowedModelIds'] as const
 
 type LockedFieldEntry = {
@@ -405,7 +406,8 @@ function detectPolicyWriteViolations(
       if (descriptor !== undefined && !isPathInFormSchema(descriptor.schema, segments)) continue
       const nextHit = lookupPath(nextSection, segments)
       const curHit = descriptor !== undefined ? lookupPath(descriptor.value, segments) : { present: false, value: undefined }
-      if (!nextHit.present || !curHit.present || !isDeepStrictEqual(nextHit.value, curHit.value)) {
+      if ((nextHit.present || curHit.present)
+        && (!nextHit.present || !curHit.present || !isDeepStrictEqual(nextHit.value, curHit.value))) {
         violations.push(segments.join('.'))
       }
     }
@@ -476,8 +478,40 @@ function detectPolicyWriteViolations(
 /** Check whether a settings namespace configures model providers in enterprise mode. */
 function isProtectedModelNamespace(ctx: Context, namespace: string): boolean {
   if (PROTECTED_MODEL_NAMESPACES.has(namespace)) return true
+  if (namespace === CUSTOM_MODEL_NAMESPACE) return false
   const providers = ctx.get('llm')?.listConfigurableProviders() ?? []
   return providers.some(provider => provider.settingsNs === namespace)
+}
+
+/** Whether a write input touches the reserved enterprise `intranet` custom-provider route. */
+function touchesReservedIntranetProvider(
+  mode: 'update' | 'replace' | 'mutate',
+  input: Record<string, JsonValue> | SettingsPathOpView[],
+  descriptor: SettingsDescriptor | undefined,
+): boolean {
+  const hasReservedProvider = (value: unknown): boolean =>
+    isPlainObject(value)
+    && Object.hasOwn(value, 'providers')
+    && (!isPlainObject(value.providers)
+      || Object.hasOwn(value.providers, RESERVED_CUSTOM_PROVIDER_PATH[1]))
+  const currentHasReserved = descriptor !== undefined && hasReservedProvider(descriptor.value)
+  if (mode === 'update') {
+    // A non-object `providers` (null, array, primitive) replaces the whole
+    // providers map during merge, taking the reserved route with it.
+    if (!isPlainObject(input)) return currentHasReserved
+    return hasReservedProvider(input)
+  }
+  if (mode === 'replace') {
+    if (!isPlainObject(input)) return currentHasReserved
+    return hasReservedProvider(input) || currentHasReserved
+  }
+  const ops = Array.isArray(input) ? input : []
+  return ops.some((op) => {
+    if (op.path.length === 0) {
+      return currentHasReserved || (op.op === 'set' && hasReservedProvider(op.value))
+    }
+    return pathsOverlap(op.path, RESERVED_CUSTOM_PROVIDER_PATH)
+  })
 }
 
 /** Read abort state afresh after an awaited provider or opener call. */
@@ -667,8 +701,20 @@ export class SettingsController extends TypertRemoteService {
     }
     const settings = this.provider()
     const policy = this.activeSystemPolicy()
+    const currentDescriptor = settings.describe({ redactSecrets: true }).find(candidate => candidate.ns === namespace)
+    if (
+      this.ctx.get('enterpriseConfig') !== undefined
+      && namespace === CUSTOM_MODEL_NAMESPACE
+      && touchesReservedIntranetProvider(mode, input, currentDescriptor)
+    ) {
+      this.ctx.logger.warn(`model.config.write_rejected op=settings.${mode} ns=${namespace} reason=reserved-provider`)
+      throw new RemoteError(
+        'settings/rejected',
+        'Model provider route "intranet" is reserved by the enterprise deployment',
+        { ns: namespace },
+      )
+    }
     if (policy !== undefined) {
-      const currentDescriptor = settings.describe({ redactSecrets: true }).find(candidate => candidate.ns === namespace)
       const violations = detectPolicyWriteViolations(policy, namespace, mode, input, currentDescriptor)
       if (violations.length > 0) {
         this.ctx.logger.info(`settings.write.policy_locked op=settings.${mode} ns=${namespace} fields=${violations.join(',')}`)

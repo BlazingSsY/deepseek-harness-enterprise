@@ -13,9 +13,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { ESCALATION_TARGETS, WIDER_MODES, approveEscalation, escalationHintMarker, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
+import { ESCALATION_TARGETS, WIDER_MODES, approveEscalation, canonicalizePathForFence, escalationHintMarker, hostedWorkspaceRoot, isPathUnder, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
-import { FsError } from '@deepseek-ai/dsh-fs'
+import { FsError, type FsTarget } from '@deepseek-ai/dsh-fs'
 
 /** The two escalation arguments a mutating tool may carry (advertised only under a confining backend). */
 export interface FsEscalationArgs {
@@ -93,10 +93,17 @@ export class FsSandboxController {
    * @param toolName - the mutating tool's name, for the approval audit trail.
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal).
+   * @param targets - resolved mutation targets when the caller has them; used
+   *   to refuse a hosted-workspace escalation before any approval prompt.
    * @returns the policy to pass to the mutation, or undefined for an
    *   unsandboxed backend.
    */
-  async resolvePolicy(toolName: string, args: FsEscalationArgs, exec: ToolExecution): Promise<SandboxExecutionPolicy | undefined> {
+  async resolvePolicy(
+    toolName: string,
+    args: FsEscalationArgs,
+    exec: ToolExecution,
+    targets?: readonly FsTarget[],
+  ): Promise<SandboxExecutionPolicy | undefined> {
     const standingPolicy = this.policy?.resolve({ ...exec.agent ? { session: exec.agent.session } : {} })
     if (args.sandbox_permissions !== undefined && args.sandbox_permissions === standingPolicy?.mode) return standingPolicy
     const justification = args.sandbox_permissions === undefined && args.justification?.trim() === ''
@@ -108,6 +115,19 @@ export class FsSandboxController {
     }
     if (!this.hasSandbox) {
       throw new Error('sandbox_permissions is not available in this composition (no sandboxing filesystem to escalate)')
+    }
+    const hostedRoot = hostedWorkspaceRoot()
+    if (targets !== undefined && hostedRoot !== undefined) {
+      const root = await canonicalizePathForFence(hostedRoot)
+      for (const candidate of targets) {
+        const physical = await canonicalizePathForFence(candidate.displayPath)
+        if (!(await isPathUnder(physical, root))) {
+          throw new FsError(
+            `cannot escalate sandbox for "${candidate.displayPath}": file access denied outside hosted workspace root`,
+            'FS_SANDBOX_DENIED',
+          )
+        }
+      }
     }
     const policy = standingPolicy as SandboxExecutionPolicy
     const approvedMode = await approveEscalation(

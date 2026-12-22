@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { Context } from '@deepseek-ai/cordis'
 import * as uiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { RemoteError, SlotTestRuntime, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -140,7 +140,7 @@ describe('ModelSelect label slot', () => {
     expect(trigger.querySelector('[data-provider-id="external"][data-model-id="same-model"]')).toBeTruthy()
     fireEvent.click(trigger)
     fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
-    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Same model', 'Same model'])
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Same model文本', 'Same model文本'])
   })
 
   it('does not decorate loading or missing selections with a stale provider', () => {
@@ -181,7 +181,7 @@ describe('ModelSelect catalog badges', () => {
     const current = screen.getByRole('menuitem', { name: /^模型/ })
     expect(current.textContent).toContain('DeepSeek-V4.1-Flash 新')
     fireEvent.click(current)
-    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['DeepSeek-V4.1-Flash 新', 'DeepSeek-V4-Pro'])
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['DeepSeek-V4.1-Flash 新文本', 'DeepSeek-V4-Pro文本'])
   })
 
   it('hands the badge to a label contribution, which replaces the default rendering', async () => {
@@ -204,6 +204,62 @@ describe('ModelSelect catalog badges', () => {
     } })
     expect(screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4.1-Flash' }).textContent).toBe('DeepSeek-V4.1-Flash [info]')
     expect(screen.queryByText('新')).toBeNull()
+  })
+})
+
+describe('ModelSelect modality badges and descriptions', () => {
+  const groups = [{
+    id: 'intranet',
+    name: 'Intranet',
+    models: [
+      { id: 'text', name: 'Text Model', description: 'Plain description', inputModalities: ['text'] as const },
+      { id: 'vision', name: 'Vision Model', description: '  Multimodal description  ', inputModalities: ['text', 'image'] as const },
+      { id: 'blank', name: 'Blank Model', description: '   ' },
+      { id: 'missing', name: 'Missing Model' },
+    ],
+  }]
+
+  it('shows modality tags, optional descriptions, and updates them on catalog refresh', () => {
+    const directory = createSnapshotStore(state({
+      current: { provider: 'intranet', model: 'text' },
+      groups,
+    }))
+    render(<ModelSelect renderSlot={renderLabel} locked={false} available directory={directory}
+      load={vi.fn()} resolveText={resolveText} select={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 Text Model/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+
+    const textRow = screen.getByRole('menuitemradio', { name: 'Text Model' })
+    expect(within(textRow).getByText('文本').closest('[data-tone]')?.getAttribute('data-tone')).toBe('neutral')
+    const textDescription = within(textRow).getByText('Plain description')
+    expect(textDescription.getAttribute('title')).toBe('Plain description')
+
+    const visionRow = screen.getByRole('menuitemradio', { name: 'Vision Model' })
+    expect(within(visionRow).getByText('文本、图片').closest('[data-tone]')?.getAttribute('data-tone')).toBe('info')
+    const visionDescription = within(visionRow).getByText('Multimodal description')
+    expect(visionDescription.getAttribute('title')).toBe('Multimodal description')
+
+    const blankRow = screen.getByRole('menuitemradio', { name: 'Blank Model' })
+    expect(within(blankRow).getByText('文本')).toBeTruthy()
+    expect(blankRow.querySelector('span[title]')).toBeNull()
+    const missingRow = screen.getByRole('menuitemradio', { name: 'Missing Model' })
+    expect(within(missingRow).getByText('文本')).toBeTruthy()
+    expect(missingRow.querySelector('span[title]')).toBeNull()
+
+    act(() => {
+      directory.update((snapshot) => {
+        snapshot.groups = snapshot.groups.map(group => ({
+          ...group,
+          models: group.models.map(model => model.id === 'vision'
+            ? { ...model, inputModalities: ['text'] as const, description: 'Updated description' }
+            : model),
+        }))
+      })
+    })
+    const updatedVision = screen.getByRole('menuitemradio', { name: 'Vision Model' })
+    expect(within(updatedVision).getByText('文本').closest('[data-tone]')?.getAttribute('data-tone')).toBe('neutral')
+    expect(within(updatedVision).queryByText('文本、图片')).toBeNull()
+    expect(within(updatedVision).getByText('Updated description').getAttribute('title')).toBe('Updated description')
   })
 })
 
@@ -295,7 +351,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.queryByRole('menuitem', { name: /模型/ })).toBeNull()
     expect(screen.queryByRole('menuitemradio', { name: 'removed-model' })).toBeNull()
     expect(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' })).toBeTruthy()
-    expect(screen.queryByText('Fast catalog description')).toBeNull()
+    expect(screen.getByText('Fast catalog description').getAttribute('title')).toBe('Fast catalog description')
     expect(select).not.toHaveBeenCalled()
     expect(directory.getSnapshot().current).toEqual({ provider: 'deepseek-official', model: 'removed-model' })
     fireEvent.keyDown(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }), { key: 'Escape' })
@@ -1023,7 +1079,7 @@ describe('ModelSelect search', () => {
     expect(fireEvent.keyDown(search, { key: 'ArrowDown', isComposing: true })).toBe(true)
     expect(document.activeElement).toBe(search)
     fireEvent.change(search, { target: { value: '  GMFL  ' } })
-    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Gemini Flash'])
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Gemini Flash文本'])
     expect(screen.getByRole('searchbox')).toBe(search)
     expect(document.activeElement).toBe(search)
     expect(screen.queryByRole('group', { name: 'DeepSeek' })).toBeNull()
@@ -1089,8 +1145,8 @@ it('places account and official models before third-party models', async () => {
   fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
   const names = screen.getAllByRole('menuitemradio').map(row => row.textContent)
   expect(names).toEqual([
-    'deepseek-account-1', 'deepseek-account-2', 'deepseek-official-1', 'deepseek-official-2',
-    'custom-1', 'custom-2', 'another-1', 'another-2',
+    'deepseek-account-1文本', 'deepseek-account-2文本', 'deepseek-official-1文本', 'deepseek-official-2文本',
+    'custom-1文本', 'custom-2文本', 'another-1文本', 'another-2文本',
   ])
   expect(groups.map(group => group.id)).toEqual(['custom', 'deepseek-official', 'deepseek-account', 'another'])
   await expect(`${names.join('\n')}\n`).toMatchFileSnapshot('./expected/account-first.txt')
@@ -1255,7 +1311,6 @@ describe('ModelSelect enterprise refresh and empty states', () => {
         directory={directory.store}
         load={() => { void directory.load() }}
         refresh={() => catalogDir.refreshIntranet()}
-        openDiagnostics={vi.fn()}
         resolveText={resolveText}
         select={selection => directory.select(selection)}
         t={t}
@@ -1264,23 +1319,23 @@ describe('ModelSelect enterprise refresh and empty states', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
     fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
-    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A'])
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本'])
 
     fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
     await waitFor(() => {
-      expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A', 'B'])
+      expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本', 'B文本'])
     })
     expect(refreshRemote).toHaveBeenCalledTimes(1)
   })
 
-  it('model-access-T23: renders unreachable empty state, retry, and intranet diagnostics action without fallback models', () => {
-    const openDiagnostics = vi.fn()
+  it('model-access-T23: renders unreachable empty state and retry without fallback models or diagnostics action', async () => {
     const directory = createSnapshotStore(state({
       current: null,
       routable: false,
       groups: [],
       catalogStatus: 'never-fetched',
     }))
+    const refresh = vi.fn(async () => {})
     render(
       <ModelSelect
         renderSlot={renderLabel}
@@ -1288,8 +1343,7 @@ describe('ModelSelect enterprise refresh and empty states', () => {
         available
         directory={directory}
         load={vi.fn()}
-        refresh={vi.fn(async () => {})}
-        openDiagnostics={openDiagnostics}
+        refresh={refresh}
         resolveText={resolveText}
         select={vi.fn()}
         t={t}
@@ -1299,17 +1353,13 @@ describe('ModelSelect enterprise refresh and empty states', () => {
     fireEvent.click(screen.getByRole('button', { name: '请选择模型' }))
     expect(screen.getByRole('status').textContent).toBe('无法连接模型服务')
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
-    const diagnostics = screen.getByRole('button', { name: '打开内网诊断' })
-    expect(diagnostics).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '打开内网诊断' })).toBeNull()
     expect(screen.queryByText(/deepseek-r1|deepseek-v3/i)).toBeNull()
     expect(screen.queryByRole('menuitemradio')).toBeNull()
-
-    fireEvent.click(diagnostics)
-    expect(openDiagnostics).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('group', { name: '模型与推理等级' })).toBeNull()
+    await waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
   })
 
-  it('renders invalid-client-config empty state without retry button and tolerates omitted openDiagnostics', () => {
+  it('renders invalid-client-config empty state without retry or diagnostics buttons', () => {
     const directory = createSnapshotStore(state({
       current: null,
       routable: false,
@@ -1333,9 +1383,8 @@ describe('ModelSelect enterprise refresh and empty states', () => {
     expect(screen.getByRole('status').textContent).toBe('客户端配置无效，请联系管理员')
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
     expect(screen.queryByRole('button', { name: '刷新模型列表' })).toBeNull()
-    const diagnostics = screen.getByRole('button', { name: '打开内网诊断' })
-    fireEvent.click(diagnostics)
-    expect(screen.queryByRole('group', { name: '模型与推理等级' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开内网诊断' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '模型与推理等级' })).not.toBeNull()
   })
 
   it('model-access-T24: keeps unreachable notice and retry after failed retry without exposing gateway url or client key', async () => {
@@ -1354,7 +1403,6 @@ describe('ModelSelect enterprise refresh and empty states', () => {
         directory={directory}
         load={vi.fn()}
         refresh={refresh}
-        openDiagnostics={vi.fn()}
         resolveText={resolveText}
         select={vi.fn()}
         t={t}
@@ -1370,7 +1418,7 @@ describe('ModelSelect enterprise refresh and empty states', () => {
       expect(screen.getByRole('button', { name: '重试' }).hasAttribute('disabled')).toBe(false)
     })
     expect(screen.getByRole('status').textContent).toBe('无法连接模型服务')
-    expect(screen.getByRole('button', { name: '打开内网诊断' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '打开内网诊断' })).toBeNull()
     const menuHtml = screen.getByRole('group', { name: '模型与推理等级' }).outerHTML
     expect(menuHtml).not.toMatch(/https?:\/\/|intra\.test|k-|clientKey/i)
   })
@@ -1428,9 +1476,7 @@ describe('ModelSelect enterprise refresh and empty states', () => {
       groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
       catalogStatus: 'ok',
     }))
-    const refresh = vi.fn()
-      .mockRejectedValueOnce(new Error('intranet/not-signed-in'))
-      .mockRejectedValueOnce('unexpected')
+    const refresh = vi.fn().mockResolvedValue(undefined)
     const view = render(
       <ModelSelect
         renderSlot={renderLabel}
@@ -1446,6 +1492,9 @@ describe('ModelSelect enterprise refresh and empty states', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    await waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
+    refresh.mockClear()
+    refresh.mockRejectedValueOnce(new Error('intranet/not-signed-in')).mockRejectedValueOnce('unexpected')
     fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
     fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
     expect((await screen.findByRole('alert')).textContent).toBe(zh['refresh.notSignedIn'])
@@ -1473,5 +1522,146 @@ describe('ModelSelect enterprise refresh and empty states', () => {
     await waitFor(() => {
       expect(load).toHaveBeenCalledTimes(callsBefore + 1)
     })
+  })
+
+  it('silently syncs on menu open at most once per 15 seconds and updates cached rows', async () => {
+    let now = 1_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => { nowSpy.mockRestore() })
+    const directory = createSnapshotStore(state({
+      current: { provider: 'intranet', model: 'A' },
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      catalogStatus: 'ok',
+    }))
+    const refresh = vi.fn(async () => {
+      directory.set(state({
+        current: { provider: 'intranet', model: 'A' },
+        groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }] }],
+        catalogStatus: 'ok',
+      }))
+    })
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={refresh}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: /选择模型，当前 A/ })
+    fireEvent.click(trigger)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    await waitFor(() => {
+      expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本', 'B文本'])
+    })
+
+    fireEvent.click(trigger)
+    now += 14_999
+    fireEvent.click(trigger)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(trigger)
+    now += 1
+    fireEvent.click(trigger)
+    await waitFor(() => { expect(refresh).toHaveBeenCalledTimes(2) })
+  })
+
+  it('swallows silent open-sync failures while explicit refresh still reports errors', async () => {
+    const directory = createSnapshotStore(state({
+      current: { provider: 'intranet', model: 'A' },
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      catalogStatus: 'ok',
+    }))
+    const refresh = vi.fn()
+      .mockRejectedValueOnce(new Error('transient network failure'))
+      .mockRejectedValueOnce(new Error('intranet/not-signed-in'))
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={refresh}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    await waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(zh['refresh.notSignedIn'])
+  })
+
+  it('renders cached models immediately while an open-triggered silent sync is still pending', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    const directory = createSnapshotStore(state({
+      current: { provider: 'intranet', model: 'A' },
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      catalogStatus: 'ok',
+    }))
+    const refresh = vi.fn(() => pending.promise)
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        refresh={refresh}
+        resolveText={resolveText}
+        select={vi.fn()}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本'])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      pending.resolve(undefined)
+      await Promise.resolve()
+    })
+  })
+
+})
+
+
+describe('ModelSelect custom models footer', () => {
+  it('renders the custom-models action at the bottom of the model pane and closes the menu before opening it', () => {
+    const openCustomModels = vi.fn()
+    render(<ModelSelect locked={false} available directory={createSnapshotStore(state())}
+      load={vi.fn()} resolveText={resolveText} select={vi.fn()} t={t}
+      openCustomModels={openCustomModels} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash，推理等级 High' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    const custom = screen.getByRole('button', { name: '自定义模型' })
+    expect(custom.textContent).toContain('自定义模型')
+    fireEvent.click(custom)
+    expect(openCustomModels).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: '自定义模型' })).toBeNull()
+  })
+
+  it('closes gracefully when no settings navigation callback is injected', () => {
+    render(<ModelSelect locked={false} available directory={createSnapshotStore(state())}
+      load={vi.fn()} resolveText={resolveText} select={vi.fn()} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash，推理等级 High' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    fireEvent.click(screen.getByRole('button', { name: '自定义模型' }))
+    expect(screen.queryByRole('button', { name: '自定义模型' })).toBeNull()
   })
 })

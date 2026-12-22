@@ -487,7 +487,13 @@ export function UsersPage(): ReactNode {
         modelsLoaded={models.data !== undefined}
         initialGrantedIds={adjustingInitialGranted}
         onClose={() => { setAdjustingModels(false); setAdjustingFallback(undefined); setAdjustingInitialGranted(undefined) }}
-        onSaved={() => { setAdjustingModels(false); setAdjustingFallback(undefined); setAdjustingInitialGranted(undefined); models.reload(); org.reload() }}
+        onSaved={() => {
+          setAdjustingModels(false)
+          setAdjustingFallback(undefined)
+          setAdjustingInitialGranted(undefined)
+          models.reload()
+          org.reload()
+        }}
         onPartialMutation={() => { models.reload(); org.reload() }}
       />
     </div>

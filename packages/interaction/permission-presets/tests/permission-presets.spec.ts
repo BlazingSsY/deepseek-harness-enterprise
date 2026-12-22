@@ -17,9 +17,20 @@ import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 
 const configurations = new WeakMap<Context, Awaited<ReturnType<typeof liveConfig>>>()
 
+const sandboxPolicyStub = (options: {
+  sandboxDefault?: SandboxMode | undefined
+  sandboxAllowedModes?: SandboxMode[]
+} = {}) => ({
+  defaultMode: options.sandboxDefault ?? 'workspace-write',
+  allowedModes: () => options.sandboxAllowedModes ?? ['read-only', 'workspace-write', 'danger-full-access'],
+})
+
 async function mounted(options: {
   config?: NonNullable<Parameters<typeof PermissionPresetService.Config>[0]>
   bashDefault?: SandboxMode | undefined
+  sandboxDefault?: SandboxMode | undefined
+  sandboxAllowedModes?: SandboxMode[]
+  withoutShell?: boolean
   approvalDefault?: ApprovalPolicy | undefined
   projection?: boolean
 } = {}): Promise<Context> {
@@ -31,12 +42,18 @@ async function mounted(options: {
     await mountAgentLoopTestDependencies(ctx)
     await mountAgentLoopTestHarness(ctx)
   }
-  ctx.provide('shell', {
-    sandboxMode: 'bashDefault' in options ? options.bashDefault : 'workspace-write',
-    resolve() { throw new Error('permission tests do not execute bash') },
-    run() { throw new Error('permission tests do not execute bash') },
-    start() { throw new Error('permission tests do not execute bash') },
-  })
+  if (options.withoutShell !== true) {
+    ctx.provide('shell', {
+      sandboxMode: 'bashDefault' in options ? options.bashDefault : 'workspace-write',
+      resolve() { throw new Error('permission tests do not execute bash') },
+      run() { throw new Error('permission tests do not execute bash') },
+      start() { throw new Error('permission tests do not execute bash') },
+    })
+  }
+  ctx.provide('sandboxPolicy', sandboxPolicyStub({
+    ...options.sandboxDefault !== undefined ? { sandboxDefault: options.sandboxDefault } : {},
+    ...options.sandboxAllowedModes !== undefined ? { sandboxAllowedModes: options.sandboxAllowedModes } : {},
+  }))
   ctx.provide('approval', { config: { policy: 'approvalDefault' in options ? options.approvalDefault : 'ask' } })
   await ctx.plugin(PermissionPresetService, options.config ?? {})
   return ctx
@@ -63,6 +80,7 @@ async function mountedStore(options: { approvalDefault?: ApprovalPolicy | undefi
     run() { throw new Error('permission tests do not execute bash') },
     start() { throw new Error('permission tests do not execute bash') },
   })
+  ctx.provide('sandboxPolicy', sandboxPolicyStub())
   ctx.provide('approval', {
     config: { policy: 'approvalDefault' in options ? options.approvalDefault : 'ask' },
   })
@@ -260,9 +278,13 @@ describe('PermissionPresetService', () => {
     ])
   })
 
-  it('rejects composition over a non-confining executor at load', async () => {
-    await expect(mounted({ bashDefault: undefined }))
-      .rejects.toThrow(/does not confine/)
+  it('uses sandboxPolicy.defaultMode when the shell service is absent or unconfined', async () => {
+    const withoutShell = await mounted({ withoutShell: true, sandboxDefault: 'read-only', config: {
+      presets: { 'read-only': { sandbox: 'read-only', approval: 'ask' } },
+    } })
+    expect(withoutShell.permissionPresets.defaultPreset).toBe('read-only')
+    const unconfined = await mounted({ bashDefault: undefined, sandboxDefault: 'workspace-write' })
+    expect(unconfined.permissionPresets.current(freshSession('sess-unconfined'))).toBe('workspace-write')
   })
 
   it('optionOf() presents shipped labels/descriptions, falls back to the raw key, and fixes custom', async () => {
@@ -397,6 +419,7 @@ describe('new-session default', () => {
       run() { throw new Error('permission tests do not execute bash') },
       start() { throw new Error('permission tests do not execute bash') },
     })
+    ctx.provide('sandboxPolicy', sandboxPolicyStub())
     ctx.provide('approval', { config: { policy: 'ask' } })
     const existing = (await ctx.agents.create({ sessionId: SessionId('existing-before-permission') })).agent.session
     expect(existing.snapshotEvents()).toEqual([])
@@ -419,6 +442,7 @@ describe('new-session default', () => {
       run() { throw new Error('permission tests do not execute bash') },
       start() { throw new Error('permission tests do not execute bash') },
     })
+    ctx.provide('sandboxPolicy', sandboxPolicyStub())
     ctx.provide('approval', { config: { policy: 'ask' } })
     const existing = (await ctx.agents.create({ sessionId: SessionId('existing-knobs') })).agent.session
     existing.append('sandbox/mode', { mode: 'read-only' })
@@ -546,6 +570,7 @@ describe('systemPolicy and release preset restrictions', () => {
       run() { throw new Error('permission tests do not execute bash') },
       start() { throw new Error('permission tests do not execute bash') },
     })
+    ctx.provide('sandboxPolicy', sandboxPolicyStub())
     ctx.provide('approval', { config: { policy: 'ask' } })
     await ctx.plugin(PermissionPresetService, {
       presets: {

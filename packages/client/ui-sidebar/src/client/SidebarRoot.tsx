@@ -28,14 +28,10 @@ import type {
 } from './contract/slots.ts'
 import { FIXED_PANEL_ID } from './panel-pins.ts'
 import css from './SidebarRoot.module.css'
-import avicAirborneLogo from './assets/avic-airborne-logo.png'
 import avicLogo from './assets/avic-logo.png'
 
-/** Height of the horizontal brand mark in the expanded row, in pixels. */
-const WIDE_BRAND_MARK_HEIGHT = 20
-
-/** Width/height ratio of the horizontal brand mark artwork. */
-const HORIZONTAL_MARK_ASPECT = 310 / 96
+/** Height of the square brand emblem in the expanded row, in pixels. */
+const WIDE_BRAND_MARK_HEIGHT = 24
 
 /**
  * The square 机载 emblem fallback, rendered when no package
@@ -45,25 +41,6 @@ const HORIZONTAL_MARK_ASPECT = 310 / 96
  */
 function AvicSquareMark({ size }: { size: number }) {
   return <img src={avicLogo} alt="" width={size} height={size} className={css.markImage} draggable={false} />
-}
-
-/**
- * The horizontal 机载 logo fallback for the expanded brand row,
- * shown left of the hairline divider and the localized product title.
- * Decorative — the host wrapper is aria-hidden.
- * @returns the mark img element.
- */
-function AvicHorizontalMark() {
-  return (
-    <img
-      src={avicAirborneLogo}
-      alt=""
-      width={Math.round(WIDE_BRAND_MARK_HEIGHT * HORIZONTAL_MARK_ASPECT)}
-      height={WIDE_BRAND_MARK_HEIGHT}
-      className={css.markImage}
-      draggable={false}
-    />
-  )
 }
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -326,18 +303,17 @@ export function SidebarRoot({
             macOS, where it stays part of the logo row's window-drag surface
             (a button would subtract itself through the global no-drag rule);
             the collapsed rail's logo is the expand toggle below instead.
-            The row is one line: [horizontal logo] | [product title]. The
-            shell owns the divider and title typography so every brand
-            occupant lines up identically. */}
+            The row is one line: [square emblem] [product title]. The shell
+            owns the spacing and title typography so every brand occupant
+            lines up identically. */}
         {wide && (() => {
           const identity = (
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
-                {renderSlot('sidebar.brand.mark', { size: WIDE_BRAND_MARK_HEIGHT, variant: 'horizontal' }, {
-                  fallback: <AvicHorizontalMark />,
+                {renderSlot('sidebar.brand.mark', { size: WIDE_BRAND_MARK_HEIGHT, variant: 'square' }, {
+                  fallback: <AvicSquareMark size={WIDE_BRAND_MARK_HEIGHT} />,
                 })}
               </span>
-              <span className={css.brandDivider} />
               <span className={css.brandName} title={brandTitle}>
                 {renderSlot('sidebar.brand.name', { title: brandTitle }, { fallback: brandTitle })}
               </span>

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import EnterpriseIdentity from '../src/index.ts'
+import { revokeOnceBounded } from '../src/logout.ts'
 
 const AUTH_BASE = 'https://auth.intra.test/auth'
 const KEY = credentialKey('identity-enterprise', 'default')
@@ -61,7 +62,7 @@ afterEach(async () => {
   }
 })
 
-async function boot(tasks: ReturnType<typeof task>[] = []) {
+async function boot(tasks: ReturnType<typeof task>[] = [], options: { persistSession?: boolean } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-signout-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const path = join(home, '.credentials.yaml')
@@ -81,7 +82,7 @@ async function boot(tasks: ReturnType<typeof task>[] = []) {
   ctx.on('credentials/record-updated', (key) => { if (key === KEY) notices.push(['stored']) })
   ctx.on('enterprise-identity/signed-out', (reason, username) => { notices.push(['signed-out', reason, username]) })
   ctx.on('enterprise-identity/session-expired', () => { notices.push(['session-expired']) })
-  const identity = ctx.plugin(EnterpriseIdentity)
+  const identity = ctx.plugin(EnterpriseIdentity, { persistSession: options.persistSession ?? true })
   cleanups.push(() => identity.dispose())
   await identity
   await expect(ctx.enterpriseIdentity.startSignIn(LOGIN)).resolves.toMatchObject({ status: 'signed-in' })
@@ -281,7 +282,7 @@ it('cancels a pending retry when the identity plugin unloads and never resumes i
   expect(fetcher).toHaveBeenCalledTimes(3)
   await identity.dispose()
 
-  const restarted = ctx.plugin(EnterpriseIdentity)
+  const restarted = ctx.plugin(EnterpriseIdentity, { persistSession: true })
   cleanups.push(() => restarted.dispose())
   await restarted
   await vi.advanceTimersByTimeAsync(120_000)
@@ -290,4 +291,60 @@ it('cancels a pending retry when the identity plugin unloads and never resumes i
   expect(fetcher).toHaveBeenCalledTimes(4)
   expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
+})
+
+it('account-T29 default in-memory sign-out clears the memory grant without touching credential storage', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const { ctx, path, notices } = await boot([], { persistSession: false })
+
+  await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out', profile: null })
+  await vi.waitFor(() => { expect(fetcher).toHaveBeenCalledTimes(3) })
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/logout', expect.objectContaining(FIRST_LOGOUT))
+  expect(notices).toEqual([['signed-out', 'user', FIRST_PROFILE.username]])
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
+  await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
+  expect(fetcher).toHaveBeenCalledTimes(3)
+})
+
+it('dispose revokes an active in-memory grant once with a bounded request', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const { identity, path } = await boot([], { persistSession: false })
+
+  await identity.dispose()
+
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/logout', expect.objectContaining({
+    method: 'POST', body: '{"refreshToken":"fixture-first-refresh"}', redirect: 'error',
+  }))
+  expect(fetcher.mock.calls[2]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('revokeOnceBounded sends one request, cancels response bodies, and ignores network or timeout failures', async () => {
+  const cancel = vi.fn(() => Promise.reject(new Error('cancel failed')))
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 200 }))
+    .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))
+  await expect(revokeOnceBounded(AUTH_BASE, 'fixture-bounded-refresh')).resolves.toBeUndefined()
+  await expect(revokeOnceBounded(AUTH_BASE, 'fixture-bounded-refresh')).resolves.toBeUndefined()
+  await expect(revokeOnceBounded(AUTH_BASE, 'fixture-bounded-refresh')).resolves.toBeUndefined()
+  await vi.waitFor(() => { expect(cancel).toHaveBeenCalledOnce() })
+  expect(fetcher).toHaveBeenNthCalledWith(1, AUTH_BASE + '/logout', expect.objectContaining({
+    method: 'POST', body: '{"refreshToken":"fixture-bounded-refresh"}', redirect: 'error',
+  }))
+  expect(fetcher.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+  fetcher.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+    const reason: unknown = init?.signal?.reason
+    init?.signal?.addEventListener('abort', () => { reject(reason instanceof Error ? reason : new Error('aborted')) })
+  }))
+  await expect(revokeOnceBounded(AUTH_BASE, 'fixture-bounded-refresh', 25)).resolves.toBeUndefined()
+  await expect(revokeOnceBounded('http://insecure.test/auth', 'fixture-bounded-refresh')).resolves.toBeUndefined()
 })

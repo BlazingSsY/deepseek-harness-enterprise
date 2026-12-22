@@ -48,7 +48,7 @@ Electron 在 `userData/desktop/locale-cache` 缓存最近确认的界面语言�
 
 Desktop 绑定 `127.0.0.1`，即 Electron 为就绪 URL 与 WebSocket 凭据过滤器拨号的地址。WebSocket 流按 Host 监听器使用 `ws:` 或 `wss:`；附加凭据要求 authority 与 scheme 均匹配。
 
-应用菜单第一项“**关于 机载Harness办公助手**”打开 Electron 原生关于面板，展示应用图标、产品名称和当前安装的发布版本。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 机载Harness办公助手 产品名称。这些条目保留原生动作和快捷键。macOS 从应用包读取图标，因此未打包的开发启动会显示 Electron 图标；Windows 使用随包分发的 PNG。
+应用菜单第一项“**关于 机载Harness办公助手**”在所有平台上打开壳自有的关于弹窗，展示产品名称、当前安装的发布版本以及产品说明。它不再打开系统原生关于面板，因此不会出现“鸣谢”入口，也不会展示随包的产品元数据。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 机载Harness办公助手 产品名称。这些条目保留原生动作和快捷键。
 
 Desktop 的本地原生目录流程打开绑定应用窗口的 Electron 文件夹对话框，并先恢复、显示和聚焦该窗口。并发请求共用一个对话框；取消不返回路径，失败后可以重试。普通 Web 使用 Host 选择器。浏览模式列出 Host 目录。Linux 缺少 zenity 或 kdialog 时，自动选择使用浏览模式，不使用 Electron 对话框。
 
@@ -62,17 +62,15 @@ Desktop Host 的 Platform API 请求与更新策略请求用相同的 Platform �
 
 桌面麦克风访问仅允许主 `dsh-app://app` 页面发起的音频请求。macOS 使用系统麦克风授权、随包用途说明，以及主应用与 Helper 签名中的 `com.apple.security.device.audio-input` 权限。
 
-按 F12（多媒体功能键键盘上为 Fn+F12）、macOS 的 Command+Option+I 或 Windows 的 Ctrl+Shift+I，可切换当前获得焦点的应用页面的 DevTools，打包版本同样支持。应用菜单在隐藏和退出命令之前的独立分组中显示本地化的“开发者工具”命令。Windows 在标题栏的应用弹出菜单中显示开关，通过隐藏的原生应用菜单注册快捷键；macOS 和 Linux 的应用菜单保留隐藏的 F12 快捷键别名。更新遮罩和打包版本的内嵌浏览器禁用 DevTools。
+开发构建中，按 F12（多媒体功能键键盘上为 Fn+F12）、macOS 的 Command+Option+I 或 Windows 的 Ctrl+Shift+I，可切换当前获得焦点的应用页面的 DevTools。打包构建禁用 `devTools`，且不注册 F12 或 Ctrl+Shift+I 快捷键及隐藏的原生菜单条目。更新遮罩和打包版本的内嵌浏览器禁用 DevTools。
 
 <a id="terminal-command"></a>
 
 ## 终端命令
 
-应用菜单中的**管理 dsh 命令…**位于**检查更新…**下方，显示当前命令，并提供安装、修复和移除操作。命令复用 Desktop 已安装的运行时和普通 [dsh CLI](../cli/README.zh.md)，Desktop 应用关闭后也可以使用。安装后打开新终端，运行 `dsh --version`。
+应用菜单不再提供**管理 dsh 命令…**入口。随 Desktop 安装的 [dsh CLI](../cli/README.zh.md) 仍可从已安装运行时使用，包括 Desktop 应用关闭时。打开新终端即可运行 `dsh --version`。
 
-macOS 安装会创建 `/usr/local/bin/dsh`；目录权限需要时，系统会请求管理员认证，不会修改 shell 启动文件。Windows 管理对话框将命令注册到当前用户的 PATH。切换已有命令前会要求确认；修复当前已选中的 Desktop 命令不会重复要求切换确认。macOS 链接会保留并恢复被替换的启动器；Windows 会保留其他 PATH 条目，包括注册前就已存在的条目。若其他命令的 PATH 优先级更高，对话框会显示其位置。移动应用后，macOS 使用“修复”，Windows 从新位置使用“安装”。“移除”不会改动无关安装。
-
-命令注册是安装 Desktop 后的可选操作。卸载 Desktop 前，请通过**管理 dsh 命令… → 移除**删除其 CLI 注册；应用卸载程序不会移除该注册。更新或卸载 Desktop 前请结束 CLI 命令。CLI 运行时版本随已安装的 Desktop 版本变化。Desktop 插件命令与运行时限制见[内置命令运行时](#bundled-command-runtime)。
+此前安装的 `dsh` 启动器在 macOS 和 Windows 用户 PATH 中保持不变。Desktop 不再提供安装、修复或移除命令的对话框。更新或卸载 Desktop 前请结束 CLI 命令。CLI 运行时版本随已安装的 Desktop 版本变化。Desktop 插件命令与运行时限制见[内置命令运行时](#bundled-command-runtime)。
 
 <a id="closing-the-window-and-quitting"></a>
 
@@ -184,7 +182,7 @@ AppImage 保留上游启动器的沙盒策略。包内 desktop 入口包含 `--n
 
 离线准备前，先正常启动所选格式的客户端并完全退出，让启动器创建 `.dsh-voice-owner.json`；非空语音目录缺少该标记时会阻止启动。在该格式的语音目录下，将默认 INT8 模型文件分别放到 `models/sensevoice-onnx/model.int8.onnx`、`models/sensevoice-onnx/tokens.txt` 和 `models/silero/silero_vad.onnx`，文件大小及 SHA-256 须与[模型清单](../../packages/experimental/speech-to-text-sensevoice/runtime/assets.json)一致。将模型许可证一并保留在 `licenses/` 下。重启并启用语音输入后即可使用通过校验的缓存。保留此前安装所使用的资源目录及配置。
 
-**应用 → 清理语音模型… → 清理并退出**会停止 Host，仅删除所选 home 下当前格式带归属标记的语音目录，然后退出。有序停止失败时保留模型；清理失败时提示可能仍有文件残留。要删除自定义 home 下的模型，请使用相同的 `DSH_VOICE_HOME` 启动同一格式，并在卸载前通过此菜单清理。
+应用菜单不再提供语音模型清理命令；下文所述的 DEB 卸载与 purge 仍是清理方式。若要删除自定义 home 下的模型，请先完全退出所选格式的客户端，再自行删除所选 `DSH_VOICE_HOME` 下该格式带归属标记的语音目录。
 
 DEB 卸载先检查安装版是否仍在运行；卸载和 purge 仅以各目录所属的账户清理标准操作系统账户主目录下带标记的 DEB 语音目录。root 清理钩子不会读取 `DSH_VOICE_HOME` 或 `DSH_PORTABLE_HOME`，也不会搜索自定义位置。升级和同版本覆盖安装保留模型。直接删除 AppImage 文件不会执行清理。以上操作保留会话、其他插件、另一种客户端的模型、Web 模型和旧共享文件。语音目录要求所选 home 下各级路径为用户控制的真实目录；遇到归属标记不匹配或符号链接时保留文件。
 
@@ -343,11 +341,13 @@ Windows 卸载程序会随应用一起删除 Electron 用户数据目录（`%APP
 
 ## 更新
 
+Linux 在存在有效内嵌企业配置与 CA 证书时，打包的 DEB 与 AppImage 客户端使用企业两段式更新器，以 `X-DSH-Client-Key` 鉴权、严格校验 TLS 证书，且不自动下载、不在退出时安装、不强制安装。检查请求会携带应用基础版本号与打包写入的 `dshKylinRevision`；下载流式写入 `<userData>/enterprise-updates/<targetKey>/<artifactId>-<filename>`（及 `.meta.json`），校验 SHA-256 通过后原子改名入缓存，命中已校验缓存时免重下，并清理同一 `targetKey` 的旧文件。DEB 更新在停止 Host 前先执行 `pkexec dpkg -i`：取消授权会保留就绪缓存且不影响当前会话；失败时保留安装包，给出 `sudo dpkg -i` 指引并可打开安装包目录。仅当 `dpkg` 返回 0 后才优雅停止 Host 并启动 `/opt/jz-harness/jz-harness`。AppImage 更新先在同目录写入隐藏的 `.<name>.update-<pid>.tmp`（绝不以 `.AppImage` 结尾），重新校验 SHA-256、fsync 并设为 0755；停止 Host 后将原文件改名为 `.bak`，再把临时文件改回原文件名（失败时自动回滚），剥离 FUSE 环境变量并以原路径启动。解包 `AppRun`、`/.mount_` 路径、非普通文件、缺少 `APPIMAGE` 或目录不可写时绝不覆盖，会显示原因并提供打开更新包目录。
+
 Windows 下载完成后的更新确认说明应用会在安装期间关闭、完成后自动打开，并提示期间不要重复启动。安装器携带 `--updated` 重启应用并直接打开工作区时，壳会将主窗口前置并聚焦一次，不启用永久置顶。启动进入欢迎页时会清除此请求，使后续登录保留正常的激活行为。普通启动和其他平台不执行此前置步骤。
 
 macOS 在安装准备阶段等待产品主窗口退出全屏，再显示重启确认。取消确认后窗口保持普通模式；原生切换期间销毁窗口会在任务停止前取消安装。如果 macOS 未在五秒内报告切换完成，安装准备会报错且不停止 Host；本地化错误提示要求退出全屏后重试。安装失败后的恢复使用普通窗口。
 
-普通更新弹窗使用产品窗口内、隔离的壳静态源 WebContentsView，检查结果加载不会抬升独立的原生窗口。工作区 Host 尚未就绪时，该文档仍可使用。视图挂载期间拦截产品键盘输入，关闭时释放监听和视图。Windows 顶栏位于视图覆盖范围外，其中的原生及产品 Web 控件仍可操作。点击顶栏可切换侧栏、创建或复用空 Session，并改变底层页面。“关于”或 CLI 命令管理等应用菜单操作可替换并取消当前普通提示，但不代表批准安装，也不会清除强更策略。视图挂载期间仍阻断产品键盘快捷键和编辑按键转发。
+普通更新弹窗使用产品窗口内、隔离的壳静态源 WebContentsView，检查结果加载不会抬升独立的原生窗口。工作区 Host 尚未就绪时，该文档仍可使用。视图挂载期间拦截产品键盘输入，关闭时释放监听和视图。Windows 顶栏位于视图覆盖范围外，其中的原生及产品 Web 控件仍可操作。点击顶栏可切换侧栏、创建或复用空 Session，并改变底层页面。“关于”或“检查更新…”等应用菜单操作可替换并取消当前普通提示，但不代表批准安装，也不会清除强更策略。视图挂载期间仍阻断产品键盘快捷键和编辑按键转发。
 
 普通更新弹窗、Windows 首次关闭提示和强更文档共用随壳打包的 UI design token。各文档在显示卡片前通过 `prefers-color-scheme` 解析 Electron 的应用主题，配色变化时同步暗色主题属性。欢迎页与更新文档复用同一初始化脚本。明确选择浅色／暗色及跟随系统共用此路径，隔离文档保持透明背景，仅暗色模式以基于 token 的 1 CSS px 内描边区分卡片，不改变尺寸；浅色模式不描边。
 

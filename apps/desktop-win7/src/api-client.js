@@ -143,10 +143,23 @@ function requestJson({
       }
     }
 
+    let settled = false;
+    const resolveOnce = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const rejectOnce = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     const req = transport.request(options, (res) => {
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {
+        if (settled) return;
         const rawText = Buffer.concat(chunks).toString('utf8');
         let json = null;
         if (rawText.trim()) {
@@ -156,12 +169,23 @@ function requestJson({
             json = null;
           }
         }
-        resolve({
+        resolveOnce({
           status: res.statusCode || 0,
           headers: res.headers || {},
           body: json,
           rawText,
         });
+      });
+      res.on('aborted', () => {
+        rejectOnce(new Error('服务器响应连接意外中断'));
+      });
+      res.on('error', (err) => {
+        rejectOnce(err);
+      });
+      res.on('close', () => {
+        if (!res.complete) {
+          rejectOnce(new Error('服务器响应流未完整结束即关闭'));
+        }
       });
     });
 
@@ -170,7 +194,7 @@ function requestJson({
     });
 
     req.on('error', (err) => {
-      reject(err);
+      rejectOnce(err);
     });
 
     if (payload !== null) {
@@ -349,7 +373,7 @@ class EnterpriseApiClient {
       pathname: '/auth/logout',
       body: { refreshToken },
       caPem: cfg.caPem,
-      timeoutMs: 5000,
+      timeoutMs: 2500,
     }).catch(() => {});
   }
 
@@ -388,7 +412,25 @@ class EnterpriseApiClient {
     }
 
     const relativeAppUrl = (res.body && res.body.appUrl) || '/app/';
-    const appUrl = new URL(relativeAppUrl, cfg.serverUrl).toString();
+    let serverOrigin;
+    let resolvedAppUrl;
+    try {
+      serverOrigin = new URL(cfg.serverUrl).origin;
+      resolvedAppUrl = new URL(relativeAppUrl, cfg.serverUrl);
+    } catch (_) {
+      throw new Error('服务端返回的托管工作区地址越界或非同源');
+    }
+    const appPathname = resolvedAppUrl.pathname;
+    const isAllowedAppPath = appPathname === '/app' || appPathname.startsWith('/app/');
+    if (
+      resolvedAppUrl.origin !== serverOrigin
+      || !isAllowedAppPath
+      || resolvedAppUrl.username
+      || resolvedAppUrl.password
+    ) {
+      throw new Error('服务端返回的托管工作区地址越界或非同源');
+    }
+    const appUrl = resolvedAppUrl.toString();
 
     return {
       ok: true,
@@ -411,7 +453,7 @@ class EnterpriseApiClient {
       pathname: '/app/session',
       headers,
       caPem: cfg.caPem,
-      timeoutMs: 5000,
+      timeoutMs: 2500,
     }).catch(() => {});
   }
 }

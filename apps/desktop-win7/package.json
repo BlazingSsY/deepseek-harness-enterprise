@@ -4,7 +4,7 @@
   "description": "机载Harness办公助手 Windows 7 SP1 独立客户端（Electron 22.3.27）",
   "private": true,
   "main": "src/main.js",
-  "author": "AVIC Airborne / DeepSeek Harness Enterprise",
+  "author": "机载Harness办公助手",
   "license": "MIT",
   "scripts": {
     "prepare:assets": "node scripts/prepare-assets.js",

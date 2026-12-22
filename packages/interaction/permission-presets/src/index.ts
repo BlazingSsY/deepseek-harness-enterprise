@@ -24,9 +24,6 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { SANDBOX_MODES, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-// Side-effect type import: declaration-merges `ctx.shell` (the capability fact
-// `sandboxMode` this service reads), without a value dependency on the seam.
-import type {} from '@deepseek-ai/dsh-shell'
 import type { ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { APPROVAL_POLICIES, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 // Type-only: resolves the required projection service and optional settings/command children.
@@ -171,15 +168,13 @@ interface SystemPolicyPresetView {
   isConfigPathLocked?(pluginId: string, configPath: readonly string[]): boolean
 }
 
-interface SandboxPolicyModesView {
-  allowedModes?(): readonly SandboxMode[]
-}
-
 /**
  * Owns the deployment's configured permission presets, the fixed Auto
- * integration hook, and their write path. Requires a confining `ctx.shell` executor and
- * `ctx.approval`; unmatched knob values are reported as
- * {@link CUSTOM_PRESET}, not an error.
+ * integration hook, and their write path. Requires the shared `ctx.sandboxPolicy`,
+ * `ctx.approval`, and Agent registry; an optional confining `ctx.shell` executor
+ * supplies the boot-time default sandbox mode when present, otherwise the
+ * policy service's deployment default is used. Unmatched knob values are
+ * reported as {@link CUSTOM_PRESET}, not an error.
  */
 export class PermissionPresetService extends TypertRemoteService {
   // Inline schema call: the config catalog walks `static Config` statically.
@@ -202,7 +197,7 @@ export class PermissionPresetService extends TypertRemoteService {
     defaultPreset: z.string().volatile(),
   })
 
-  static inject = ['shell', 'approval', 'sessions', 'agents', 'sessionProjections']
+  static inject = ['sandboxPolicy', 'approval', 'sessions', 'agents', 'sessionProjections']
 
   private readonly presets: Record<string, PresetSpec>
   private readonly warnedRejectedDefaults = new Set<string>()
@@ -223,10 +218,7 @@ export class PermissionPresetService extends TypertRemoteService {
     if (AUTO_PRESET in this.presets) {
       throw new Error(`permission: "${AUTO_PRESET}" is reserved and cannot name a configured preset`)
     }
-    if (ctx.shell.sandboxMode === undefined) {
-      throw new Error('permission: the mounted bash executor does not confine (no sandboxMode) — presets bundle a sandbox mode, so composing this plugin over an unconfined executor is a misconfiguration')
-    }
-    const defaultSandbox = ctx.shell.sandboxMode
+    const defaultSandbox = this.defaultSandboxMode()
     const defaultApproval = ctx.approval.config.policy ?? 'ask'
     const inferredDefault = Object.entries(this.presets).find(
       ([, spec]) => spec.sandbox === defaultSandbox && spec.approval === defaultApproval,
@@ -395,6 +387,12 @@ export class PermissionPresetService extends TypertRemoteService {
     return this.defaultSettings().defaultPreset
   }
 
+  /** Resolve the boot-time default sandbox mode from the optional shell executor or shared policy. */
+  private defaultSandboxMode(): SandboxMode {
+    const shell = this.ctx.get('shell') as { sandboxMode?: SandboxMode } | undefined
+    return shell?.sandboxMode ?? this.ctx.sandboxPolicy.defaultMode
+  }
+
   private permissionState(session: Session): PermissionProjectionState {
     if (this.permissionProjectionHandle === undefined) {
       throw new Error('permission: presets are not ready; await plugin activation before creating or restoring a session')
@@ -417,7 +415,7 @@ export class PermissionPresetService extends TypertRemoteService {
 
   /** Resolve the preset for one folded knob state (the shared mathematics of `current` and the projection unit). */
   private derive(state: KnobState): string {
-    const sandbox = state.sandbox ?? this.ctx.shell.sandboxMode
+    const sandbox = state.sandbox ?? this.defaultSandboxMode()
     const approval = state.approval ?? this.ctx.approval.config.policy ?? 'ask'
     const matches = (spec: PresetSpec): boolean => spec.sandbox === sandbox && spec.approval === approval
     if (state.preset !== null) {
@@ -477,7 +475,7 @@ export class PermissionPresetService extends TypertRemoteService {
     const current = this.current(session)
     const knobs = this.permissionState(session)
     const updateKnobs = (): void => {
-      if (spec.sandbox !== (knobs.sandbox ?? this.ctx.shell.sandboxMode)) {
+      if (spec.sandbox !== (knobs.sandbox ?? this.defaultSandboxMode())) {
         setSandboxMode(session, spec.sandbox)
       }
       if (spec.approval !== (knobs.approval ?? this.ctx.approval.config.policy ?? 'ask')) {
@@ -520,7 +518,7 @@ export class PermissionPresetService extends TypertRemoteService {
       session.append('permission/preset', { preset: effective })
     }
     if (sandbox === null) {
-      setSandboxMode(session, this.ctx.shell.sandboxMode as SandboxMode)
+      setSandboxMode(session, this.defaultSandboxMode())
     }
     if (approval === null) {
       setApprovalPolicy(session, this.ctx.approval.config.policy ?? 'ask')
@@ -548,10 +546,9 @@ export class PermissionPresetService extends TypertRemoteService {
     return this.ctx.get('systemPolicy') as SystemPolicyPresetView | undefined
   }
 
-  /** Read the optional sandboxPolicy allowlist without adding a hard inject dependency. */
-  private allowedSandboxModes(): readonly SandboxMode[] | undefined {
-    const policy = this.ctx.get('sandboxPolicy') as SandboxPolicyModesView | undefined
-    return policy?.allowedModes?.()
+  /** Read the injected sandboxPolicy allowlist. */
+  private allowedSandboxModes(): readonly SandboxMode[] {
+    return this.ctx.sandboxPolicy.allowedModes()
   }
 
   /** Return configured presets filtered by system policy and sandboxPolicy allowlists. */
@@ -560,7 +557,7 @@ export class PermissionPresetService extends TypertRemoteService {
     const allowedModes = this.allowedSandboxModes()
     return Object.entries(this.presets).filter(([name, spec]) =>
       (allowedPresets === undefined || allowedPresets.includes(name))
-      && (allowedModes === undefined || allowedModes.includes(spec.sandbox)),
+      && allowedModes.includes(spec.sandbox),
     )
   }
 
@@ -569,7 +566,7 @@ export class PermissionPresetService extends TypertRemoteService {
     const allowedPresets = this.systemPolicy()?.allowedPermissionPresets
     if (allowedPresets !== undefined && !allowedPresets.includes(AUTO_PRESET)) return false
     const allowedModes = this.allowedSandboxModes()
-    if (allowedModes !== undefined && !allowedModes.includes('danger-full-access')) return false
+    if (!allowedModes.includes('danger-full-access')) return false
     return true
   }
 
@@ -598,7 +595,7 @@ export class PermissionPresetService extends TypertRemoteService {
     const spec = Object.hasOwn(this.presets, name) ? this.presets[name] : undefined
     if (spec === undefined) return undefined
     const allowedModes = this.allowedSandboxModes()
-    if (allowedModes !== undefined && !allowedModes.includes(spec.sandbox)) return undefined
+    if (!allowedModes.includes(spec.sandbox)) return undefined
     return spec
   }
 }

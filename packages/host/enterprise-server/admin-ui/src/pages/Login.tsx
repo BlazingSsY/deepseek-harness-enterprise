@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, App as AntApp, Button, Form, Input, Modal } from 'antd'
-import { LockOutlined, UserOutlined } from '@ant-design/icons'
-import { ApiError, changePassword, checkHealth, errorText, login } from '../api.ts'
-import logoHorizontal from '../assets/logo-horizontal.png'
-import { CENTER_NAME } from '../brand.ts'
+import { AppstoreOutlined, HomeOutlined, KeyOutlined, LockOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
+import { ApiError, changePassword, checkHealth, errorText, login, logoutAdmin } from '../api.ts'
+import logoMark from '../assets/logo-mark.png'
+import { CENTER_NAME, CONSOLE_NAME } from '../brand.ts'
 import { formatCountdown } from '../format.ts'
-import { endSession, sessionNotice, startSession, useSession } from '../session.ts'
+import { sessionNotice, startSession, useSession } from '../session.ts'
 
 const HEALTH_INTERVAL_MS = 15_000
 
@@ -50,17 +50,33 @@ export function LoginPage(): ReactNode {
   const text = healthy === undefined ? '正在检测服务状态' : healthy ? '服务运行正常' : '服务暂不可用'
   return (
     <div className="login">
-      <div className="login-brand">
-        <img src={logoHorizontal} alt="" width={300} height={93} />
-        <div>
-          <h1>{CENTER_NAME}</h1>
-          <p>统一管理企业用户、模型目录、接入密钥与运行参数。</p>
+      <header className="top login-top">
+        <span className="top-brand">
+          <img src={logoMark} alt="" width={32} height={32} />
+          <span>{CONSOLE_NAME}</span>
+        </span>
+        <div className="top-actions">
+          <a className="top-portal" href="/">
+            <HomeOutlined aria-hidden="true" />
+            <span>门户首页</span>
+          </a>
         </div>
-        <p className={'health tone-' + tone} role="status"><i />{text}</p>
+      </header>
+      <div className="login-body">
+        <section className="login-brand">
+          <p className={'health tone-' + tone} role="status"><i />{text}</p>
+          <h1>{CENTER_NAME}</h1>
+          <p className="login-lead">统一管理企业用户、模型目录、接入密钥与运行参数。</p>
+          <ul className="login-points">
+            <li><TeamOutlined aria-hidden="true" /><span>组织架构与账号统一管理</span></li>
+            <li><AppstoreOutlined aria-hidden="true" /><span>模型目录与按单位授权</span></li>
+            <li><KeyOutlined aria-hidden="true" /><span>接入密钥、用量与审计追踪</span></li>
+          </ul>
+        </section>
+        <main className="login-main">
+          {session?.mustChangePassword === true ? <ForcedChange /> : <LoginForm />}
+        </main>
       </div>
-      <main className="login-main">
-        {session?.mustChangePassword === true ? <ForcedChange /> : <LoginForm />}
-      </main>
     </div>
   )
 }
@@ -203,16 +219,21 @@ function useChangePassword(onDone: () => void) {
 }
 
 function ForcedChange(): ReactNode {
+  const session = useSession()
   const { busy, error, submit } = useChangePassword(() => undefined)
   return (
     <div className="login-card">
       <h2>设置新密码</h2>
-      <p className="muted">首次登录或密码被重置后，需要先修改密码才能继续。</p>
+      <p className="muted">
+        {session?.passwordChangeReason === 'expired'
+          ? '您的密码已超过有效期，需要先修改密码才能继续。'
+          : '首次登录或密码被重置后，需要先修改密码才能继续。'}
+      </p>
       {error !== undefined && <Alert type="error" showIcon message={error} />}
       <Form<ChangeValues> layout="vertical" size="large" requiredMark={false} onFinish={(values) => { void submit(values) }}>
         <ChangePasswordFields />
         <Button type="primary" htmlType="submit" block loading={busy}>保存并进入后台</Button>
-        <Button type="link" block onClick={() => { endSession() }}>返回登录</Button>
+        <Button type="link" block onClick={() => { void logoutAdmin() }}>返回登录</Button>
       </Form>
     </div>
   )

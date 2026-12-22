@@ -92,7 +92,7 @@ async function expectInvalidToken(response: Response): Promise<void> {
 }
 
 describe('POST /auth/refresh', () => {
-  it('T16 rejects a replay after rotation and refreshes the successor with current profile fields', async () => {
+  it('T16 keeps the successor chain alive for a grace-window replay and revokes it after the window expires', async () => {
     const fixture = await refreshFixture()
     const original = await fixture.login()
     fixture.advance(1_000)
@@ -108,11 +108,23 @@ describe('POST /auth/refresh', () => {
       department: 'D2',
       mustChangePassword: false,
       accessExpiresAt: 1_763_600_901_000,
-      refreshExpiresAt: 1_766_192_001_000,
+      refreshExpiresAt: 1_766_192_000_000,
     })
+    // (a) Replay inside the 5s grace window rejects only the old token; the successor remains active.
     await expectInvalidToken(await fixture.refresh({ refreshToken: original }))
-    const next = await readTokenSet(await fixture.refresh({ refreshToken: rotated.refreshToken }))
-    expect(next.refreshToken).not.toBe(rotated.refreshToken)
+    const successor = await readTokenSet(await fixture.refresh({ refreshToken: rotated.refreshToken }))
+    expect(successor.refreshToken).not.toBe(rotated.refreshToken)
+
+    // (b) Replay after the grace window revokes the entire retained chain.
+    fixture.advance(6_000)
+    await expectInvalidToken(await fixture.refresh({ refreshToken: original }))
+    await expectInvalidToken(await fixture.refresh({ refreshToken: successor.refreshToken }))
+    expect(fixture.db.prepare('SELECT revoked_at FROM refresh_tokens WHERE revoked_at IS NOT NULL ORDER BY revoked_at').all())
+      .toEqual([
+        { revoked_at: 1_763_600_001_000 },
+        { revoked_at: 1_763_600_001_000 },
+        { revoked_at: 1_763_600_007_000 },
+      ])
   })
 
   it('T18 refreshes at 29 days and revokes tokens idle for exactly 30 days or longer', async () => {
@@ -164,7 +176,44 @@ describe('POST /auth/refresh', () => {
     expect(fixture.db.prepare('SELECT id FROM refresh_tokens').all()).toEqual([])
   })
 
-  it('T21 commits exactly one active successor for simultaneous refresh requests', async () => {
+  it('rejects refresh at the credential maximum age with 403 password_change_required and revokes the token', async () => {
+    const fixture = await refreshFixture()
+    const DAY = 86_400_000
+    fixture.db.prepare('UPDATE users SET password_changed_at = ?, created_at = ?').run(START, START)
+    fixture.db.prepare("UPDATE settings SET value = ? WHERE key = 'refresh_ttl_seconds'").run(String(365 * 86_400))
+    fixture.db.prepare("UPDATE settings SET value = '1' WHERE key = 'password_max_age_days'").run()
+    const original = await fixture.login()
+    fixture.advance(DAY)
+
+    const expired = await fixture.refresh({ refreshToken: original })
+    expect(expired.status).toBe(403)
+    expect(await expired.json()).toEqual({
+      error: { code: 'password_change_required', message: '请先修改密码' },
+    })
+    expect(fixture.db.prepare('SELECT revoked_at, replaced_by FROM refresh_tokens').all()).toEqual([
+      { revoked_at: START + DAY, replaced_by: null },
+    ])
+    await expectInvalidToken(await fixture.refresh({ refreshToken: original }))
+  })
+
+  it('rejects refresh when the rotation chain reaches its 30-day absolute lifetime', async () => {
+    const fixture = await refreshFixture()
+    let current = await fixture.login()
+    for (let step = 0; step < 2; step++) {
+      fixture.advance(10 * DAY)
+      const response = await fixture.refresh({ refreshToken: current })
+      expect(response.status).toBe(200)
+      const tokenSet = await response.json() as { refreshToken: string; refreshExpiresAt: number }
+      expect(tokenSet.refreshExpiresAt).toBe(START + 30 * DAY)
+      current = tokenSet.refreshToken
+    }
+    fixture.advance(10 * DAY)
+    await expectInvalidToken(await fixture.refresh({ refreshToken: current }))
+    expect(fixture.db.prepare('SELECT revoked_at, replaced_by FROM refresh_tokens WHERE revoked_at IS NOT NULL AND replaced_by IS NULL').all())
+      .toEqual([{ revoked_at: START + 30 * DAY, replaced_by: null }])
+  })
+
+  it('T21 commits exactly one successor for simultaneous refresh requests and revokes it only after replay window expiry', async () => {
     const fixture = await refreshFixture()
     const original = await fixture.login()
     fixture.advance(1_000)
@@ -181,14 +230,14 @@ describe('POST /auth/refresh', () => {
     expect(rotated.refreshToken).not.toBe(original)
     await expectInvalidToken(loser)
 
-    const rows = fixture.db.prepare('SELECT id, user_id, token_hash, created_at, last_used_at, revoked_at, replaced_by FROM refresh_tokens ORDER BY created_at').all()
+    const rows = fixture.db.prepare('SELECT id, user_id, token_hash, created_at, last_used_at, revoked_at, replaced_by FROM refresh_tokens ORDER BY last_used_at, id').all()
     expect(rows).toHaveLength(2)
     const [oldRow, newRow] = rows
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rotated.refreshToken))
     expect(newRow).toMatchObject({
       user_id: fixture.userId,
       token_hash: Buffer.from(digest).toString('hex'),
-      created_at: 1_763_600_001_000,
+      created_at: START,
       last_used_at: 1_763_600_001_000,
       revoked_at: null,
       replaced_by: null,
@@ -198,5 +247,13 @@ describe('POST /auth/refresh', () => {
       revoked_at: 1_763_600_001_000,
       replaced_by: newRow?.['id'],
     })
+
+    const successor = await readTokenSet(await fixture.refresh({ refreshToken: rotated.refreshToken }))
+    expect(successor.refreshToken).not.toBe(rotated.refreshToken)
+    fixture.advance(6_000)
+    await expectInvalidToken(await fixture.refresh({ refreshToken: original }))
+    await expectInvalidToken(await fixture.refresh({ refreshToken: successor.refreshToken }))
+    expect(fixture.db.prepare('SELECT count(*) AS count FROM refresh_tokens WHERE revoked_at IS NULL').get())
+      .toEqual({ count: 0 })
   })
 })

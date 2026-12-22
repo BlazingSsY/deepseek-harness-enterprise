@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-打开**设置 → 内网诊断**，读取运行环境信息或检测模型目录。打开页面不会自动执行这些操作。报告可在本地预览并导出为 JSON。
+浏览器插件只注册 `settings.intranet` 字典，不再在设置中渲染**设置 → 内网诊断**入口。包内诊断组件和 `intranetDiagnostics.report` Host Remote 仍保留，供直接嵌入和定向使用；报告覆盖运行环境信息与手动模型目录检测，并可在本地预览、导出为 JSON。
 
 ## 目录
 
@@ -39,7 +39,7 @@ Host 默认使用 `discoveryNamespace: dsh-llm-intranet-sync` 和 `providerId: i
 <details>
 <summary>Host 收集与 Client 渲染</summary>
 
-Host 服务通过生成的 Remote 暴露 `intranetDiagnostics.report(probe, signal)`，由 `api-remotes` 挂载。`probe: false` 仅读取本机信息，`true` 还会调用已配置的 LLM 模型发现命名空间。结构化错误码转为固定诊断值，由 Client 提供翻译。服务释放会中止并等待待处理的模型发现操作。浏览器注册一个 `settings.section` 配置项，仅接收生成的报告操作。
+Host 服务通过生成的 Remote 暴露 `intranetDiagnostics.report(probe, signal)`，由 `api-remotes` 挂载。`probe: false` 仅读取本机信息，`true` 还会调用已配置的 LLM 模型发现命名空间。结构化错误码转为固定诊断值，由 Client 提供翻译。服务释放会中止并等待待处理的模型发现操作。浏览器入口只注册 `settings.intranet` 字典，不再注册 `settings.section` 配置项；直接挂载组件时仅接收生成的报告操作。
 
 </details>
 

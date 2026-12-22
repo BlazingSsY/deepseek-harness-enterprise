@@ -423,4 +423,50 @@ describe('AgentRegistry factory seam', () => {
     const raw = (traced as unknown as { [symbols.original]?: TracedFactory })[symbols.original]
     expect(states.get(raw!)).toEqual(['create', 'resume'])
   })
+
+  it('disposes a factory-owned Agent and removes its entry even without handle cleanup', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const disposed: SessionId[] = []
+    ctx.agents.setFactory({
+      async createAgent(_ownerCtx, options) {
+        const agent = stubAgent(options.sessionId)
+        await ctx.agents.register(agent)
+        return {
+          agent,
+          dispose: async () => { disposed.push(options.sessionId) },
+        }
+      },
+      resume: () => Promise.reject(new Error('unexpected resume')),
+    })
+    const id = SessionId('dispose-factory')
+    await ctx.agents.create({ sessionId: id })
+    await expect(ctx.agents.dispose(id)).resolves.toBe(true)
+    expect(disposed).toEqual([id])
+    expect(ctx.agents.get(id)).toBeUndefined()
+    await expect(ctx.agents.dispose(id)).resolves.toBe(false)
+  })
+
+  it('cancels, waits, and detaches a manually registered Agent on dispose', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const calls: string[] = []
+    const agent = stubAgent('dispose-manual', {
+      cancel: (cause) => { calls.push(`cancel:${cause.kind}`) },
+      whenIdle: async () => { calls.push('idle') },
+    })
+    const unregister = await ctx.agents.register(agent)
+    const disposed = new Promise<SessionId>((resolve) => {
+      ctx.on('agent/disposed', ({ agent: gone }) => { resolve(gone.id) })
+    })
+    await expect(ctx.agents.dispose(agent.id)).resolves.toBe(true)
+    expect(calls).toEqual(['cancel:disposed', 'idle'])
+    await expect(disposed).resolves.toBe(agent.id)
+    expect(ctx.agents.get(agent.id)).toBeUndefined()
+    await unregister()
+  })
 })

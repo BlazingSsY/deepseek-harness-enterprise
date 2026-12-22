@@ -16,7 +16,7 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: >-
-                You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.
+                你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -26,13 +26,9 @@
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
-            config:
-              requireApprovalPerCommand: true
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
-            config:
-              requireApprovalPerCommand: true
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:

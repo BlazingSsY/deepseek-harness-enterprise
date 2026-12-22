@@ -152,6 +152,10 @@ async function harness(
       run() { throw new Error('auto-review tests do not execute shell requests') },
       start() { throw new Error('auto-review tests do not execute shell requests') },
     })
+    yield ctx.provide('sandboxPolicy', {
+      defaultMode: 'workspace-write',
+      allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
+    })
     yield (await ctx.plugin(ApprovalService, { policy: 'ask' })).dispose
     yield (await ctx.plugin(PermissionPresetService, permissionConfig)).dispose
     yield ctx.llm.registerAdapter(['review'], adapter)
@@ -1780,6 +1784,10 @@ describe('cancellation and integration teardown', () => {
       resolve() { throw new Error('unused') },
       run() { throw new Error('unused') },
       start() { throw new Error('unused') },
+    })
+    invalid.provide('sandboxPolicy', {
+      defaultMode: 'workspace-write',
+      allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
     })
     invalid.provide('approval', { config: { policy: 'ask' } })
     await invalid.plugin(PermissionPresetService, {})

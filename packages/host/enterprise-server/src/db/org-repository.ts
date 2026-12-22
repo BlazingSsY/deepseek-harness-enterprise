@@ -2,6 +2,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { newCompanyId, newDepartmentId } from './repository.ts'
+import { DEFAULT_COMPANY_NAME } from './schema.ts'
 import type { EnterpriseCompanyId, EnterpriseDepartmentId } from '../types.ts'
 
 /** A department inside one company as rendered by the organization tree. */
@@ -143,7 +144,9 @@ export function listCompanyOptions(db: DatabaseSync): CompanyOption[] {
       ordered.push(record)
     }
   }
-  return ordered.map(record => ({ id: record.id, name: record.name }))
+  return ordered
+    .filter(record => record.name !== DEFAULT_COMPANY_NAME)
+    .map(record => ({ id: record.id, name: record.name }))
 }
 
 /**

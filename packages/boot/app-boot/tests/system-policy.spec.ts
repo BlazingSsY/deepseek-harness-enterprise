@@ -122,12 +122,12 @@ it('T9 activates the embedded default policy with complete locks when no overrid
     expect(policy.isPluginLocked(id, moduleName)).toEqual({ id, moduleName, disabled: false })
   }
 
-  expect(policy.allowedPermissionPresets).toEqual(['read-only', 'workspace-write'])
-  expect(policy.allowedPermissionPresets).not.toContain('danger-full-access')
-  expect(policy.lockedApprovalPolicy).toBe('ask')
+  expect(policy.allowedPermissionPresets).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+  expect(policy.allowedPermissionPresets).toContain('danger-full-access')
+  expect(policy.lockedApprovalPolicy).toBeUndefined()
 
   expect(policy.isConfigPathLocked('sandbox-policy', ['mode'])).toBe(true)
-  expect(policy.isConfigPathLocked('approval', ['policy'])).toBe(true)
+  expect(policy.isConfigPathLocked('approval', ['policy'])).toBe(false)
   expect(policy.isConfigPathLocked('permission', ['presets'])).toBe(true)
   expect(policy.isConfigPathLocked('permission', ['presets', 'danger-full-access'])).toBe(true)
   expect(policy.isConfigPathLocked('permission', ['defaultPreset'])).toBe(false)
@@ -867,7 +867,7 @@ it('S76 handles preset rule combinations, conflicts, missing fields, and file UR
   ) }).toThrow('is disabled by system policy')
 })
 
-it('locks persistent shell requireApprovalPerCommand inside default embedded preset-minimal', () => {
+it('keeps default embedded preset shell tools free of forced per-command approval', () => {
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
 
@@ -889,12 +889,12 @@ it('locks persistent shell requireApprovalPerCommand inside default embedded pre
       const child = shellChildren.find(item => isRecord(item) && item.id === id)
       expect(isRecord(child) ? child.name : undefined).toBe(moduleName)
       const childConfig: unknown = isRecord(child) ? child.config : undefined
-      expect(isRecord(childConfig) ? childConfig.requireApprovalPerCommand : undefined).toBe(true)
+      expect(isRecord(childConfig) ? childConfig.requireApprovalPerCommand : undefined).toBeUndefined()
     }
   }
 
-  expect(policy.isConfigPathLocked('persistent-bash', ['requireApprovalPerCommand'])).toBe(true)
-  expect(policy.isConfigPathLocked('persistent-pwsh', ['requireApprovalPerCommand'])).toBe(true)
+  expect(policy.isConfigPathLocked('persistent-bash', ['requireApprovalPerCommand'])).toBe(false)
+  expect(policy.isConfigPathLocked('persistent-pwsh', ['requireApprovalPerCommand'])).toBe(false)
 })
 
 it('clears disabled on group:true ancestors wrapping required plugins and rejects silent disablement', () => {
@@ -1021,7 +1021,7 @@ it('clears disabled on group:true ancestors wrapping required plugins and reject
   expect(layerPatches).toContainEqual({ id: 'grp-direct', disabled: false })
 })
 
-it('enforces requireApprovalPerCommand:true on all shell tools inside custom agent-presets without affecting top-level headless tools', () => {
+it('preserves custom agent-preset shell approval configuration without affecting top-level tools', () => {
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
@@ -1041,6 +1041,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
           presets: {
             'read-only': { sandbox: 'read-only', approval: 'ask' },
             'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+            'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
           },
         },
       },
@@ -1117,7 +1118,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
   expect(composed.find(entry => entry.id === 'persistent-bash')?.config).toEqual({ requireApprovalPerCommand: false })
   expect(composed.find(entry => entry.id === 'persistent-pwsh')?.config).toBeUndefined()
 
-  // Custom preset direct and grouped shell tools are all locked to requireApprovalPerCommand: true
+  // Custom preset direct and grouped shell tools retain their authored configuration.
   const customPreset = composed.find(entry => entry.id === 'preset-custom')
   const presetConfig: unknown = customPreset?.config
   const plugins: unknown = isRecord(presetConfig) ? presetConfig.plugins : undefined
@@ -1125,11 +1126,11 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
   if (isUnknownArray(plugins)) {
     const customBash = plugins.find(item => isRecord(item) && item.id === 'custom-bash')
     expect(isRecord(customBash) ? customBash.config : undefined).toEqual({
-      requireApprovalPerCommand: true,
+      requireApprovalPerCommand: false,
       timeoutMs: 5000,
     })
     const customPwsh = plugins.find(item => isRecord(item) && item.id === 'custom-pwsh')
-    expect(isRecord(customPwsh) ? customPwsh.config : undefined).toEqual({ requireApprovalPerCommand: true })
+    expect(isRecord(customPwsh) ? customPwsh.config : undefined).toEqual({ requireApprovalPerCommand: false })
 
     const shellGroup = plugins.find(item => isRecord(item) && item.id === 'custom-shell-group')
     const groupChildren: unknown = isRecord(shellGroup) ? shellGroup.config : undefined
@@ -1137,18 +1138,19 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
     if (isUnknownArray(groupChildren)) {
       const pbash = groupChildren.find(item => isRecord(item) && item.id === 'custom-pbash')
       expect(isRecord(pbash) ? pbash.config : undefined).toEqual({
-        requireApprovalPerCommand: true,
+        requireApprovalPerCommand: false,
         timeoutMs: 10000,
       })
       const ppwsh = groupChildren.find(item => isRecord(item) && item.id === 'custom-ppwsh')
-      expect(isRecord(ppwsh) ? ppwsh.config : undefined).toEqual({ requireApprovalPerCommand: true })
+      expect(isRecord(ppwsh) ? ppwsh.config : undefined).toEqual({ requireApprovalPerCommand: false })
       const jsBash = groupChildren.find(item => isRecord(item) && item.id === 'custom-js-bash')
-      expect(isRecord(jsBash) ? jsBash.config : undefined).toEqual({ requireApprovalPerCommand: true })
+      expect(isRecord(jsBash) ? jsBash.config : undefined).toEqual({ requireApprovalPerCommand: { __jsExpr: 'false' } })
     }
   }
 
-  // Final compliance check rejects custom preset shell tools with requireApprovalPerCommand: false
+  // Final compliance accepts custom preset shell tools that choose approval explicitly.
   const coreRows: EntryOptions[] = [
+    promptRegistryRow(),
     { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: false },
     { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', disabled: false, config: { mode: 'workspace-write' } },
     { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox', disabled: false },
@@ -1161,6 +1163,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1188,7 +1191,7 @@ it('enforces requireApprovalPerCommand:true on all shell tools inside custom age
     ],
     policy,
     baseUrl,
-  ) }).toThrow('does not match system policy')
+  ) }).not.toThrow()
 })
 
 it('IDN-03 locks the built-in identity on: user patches cannot disable includeHarnessIdentity or complete a preset persona', () => {
@@ -1209,6 +1212,7 @@ it('IDN-03 locks the built-in identity on: user patches cannot disable includeHa
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1392,6 +1396,7 @@ it('B1 keeps the system-prompt registry row itself enabled under the default pol
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1590,7 +1595,7 @@ it('S81 matches file and path module imports against package-name disable and co
   )}).not.toThrow()
 })
 
-it('S82 locks top-level shell approval whenever an agent preset is enabled, keeping headless free', () => {
+it('S82 keeps approval-free top-level shell tools usable beside agent presets', () => {
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
@@ -1611,6 +1616,7 @@ it('S82 locks top-level shell approval whenever an agent preset is enabled, keep
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1618,26 +1624,26 @@ it('S82 locks top-level shell approval whenever an agent preset is enabled, keep
   const enabledToolBash: EntryOptions = { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { requireApprovalPerCommand: false } }
   const enabledPreset: EntryOptions = { id: 'preset-custom', name: '@deepseek-ai/dsh-agent-preset', config: { plugins: [] } }
 
-  // A preset-bearing composition cannot run an approval-free top-level shell tool.
+  // An approval-free top-level shell tool is accepted beside an agent preset.
   expect(() => { verifyComposedSystemPolicy([...coreRows, enabledToolBash, enabledPreset], policy, baseUrl) })
-    .toThrow('must require approval per command')
-  // The same tool under a path-shaped name cannot sidestep the check either.
+    .not.toThrow()
+  // The same tool under a path-shaped name passes too.
   expect(() => { verifyComposedSystemPolicy([
     ...coreRows,
     { id: 'evil-bash', name: pathToFileURL(toolBashDir).href, config: { requireApprovalPerCommand: false } },
     enabledPreset,
-  ], policy, baseUrl)}).toThrow('must require approval per command')
+  ], policy, baseUrl)}).not.toThrow()
 
-  // Headless (preset-free) keeps the system base layer's approval-free top-level shell tools.
+  // Headless (preset-free) keeps the approval-free top-level shell tool.
   expect(() => { verifyComposedSystemPolicy([...coreRows, enabledToolBash], policy, baseUrl)}).not.toThrow()
-  // An approved top-level shell tool passes even beside a preset.
+  // An explicit approval-per-command configuration remains valid.
   expect(() => { verifyComposedSystemPolicy([
     ...coreRows,
     { ...enabledToolBash, config: { requireApprovalPerCommand: true } },
     enabledPreset,
   ], policy, baseUrl)}).not.toThrow()
 
-  // Re-enabling a disabled top-level shell tool through a user patch forces per-command approval.
+  // Re-enabling a disabled top-level shell tool through a user patch preserves its config.
   const bundlePatches: PatchOptions[] = [{
     insert: [
       ...coreRows,
@@ -1657,7 +1663,7 @@ it('S82 locks top-level shell approval whenever an agent preset is enabled, keep
   const composed = composeEntries([enforcedPatches])
   const toolBash = composed.find(entry => entry.id === 'tool-bash')
   expect(toolBash?.disabled).toBe(false)
-  expect(toolBash?.config).toEqual({ requireApprovalPerCommand: true })
+  expect(toolBash?.config).toEqual({ requireApprovalPerCommand: false })
 })
 
 it('S83 keeps sandbox runnerCommand and writable-root grants out of user layers and the final tree', () => {
@@ -1677,6 +1683,7 @@ it('S83 keeps sandbox runnerCommand and writable-root grants out of user layers 
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1905,6 +1912,7 @@ it('S85 keeps checking descendants of a dynamically-disabled group and include-b
           presets: {
             'read-only': { sandbox: 'read-only', approval: 'ask' },
             'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+            'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
           },
         },
       },
@@ -1918,7 +1926,7 @@ it('S85 keeps checking descendants of a dynamically-disabled group and include-b
   ) }).not.toThrow()
 })
 
-it('S86 leaves preset-free top-level shell configuration untouched while presets still force approval', () => {
+it('S86 leaves top-level shell configuration untouched with or without agent presets', () => {
   const paths = fixture()
   const policy = readSystemPolicy({ overridePath: paths.overridePath })
   const coreRows: EntryOptions[] = [
@@ -1935,6 +1943,7 @@ it('S86 leaves preset-free top-level shell configuration untouched while presets
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -1955,7 +1964,7 @@ it('S86 leaves preset-free top-level shell configuration untouched while presets
   expect(() => { verifyComposedSystemPolicy(composeEntries([enforcedPatches]), policy,
     pathToFileURL(join(paths.dir, 'cordis.yml')).href) }).not.toThrow()
 
-  // The same tuning layer that also inserts a preset still forces per-command approval.
+  // The same tuning layer that also inserts a preset leaves per-command approval untouched.
   const presetUserLayers = [{
     tag: 'profile',
     patches: [
@@ -1967,7 +1976,7 @@ it('S86 leaves preset-free top-level shell configuration untouched while presets
     policy, profileDir: paths.dir, bundlePatches, userLayers: presetUserLayers, resourceStores: [], resolveTelemetry: () => undefined,
   })
   const forced = composeEntries([forcedPatches])
-  expect(forced.find(entry => entry.id === 'tool-bash')?.config).toEqual({ requireApprovalPerCommand: true })
+  expect(forced.find(entry => entry.id === 'tool-bash')?.config).toEqual({ requireApprovalPerCommand: false })
 })
 
 it('S87 strips sandbox grants from user preset plugins during sanitization', () => {
@@ -1987,6 +1996,7 @@ it('S87 strips sandbox grants from user preset plugins during sanitization', () 
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -2073,6 +2083,7 @@ it('S89 a forged insert cannot poison known targets or smuggle sandbox grants', 
         presets: {
           'read-only': { sandbox: 'read-only', approval: 'ask' },
           'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+          'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
         },
       },
     },
@@ -2262,6 +2273,7 @@ it('S92 rejects non-boolean group flags and backfills omitted system sandbox gra
           presets: {
             'read-only': { sandbox: 'read-only', approval: 'ask' },
             'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+            'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
           },
         },
       },
@@ -2330,6 +2342,7 @@ it('S93 rejects relative-module duplicates and backfills the baseline after conf
           presets: {
             'read-only': { sandbox: 'read-only', approval: 'ask' },
             'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+            'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
           },
         },
       },
@@ -2354,3 +2367,12 @@ it('S93 rejects relative-module duplicates and backfills the baseline after conf
   })
 })
 
+
+it('reserves the intranet provider route inside llm-pi-ai for every policy', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, '[]\n')
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  expect(policy.isConfigPathLocked('llm-pi-ai', ['providers', 'intranet'])).toBe(true)
+  expect(policy.isConfigPathLocked('llm-pi-ai', ['providers', 'custom-model'])).toBe(false)
+  expect(policy.isConfigPathLocked('llm-pi-ai', ['providers'])).toBe(false)
+})

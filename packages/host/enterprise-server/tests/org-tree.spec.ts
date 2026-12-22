@@ -151,8 +151,78 @@ describe('organization tree', () => {
     const { fixture } = await orgFixture()
     const memberToken = (await tokenBody(await fixture.login())).accessToken
     await expectApiError(await fixture.json('/admin/api/org/tree', 'GET', undefined, ''), 401, 'unauthorized')
-    await expectApiError(await fixture.json('/admin/api/org/tree', 'GET', undefined, memberToken), 403, 'admin_required')
+    await expectApiError(await fixture.json('/admin/api/org/tree', 'GET', undefined, memberToken), 401, 'unauthorized')
     await expectApiError(await fixture.json('/admin/api/org/tree', 'POST', {}, fixture.adminToken), 405, 'method_not_allowed')
     await expectApiError(await fixture.json('/admin/api/departments', 'GET', undefined, fixture.adminToken), 404, 'not_found')
+  })
+
+  it('validates organization bodies, malformed ids, and method branches', async () => {
+    const { fixture, createCompany } = await orgFixture()
+    expect((await fixture.company('GET', '')).status).toBe(405)
+    const malformedCreate = await fetch(fixture.origin + '/admin/api/companies', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedCreate, 400, 'invalid_request')
+    await expectApiError(await createCompany({ name: 'x', parentId: 1 }), 400, 'invalid_request', 'parentId')
+    expect((await fixture.company('GET', '/' + COMPANY_C1_ID + '/models')).status).toBe(405)
+    await expectApiError(await fixture.company('PUT', '/%E0%A4%A/models', { modelIds: [] }), 404, 'not_found')
+    const malformedModels = await fetch(fixture.origin + '/admin/api/companies/' + COMPANY_C1_ID + '/models', {
+      method: 'PUT',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedModels, 400, 'invalid_request')
+    await expectApiError(await fixture.company('PUT', '/' + COMPANY_C1_ID + '/models', { modelIds: [''] }),
+      400, 'invalid_request', 'modelIds')
+    await expectApiError(await fixture.company('PUT', '/' + COMPANY_C1_ID + '/models', { modelIds: ['missing-model'] }),
+      400, 'invalid_request', 'modelIds')
+    await expectApiError(await fixture.company('PUT', '/cmp_missing/models', { modelIds: [] }), 404, 'not_found')
+    expect((await fixture.companyDepartment(COMPANY_C1_ID, 'GET')).status).toBe(405)
+    await expectApiError(await fixture.companyDepartment('%E0%A4%A', 'POST', '', { name: 'x' }), 404, 'not_found')
+    const malformedDept = await fetch(fixture.origin + '/admin/api/companies/' + COMPANY_C1_ID + '/departments', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedDept, 400, 'invalid_request')
+    await expectApiError(await fixture.companyDepartment(COMPANY_C1_ID, 'POST', '', { name: 123 }),
+      400, 'invalid_request', 'name')
+    await expectApiError(await fixture.companyDepartment(COMPANY_C1_ID, 'POST', '', { name: 'x', sortOrder: 1.5 }),
+      400, 'invalid_request', 'sortOrder')
+    await expectApiError(await fixture.companyDepartment('cmp_missing', 'POST', '', { name: 'x' }), 404, 'not_found')
+    await expectApiError(await fixture.company('PATCH', '/%E0%A4%A', {}), 404, 'not_found')
+    expect((await fixture.company('PUT', '/' + COMPANY_C1_ID, {})).status).toBe(405)
+    await expectApiError(await fixture.company('PATCH', '/a/b/c', {}), 404, 'not_found')
+    const malformedCompany = await fetch(fixture.origin + '/admin/api/companies/' + COMPANY_C1_ID, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedCompany, 400, 'invalid_request')
+    await expectApiError(await fixture.company('PATCH', '/' + COMPANY_C1_ID, { name: 123 }),
+      400, 'invalid_request', 'name')
+    await expectApiError(await fixture.company('PATCH', '/' + COMPANY_C1_ID, { parentId: 1 }),
+      400, 'invalid_request', 'parentId')
+    await expectApiError(await fixture.company('PATCH', '/' + COMPANY_C1_ID, { sortOrder: 1.5 }),
+      400, 'invalid_request', 'sortOrder')
+    await expectApiError(await fixture.company('PATCH', '/cmp_missing', { name: 'x' }), 404, 'not_found')
+    await expectApiError(await fixture.department('PATCH', '/%E0%A4%A', {}), 404, 'not_found')
+    const malformedDepartment = await fetch(fixture.origin + '/admin/api/departments/' + DEPARTMENT_D1_ID, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedDepartment, 400, 'invalid_request')
+    await expectApiError(await fixture.department('PATCH', '/' + DEPARTMENT_D1_ID, { name: 123 }),
+      400, 'invalid_request', 'name')
+    await expectApiError(await fixture.department('PATCH', '/' + DEPARTMENT_D1_ID, { sortOrder: 1.5 }),
+      400, 'invalid_request', 'sortOrder')
+    await expectApiError(await fixture.department('PATCH', '/dept_missing', { name: 'x' }), 404, 'not_found')
+    await expectApiError(await fixture.department('PATCH', '/a/b', { name: 'x' }), 404, 'not_found')
+    const departmentMethod = await fixture.department('POST', '/' + DEPARTMENT_D1_ID, {})
+    expect(departmentMethod.status).toBe(405)
+    expect(departmentMethod.headers.get('allow')).toBe('PATCH, DELETE')
   })
 })

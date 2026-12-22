@@ -1,24 +1,30 @@
 /** Workspace command implementation and stable Remote failure mapping. */
 
-import { realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { canonicalizePathForFence, isPathUnder } from '@deepseek-ai/dsh-sandbox'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   WorkspaceActiveSessionError,
   WorkspaceArchivedSessionPinError,
   WorkspaceId,
+  WorkspaceInvalidSessionIdError,
   WorkspaceMoveInvalidError,
+  WorkspaceNotArchivedError,
   WorkspaceOrderInvalidError,
+  WorkspaceRestoreTargetUnknownError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { workspaceView } from './feed.ts'
 import type {
+  ArchivedSessionView,
+  WorkspaceArchivedSessionsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
+  WorkspaceDeleteArchivedSessionsRequest,
+  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceInsertBeforeRequest,
@@ -31,31 +37,6 @@ import type {
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
 } from './types.ts'
-
-/** Resolve the deepest existing ancestor via realpath and re-append any missing trailing segments. */
-async function canonicalizePathForFence(candidate: string): Promise<string> {
-  const abs = resolve(candidate)
-  const missing: string[] = []
-  let current = abs
-  while (true) {
-    try {
-      const real = await realpath(current)
-      return missing.length === 0 ? real : join(real, ...missing.reverse())
-    } catch {
-      const parent = dirname(current)
-      if (parent === current) return abs
-      missing.push(current.slice(parent.length).replace(/^[\\/]+/u, ''))
-      current = parent
-    }
-  }
-}
-
-function isUnderRoot(target: string, root: string): boolean {
-  const rel = process.platform === 'win32'
-    ? relative(root.toLowerCase(), target.toLowerCase())
-    : relative(root, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-}
 
 /** Implements Workspace mutations against the authoritative registry. */
 export class WorkspaceCommands {
@@ -81,25 +62,27 @@ export class WorkspaceCommands {
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
     return this.enqueue(async () => {
       try {
+        let targetPath = request.path
         const fenceRoot = this.activeWorkspaceRoot()
         if (fenceRoot !== undefined) {
           const [canonicalRoot, canonicalTarget] = await Promise.all([
             canonicalizePathForFence(fenceRoot),
             canonicalizePathForFence(request.path),
           ])
-          if (!isUnderRoot(canonicalTarget, canonicalRoot)) {
+          if (!await isPathUnder(canonicalTarget, canonicalRoot)) {
             throw new RemoteError(
               'workspace/invalid-path',
               `cannot create a Workspace at "${request.path}": path is outside the allowed workspace root`,
               { path: request.path },
             )
           }
+          targetPath = canonicalTarget
         }
-        const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
+        const existing = await this.ctx.workspaceRegistry.resolveByPath(targetPath)
         if (existing !== undefined) {
           return { workspace: workspaceView(existing), created: false }
         }
-        const workspace = await this.ctx.workspaceRegistry.create(request.path)
+        const workspace = await this.ctx.workspaceRegistry.create(targetPath)
         return { workspace: workspaceView(workspace), created: true }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -233,15 +216,95 @@ export class WorkspaceCommands {
   }
 
   /**
-   * Drop one Session from the registry-global archive set. An id that is not
-   * archived is not an error: the call is idempotent, so a lost race with
-   * another surface resolves as a no-op.
-   * @param request - Session identity to unarchive.
+   * List every archived Session with its title, last activity, and owning live
+   * Workspace facts. Archived Sessions whose original Workspace was deleted
+   * report `workspaceExists: false` for unclassified grouping.
+   * @returns complete archived Session list.
+   */
+  async listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue> {
+    const items: ArchivedSessionView[] = (await this.ctx.workspaceRegistry.listArchivedSessions()).map(item => ({
+      sessionId: item.sessionId,
+      title: item.title,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+      ...(item.workspaceId === undefined ? {} : { workspaceId: item.workspaceId }),
+      ...(item.workspaceTitle === undefined ? {} : { workspaceTitle: item.workspaceTitle }),
+      ...(item.workspacePath === undefined ? {} : { workspacePath: item.workspacePath }),
+      workspaceExists: item.workspaceExists,
+    }))
+    return { items }
+  }
+
+  /**
+   * Drop one Session from the registry-global archive set, optionally moving
+   * it into a live target Workspace (orphaned archives use this path).
+   * An id that is not archived is not an error without a target: the call is
+   * idempotent, so a lost race with another surface resolves as a no-op.
+   * @param request - Session identity to unarchive and optional target Workspace.
    * @returns the complete resulting archive set.
    */
   async unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
+    try {
+      if (request.targetWorkspaceId === undefined) {
+        await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
+      } else {
+        await this.ctx.workspaceRegistry.restoreArchivedSession(
+          request.sessionId,
+          WorkspaceId(request.targetWorkspaceId),
+        )
+      }
+    } catch (error) {
+      if (error instanceof WorkspaceRestoreTargetUnknownError) throw workspaceNotFound(error.workspaceId)
+      if (error instanceof WorkspaceNotArchivedError) {
+        throw new RemoteError(
+          'workspace/session-not-archived',
+          error.message,
+          { sessionId: error.sessionId },
+          { cause: error },
+        )
+      }
+      throw error
+    }
     return { archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds] }
+  }
+
+  /**
+   * Permanently delete archived Sessions from indexes and physical storage.
+   * Only archived ids are accepted; active Sessions are rejected with
+   * `workspace/session-not-archived`.
+   * @param request - Archived Session identities to delete permanently.
+   * @returns deleted ids and the complete resulting archive set.
+   */
+  async deleteArchivedSessions(
+    request: WorkspaceDeleteArchivedSessionsRequest,
+  ): Promise<WorkspaceDeleteArchivedSessionsValue> {
+    return await this.enqueue(async () => {
+      try {
+        const deletedSessionIds = await this.ctx.workspaceRegistry.deleteArchivedSessions(request.sessionIds)
+        return {
+          deletedSessionIds: [...deletedSessionIds],
+          archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds],
+        }
+      } catch (error) {
+        if (error instanceof WorkspaceNotArchivedError) {
+          throw new RemoteError(
+            'workspace/session-not-archived',
+            error.message,
+            { sessionId: error.sessionId },
+            { cause: error },
+          )
+        }
+        if (error instanceof WorkspaceInvalidSessionIdError) {
+          throw new RemoteError(
+            'workspace/invalid-session-id',
+            error.message,
+            { sessionId: error.sessionId },
+            { cause: error },
+          )
+        }
+        throw error
+      }
+    })
   }
 
   /**

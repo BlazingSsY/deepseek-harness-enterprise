@@ -1,8 +1,16 @@
 /** Verify the five-field user-management API through the same HTTP listener as authentication. */
-import { assert, describe, expect, it } from 'vitest'
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
+import { Context } from '@deepseek-ai/cordis'
+import { WebServer } from '@deepseek-ai/dsh-host-webserver'
+import { assert, describe, expect, it, onTestFinished } from 'vitest'
+import { openEnterpriseDb } from '../src/db/schema.ts'
+import { adminRoutes, usersRoute } from '../src/http/admin-routes.ts'
+import { AuthService } from '../src/services/auth-service.ts'
+import { UserAdminService } from '../src/services/user-admin-service.ts'
 import {
-  COMPANY_C1_ID, COMPANY_C2_ID, credential, DEPARTMENT_D1_ID, expectApiError, MEMBER_ID, START, tokenBody,
-  userAdminFixture,
+  COMPANY_C1_ID, COMPANY_C2_ID, credential, DEPARTMENT_D1_ID, DEPARTMENT_D2_ID, expectApiError, MEMBER_ID, START,
+  tokenBody, userAdminFixture,
 } from './admin-users-fixture.ts'
 
 const MEMBER = '/' + MEMBER_ID
@@ -80,6 +88,11 @@ describe('administrator user management', () => {
     const fixture = await userAdminFixture()
     const previous = await fullToken(await fixture.login())
     const replacement = credential()
+    await expectApiError(await fixture.user('POST', MEMBER + '/reset-password', { password: 'short' }),
+      400, 'invalid_request', 'password')
+    expect(fixture.rows("SELECT token_version FROM users WHERE username = 'u1001'")).toEqual([{ token_version: 0 }])
+    await expectApiError(await fixture.user('POST', MEMBER + '/reset-password', { password: '        ' }),
+      400, 'invalid_request', 'password')
     fixture.advance(1_000)
     const reset = await fixture.user('POST', MEMBER + '/reset-password', { password: replacement })
     expect(reset.status).toBe(200)
@@ -148,7 +161,7 @@ describe('administrator user management', () => {
     const previous = await fullToken(await fixture.login())
     const beforeModels = await fixture.models(previous.accessToken)
     expect(beforeModels.status).toBe(200)
-    expect(await beforeModels.json()).toEqual({ object: 'list', data: [] })
+    expect(await beforeModels.json()).toEqual({ object: 'list', providerDisplayName: '机载', data: [] })
 
     const edited = { displayName: '李四（新）', companyId: COMPANY_C1_ID, departmentName: 'D1' }
     const update = await fixture.user('PATCH', MEMBER, edited)
@@ -221,6 +234,19 @@ describe('administrator user management', () => {
       400, 'invalid_request', 'password')
   })
 
+  it('rejects over-limit usernames, company identifiers, and credentials', async () => {
+    const fixture = await userAdminFixture()
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4201'), username: 'u'.repeat(129) }),
+      400, 'invalid_request', 'username')
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4202'), companyId: 'c'.repeat(129) }),
+      400, 'invalid_request', 'companyId')
+    await expectApiError(await fixture.user('POST', '', { ...createInput('u4203'), password: 'p'.repeat(1025) }),
+      400, 'invalid_request', 'password')
+    await expectApiError(await fixture.user('POST', MEMBER + '/reset-password', { password: 'p'.repeat(1025) }),
+      400, 'invalid_request', 'password')
+    expect(fixture.rows("SELECT count(*) AS count FROM users WHERE username LIKE 'u420%'")).toEqual([{ count: 0 }])
+  })
+
   it('T61 prevents both disabling and demoting the last active administrator', async () => {
     const fixture = await userAdminFixture()
     const [admin] = fixture.rows("SELECT id FROM users WHERE role = 'admin'")
@@ -257,7 +283,7 @@ describe('administrator user management', () => {
     const fixture = await userAdminFixture()
     const member = await fullToken(await fixture.login())
     await expectApiError(await fixture.user('GET', '', undefined, ''), 401, 'unauthorized')
-    await expectApiError(await fixture.user('GET', '', undefined, member.accessToken), 403, 'admin_required')
+    await expectApiError(await fixture.user('GET', '', undefined, member.accessToken), 401, 'unauthorized')
     await expectApiError(await fixture.user('PATCH', '/usr_missing', { displayName: '缺失' }), 404, 'not_found')
 
     const promoted = await fixture.user('PATCH', MEMBER, { role: 'admin' })
@@ -274,5 +300,193 @@ describe('administrator user management', () => {
     expect(view.status).toBe(200)
     expect(view.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
     expect(await view.text()).toContain('/users')
+  })
+
+  it('validates optional create fields and edit, status, unlock, and missing-user branches', async () => {
+    const fixture = await userAdminFixture()
+    const base = createInput('u9101')
+    for (const [patch, field] of [
+      [{ departmentId: '' }, 'departmentId'],
+      [{ departmentName: '   ' }, 'departmentName'],
+      [{ role: 'owner' }, 'role'],
+      [{ mustChangePassword: 'yes' }, 'mustChangePassword'],
+    ] as const) {
+      await expectApiError(await fixture.user('POST', '', { ...base, ...patch }), 400, 'invalid_request', field)
+    }
+    const created = await fixture.user('POST', '', base)
+    expect(created.status).toBe(201)
+    const createdBody = await created.json() as { id: string }
+    const target = '/' + createdBody.id
+    expect((await fixture.user('PATCH', target, { employeeNo: 'emp-new-9101' })).status).toBe(200)
+    await expectApiError(await fixture.user('PATCH', target, { companyId: 'cmp_missing' }), 400, 'invalid_request', 'companyId')
+    await expectApiError(await fixture.user('PATCH', target, { companyId: COMPANY_C2_ID }), 400, 'invalid_request', 'departmentId')
+    expect((await fixture.user('PATCH', target, { status: 'active' })).status).toBe(200)
+    expect((await fixture.user('PATCH', target, { status: 'disabled' })).status).toBe(200)
+    const mustChange = await fixture.user('PATCH', target, { mustChangePassword: true })
+    expect(mustChange.status).toBe(200)
+    expect(await mustChange.json()).toMatchObject({ mustChangePassword: true })
+    const missingId = 'usr_' + '0'.repeat(32)
+    await expectApiError(await fixture.user('POST', '/' + missingId + '/status', { status: 'disabled' }), 404, 'not_found')
+    await expectApiError(await fixture.user('POST', '/' + missingId + '/unlock'), 404, 'not_found')
+  })
+
+  it('covers malformed user routes, import validation, and edit payload branches', async () => {
+    const fixture = await userAdminFixture()
+    const malformedCreate = await fetch(fixture.origin + '/admin/api/users', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedCreate, 400, 'invalid_request')
+    await expectApiError(await fixture.user('PATCH', '/a/b/c', {}), 404, 'not_found')
+    await expectApiError(await fixture.user('PATCH', '/%E0%A4%A', {}), 404, 'not_found')
+    await expectApiError(await fixture.user('PATCH', '/export/status', { status: 'active' }), 404, 'not_found')
+    expect((await fixture.user('GET', MEMBER + '/unlock')).status).toBe(405)
+    await expectApiError(await fixture.user('PATCH', MEMBER + '/unknown', {}), 404, 'not_found')
+    expect((await fixture.user('GET', MEMBER)).status).toBe(405)
+    expect((await fixture.user('GET', MEMBER + '/status')).status).toBe(405)
+    const malformedEdit = await fetch(fixture.origin + '/admin/api/users' + MEMBER, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'application/json' },
+      body: '{',
+    })
+    await expectApiError(malformedEdit, 400, 'invalid_request')
+    await expectApiError(await fixture.user('POST', MEMBER + '/status', { status: 'bogus' }), 400, 'invalid_request', 'status')
+    await expectApiError(await fixture.user('POST', MEMBER + '/reset-password', {
+      password: credential(), mustChangePassword: 'yes',
+    }), 400, 'invalid_request', 'mustChangePassword')
+    await expectApiError(await fixture.user('PATCH', MEMBER, { displayName: 123 }), 400, 'invalid_request', 'displayName')
+    await expectApiError(await fixture.user('PATCH', MEMBER, { role: 'owner' }), 400, 'invalid_request', 'role')
+    await expectApiError(await fixture.user('PATCH', MEMBER, { status: 'bogus' }), 400, 'invalid_request', 'status')
+    await expectApiError(await fixture.user('PATCH', MEMBER, { mustChangePassword: 'yes' }), 400, 'invalid_request', 'mustChangePassword')
+
+    expect((await fixture.user('GET', '/import')).status).toBe(405)
+    await expectApiError(await fixture.user('POST', '/import', {}), 400, 'invalid_request', 'csv')
+    await expectApiError(await fixture.user('POST', '/import', { csv: 'a,"unterminated' }), 400, 'invalid_request', 'csv')
+    expect((await fixture.user('GET', '/import/preview')).status).toBe(405)
+    const malformedPreview = await fetch(fixture.origin + '/admin/api/users/import/preview', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'text/csv' },
+      body: 'a,"unterminated',
+    })
+    await expectApiError(malformedPreview, 400, 'invalid_request', 'csv')
+    expect((await fixture.user('POST', '/import-template')).status).toBe(405)
+    expect((await fixture.user('POST', '/export')).status).toBe(405)
+
+    const blankCsv = 'username,displayName,employeeNo,company,department,password\n\nu9201,Name,emp-u9201,C1,D1,short\nu9202,Name\n'
+    const blankImport = await fetch(fixture.origin + '/admin/api/users/import', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + fixture.adminToken, 'content-type': 'text/csv' },
+      body: blankCsv,
+    })
+    expect(blankImport.status).toBe(200)
+    await blankImport.json()
+    expect((await fixture.user('PUT', '')).status).toBe(405)
+    expect((await fixture.json('/admin/api/users?companyId=&departmentId=', 'GET', undefined, fixture.adminToken)).status).toBe(200)
+    expect((await fixture.json('/admin/api/users?departmentId=' + DEPARTMENT_D2_ID, 'GET', undefined, fixture.adminToken)).status).toBe(200)
+    const emptyExport = await fetch(fixture.origin + '/admin/api/users/export?search=&companyId=&departmentId=', {
+      headers: { authorization: 'Bearer ' + fixture.adminToken },
+    })
+    expect(emptyExport.status).toBe(200)
+    const filteredExport = await fetch(fixture.origin + '/admin/api/users/export?departmentId=' + DEPARTMENT_D2_ID, {
+      headers: { authorization: 'Bearer ' + fixture.adminToken },
+    })
+    expect(filteredExport.status).toBe(200)
+  })
+
+  it('covers admin route guard, import/preview closing states, and failed request bodies', async () => {
+    const ctx = new Context()
+    const adminPassword = credential()
+    const db = await openEnterpriseDb({
+      dbPath: ':memory:', bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword,
+    })
+    db.exec('UPDATE users SET must_change_password = 0')
+    const auth = new AuthService(db, () => START)
+    const users = new UserAdminService(db, () => START)
+    onTestFinished(async () => {
+      try {
+        await ctx.fiber.dispose()
+      } finally {
+        await auth.close()
+        await users.close()
+        if (db.isOpen) db.close()
+      }
+    })
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    const route = usersRoute(auth, users, 4096, 4096)
+    const unregisterUsers = ctx.webServer.register(route)
+    const adminLoginRoutes = adminRoutes(auth, 4096)
+    const unregisterAdmin = adminLoginRoutes.map(item => ctx.webServer.register(item))
+    onTestFinished(() => {
+      unregisterUsers()
+      for (const unregister of unregisterAdmin) unregister()
+    })
+    const origin = ctx.webServer.getOrigin()
+    const login = await auth.login('admin', adminPassword, 'admin')
+    assert(login.kind === 'success')
+    assert('accessToken' in login.body)
+    const token = login.body.accessToken
+    const adminId = db.prepare("SELECT id FROM users WHERE username = 'admin'").get()?.['id']
+    assert(typeof adminId === 'string')
+    users.resetPassword = async () => ({ kind: 'invalid_request', field: 'password' })
+    const resetInvalid = await fetch(origin + '/admin/api/users/' + adminId + '/reset-password', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ password: credential() }),
+    })
+    expect(resetInvalid.status).toBe(400)
+    expect(await resetInvalid.json()).toMatchObject({ error: { field: 'password' } })
+
+    db.exec('PRAGMA foreign_keys = OFF; DELETE FROM departments; DELETE FROM companies')
+    const template = await fetch(origin + '/admin/api/users/import-template', {
+      headers: { authorization: 'Bearer ' + token },
+    })
+    expect(template.status).toBe(200)
+    await template.arrayBuffer()
+
+    const fakeRes = (): { res: ServerResponse; state: { status: number; body: string } } => {
+      const res = new ServerResponse(new IncomingMessage(new Socket()))
+      const state = { status: 0, body: '' }
+      Object.assign(res, {
+        writeHead(status: number) { state.status = status; return res },
+        end(chunk?: string | Buffer) { state.body = chunk === undefined ? '' : String(chunk); return res },
+      })
+      return { res, state }
+    }
+    for (const contentType of ['text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']) {
+      const fakeReq = new IncomingMessage(new Socket())
+      Object.assign(fakeReq, {
+        method: 'POST',
+        url: '/admin/api/users/import',
+        headers: { authorization: 'Bearer ' + token, 'content-type': contentType },
+        iterator() {
+          return (async function* () { throw new Error('stream failure') })()
+        },
+        resume() {},
+      })
+      const fake = fakeRes()
+      await route.handler(fakeReq, fake.res)
+      expect(fake.state.status).toBe(400)
+    }
+
+    await users.close()
+    const closedImport = await fetch(origin + '/admin/api/users/import', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ csv: 'username,displayName,employeeNo,company,department,password\n' }),
+    })
+    expect(closedImport.status).toBe(503)
+    const closedPreview = await fetch(origin + '/admin/api/users/import/preview', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'text/csv' },
+      body: 'username,displayName,employeeNo,company,department,password\n',
+    })
+    expect(closedPreview.status).toBe(503)
+
+    await auth.close()
+    const guarded = await fetch(origin + '/admin/api/users', { headers: { authorization: 'Bearer ' + token } })
+    expect(guarded.status).toBe(503)
+    const fallback = await fetch(origin + '/admin/api/unknown', { headers: { authorization: 'Bearer ' + token } })
+    expect(fallback.status).toBe(503)
   })
 })

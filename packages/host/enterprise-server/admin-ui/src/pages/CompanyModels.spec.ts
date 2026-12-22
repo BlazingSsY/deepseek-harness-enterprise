@@ -33,6 +33,7 @@ function makeCompany(id: string, name: string, parentId: string | null = null): 
 function makeModel(overrides: Partial<Model> & { id: string }): Model {
   return {
     displayName: null,
+    description: '',
     upstreamBaseUrl: 'http://127.0.0.1:8000/v1',
     upstreamModel: overrides.id,
     contextLength: 128_000,

@@ -379,4 +379,41 @@ describe('allowedModes and source-of-execution clamping', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  it('caps hosted workspaces at workspace-write whenever DSH_WORKSPACE_ROOT is set', async () => {
+    const previous = process.env['DSH_WORKSPACE_ROOT']
+    process.env['DSH_WORKSPACE_ROOT'] = '/var/lib/dsh-enterprise/users/u1/workspace'
+    try {
+      const ctx = await mounted({
+        mode: 'danger-full-access',
+        allowedModes: ['read-only', 'workspace-write', 'danger-full-access'],
+        workspaceRoot: '/var/lib/dsh-enterprise/users/u1/workspace',
+      })
+      const warnings: string[] = []
+      const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '))
+      })
+      try {
+        expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only', 'workspace-write'])
+        const active = session('sess-hosted-danger', '/var/lib/dsh-enterprise/users/u1/workspace')
+        setSandboxMode(active, 'danger-full-access')
+        expect(ctx.sandboxPolicy.resolve({ session: active }).mode).toBe('workspace-write')
+        expect(ctx.sandboxPolicy.resolve({ mode: 'danger-full-access' }).mode).toBe('workspace-write')
+        expect(warnings.filter(msg => msg.includes('permission.preset.rejected'))).toHaveLength(2)
+      } finally {
+        warnSpy.mockRestore()
+        await ctx.fiber.dispose()
+      }
+
+      const dangerOnly = await mounted({ allowedModes: ['danger-full-access'], workspaceRoot: '/ws' })
+      try {
+        expect(dangerOnly.sandboxPolicy.allowedModes()).toEqual(['workspace-write'])
+      } finally {
+        await dangerOnly.fiber.dispose()
+      }
+    } finally {
+      if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+      else process.env['DSH_WORKSPACE_ROOT'] = previous
+    }
+  })
 })

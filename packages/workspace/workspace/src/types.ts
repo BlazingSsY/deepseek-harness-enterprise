@@ -151,3 +151,23 @@ export interface Workspace {
    */
   status(): Promise<'ok' | 'missing-dir'>
 }
+
+/** One archived Session with its display metadata and owning Workspace facts. */
+export interface ArchivedSessionInfo {
+  /** Archived session identity. */
+  readonly sessionId: SessionId
+  /** Latest log-backed title, or an empty string when the log has no title. */
+  readonly title: string
+  /** Session creation timestamp in Unix epoch milliseconds. */
+  readonly createdAt: number
+  /** Last activity timestamp in Unix epoch milliseconds. */
+  readonly updatedAt: number
+  /** Owning live Workspace identity when one still accounts the session. */
+  readonly workspaceId?: WorkspaceId
+  /** Owning live Workspace display title. */
+  readonly workspaceTitle?: string
+  /** Owning live Workspace canonical directory path. */
+  readonly workspacePath?: string
+  /** Whether an owning live Workspace exists; `false` groups the session as unclassified. */
+  readonly workspaceExists: boolean
+}

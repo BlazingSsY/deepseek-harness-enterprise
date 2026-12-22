@@ -446,4 +446,41 @@ describe('ModelCatalogDirectory coalesced refresh and status propagation', () =>
     expect(signedOutDir.dir.store.getSnapshot().catalogStatus).toBe('signed-out')
     expect(ModelDirectoryResolver).toBeTypeOf('function')
   })
+
+  it('coalesces same-turn refreshes onto a rejecting in-flight load', async () => {
+    const deferred = Promise.withResolvers<unknown>()
+    const models = vi.fn().mockReturnValueOnce(deferred.promise)
+    const subject = directory(models)
+    const first = subject.refresh()
+    const second = subject.refresh()
+    deferred.reject(new Error('offline'))
+    await expect(first).resolves.toBeUndefined()
+    await expect(second).resolves.toBeUndefined()
+    expect(models).toHaveBeenCalledTimes(1)
+  })
+
+  it('awaits a rejecting catalog reload triggered during a manual intranet refresh', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const reload = Promise.withResolvers<unknown>()
+    const modelCatalog = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: enterpriseCatalog(['A'], 'A', undefined, 'ok') })
+      .mockReturnValueOnce(reload.promise)
+    const refreshRemote = Promise.withResolvers<{ ok: true; value: { modelCount: number } }>()
+    const remote = new TestRemote(ctx, {
+      session: { modelCatalog },
+      intranetModels: { refresh: vi.fn(() => refreshRemote.promise) },
+    })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    ctx.remote.$on('llm/models-updated', () => { void catalogDir.refresh() })
+    await catalogDir.load()
+
+    const pending = catalogDir.refreshIntranet()
+    remote.emit('llm/models-updated', ['intranet'])
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    reload.reject(new Error('offline reload'))
+    refreshRemote.resolve({ ok: true, value: { modelCount: 1 } })
+    await expect(pending).resolves.toBeUndefined()
+    expect(catalogDir.store.getSnapshot().status).toBe('error')
+  })
 })

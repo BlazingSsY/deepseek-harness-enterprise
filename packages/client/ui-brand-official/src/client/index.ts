@@ -10,9 +10,9 @@ export const inject = ['slots']
 
 /**
  * Fill the conversation hero and sidebar brand slots as one
- * declaration-aware registration set. The hero mark shows the square
- * 机载 emblem; the sidebar shows the horizontal combination
- * wordmark expanded and the square emblem on the collapsed rail.
+ * declaration-aware registration set. The hero and collapsed rail show the
+ * square AVIC emblem; the expanded sidebar pairs the same emblem with the
+ * product name.
  * @param ctx - Client root context.
  */
 export function apply(ctx: ClientContext): void {

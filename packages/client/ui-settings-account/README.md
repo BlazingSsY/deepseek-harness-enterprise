@@ -24,7 +24,7 @@ Web and Desktop share a workspace login screen and an Account section under Sett
 
 Sign in with your enterprise username and password. When the account requires a first-use password change, enter the current password, the replacement and its confirmation to continue. If startup renewal cannot reach the authentication service, retry the retained session or sign in again.
 
-The Account page shows your username, display name, company and department. If the profile request fails, retry from the same page. Sign out opens a confirmation that reports whether active tasks will stop.
+The Account page shows your username, display name, company and department. A notification bell in the `shell.trailing` seat pulls published updates after sign-in, polls every three minutes, refreshes lists older than ten seconds when opened, persists read markers per account in local storage, and renders notification bodies as plain text. If the profile request fails, retry from the same page. Sign out opens a confirmation that reports whether active tasks will stop.
 
 <a id="desktop-onboarding"></a>
 ### Desktop sign-in

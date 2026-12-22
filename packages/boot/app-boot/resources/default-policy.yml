@@ -137,8 +137,6 @@
 - id: approval
   name: '@deepseek-ai/dsh-user-approval'
   disabled: false
-  config:
-    policy: ask
 
 - id: permission
   name: '@deepseek-ai/dsh-permission-presets'
@@ -151,6 +149,9 @@
       workspace-write:
         sandbox: workspace-write
         approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
 
 # Public web search tool disabled on top-level and interactive presets (R63)
 - id: tool-web
@@ -168,12 +169,8 @@
           search: false
       - id: tool-bash
         name: '@deepseek-ai/dsh-tool-bash'
-        config:
-          requireApprovalPerCommand: true
       - id: tool-pwsh
         name: '@deepseek-ai/dsh-tool-pwsh'
-        config:
-          requireApprovalPerCommand: true
 
 - id: preset-ptc
   name: '@deepseek-ai/dsh-agent-preset'
@@ -185,12 +182,8 @@
           search: false
       - id: tool-bash
         name: '@deepseek-ai/dsh-tool-bash'
-        config:
-          requireApprovalPerCommand: true
       - id: tool-pwsh
         name: '@deepseek-ai/dsh-tool-pwsh'
-        config:
-          requireApprovalPerCommand: true
 
 - id: preset-cordis
   name: '@deepseek-ai/dsh-agent-preset'
@@ -202,12 +195,8 @@
           search: false
       - id: tool-bash
         name: '@deepseek-ai/dsh-tool-bash'
-        config:
-          requireApprovalPerCommand: true
       - id: tool-pwsh
         name: '@deepseek-ai/dsh-tool-pwsh'
-        config:
-          requireApprovalPerCommand: true
 
 - id: preset-minimal
   name: '@deepseek-ai/dsh-agent-preset'
@@ -219,12 +208,8 @@
         config:
           - id: persistent-bash
             name: '@deepseek-ai/dsh-tool-bash-persistent'
-            config:
-              requireApprovalPerCommand: true
           - id: persistent-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh-persistent'
-            config:
-              requireApprovalPerCommand: true
 
 # Disable public npm registry probing (R64)
 - id: ui-plugin-manager

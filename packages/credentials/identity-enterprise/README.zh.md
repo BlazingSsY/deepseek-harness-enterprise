@@ -31,6 +31,8 @@ Host 启动时检查已保存的凭据，并在后台发起续期。网络或 TL
 
 调用 `signOut()` 后，Host 先删除本机凭据，再通知 Client 并取消运行中的轮次。Host 在后台向服务端提交已删除的刷新令牌以完成吊销。传输失败和 HTTP 5xx 响应会触发重试，间隔从一秒逐步增加到最多一分钟。
 
+`listNotifications(signal?)` 携带 `X-DSH-Client-Key` 与当前访问令牌，从 `{authBase}/notifications` 拉取已发布的客户端通知。收到 401 拒绝时刷新一次并重试；账号停用时直接退出并返回空列表。未登录时同样返回空列表，格式错误的 JSON 会在结果送往客户端之前被拒绝。
+
 从 `@deepseek-ai/dsh-identity-enterprise/types` 导入账号视图和事件声明。从 `@deepseek-ai/dsh-identity-enterprise/provider-id` 导入 `ENTERPRISE_LLM_PROVIDER_ID`，获得可供 Client 使用的统一提供方 ID。
 
 [凭据参考](../../../docs/subsystems/credentials.zh.md#enterprise-identity)介绍转发的通知与 Host 服务。

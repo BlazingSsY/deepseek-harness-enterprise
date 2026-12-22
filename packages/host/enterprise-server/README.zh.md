@@ -17,6 +17,7 @@ kind: "package-reference"
 - [HTTP 接口](#http-interface)
 - [数据库启动与 schema](#database-startup-and-schema)
 - [管理页面](#administration-page)
+- [门户首页与下载中心](#public-portal-and-downloads)
 - [令牌清理](#token-cleanup)
 - [模型体验](#model-experience)
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
@@ -39,6 +40,10 @@ kind: "package-reference"
 | `maxCsvBodyBytes` | `10485760` | CSV 上传最大字节数 |
 | `cleanupIntervalMs` | `3600000` | 刷新令牌清理间隔 |
 | `adminStaticDir` | 随包的 `static/` | 管理页面静态资源目录 |
+| `portalStaticDir` | 随包的 `portal-static/` | 门户首页静态资源目录 |
+| `downloads.enabled` | `true` | 是否提供 `/api/downloads` 与 `/downloads/*` |
+| `downloads.dir` | `/var/lib/dsh-enterprise/downloads` | 只读客户端安装包目录 |
+| `downloads.manifestFile` | `manifest.json` | `downloads.dir` 中可选的覆盖清单文件名 |
 
 每个接受字段的完整来源见生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-enterprise-server)。
 
@@ -65,12 +70,16 @@ kind: "package-reference"
 
 `GET /v1/models` 要求有效的 `X-DSH-Client-Key` 和已启用账号当前有效的 `full` Bearer 令牌。目录返回全员可见、对账号所在部门可见或对该账号单独可见的在线模型。模型按 ID 排序，附带能力和适用的限额。账号没有可见模型时返回空列表。上游路由和凭据只保留在服务端。
 
+`GET /auth/notifications` 与 `GET /v1/notifications` 同样要求有效的 `X-DSH-Client-Key` 和已启用账号当前有效的 `full` Bearer 令牌。两者返回 `200 {"notifications":[...]}`，仅包含已发布通知，按 `publishedAt` 降序再按 `id` 降序排列，最多返回最近 50 条。每条包含 `id`、`title`、`versionTag`、`content`、`publishedAt` 和 `updatedAt`；草稿与已下线通知永不返回。
+
+`POST /v1/chat/completions` 会将每次成功响应的 Token 用量按东八区自然日、单位、部门、用户与模型累加到 `token_usage_daily` SQLite 表。非流式响应直接读取 `usage.prompt_tokens`、`usage.completion_tokens` 与 `usage.total_tokens`；流式请求会自动注入 `stream_options: { include_usage: true }`，若上游因该选项返回 HTTP 400，代理会剥离该选项无感重试一次并记住该上游。上游未返回有效 `usage` 时，输入与输出 Token 回退到中英文字符启发式估算并标记为估算统计。统计入库异常绝不中断或拖慢模型响应。
+
 -----
 
 <a id="database-startup-and-schema"></a>
 ## 数据库启动与 schema
 
-本包负责企业后台的 SQLite 数据表和共用 JSON 错误格式。`openEnterpriseDb` 接收数据库路径和初始管理员用户名。数据库版本为零时，需要提供引导凭据。首次事务创建 v1 数据表，写入默认设置，并创建一个已启用且必须修改初始凭据的管理员。配置的用户名同时用作初始显示名称。调用方负责关闭返回的数据库。
+本包负责企业后台的 SQLite 数据表和共用 JSON 错误格式。`openEnterpriseDb` 接收数据库路径和初始管理员用户名。数据库版本为零时，需要提供引导凭据。首次事务创建当前 v5 数据表，写入默认设置，并创建一个已启用且必须修改初始凭据的管理员。配置的用户名同时用作初始显示名称。既有 v1、v2、v3 和 v4 数据库会在单个事务中无损迁移到 v5，新增 `system_notifications` 表，以及包含日/单位、模型/日和单位/日索引的 `token_usage_daily` 表，同时保留全部既有数据。调用方负责关闭返回的数据库。
 
 磁盘数据库使用 WAL 并启用外键约束。在 POSIX 上，新建数据目录和数据库文件时分别使用 `0700` 和 `0600` 模式。在创建数据库或打开现有数据库之前，启动流程要求直接父目录和现有数据库文件由服务的有效用户 ID 所有，且不向组或其他用户授予权限。同时，启动流程会拒绝这两处的符号链接。
 
@@ -85,9 +94,24 @@ kind: "package-reference"
 <a id="administration-page"></a>
 ## 管理页面
 
-打开 `/` 可进入中文管理后台。`POST /admin/api/login` 接受管理员凭据并签发短期访问令牌。首次登录需要通过 `POST /admin/api/change-password` 修改引导密码，该路由也接受完整管理员令牌用于主动改密。管理端认证只签发访问令牌，受保护的管理接口要求账号已启用、具有管理员角色，并持有当前有效的完整令牌。
+打开 `/admin` 可进入中文管理后台。`POST /admin/api/login` 接受管理员凭据并签发短期访问令牌。首次登录需要通过 `POST /admin/api/change-password` 修改引导密码，该路由也接受完整管理员令牌用于主动改密。管理端认证只签发访问令牌，受保护的管理接口要求账号已启用、具有管理员角色，并持有当前有效的完整令牌。
 
-管理界面是位于 `admin-ui/` 的 React 与 Ant Design 应用。`pnpm run build:enterprise-admin` 对其进行类型检查，并将离线产物写入随仓库跟踪和发布的 `static/`；`pnpm run build` 和 `build:artifacts` 会执行同一步骤。服务端将 `static/` 同时映射到 `/` 和 `/admin/`，其他 `/admin/*` 路径返回应用页面。可用 `adminStaticDir` 指定其他构建产物。监听器在启动时载入文件清单，API 请求独立于页面回退，并用弱 ETag 进行缓存重新验证。
+通知管理接口位于 `/admin/api/notifications`。`GET` 支持可选的 `status` 过滤列出已存通知，`POST` 新建草稿或立即发布通知，`PUT` 或 `PATCH /:id` 编辑标题、版本标签和正文内容，`POST /:id/publish` 发布或重新上架，`POST /:id/unpublish` 下线撤回，`DELETE /:id` 永久删除。每次写入都会记入管理员审计日志。管理界面的 `/admin/notifications` 页面提供相同的状态筛选、编辑、发布、下线与删除流程，所有通知文本均以 React 纯文本渲染并保留换行。
+
+Token 用量管理接口位于 `/admin/api/token-usage` 与 `/admin/api/token-usage/export.csv`。`GET /admin/api/token-usage` 接受 `range`（`today`、`7d`、`30d`、`all`，或带 `startDate` 与 `endDate` 的 `custom`）、可选 `modelId` 和可选 `companyId`，返回汇总、单位与部门下钻排行、模型分布、每日趋势和可选模型列表。CSV 导出遵循相同筛选条件，以 UTF-8 BOM 开头，转义双引号，并对可能触发公式的单元格前缀单引号。管理界面的 `/admin/token-usage` 页面提供时间与模型筛选、可展开的单位/部门表格、指标卡片、每日趋势图、模型排行与 CSV 下载。
+
+管理界面是位于 `admin-ui/` 的 React 与 Ant Design 应用。`pnpm run build:enterprise-admin` 对其进行类型检查，并将离线产物写入随仓库跟踪和发布的 `static/`；`pnpm run build` 和 `build:artifacts` 会执行同一步骤。服务端将 `static/` 映射到 `/admin/`（并保留根路径静态资源兼容别名），其他 `/admin/*` 路径返回应用页面。可用 `adminStaticDir` 指定其他构建产物。监听器在启动时载入文件清单，API 请求独立于页面回退，并用弱 ETag 进行缓存重新验证。
+
+-----
+
+<a id="public-portal-and-downloads"></a>
+## 门户首页与下载中心
+
+`GET /` 与 `HEAD /` 从 `portal-static/` 返回随包门户首页，带缓存重新验证和严格同源 CSP（`script-src 'self'`、`style-src 'self'`、`font-src 'self'`，禁止内联脚本与样式）。`/portal-assets/*` 从内存返回预加载的脚本、样式表、图标和 10 个静态 WOFF2 字体文件；不存在的路径和路径穿越一律返回 404，不回退到 HTML。管理后台继续位于 `/admin` 与 `/admin/*`。
+
+`GET /api/downloads` 与 `HEAD /api/downloads` 返回全部 6 个安装包槽位并使用 `cache-control: no-store`。服务端每次请求实时扫描 `downloads.dir`，按语义化版本、修订号和修改时间选择每个槽位的最新文件，将旧 Windows `win7` 文件名归一化为公开的 `jizai-harness-windows-*` 名称，并在后台以串行队列计算 SHA-256 摘要，使用以真实路径、大小和修改时间为键的内存缓存。可选的 `manifest.json` 可固定槽位文件名、校验期望的 SHA-256（不一致时下架并记录错误日志），或用 `hidden: true` 下架槽位。
+
+`GET /downloads/<filename>` 与 `HEAD /downloads/<filename>` 使用 `createReadStream` 流式输出下载目录中白名单内的安装包，支持完整 `200`、单段 `206`、`416` 与 `If-Range` 校验。只接受当前可用槽位的文件名（及其旧 Windows 物理文件名）；路径穿越、清单文件、README 文件与其他文件均返回 404。设置 `downloads.enabled: false` 可关闭两个下载路由，设置 `DSH_ENTERPRISE_DOWNLOADS_DIR` 可调整只读安装包目录。
 
 -----
 

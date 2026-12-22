@@ -169,7 +169,7 @@ test('requires an administrator and bounds both CSV request formats by byte coun
   const fixture = await userAdminFixture(Buffer.byteLength(csv) - 1)
   await expectApiError(await fixture.json(IMPORT_PATH, 'POST', { csv }), 401, 'unauthorized')
   const member = await tokenBody(await fixture.login())
-  await expectApiError(await fixture.user('POST', '/import', { csv }, member.accessToken), 403, 'admin_required')
+  await expectApiError(await fixture.user('POST', '/import', { csv }, member.accessToken), 401, 'unauthorized')
   await expectApiError(await upload(fixture, csv), 400, 'invalid_request')
   await expectApiError(await fixture.user('POST', '/import', { csv }), 400, 'invalid_request')
   expect(fixture.rows("SELECT username FROM users WHERE username = 'u6601'")).toEqual([])

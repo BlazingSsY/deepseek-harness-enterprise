@@ -68,12 +68,11 @@ import { installDesktopShortcuts } from './keyboard.ts'
 import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { DesktopTray } from './tray.ts'
-import { DesktopBackgroundNotice } from './background-notice.ts'
-import { DesktopLinuxCloseChoice } from './linux-close-choice.ts'
 import { applicationIconPath } from './application-icon.ts'
-import { APPIMAGE_DESKTOP_ID, AppImageShortcutError, installAppImageShortcut } from './appimage-shortcut.ts'
-import { DesktopVoiceModelCleanup } from './voice-model-cleanup.ts'
-import { clearDesktopVoiceStorage, prepareDesktopVoiceStorage, resolveDesktopVoiceStorage } from './voice-model-storage.ts'
+import { APPIMAGE_DESKTOP_ID } from './appimage-shortcut.ts'
+import { EnterpriseDesktopUpdater, EnterpriseUpdateClient, loadEnterpriseUpdateConfig, parseEnterpriseApplicationVersion, resolveLinuxEnterpriseTargetKey } from './enterprise-update-client.ts'
+import { LinuxEnterpriseInstaller } from './linux-enterprise-installer.ts'
+import { prepareDesktopVoiceStorage, resolveDesktopVoiceStorage } from './voice-model-storage.ts'
 import { resolveLinuxDesktopDistribution } from './linux-distribution.ts'
 import { applyLinuxGraphicsCompatibility, applyLinuxSettingsCompatibility, resolveLinuxCompatibility } from './linux-compatibility.ts'
 import { prepareLinuxPortableStorage } from './linux-portable-storage.ts'
@@ -264,12 +263,6 @@ interface RuntimeResources {
   readonly systemPolicy: string
 }
 
-function thirdPartyNoticesPath(): string {
-  return app.isPackaged
-    ? join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')
-    : join(app.getAppPath(), '..', '..', 'THIRD_PARTY_NOTICES.md')
-}
-
 function runtimeResources(): RuntimeResources {
   const development = !app.isPackaged
   const node = process.execPath
@@ -352,7 +345,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       sandbox: true,
       webSecurity: true,
       webviewTag: primary,
-      devTools: true,
+      devTools: !app.isPackaged,
       additionalArguments: isSoftwareRendering(app) ? [SOFTWARE_RENDERING_ARGUMENT] : [],
     },
   })
@@ -444,7 +437,6 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
 async function main(): Promise<void> {
   if (!linuxDistribution.ok) throw linuxDistribution.error
   const distribution = linuxDistribution.value
-  const appImagePath = distribution?.appImagePath
   const portableStorage = linuxDistribution.portableStorage
   if (portableStorage !== undefined && !await confirmPortableStorageNotice({ ...portableStorage,
     previousDshHome: portableStorage.notice.previousDshHome, locale: currentDesktopLocale(),
@@ -507,8 +499,6 @@ async function main(): Promise<void> {
     } }
   }
   let quitting = false
-  let voiceCleanupOwnsQuit = false
-  let voiceCleanup: DesktopVoiceModelCleanup | undefined
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
   let mainWindow: BrowserWindow | undefined
@@ -539,6 +529,7 @@ async function main(): Promise<void> {
   let updateStoppedHost = false
   let updateStopFailure: DesktopHostUncleanExitError | undefined
   let updateState: DesktopUpdateState = { phase: 'idle' }
+  let enterpriseUpdater: EnterpriseDesktopUpdater | undefined
   let mandatoryPolicy: DesktopMandatoryUpdatePolicy | undefined
   let mandatoryUI: DesktopMandatoryUpdateWindow | undefined
   let policyAuth: DesktopPolicyTestAuth | undefined
@@ -566,12 +557,12 @@ async function main(): Promise<void> {
     }
     finally { ordinaryDialogs.delete(controller) }
   }
-  const aboutNotices = `Copyright © 2026 DeepSeek AI (MIT License)\n${thirdPartyNoticesPath()}`
   // Copy comes from the same locale as the update prompts so the dialog
   // chrome and its content never mix languages.
   const showAbout = async (): Promise<void> => {
-    await ordinaryMessageBox({ type: 'info', title: locale.messages.aboutMenu, message: locale.messages.aboutProduct,
-      detail: `${formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() })}\n${aboutNotices}`,
+    await ordinaryMessageBox({ type: 'info', title: locale.messages.aboutProduct, message: locale.messages.aboutProduct,
+      detail: [formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion().replace(/^[vV]/u, '') }),
+        locale.messages.aboutDescription].join('\n\n'),
       buttons: [locale.messages.updateAcknowledge], cancelId: 0 })
   }
   const commandManager = new DesktopCommandManager({
@@ -583,25 +574,6 @@ async function main(): Promise<void> {
     messages: () => currentDesktopLocale().messages,
     show: ordinaryMessageBox,
   })
-  let shortcutBusy = false
-  const createAppImageShortcut = async (): Promise<void> => {
-    if (appImagePath === undefined || shortcutBusy || quitting) return
-    shortcutBusy = true
-    const messages = currentDesktopLocale().messages
-    try {
-      await installAppImageShortcut({ appImagePath, iconPath: applicationIconPath(),
-        dataHome: process.env.XDG_DATA_HOME || join(app.getPath('home'), '.local', 'share') })
-      await ordinaryMessageBox({ type: 'info', title: messages.appImageShortcutMenu,
-        message: messages.appImageShortcutCreated, detail: messages.appImageShortcutLocation,
-        buttons: [messages.updateAcknowledge], cancelId: 0 })
-    } catch (error) {
-      console.error('AppImage shortcut:', error)
-      await ordinaryMessageBox({ type: 'error', title: messages.appImageShortcutMenu,
-        message: error instanceof AppImageShortcutError && error.code === 'entry-conflict'
-          ? messages.appImageShortcutConflict : messages.appImageShortcutFailed,
-        buttons: [messages.updateAcknowledge], cancelId: 0 })
-    } finally { shortcutBusy = false }
-  }
   const appPreload = fileURLToPath(new URL('./preload-app.cjs', import.meta.url))
   const applicationUrl = `${SCHEME}://app/`
   let hostUrl: string | undefined
@@ -690,7 +662,6 @@ async function main(): Promise<void> {
   const updateErrors = new WeakMap<DesktopUpdateState, Promise<void>>()
   const showUpdateFailure = (state: DesktopUpdateState): Promise<void> => {
     if (state.phase !== 'error') return Promise.resolve()
-    if (voiceCleanupOwnsQuit) return Promise.resolve()
     if (isMandatory()) { mandatoryUI?.sync(); return Promise.resolve() }
     let shown = updateErrors.get(state)
     if (shown === undefined) {
@@ -737,7 +708,9 @@ async function main(): Promise<void> {
           if (workspaceRecovery === recovery) workspaceRecovery = undefined
         })
       }
-      void showUpdateFailure(state).catch((error: unknown) => { console.error(error) })
+      if (enterpriseUpdater === undefined || state.failedOperation !== 'install') {
+        void showUpdateFailure(state).catch((error: unknown) => { console.error(error) })
+      }
     }
     return state
   }
@@ -767,66 +740,113 @@ async function main(): Promise<void> {
 
   const manifest: unknown = JSON.parse(await readFile(join(app.getAppPath(), 'package.json'), 'utf8'))
   const updateChannel = desktopUpdateChannel(manifest)
-  const updates = new DesktopUpdateCoordinator(
+  const confirmInstall = async (
+    version: string, askWhenIdle = true,
+  ): Promise<{ host: NonNullable<typeof backend.host>; active: boolean } | undefined> => {
+    if (quitting) return undefined
+    await commandManager.idle()
+    await workspaceRecovery
+    await startup?.catch(() => undefined)
+    const host = backend.host
+    if (host === undefined) throw new DesktopUpdatePreparationError('tasks-unavailable', locale.messages.updateTasksUnavailable)
+    const active = await host.updateTasks('inspect')
+    const parent = currentDialogWindow()
+    if (parent === undefined || !await prepareDesktopUpdateWindow(parent, locale.messages.updateFullscreenTimeout)) return undefined
+    const ready = desktopUpdateReadyConfirmation(locale.messages, version, process.platform)
+    const confirmation: Electron.MessageBoxOptions = {
+      type: active ? 'warning' : 'info', title: locale.messages.updateTitle,
+      message: active ? locale.messages.updateActiveTasks : ready.message,
+      detail: active ? locale.messages.updateActiveTasksDetail : ready.detail,
+      buttons: active ? [locale.messages.updateStopTasks, locale.messages.updateLater] : [locale.messages.installAndRestart],
+      defaultId: 1, cancelId: 1,
+    }
+    if (isMandatory()) {
+      if (!await mandatoryUI?.confirm(version, active)) return undefined
+    } else if (askWhenIdle || active) {
+      const result = await updateDialog.show(parent, confirmation)
+      if (result.response !== 0 || isMandatory()) return undefined
+    }
+    // The update lock rejects new HTTP requests, including analytics intake.
+    await track('desktop_upgrade_install_restart_click', {})
+    if (backend.host !== host) throw new DesktopUpdatePreparationError('tasks-unavailable', locale.messages.updateTasksUnavailable)
+    return { host, active }
+  }
+  const stopHostForInstall = async (host: NonNullable<typeof backend.host>, active: boolean): Promise<void> => {
+    try {
+      const stillActive = await host.updateTasks('lock')
+      if (stillActive && !active) throw new DesktopUpdatePreparationError('tasks-changed', locale.messages.updateTasksChanged)
+      mandatoryUI?.preparingRestart(stillActive)
+      // The embedded Platform document holds credentials issued by the Host that is about to stop.
+      await platformView.closeAndWait()
+      await disposeFileDrag().catch((error: unknown) => { console.error(error) })
+      requireCleanStop = true
+      updateStopFailure = undefined
+      await Promise.all([backend.stop(), stopOperationReports()])
+      updateStoppedHost = true
+      // The backend's async cleanup callback can assign this after the reset above.
+      const stopFailure = updateStopFailure as DesktopHostUncleanExitError | undefined
+      if (stopFailure !== undefined) throw new DesktopUpdatePreparationError('stop-failed', locale.messages.updateStopFailed, stopFailure.message)
+      await operationJournal?.drain(500)
+      updateJournal?.action('install-confirmed')
+      shellInstallerOwnsQuit = true
+    } catch (error) {
+      operationReportsStopping = shuttingDown
+      operationReportStop = undefined
+      if (!updateStoppedHost) await host.updateTasks('unlock').catch((unlockError: unknown) => { console.error(unlockError) })
+      throw error
+    } finally {
+      requireCleanStop = false
+    }
+  }
+  const enterpriseTargetKey = process.platform === 'linux' && distribution !== undefined
+    ? resolveLinuxEnterpriseTargetKey(process.arch, distribution.edition) : undefined
+  const enterpriseConfig = enterpriseTargetKey === undefined ? undefined
+    : loadEnterpriseUpdateConfig({ configPath: resources.enterpriseConfig, environment: process.env })
+      ?? loadEnterpriseUpdateConfig({ resourcesPath: process.resourcesPath, environment: process.env })
+  let enterpriseVersion: ReturnType<typeof parseEnterpriseApplicationVersion> | undefined
+  if (enterpriseConfig !== undefined) {
+    try {
+      const manifestRecord = typeof manifest === 'object' && manifest !== null && !Array.isArray(manifest)
+        ? manifest as Record<string, unknown> : {}
+      enterpriseVersion = parseEnterpriseApplicationVersion(manifestRecord.version === undefined
+        ? { ...manifestRecord, version: app.getVersion() } : manifest)
+    } catch (error) { console.warn('desktop enterprise update: application version unavailable', error) }
+  }
+  if (enterpriseConfig !== undefined && enterpriseVersion !== undefined
+    && enterpriseTargetKey !== undefined && distribution !== undefined) {
+    const version = enterpriseVersion
+    enterpriseUpdater = new EnterpriseDesktopUpdater({
+      client: new EnterpriseUpdateClient({ config: enterpriseConfig, userData: app.getPath('userData'),
+        targetKey: enterpriseTargetKey, currentVersion: version }),
+      installer: new LinuxEnterpriseInstaller({ exitProcess: (code) => { app.exit(code) } }),
+      currentVersion: version, targetKey: enterpriseTargetKey, edition: distribution.edition,
+      ...distribution.appImagePath === undefined ? {} : { appImagePath: distribution.appImagePath },
+      environment: process.env, publish: publishUpdate,
+      prepareInstall: async (versionLabel, askWhenIdle) => {
+        const confirmed = await confirmInstall(versionLabel, askWhenIdle)
+        if (confirmed === undefined) return undefined
+        return async () => {
+          await stopHostForInstall(confirmed.host, confirmed.active)
+          return true
+        }
+      },
+    })
+  }
+  let prepareBeforeRestart: () => Promise<boolean> = () => Promise.resolve(false)
+  const updates: Pick<DesktopUpdateCoordinator, 'state' | 'check' | 'download' | 'install' | 'dispose'> = enterpriseUpdater ?? new DesktopUpdateCoordinator(
     publishUpdate,
-    async () => {
-      if (voiceCleanup?.isPending === true || quitting) return false
-      await commandManager.idle()
-      await workspaceRecovery
-      await startup?.catch(() => undefined)
-      const host = backend.host
-      if (host === undefined) throw new DesktopUpdatePreparationError('tasks-unavailable', locale.messages.updateTasksUnavailable)
-      const active = await host.updateTasks('inspect')
-      const parent = currentDialogWindow()
-      if (parent === undefined || !await prepareDesktopUpdateWindow(parent, locale.messages.updateFullscreenTimeout)) return false
-      const ready = desktopUpdateReadyConfirmation(locale.messages, updates.state.version ?? '', process.platform)
-      const confirmation: Electron.MessageBoxOptions = {
-        type: active ? 'warning' : 'info', title: locale.messages.updateTitle,
-        message: active ? locale.messages.updateActiveTasks : ready.message,
-        detail: active ? locale.messages.updateActiveTasksDetail : ready.detail,
-        buttons: active ? [locale.messages.updateStopTasks, locale.messages.updateLater] : [locale.messages.installAndRestart],
-        defaultId: 1, cancelId: 1,
-      }
-      if (isMandatory()) {
-        if (!await mandatoryUI?.confirm(updates.state.version ?? '', active)) return false
-      } else {
-        const result = await updateDialog.show(parent, confirmation)
-        if (result.response !== 0 || isMandatory()) return false
-      }
-      // The update lock rejects new HTTP requests, including analytics intake.
-      await track('desktop_upgrade_install_restart_click', {})
-      if (backend.host !== host) throw new DesktopUpdatePreparationError('tasks-unavailable', locale.messages.updateTasksUnavailable)
-      try {
-        const stillActive = await host.updateTasks('lock')
-        if (stillActive && !active) throw new DesktopUpdatePreparationError('tasks-changed', locale.messages.updateTasksChanged)
-        mandatoryUI?.preparingRestart(stillActive)
-        // The embedded Platform document holds credentials issued by the Host that is about to stop.
-        await platformView.closeAndWait()
-        await disposeFileDrag().catch((error: unknown) => { console.error(error) })
-        requireCleanStop = true
-        updateStopFailure = undefined
-        await Promise.all([backend.stop(), stopOperationReports()])
-        updateStoppedHost = true
-        // The backend's async cleanup callback can assign this after the reset above.
-        const stopFailure = updateStopFailure as DesktopHostUncleanExitError | undefined
-        if (stopFailure !== undefined) throw new DesktopUpdatePreparationError('stop-failed', locale.messages.updateStopFailed, stopFailure.message)
-        await operationJournal?.drain(500)
-        updateJournal?.action('install-confirmed')
-        shellInstallerOwnsQuit = true
-      } catch (error) {
-        operationReportsStopping = shuttingDown
-        operationReportStop = undefined
-        if (!updateStoppedHost) await host.updateTasks('unlock').catch((unlockError: unknown) => { console.error(unlockError) })
-        throw error
-      } finally {
-        requireCleanStop = false
-      }
-      return true
-    },
+    () => prepareBeforeRestart(),
     undefined, undefined, undefined,
     (success, reason) => { void track('desktop_upgrade_download_result', { is_success: success, ...reason === undefined ? {} : { error_reason: reason } }) },
     updateChannel,
   )
+  prepareBeforeRestart = async () => {
+    if (quitting) return false
+    const confirmed = await confirmInstall(updates.state.version ?? '')
+    if (confirmed === undefined) return false
+    await stopHostForInstall(confirmed.host, confirmed.active)
+    return true
+  }
 
   const updateSchedule = new DesktopUpdateSchedule(updates, resolveDesktopUpdateScheduleConfig(process.env))
 
@@ -984,6 +1004,98 @@ async function main(): Promise<void> {
 
   let promptOperation: Promise<void> | undefined
   let policyAuthenticationQueued = false
+  const showEnterpriseInstallOutcome = async (): Promise<void> => {
+    const result = enterpriseUpdater?.lastInstall
+    if (result === undefined || result.status === 'installed') return
+    if (result.status === 'cancelled') {
+      await ordinaryMessageBox({ type: 'info', title: locale.messages.updateTitle, message: result.message,
+        buttons: [locale.messages.updateAcknowledge], cancelId: 0 })
+      return
+    }
+    const chosen = await ordinaryMessageBox({ type: 'error', title: locale.messages.updateFailedTitle,
+      message: result.message, detail: result.cachedPath,
+      buttons: [locale.messages.enterpriseOpenUpdateFolder, locale.messages.updateAcknowledge], cancelId: 1 })
+    if (chosen.response === 0) shell.showItemInFolder(result.cachedPath)
+  }
+  const showEnterpriseReadyPrompt = async (version: string): Promise<void> => {
+    if (enterpriseUpdater === undefined || quitting) return
+    const release = enterpriseUpdater.lastCheck?.release ?? undefined
+    const ready = desktopUpdateReadyConfirmation(locale.messages, version, process.platform)
+    const details = [ready.detail]
+    if (release !== undefined && release.releaseNotes.trim() !== '') details.push(release.releaseNotes.trim())
+    if (enterpriseUpdater.lastCheck?.isRollback === true) {
+      details.unshift(formatDesktopMessage(locale.messages.enterpriseRollbackNotice, { version }))
+    }
+    const result = await ordinaryMessageBox({ type: 'info',
+      title: formatDesktopMessage(locale.messages.updateDownloadedTitle, { version }),
+      message: formatDesktopMessage(locale.messages.updateDownloadedTitle, { version }),
+      detail: details.join('\n\n'),
+      buttons: [locale.messages.enterpriseInstallNow, locale.messages.later], cancelId: 1 })
+    if (result.response !== 0 || isQuitting()) return
+    const state = await enterpriseUpdater.install(version, true)
+    if (state.phase === 'error') {
+      if (enterpriseUpdater.lastInstall !== undefined) await showEnterpriseInstallOutcome()
+      else await showUpdateFailure(state)
+      return
+    }
+    if (state.phase === 'ready' && enterpriseUpdater.lastInstall !== undefined) await showEnterpriseInstallOutcome()
+  }
+  const openEnterpriseUpdatePrompt = async (manual: boolean): Promise<void> => {
+    const updater = enterpriseUpdater
+    if (updater === undefined) return
+    let state = updater.state
+    if (manual || state.phase === 'idle' || (state.phase === 'error' && state.failedOperation === 'check')) {
+      const controller = new AbortController()
+      ordinaryDialogs.add(controller)
+      const parent = currentDialogWindow()
+      const progress = parent === undefined ? Promise.resolve() : updateDialog.show(parent, {
+        type: 'info', title: locale.messages.updateCheckTitle, message: locale.messages.updateChecking,
+        buttons: [locale.messages.later], cancelId: 0, signal: controller.signal,
+      })
+      try { state = await updateSchedule.check(true) }
+      finally { controller.abort(); ordinaryDialogs.delete(controller); await progress }
+    }
+    if (state.phase === 'error' && state.failedOperation === 'check') { await showUpdateFailure(state); return }
+    if (state.phase === 'idle') {
+      await ordinaryMessageBox({ type: 'info', title: locale.messages.updateCheckTitle,
+        message: locale.messages.updateCurrent,
+        detail: formatDesktopMessage(locale.messages.updateCurrentDetail, { version: updater.currentVersion.displayVersion }) })
+      return
+    }
+    if (state.phase === 'ready') {
+      if (state.version !== undefined) await showEnterpriseReadyPrompt(state.version)
+      return
+    }
+    if (state.phase === 'error' && state.failedOperation === 'install') {
+      if (updater.lastInstall !== undefined) await showEnterpriseInstallOutcome()
+      else if (state.version !== undefined) await showEnterpriseReadyPrompt(state.version)
+      return
+    }
+    if (state.phase !== 'available' && !(state.phase === 'error' && state.failedOperation === 'download')) return
+    if (manual) {
+      const check = updater.lastCheck
+      const details: string[] = []
+      if (check?.isRollback === true) {
+        details.push(formatDesktopMessage(locale.messages.enterpriseRollbackNotice, { version: state.version ?? '' }))
+      }
+      const release = check?.release ?? undefined
+      if (release !== undefined && release.releaseNotes.trim() !== '') details.push(release.releaseNotes.trim())
+      details.push(locale.messages.updateDetail)
+      const result = await ordinaryMessageBox({ title: locale.messages.updateCheckTitle,
+        message: formatDesktopMessage(locale.messages.updateAvailable, { version: state.version ?? '' }),
+        detail: details.join('\n\n'), buttons: [locale.messages.updateDownload], cancelId: 1 })
+      if (result.response !== 0 || quitting) return
+    }
+    if (state.version === undefined) return
+    void track('desktop_upgrade_click', {})
+    updateJournal?.action('download-requested')
+    const downloaded = await updates.download(state.version)
+    if (downloaded.phase === 'error') { await showUpdateFailure(downloaded); return }
+    if (isQuitting()) return
+    await windowShown()
+    if (isQuitting()) return
+    if (downloaded.phase === 'ready') await showEnterpriseReadyPrompt(state.version)
+  }
   const openUpdatePrompt = (manual = false): Promise<void> => {
     if (authenticationOperation !== undefined) {
       policyAuth?.focus(); updateDialog.focus()
@@ -991,6 +1103,10 @@ async function main(): Promise<void> {
     let failedOperation: 'check' | 'download' | 'install' = 'check'
     promptOperation ??= Promise.resolve().then(async () => {
       if (manual) updateJournal?.action('check-requested')
+      if (enterpriseUpdater !== undefined) {
+        await openEnterpriseUpdatePrompt(manual)
+        return
+      }
       const joinedPolicyAuthentication = authenticationOperation !== undefined
       if (joinedPolicyAuthentication) await authenticatePolicy()
       if (isMandatory()) {
@@ -1114,14 +1230,6 @@ async function main(): Promise<void> {
     updates.dispose()
   })
 
-  app.setAboutPanelOptions({
-    applicationName: 'JZ Harness',
-    applicationVersion: app.getVersion(),
-    // The release has no separate build number; omit Electron's bundle version.
-    version: '',
-    copyright: aboutNotices,
-    iconPath: applicationIconPath(),
-  })
   // A custom application menu replaces Electron's default menu, so macOS needs
   // its standard menus and application hide commands declared explicitly.
   // Keep app.name stable: Electron derives its default userData directory from it.
@@ -1134,37 +1242,29 @@ async function main(): Promise<void> {
       { role: 'hideOthers', label: currentDesktopLocale().messages.hideOtherApplications },
       { role: 'unhide', label: currentDesktopLocale().messages.showAllApplications }, { type: 'separator' }]
     : []
-  const applicationItems = (): MenuItemConstructorOptions[] => [
-    // Windows has no system About panel; Electron's fallback is a plain
-    // message box, so the shell shows its own dimmed dialog instead.
-    process.platform === 'win32'
-      ? { label: currentDesktopLocale().messages.aboutMenu,
-        click: () => { void showAbout().catch((error: unknown) => { console.error(error) }) } }
-      : { label: currentDesktopLocale().messages.aboutMenu, role: 'about' },
-    { type: 'separator' },
-    { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
-    ...appImagePath === undefined ? [] : [{ label: currentDesktopLocale().messages.appImageShortcutMenu,
-      enabled: !shortcutBusy, click: () => { void createAppImageShortcut().catch((error: unknown) => { console.error(error) }) } }],
-    ...voiceStorage === undefined ? [] : [{ label: currentDesktopLocale().messages.voiceCleanupMenu,
-      enabled: !quitting && updateState.phase !== 'installing' && voiceCleanup?.isPending !== true,
-      click: () => { void voiceCleanup?.show().catch((error: unknown) => { console.error(error) }) } }],
-    ...process.platform === 'darwin' || process.platform === 'win32'
-      ? [{ label: currentDesktopLocale().messages.cliCommandMenu, click: () => { void commandManager.show() } }] : [],
-    { type: 'separator' },
-    ...development ? [
-      { label: currentDesktopLocale().messages.reloadPageMenu, role: 'reload' as const },
-      { label: currentDesktopLocale().messages.restartAppHostMenu, click: () => {
-        if (quitting) return
-        app.relaunch()
-        quitWithoutConfirmation()
-      } },
-    ] : [],
-    { role: 'toggleDevTools', label: currentDesktopLocale().messages.toggleDevToolsMenu },
-    { type: 'separator' },
-    ...hideCommands,
-    { role: 'quit', ...(darwin ? { label: currentDesktopLocale().messages.quitApplication }
-      : { label: currentDesktopLocale().messages.exitApplication }) },
-  ]
+  // Groups are joined by exactly one separator, so an absent group can never leave a dangling one.
+  const applicationItems = (): MenuItemConstructorOptions[] => {
+    const messages = currentDesktopLocale().messages
+    const groups: MenuItemConstructorOptions[][] = [
+      // Every platform opens the shell-owned dialog; the native About panel carries product metadata
+      // the shell does not own.
+      [{ label: messages.aboutMenu,
+        click: () => { void showAbout().catch((error: unknown) => { console.error(error) }) } }],
+      [{ label: messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } }],
+      ...development ? [[
+        { label: messages.reloadPageMenu, role: 'reload' as const },
+        { label: messages.restartAppHostMenu, click: () => {
+          if (quitting) return
+          app.relaunch()
+          quitWithoutConfirmation()
+        } },
+      ]] : [],
+      [...hideCommands,
+        { role: 'quit', ...(darwin ? { label: messages.quitApplication } : { label: messages.exitApplication }) }],
+    ]
+    return groups.filter(group => group.length > 0)
+      .flatMap((group, index) => index === 0 ? group : [{ type: 'separator' as const }, ...group])
+  }
   const devToolsF12Shortcut: MenuItemConstructorOptions = { role: 'toggleDevTools', visible: false, accelerator: 'F12' }
   const windowsDevToolsShortcuts: MenuItemConstructorOptions[] = [
     { role: 'toggleDevTools', visible: false },
@@ -1172,9 +1272,9 @@ async function main(): Promise<void> {
   ]
   const refreshApplicationMenu = (): void => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(process.platform === 'win32' || process.platform === 'linux'
-      ? windowsDevToolsShortcuts : [{
+      ? development ? windowsDevToolsShortcuts : [] : [{
         label: darwin ? app.name : currentDesktopLocale().messages.application,
-        submenu: [...applicationItems(), devToolsF12Shortcut],
+        submenu: [...applicationItems(), ...(development ? [devToolsF12Shortcut] : [])],
       }, ...platformMenus()]))
     tray?.relabel()
   }
@@ -1187,20 +1287,6 @@ async function main(): Promise<void> {
         open: () => { focusPrimaryWindow() }, quit: () => { app.quit() } })
     } catch (error) { console.warn('desktop tray: unavailable', error) }
   }
-  const backgroundNotice = process.platform === 'win32'
-    ? new DesktopBackgroundNotice({ markerPath: join(app.getPath('userData'), 'background-close-confirmed'),
-      locale: () => locale, show: ordinaryMessageBox, focus: () => { updateDialog.focus() } })
-    : undefined
-  const linuxCloseChoice = process.platform === 'linux'
-    ? new DesktopLinuxCloseChoice({ locale: () => locale, show: ordinaryMessageBox,
-      focus: () => { updateDialog.focus() },
-      reportError: (error) => {
-        console.error('desktop linux: close options unavailable', error)
-        const { messages } = locale
-        try { dialog.showErrorBox(messages.aboutProduct, messages.linuxCloseFailed) }
-        catch (reportError) { console.error('desktop linux: close error report unavailable', reportError) }
-      } })
-    : undefined
   const quitConfirmation = new DesktopQuitConfirmation({
     locale: () => locale,
     inspect: () => backend.host?.inspectQuit(),
@@ -1212,29 +1298,6 @@ async function main(): Promise<void> {
     // The task dialog draws its main icon at the system icon size; the multi-size ICO yields that
     // size directly, where the 1024 px PNG would be scaled down by GDI.
     ...(process.platform === 'win32' ? { icon: nativeImage.createFromPath(trayIconPath) } : {}),
-  })
-  if (voiceStorage !== undefined) voiceCleanup = new DesktopVoiceModelCleanup({
-    edition: voiceStorage.edition,
-    messages: () => currentDesktopLocale().messages,
-    available: () => !quitting && !shellInstallerOwnsQuit && !recovery.active && updateState.phase !== 'installing',
-    show: ordinaryMessageBox,
-    focus: () => { updateDialog.focus() },
-    stop: async () => {
-      voiceCleanupOwnsQuit = true
-      quitting = true
-      shuttingDown = true
-      updateSchedule.dispose()
-      requireCleanStop = true
-      updateStopFailure = undefined
-      try { await backend.close() }
-      finally { requireCleanStop = false }
-      // Host teardown records an unclean exit separately so update recovery can restart it.
-      const stopFailure = updateStopFailure as DesktopHostUncleanExitError | undefined
-      if (stopFailure !== undefined) throw stopFailure
-    },
-    clear: () => clearDesktopVoiceStorage(voiceStorage),
-    exit: () => { voiceCleanupOwnsQuit = false; finishQuit() },
-    reportError: (error) => { console.error('desktop voice cleanup:', error) },
   })
 
   if (process.platform === 'win32' || process.platform === 'linux') {
@@ -1297,43 +1360,17 @@ async function main(): Promise<void> {
     })
   }
 
-  const hideMainWindow = (window: BrowserWindow): void => {
-    if (process.platform === 'darwin' && window.isFullScreen()) {
-      // Hiding a fullscreen window leaves an empty black space; leave fullscreen first.
-      window.once('leave-full-screen', () => { if (!window.isDestroyed()) window.hide() })
-      window.setFullScreen(false)
-    } else {
-      window.hide()
-    }
-  }
   const createMainWindow = (): BrowserWindow => {
     const window = createWindow(appPreload, false, true)
     mainWindow = window
     browserGuests.bind(window, (guest, name) => shortcuts.attachGuest(window, guest, name))
     shortcuts.attach(window)
     window.on('focus', automaticCheck)
-    // Linux asks before minimizing or quitting; other platforms retain their background-window behavior.
     window.on('close', (event) => {
-      if (voiceCleanupOwnsQuit || (voiceCleanup?.isPending === true && !quitting)) {
-        event.preventDefault(); updateDialog.focus(); return
-      }
       if (quitting || shellInstallerOwnsQuit || sessionEnding) return
       event.preventDefault()
-      if (linuxCloseChoice !== undefined && quitConfirmation.isPending) return
       if (updateDialog.isOpen) { updateDialog.focus(); return }
-      if (linuxCloseChoice !== undefined) {
-        const mayAct = (): boolean => !quitting && !shellInstallerOwnsQuit && !sessionEnding && !window.isDestroyed()
-        linuxCloseChoice.close({
-          minimize: () => { if (mayAct()) window.minimize() },
-          quit: () => { if (mayAct()) app.quit() },
-        })
-        return
-      }
-      const hide = (): void => {
-        if (!quitting && !shellInstallerOwnsQuit && !sessionEnding && !window.isDestroyed()) hideMainWindow(window)
-      }
-      if (backgroundNotice === undefined) hide()
-      else backgroundNotice.close(hide)
+      app.quit()
     })
     if (process.platform === 'win32') {
       // Shutdown, restart, and log-off must not wait on a confirmation. query-session-end is only a
@@ -1429,9 +1466,6 @@ async function main(): Promise<void> {
     shuttingDown = true
     updateJournal?.action('quit-requested')
     quitConfirmation.dispose()
-    voiceCleanup?.dispose()
-    backgroundNotice?.dispose()
-    linuxCloseChoice?.dispose()
     tray?.dispose()
     if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.hide()
     updateSchedule.dispose()
@@ -1448,14 +1482,9 @@ async function main(): Promise<void> {
       .then(() => { app.quit() })
   }
   app.on('before-quit', (event) => {
-    if (voiceCleanupOwnsQuit || (voiceCleanup?.isPending === true && !quitting)) {
-      event.preventDefault(); updateDialog.focus(); return
-    }
     if (shellInstallerOwnsQuit) {
       shuttingDown = true
       quitConfirmation.dispose()
-      backgroundNotice?.dispose()
-      linuxCloseChoice?.dispose()
       updateJournal?.action('quit-requested')
       tray?.dispose()
       updateDialog.dispose()
@@ -1480,16 +1509,16 @@ async function main(): Promise<void> {
     ? ('dshMandatoryUpdatePolicy' in manifest ? manifest.dshMandatoryUpdatePolicy : undefined)
     : developmentPolicy === undefined ? undefined : JSON.parse(developmentPolicy) as unknown
   const policyConfig = resolveDesktopPolicyConfig(policyInput, !app.isPackaged)
-  if (policyConfig !== undefined) {
+  if (policyConfig !== undefined && (process.platform === 'win32' || process.platform === 'darwin')) {
     if (policyConfig.authentication === 'feishu-test') {
       policyAuth = new DesktopPolicyTestAuth(policyConfig.origin, policyConfig.allowedAuthOrigins, locale,
         () => mandatoryUI?.confirmationWindow ?? currentDialogWindow(),
         (event) => { console.info(`desktop policy authentication: ${event}`); updateJournal?.action(`policy-login-${event}`) })
     }
-    if (!['win32', 'darwin'].includes(process.platform) || !['x64', 'arm64'].includes(process.arch)) throw new Error('desktop policy: unsupported platform')
+    if (!['x64', 'arm64'].includes(process.arch)) throw new Error('desktop policy: unsupported platform')
     let wasBlocking = false
     mandatoryPolicy = new DesktopMandatoryUpdatePolicy(policyConfig, {
-      platform: process.platform as 'win32' | 'darwin', arch: process.arch as 'x64' | 'arm64',
+      platform: process.platform, arch: process.arch as 'x64' | 'arm64',
       channel: updateChannel,
       bundledDshVersion: app.isPackaged ? readDesktopRuntime(resources.dsh).release.version : app.getVersion(),
     }, (state) => {

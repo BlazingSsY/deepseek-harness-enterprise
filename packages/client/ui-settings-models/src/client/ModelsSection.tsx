@@ -21,9 +21,10 @@
  * post-apply reload.
  */
 
-import { useId, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { AdminLockedBadge, Button, IconPlusOutlineRegular, Modal, SegmentedControl, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { LlmNativeAuth, ModelCatalogModel, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 // Type-only: pulls this package's SlotMap merge (the two Models child slots).
@@ -36,6 +37,12 @@ import type { SettingsSchemaOperations } from './schema-operations.ts'
 import { ProviderEditor, type ProviderEditorProps } from './ProviderEditor.tsx'
 import type { en } from './locales.ts'
 import styles from './ModelsSection.module.css'
+
+/** Lightweight pending signal asking the section to open its custom-model creation editor. */
+export interface CustomModelRequestState {
+  /** Whether a cross-plugin navigation request is still waiting to be consumed. */
+  pending: boolean
+}
 
 /** Injected dependencies of {@link ModelsSection} (slot `inject`). */
 export interface ModelsSectionInjected {
@@ -55,6 +62,10 @@ export interface ModelsSectionInjected {
   openDiagnostics?: () => void
   /** Resolve a provider-authored localized badge label against the active locale. */
   resolveText?: (text: NonNullable<ModelCatalogModel['badge']>['text']) => string
+  /** Cross-plugin request signal that opens the custom-model creation editor. */
+  customModelRequests?: SnapshotStore<CustomModelRequestState>
+  /** Mark the pending cross-plugin custom-model request consumed. */
+  consumeCustomModelRequest?: () => void
 }
 
 /**
@@ -240,7 +251,10 @@ export function providerCopy(template: string, target: ProviderIdentity): string
  * @returns the section, or null while the shell has not injected yet.
  */
 export function ModelsSection(props: ModelsSectionProps): ReactNode {
-  const { controller, useSnapshot, operations, schema, t, openDiagnostics, resolveText, renderSlot } = props
+  const {
+    controller, useSnapshot, operations, schema, t, openDiagnostics, resolveText,
+    customModelRequests, consumeCustomModelRequest, renderSlot,
+  } = props
   if (
     controller === undefined || useSnapshot === undefined || operations === undefined
     || schema === undefined || t === undefined
@@ -255,6 +269,8 @@ export function ModelsSection(props: ModelsSectionProps): ReactNode {
         t,
         ...openDiagnostics === undefined ? {} : { openDiagnostics },
         ...resolveText === undefined ? {} : { resolveText },
+        ...customModelRequests === undefined ? {} : { customModelRequests },
+        ...consumeCustomModelRequest === undefined ? {} : { consumeCustomModelRequest },
       }}
       renderSlot={renderSlot}
     />
@@ -299,7 +315,7 @@ function formatBadgeText(
   return typeof text === 'string' ? text : text.en
 }
 
-/** Render the read-only enterprise intranet model catalog view without any write or credential controls. */
+/** Render the read-only enterprise intranet model catalog view without write or credential controls. */
 function EnterpriseModelsView({
   controller, state, t, openDiagnostics, resolveText,
 }: {
@@ -309,15 +325,20 @@ function EnterpriseModelsView({
   openDiagnostics?: (() => void) | undefined
   resolveText?: ModelsSectionInjected['resolveText'] | undefined
 }): ReactNode {
+  const providerName = state.enterpriseCatalog?.groups.find(group => group.id === 'intranet')?.name
+    ?? t('enterpriseDefaultProviderName')
+  const header = (
+    <div className={styles['enterpriseHeader']}>
+      <h3 className={styles['enterpriseProviderTitle']}>{providerName}</h3>
+      <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
+    </div>
+  )
   if (state.status === 'error') {
     /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
     const errorText = state.error ?? ''
     return (
-      <div className={styles['section']}>
-        <div className={styles['enterpriseHeader']}>
-          <h2 className={styles['title']}>{t('title')}</h2>
-          <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
-        </div>
+      <div className={styles['enterpriseSection']}>
+        {header}
         <p className={styles['intro']}>{t('enterpriseIntro')}</p>
         <p className={styles['error']} role="alert">{`${t('enterpriseLoadFailed')}: ${errorText}`}</p>
         <div className={styles['enterpriseEmptyActions']}>
@@ -335,11 +356,8 @@ function EnterpriseModelsView({
   const catalog = state.enterpriseCatalog
   if (catalog === null) {
     return (
-      <div className={styles['section']}>
-        <div className={styles['enterpriseHeader']}>
-          <h2 className={styles['title']}>{t('title')}</h2>
-          <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
-        </div>
+      <div className={styles['enterpriseSection']}>
+        {header}
         <p className={styles['intro']}>{t('enterpriseIntro')}</p>
       </div>
     )
@@ -354,15 +372,13 @@ function EnterpriseModelsView({
       : status === 'signed-out'
         ? 'enterpriseEmptySignedOut'
         : 'enterpriseEmptyModels'
+  const groups = catalog.groups.filter(group => group.id === 'intranet')
 
   return (
-    <div className={styles['section']}>
-      <div className={styles['enterpriseHeader']}>
-        <h2 className={styles['title']}>{t('title')}</h2>
-        <Tag tone="neutral">{t('enterpriseReadOnlyTag')}</Tag>
-      </div>
+    <div className={styles['enterpriseSection']}>
+      {header}
       <p className={styles['intro']}>{t('enterpriseIntro')}</p>
-      {catalog.groups.length === 0
+      {groups.length === 0
         ? (
           <div className={styles['enterpriseEmptyCard']}>
             <p className={styles['enterpriseEmptyText']} role="status">{t(emptyKey)}</p>
@@ -386,39 +402,36 @@ function EnterpriseModelsView({
         )
         : (
           <ul className={styles['rows']}>
-            {catalog.groups.map(group => (
+            {groups.map(group => (
               <li key={group.id} className={styles['rowCard']}>
-                <div className={styles['rowHead']}>
-                  <span className={styles['rowIdentity']}>
-                    <span className={styles['rowName']}>{group.name}</span>
-                  </span>
-                </div>
                 <ul className={styles['enterpriseModelList']}>
-                  {group.models.map(model => (
-                    <li key={model.id} className={styles['enterpriseModelItem']}>
-                      <div className={styles['enterpriseModelMain']}>
-                        <span className={styles['enterpriseModelName']}>{model.name}</span>
-                        {model.id === model.name
+                  {group.models.map((model) => {
+                    const supportsImage = model.inputModalities?.includes('image') === true
+                    return (
+                      <li key={model.id} className={styles['enterpriseModelItem']}>
+                        <div className={styles['enterpriseModelMain']}>
+                          <span className={styles['enterpriseModelName']}>{model.name}</span>
+                          {model.id === model.name
+                            ? null
+                            : <code className={styles['enterpriseModelId']}>{model.id}</code>}
+                          <div className={styles['enterpriseModelTags']}>
+                            <Tag tone={supportsImage ? 'info' : 'neutral'}>
+                              {t(supportsImage ? 'modalityTextImage' : 'modalityText')}
+                            </Tag>
+                            {model.badge === undefined
+                              ? null
+                              : <Tag tone={model.badge.tone}>{formatBadgeText(model.badge.text, resolveText)}</Tag>}
+                            {model.reasoning !== undefined && model.reasoning.efforts.length > 0
+                              ? <Tag tone="info">{t('enterpriseCapabilityReasoning')}</Tag>
+                              : null}
+                          </div>
+                        </div>
+                        {model.description === undefined || model.description.length === 0
                           ? null
-                          : <code className={styles['enterpriseModelId']}>{model.id}</code>}
-                        {model.badge !== undefined || (model.reasoning !== undefined && model.reasoning.efforts.length > 0)
-                          ? (
-                            <div className={styles['enterpriseModelTags']}>
-                              {model.badge === undefined
-                                ? null
-                                : <Tag tone={model.badge.tone}>{formatBadgeText(model.badge.text, resolveText)}</Tag>}
-                              {model.reasoning !== undefined && model.reasoning.efforts.length > 0
-                                ? <Tag tone="info">{t('enterpriseCapabilityReasoning')}</Tag>
-                                : null}
-                            </div>
-                          )
-                          : null}
-                      </div>
-                      {model.description === undefined || model.description.length === 0
-                        ? null
-                        : <p className={styles['enterpriseModelDescription']}>{model.description}</p>}
-                    </li>
-                  ))}
+                          : <p className={styles['enterpriseModelDescription']}>{model.description}</p>}
+                      </li>
+                    )
+                  })}
                 </ul>
               </li>
             ))}
@@ -430,6 +443,9 @@ function EnterpriseModelsView({
     </div>
   )
 }
+
+const NO_CUSTOM_MODEL_REQUEST_SUBSCRIBE = (): (() => void) => () => undefined
+const NO_CUSTOM_MODEL_REQUEST_SNAPSHOT: CustomModelRequestState = { pending: false }
 
 function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderSlot: ModelsRenderSlot }): ReactNode {
   const { controller, operations, schema, t } = injected
@@ -455,6 +471,42 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   const [deleteFailure, setDeleteFailure] = useState<string | undefined>(undefined)
   const [savedTarget, setSavedTarget] = useState<ProviderIdentity | undefined>(undefined)
   const [dismissedSetup, setDismissedSetup] = useState<ReadonlySet<string>>(() => new Set())
+  const addBlockRef = useRef<HTMLDivElement | null>(null)
+  const handledCustomRequest = useRef(false)
+  const customModelRequests = injected.customModelRequests
+  const consumeCustomModelRequest = injected.consumeCustomModelRequest
+  const subscribeCustomModelRequests = useMemo(
+    () => customModelRequests === undefined
+      ? NO_CUSTOM_MODEL_REQUEST_SUBSCRIBE
+      : (listener: () => void) => customModelRequests.subscribe(listener),
+    [customModelRequests],
+  )
+  const customModelRequest = useSyncExternalStore(
+    subscribeCustomModelRequests,
+    () => customModelRequests?.getSnapshot() ?? NO_CUSTOM_MODEL_REQUEST_SNAPSHOT,
+  )
+  // Hand-declared routes live in the pi-ai namespace, which is also the only
+  // one whose schema names the protocols one may speak; without it mounted
+  // there is nothing to declare and the mode is not offered.
+  const piAi = state.namespaces.get('llm-pi-ai')
+  const piAiProvidersLocked = isNamespaceRootLocked(piAi, 'providers')
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    if (!customModelRequest.pending) {
+      handledCustomRequest.current = false
+      return
+    }
+    if (handledCustomRequest.current) return
+    handledCustomRequest.current = true
+    setSavedTarget(undefined)
+    setEditing(undefined)
+    setAddMode('custom')
+    setVisited(new Set<AddMode>(['custom']))
+    if (state.writable && !piAiProvidersLocked) setAddOpen(true)
+    consumeCustomModelRequest?.()
+    const scrollTarget: { scrollIntoView?: (options: ScrollIntoViewOptions) => void } | null = addBlockRef.current
+    scrollTarget?.scrollIntoView?.({ block: 'nearest' })
+  }, [state.status, state.writable, customModelRequest, consumeCustomModelRequest, piAiProvidersLocked])
 
   const announceSaved = (target: ProviderIdentity): void => {
     // Announced only once the refreshed directory is in the snapshot the
@@ -517,18 +569,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   }
 
   if (state.status === 'idle') void controller.load()
-  if (state.enterpriseMode) {
-    return (
-      <EnterpriseModelsView
-        controller={controller}
-        state={snapshot}
-        t={t}
-        openDiagnostics={injected.openDiagnostics}
-        resolveText={injected.resolveText}
-      />
-    )
-  }
-  if (state.status === 'error') {
+  if (!state.enterpriseMode && state.status === 'error') {
     /* v8 ignore next -- an error status always carries text; the fallback satisfies the nullable type */
     const errorText = state.error ?? ''
     return (
@@ -540,7 +581,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
       </div>
     )
   }
-  if (!hasReadySnapshot && state.status !== 'ready') {
+  if (!state.enterpriseMode && !hasReadySnapshot && state.status !== 'ready') {
     return (
       <div className={styles['section']}>
         <h2 className={styles['title']}>{t('title')}</h2>
@@ -560,20 +601,22 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
     ? savedTarget
     : { provider: savedRow.entry.provider, displayName: savedRow.entry.displayName }
 
+  // Enterprise mode shows only hand-declared custom pi-ai routes in the lower
+  // editable area; built-in commercial catalog cards never re-enter that view.
+  const visibleRows = state.enterpriseMode
+    ? state.rows.filter(row => row.entry.settingsNs === 'llm-pi-ai'
+      && row.entry.declared === true
+      && row.entry.provider !== 'intranet')
+    : state.rows
   // One fact decides both first-run postures on this page and the onboarding
   // step: whether the user already has a provider to talk to.
-  const anyUsable = state.rows.some(providerUsable)
-  const configured = state.rows.filter(row => row.configured)
-  const configurable = state.rows.filter(row => state.namespaces.has(row.entry.settingsNs))
-  const addable: AddableRow[] = state.rows.flatMap((row) => {
+  const anyUsable = visibleRows.some(providerUsable)
+  const configured = visibleRows.filter(row => row.configured)
+  const configurable = visibleRows.filter(row => state.namespaces.has(row.entry.settingsNs))
+  const addable: AddableRow[] = visibleRows.flatMap((row) => {
     const namespace = state.namespaces.get(row.entry.settingsNs)
     return namespace === undefined || row.configured ? [] : [{ row, namespace }]
   })
-  // Hand-declared routes live in the pi-ai namespace, which is also the only
-  // one whose schema names the protocols one may speak; without it mounted
-  // there is nothing to declare and the mode is not offered.
-  const piAi = state.namespaces.get('llm-pi-ai')
-  const piAiProvidersLocked = isNamespaceRootLocked(piAi, 'providers')
   const protocols = protocolChoices(piAi, schema)
   const reasoningLevels = reasoningLevelChoices(piAi, schema)
   // Each mode is offered while its namespace is mounted and enabled while it
@@ -582,12 +625,12 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   // the shown mode or has been shown since the card opened — derived, so a
   // refresh that changes which modes are offered can never leave the card
   // without a panel.
-  const catalogOffered = configurable.length > 0
+  const catalogOffered = !state.enterpriseMode && configurable.length > 0
   const catalogEnabled = addable.length > 0
   const customOffered = piAi !== undefined
   const customEnabled = protocols.length > 0
   const bothOffered = catalogOffered && customOffered
-  const mode: AddMode = bothOffered ? addMode : customOffered ? 'custom' : 'catalog'
+  const mode: AddMode = state.enterpriseMode ? 'custom' : bothOffered ? addMode : customOffered ? 'custom' : 'catalog'
   const mounted = (candidate: AddMode): boolean => mode === candidate || visited.has(candidate)
   const switchLocked = catalogBusy || customBusy
   // The catalog draft: the row the user chose, kept through a refresh that
@@ -611,8 +654,30 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
 
   return (
     <div className={styles['section']}>
-      <h2 className={styles['title']}>{t('title')}</h2>
-      <p className={styles['intro']}>{t('intro')}</p>
+      {state.enterpriseMode
+        ? (
+          <EnterpriseModelsView
+            controller={controller}
+            state={state}
+            t={t}
+            openDiagnostics={injected.openDiagnostics}
+            resolveText={injected.resolveText}
+          />
+        )
+        : (
+          <>
+            <h2 className={styles['title']}>{t('title')}</h2>
+            <p className={styles['intro']}>{t('intro')}</p>
+          </>
+        )}
+      {state.enterpriseMode
+        ? (
+          <div className={styles['customModelsHeader']}>
+            <h3 className={styles['customModelsTitle']}>{t('customModelsTitle')}</h3>
+            <p className={styles['intro']}>{t('customModelsIntro')}</p>
+          </div>
+        )
+        : null}
       {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
       {savedIdentity === undefined
         ? null
@@ -669,6 +734,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           const credentialConfigured = row.credential?.configured === true
           const credentialMissing = !credentialConfigured
             && row.apiKeyEnv !== undefined
+            && row.entry.declared !== true
             && row.credential?.configured === false
           return (
             <li key={row.entry.provider} className={styles['rowCard']}>
@@ -778,7 +844,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           )
         })}
       </ul>
-      <div className={styles['addBlock']}>
+      <div ref={addBlockRef} className={styles['addBlock']}>
         {addOpen
           ? (
             <div className={styles['addCard']}>
@@ -814,7 +880,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                     // One mode alone has no switch to name it, so the card
                     // carries the mode as its title instead.
                     <div className={styles['editorHeader']}>
-                      <span className={styles['editorTitle']}>{t(mode === 'catalog' ? 'addCatalog' : 'addCustom')}</span>
+                      <span className={styles['editorTitle']}>
+                        {t(state.enterpriseMode ? 'addCustomModel' : mode === 'catalog' ? 'addCatalog' : 'addCustom')}
+                      </span>
                     </div>
                   )}
                 <p className={styles['advancedHint']}>
@@ -885,7 +953,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                     className={styles['addPanel']}
                   >
                     <CustomProviderCard
-                      taken={state.rows.map(row => row.entry.provider)}
+                      taken={[...new Set([...state.rows.map(row => row.entry.provider), 'intranet'])]}
                       protocols={protocols}
                       reasoningLevels={reasoningLevels}
                       revision={piAi.revision}
@@ -925,7 +993,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   }}
                 >
                   <IconPlusOutlineRegular size={14} />
-                  {t('add')}
+                  {t(state.enterpriseMode ? 'addCustomModel' : 'add')}
                 </button>
               </div>
             )

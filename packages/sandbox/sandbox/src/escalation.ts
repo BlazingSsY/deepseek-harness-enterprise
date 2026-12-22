@@ -17,6 +17,7 @@
  */
 
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { hostedWorkspaceRoot } from './hosted-fence.ts'
 import { escalationDisplayReason } from './locales.ts'
 import type { SandboxMode } from './index.ts'
 
@@ -187,8 +188,9 @@ export interface EscalationRequest {
  * effective mode returns it without approval. A strictly wider mode requires
  * both composition allowance ({@link EscalationRequest.allowedTargets}) and
  * user approval, and applies only to this call. Narrower, disallowed, or
- * unsupported targets, missing approval services or agents for widening, and
- * non-grant outcomes throw before execution.
+ * unsupported targets, hosted `danger-full-access` escalations, missing
+ * approval services or agents for widening, and non-grant outcomes throw
+ * before execution.
  * @param request - the escalation to judge (see {@link EscalationRequest}).
  * @param approval - the approval ingredients the tool holds (see {@link EscalationApproval}).
  * @returns the granted mode, consumed by the one call that asked.
@@ -216,6 +218,12 @@ export async function approveEscalation<A, C>(request: EscalationRequest, approv
       `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify(`sandbox escalation to "${mode}" is disallowed (${detail})`)}`,
     )
     throw new Error(`sandbox escalation to "${mode}" is disallowed in this composition (${detail})`)
+  }
+  if (mode === 'danger-full-access' && hostedWorkspaceRoot() !== undefined) {
+    approval.logger?.warn(
+      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify('hosted workspaces cannot escalate to danger-full-access')}`,
+    )
+    throw new Error('sandbox escalation to "danger-full-access" is disallowed in hosted workspaces')
   }
   if (approval.approver === undefined) {
     throw new Error(`sandbox escalation to "${mode}" requires approval, but no approval service is composed`)

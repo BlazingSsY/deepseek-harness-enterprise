@@ -180,6 +180,7 @@ class FakeWorkspaces implements IWorkspaces {
   readonly list: MutableSource<WorkspaceSnapshot>
   readonly archiveCalls: SessionId[] = []
   readonly unarchiveCalls: SessionId[] = []
+  readonly deleteArchivedCalls: SessionId[][] = []
   onArchive: IWorkspaces['archiveSession'] = async (sessionId) => {
     this.list.update(state => ({
       ...state,
@@ -220,6 +221,16 @@ class FakeWorkspaces implements IWorkspaces {
   unarchiveSession(sessionId: SessionId): Promise<void> {
     this.unarchiveCalls.push(sessionId)
     return this.onUnarchive(sessionId)
+  }
+
+  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
+    this.deleteArchivedCalls.push([...sessionIds])
+    const deleted = new Set(sessionIds)
+    this.list.update(state => ({
+      ...state,
+      archivedSessionIds: state.archivedSessionIds.filter(id => !deleted.has(id)),
+      pinnedSessionIds: state.pinnedSessionIds.filter(id => !deleted.has(id)),
+    }))
   }
 
   pinSession(sessionId: SessionId): Promise<void> {

@@ -16,8 +16,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the ctx.remote merge and the forwarded-event key face
 // (settings/credentials invalidations ride the allowlist) into this program.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/cordis'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { ModelsSection } from './ModelsSection.tsx'
-import type { ModelsSectionInjected } from './ModelsSection.tsx'
+import type { CustomModelRequestState, ModelsSectionInjected } from './ModelsSection.tsx'
 import { DeepSeekOnboardingDialog } from './DeepSeekOnboardingDialog.tsx'
 import type { DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from './WelcomeNotice.tsx'
@@ -30,7 +32,7 @@ import { en, ja, es, fr, de, ru, pt, zh, type ModelsKey } from './locales.ts'
 import { WELCOME_NOTICE_SETTINGS_NAMESPACE } from '../onboarding-copy.ts'
 import { ONBOARDING_CONFIG_GLOBAL, OnboardingBootstrapConfig } from '../onboarding-config.ts'
 
-export type { ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
+export type { CustomModelRequestState, ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
 export type { ModelsFooterOwnerProps, ProviderCardExtrasOwnerProps } from './slot-contract.ts'
 export type { ModelsKey } from './locales.ts'
 
@@ -38,6 +40,15 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     /** The Models page + product-onboarding copy. */
     'settings.models': ModelsKey
+  }
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Request the Models section open and focus its custom-model creation editor.
+     * @mode emit
+     */
+    'settings/models-custom-request'(): void
   }
 }
 
@@ -91,6 +102,7 @@ export function apply(ctx: ClientContext): void {
   // Registration-time text (the nav label thunk) and the inject faces share
   // one bound translate; copy freshness rides the locale revision.
   const t = ctx.locale.bind(NS) as ModelsSectionInjected['t']
+  const customModelRequests = createSnapshotStore<CustomModelRequestState>({ pending: false })
   const injected = (): ModelsSectionInjected => ({
     controller,
     hooks: { snapshot: controller.store },
@@ -99,6 +111,10 @@ export function apply(ctx: ClientContext): void {
     t,
     openDiagnostics: () => { ctx.get('settingsNavigation')?.openSection('intranet') },
     resolveText: text => ctx.locale.resolveText(text),
+    customModelRequests,
+    consumeCustomModelRequest: () => {
+      customModelRequests.update((state) => { state.pending = false })
+    },
   })
   const welcomeController = !enterpriseMode && !('dshDesktop' in globalThis)
     ? new WelcomeNoticeStore(ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE))
@@ -119,6 +135,9 @@ export function apply(ctx: ClientContext): void {
       ctx.remote.$on('llm/models-updated', () => { refreshModels() }),
       ctx.remote.$on('enterprise-identity/signed-out', () => { refreshModels() }),
       ctx.on('connection/reset', refreshModels),
+      ctx.on('settings/models-custom-request', () => {
+        customModelRequests.update((state) => { state.pending = true })
+      }),
     ]
     return () => {
       welcomeController?.dispose()

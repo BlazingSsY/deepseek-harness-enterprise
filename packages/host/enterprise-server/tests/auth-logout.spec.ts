@@ -171,7 +171,7 @@ describe('POST /auth/logout', () => {
     fixture.advance(1_000)
 
     await expectLoggedOut(await fixture.post('logout', { refreshToken: original }))
-    expect(fixture.tokens().map(row => row['revoked_at'])).toEqual([
+    expect(fixture.tokens().map(row => row['revoked_at']).sort((a, b) => Number(a) - Number(b))).toEqual([
       1_763_600_001_000, 1_763_600_002_000, 1_763_600_003_000,
     ])
     await expectRefreshRejected(await fixture.post('refresh', { refreshToken: latest }))

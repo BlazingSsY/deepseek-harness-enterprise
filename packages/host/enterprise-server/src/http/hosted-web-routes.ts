@@ -4,7 +4,7 @@ import { connect as netConnect } from 'node:net'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Duplex } from 'node:stream'
 import type { WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
-import { findGatewayAccount, readAuthSetting } from '../db/repository.ts'
+import { findGatewayAccount, readAuthSetting, readPasswordMaxAgeDays, resolvePasswordChangeRequirement } from '../db/repository.ts'
 import {
   type HostedInstanceHandle,
   type HostedSessionClaims,
@@ -17,6 +17,7 @@ import type { EnterpriseUserId } from '../types.ts'
 import { readJsonObject, writeAuthResponse } from './auth-routes.ts'
 import { serializeEnterpriseError } from './errors.ts'
 import { authenticateGatewayRequest } from './gateway-guard.ts'
+import { isAllowedUpgradeOrigin } from './origin-guard.ts'
 
 const HOSTED_SESSION_COOKIE = 'dsh_hosted_session'
 const HOSTED_AUTH_HEADER = 'x-dsh-hosted-auth'
@@ -79,10 +80,19 @@ function readHostedUserProfile(db: DatabaseSync, userId: EnterpriseUserId): Host
   return row
 }
 
-function authenticateHostedCookie(
+/**
+ * Verify the `dsh_hosted_session` cookie and its backing active gateway account.
+ * @param db - Enterprise SQLite database used to check account status and token version.
+ * @param manager - Hosted web manager owning signed session cookie verification.
+ * @param headers - Incoming request headers carrying the cookie.
+ * @param now - Current time in Unix milliseconds. Defaults to the system clock.
+ * @returns Verified session claims when valid, otherwise `undefined`.
+ */
+export function authenticateHostedCookie(
   db: DatabaseSync,
   manager: HostedWebManager,
   headers: IncomingHttpHeaders,
+  now: number = Date.now(),
 ): HostedSessionClaims | undefined {
   const rawCookie = typeof headers.cookie === 'string' ? headers.cookie : undefined
   const token = readCookieValue(rawCookie, HOSTED_SESSION_COOKIE)
@@ -91,6 +101,7 @@ function authenticateHostedCookie(
   const account = findGatewayAccount(db, claims.userId)
   if (account === undefined || account.status !== 'active') return undefined
   if (account.tokenVersion !== claims.tokenVersion) return undefined
+  if (resolvePasswordChangeRequirement(account, readPasswordMaxAgeDays(db), now) !== undefined) return undefined
   return claims
 }
 
@@ -112,7 +123,19 @@ function capacityReachedResponse(): Response {
   )
 }
 
-function writeRawSocketHttpError(socket: Duplex, statusCode: number, statusText: string, extraHeaders: Record<string, string> = {}): void {
+/**
+ * Write a minimal HTTP error response on a socket before closing it.
+ * @param socket - Upgraded or upgrade-pending client socket.
+ * @param statusCode - HTTP status code to return.
+ * @param statusText - HTTP status reason phrase.
+ * @param extraHeaders - Additional response headers.
+ */
+export function writeRawSocketHttpError(
+  socket: Duplex,
+  statusCode: number,
+  statusText: string,
+  extraHeaders: Record<string, string> = {},
+): void {
   if (socket.destroyed || !socket.writable) return
   const lines = [
     `HTTP/1.1 ${String(statusCode)} ${statusText}`,
@@ -142,6 +165,7 @@ function buildProxiedHttpHeaders(
   }
 
   for (const [name, value] of Object.entries(incoming)) {
+    /* v8 ignore next -- node:http only enumerates defined request header values. */
     if (value === undefined) continue
     const lower = name.toLowerCase()
     if (HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) continue
@@ -178,7 +202,7 @@ async function proxyHttpRequest(
       {
         hostname: '127.0.0.1',
         port: handle.port,
-        method: req.method ?? 'GET',
+        method: req.method as string,
         path: targetPath,
         headers,
       },
@@ -186,6 +210,7 @@ async function proxyHttpRequest(
         handle.touch()
         const responseHeaders: Record<string, string | string[]> = {}
         for (const [name, value] of Object.entries(upstreamRes.headers)) {
+          /* v8 ignore next -- node:http only enumerates defined response header values. */
           if (value === undefined) continue
           const lower = name.toLowerCase()
           // External browsers must never receive the internal `dsh-auth-*` cookie.
@@ -193,12 +218,12 @@ async function proxyHttpRequest(
           if (HOP_BY_HOP_HEADERS.has(lower)) continue
           responseHeaders[lower] = value
         }
-        res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders)
+        res.writeHead(upstreamRes.statusCode as number, responseHeaders)
 
         upstreamRes.on('data', () => { handle.touch() })
         upstreamRes.on('error', (error) => {
           logger?.warn('Hosted web upstream response stream error', handle.userId, error)
-          if (!res.writableEnded) res.destroy()
+          res.destroy()
           done()
         })
         upstreamRes.pipe(res)
@@ -214,6 +239,7 @@ async function proxyHttpRequest(
 
     upstreamReq.on('error', (error) => {
       logger?.warn('Hosted web upstream request error', handle.userId, error)
+      /* v8 ignore next 6 -- once response headers were flushed, upstream socket teardown is observed by the upstreamRes error handler. */
       if (!res.headersSent) {
         void writeAuthResponse(res, serializeEnterpriseError('upstream_error')).finally(done)
       } else {
@@ -237,11 +263,11 @@ function buildUpgradeRequestBlock(
   port: number,
   internalCookie: string,
 ): string {
-  const lines: string[] = [`${req.method ?? 'GET'} ${targetPath} HTTP/1.1`]
+  const lines: string[] = [`${req.method as string} ${targetPath} HTTP/1.1`]
   const raw = req.rawHeaders
   for (let i = 0; i < raw.length; i += 2) {
-    const name = raw[i]!
-    const value = raw[i + 1] ?? ''
+    const name = raw[i] as string
+    const value = raw[i + 1] as string
     const lower = name.toLowerCase()
     if (lower === 'host' || lower === 'origin' || lower === 'cookie' || lower === 'referer') continue
     lines.push(`${name}: ${value}`)
@@ -253,13 +279,13 @@ function buildUpgradeRequestBlock(
   return lines.join('\r\n')
 }
 
-async function proxyWebSocketUpgrade(
+function proxyWebSocketUpgrade(
   req: IncomingMessage,
   clientSocket: Duplex,
   head: Buffer,
   handle: HostedInstanceHandle,
   logger?: HostedWebLogger,
-): Promise<void> {
+): void {
   const releaseStream = handle.acquireStream()
   const targetPath = stripAppMountPrefix(req.url)
   const upstreamSocket = netConnect({ host: '127.0.0.1', port: handle.port })
@@ -269,8 +295,8 @@ async function proxyWebSocketUpgrade(
     if (closed) return
     closed = true
     releaseStream()
-    if (!upstreamSocket.destroyed) upstreamSocket.destroy()
-    if (!clientSocket.destroyed) clientSocket.destroy()
+    upstreamSocket.destroy()
+    clientSocket.destroy()
   }
 
   upstreamSocket.once('connect', () => {
@@ -287,9 +313,7 @@ async function proxyWebSocketUpgrade(
 
   upstreamSocket.on('error', (error) => {
     logger?.warn('Hosted web WS upstream socket error', handle.userId, error)
-    if (!clientSocket.destroyed) {
-      writeRawSocketHttpError(clientSocket, 502, 'Bad Gateway')
-    }
+    writeRawSocketHttpError(clientSocket, 502, 'Bad Gateway')
     cleanup()
   })
   clientSocket.on('error', () => { cleanup() })
@@ -402,7 +426,7 @@ export function hostedWebRoutes(
       await writeAuthResponse(res, response)
       return
     }
-    const claims = authenticateHostedCookie(db, manager, req.headers)
+    const claims = authenticateHostedCookie(db, manager, req.headers, clock())
     if (claims === undefined) {
       await writeAuthResponse(res, unauthorizedHostedResponse())
       return
@@ -437,7 +461,7 @@ export function hostedWebRoutes(
     kind: 'prefix',
     path: '/app',
     handler: async (req, res) => {
-      const target = new URL(req.url ?? '/app/', 'http://x')
+      const target = new URL(req.url as string, 'http://x')
       const pathname = target.pathname
 
       if (pathname === '/app/session') {
@@ -473,7 +497,7 @@ export function hostedWebRoutes(
         return
       }
 
-      const claims = authenticateHostedCookie(db, manager, req.headers)
+      const claims = authenticateHostedCookie(db, manager, req.headers, clock())
       if (claims === undefined) {
         req.resume()
         await writeAuthResponse(res, unauthorizedHostedResponse())
@@ -501,11 +525,17 @@ export function hostedWebRoutes(
   const upgradeRoute: WebUpgradeRoute = {
     path: '/app/api/remote.mux',
     handler: async (req, socket, head) => {
-      const claims = authenticateHostedCookie(db, manager, req.headers)
+      const claims = authenticateHostedCookie(db, manager, req.headers, clock())
       if (claims === undefined) {
         writeRawSocketHttpError(socket, 401, 'Unauthorized', {
           'X-Dsh-Hosted-Auth': HOSTED_AUTH_REQUIRED,
         })
+        return
+      }
+
+      const encryptedSocket = Reflect.get(req.socket, 'encrypted') === true
+      if (!isAllowedUpgradeOrigin(req.headers, encryptedSocket, 'require-same-origin', manager.gatewayBaseUrl)) {
+        writeRawSocketHttpError(socket, 403, 'Forbidden')
         return
       }
 
@@ -522,7 +552,7 @@ export function hostedWebRoutes(
         return
       }
 
-      await proxyWebSocketUpgrade(req, socket, head, handle, logger)
+      proxyWebSocketUpgrade(req, socket, head, handle, logger)
     },
   }
 

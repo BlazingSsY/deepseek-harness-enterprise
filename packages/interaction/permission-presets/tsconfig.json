@@ -27,9 +27,6 @@
       "path": "../../sandbox/sandbox-policy"
     },
     {
-      "path": "../../shell/shell"
-    },
-    {
       "path": "../user-approval"
     },
     {

@@ -31,6 +31,8 @@ After a gateway refusal of the current access token, the Host refreshes once for
 
 Use `signOut()` to remove the local grant before notifying clients and cancelling running turns. The Host sends the removed refresh token for revocation in the background. Transport failures and HTTP 5xx responses retry with delays from one second up to one minute.
 
+`listNotifications(signal?)` pulls published client notifications from `{authBase}/notifications` with `X-DSH-Client-Key` and the current bearer token. A 401 refusal refreshes once and retries; a disabled account signs out and returns an empty list. Signed-out callers also receive an empty list, and malformed JSON is rejected before results reach clients.
+
 Import account views and event declarations from `@deepseek-ai/dsh-identity-enterprise/types`. Import `ENTERPRISE_LLM_PROVIDER_ID` from `@deepseek-ai/dsh-identity-enterprise/provider-id` for the canonical client-safe provider ID.
 
 The [credentials reference](../../../docs/subsystems/credentials.md#enterprise-identity) describes the forwarded notifications and documents the Host service.

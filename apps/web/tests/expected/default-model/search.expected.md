@@ -5,3 +5,4 @@
     - group "Acme Gateway":
       - text: Acme Gateway
       - menuitemradio "Acme Large"
+  - button "自定义模型"

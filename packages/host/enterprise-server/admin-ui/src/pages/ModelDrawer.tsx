@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert, App as AntApp, Button, Checkbox, Drawer, Empty, Form, Input, InputNumber, Radio, Space, Switch, Tag, Tree } from 'antd'
 import { ApiOutlined, SearchOutlined } from '@ant-design/icons'
-import { api, errorText, type Capabilities, type Model, type OrgCompany, type ProbeOutcome, type Visibility } from '../api.ts'
+import {
+  api, defaultModelDescription, errorText, isAutoModelDescription, isCrossOriginUpstreamChange, upstreamKeyPayload,
+  type Capabilities, type Model, type ModelProbeInput, type ModelUpdateInput, type OrgCompany, type ProbeOutcome, type Visibility,
+} from '../api.ts'
 import { validateUrl } from '../gateway-url.ts'
 import { allKeys, buildCompanyTree, filterTree, loadOrgTree, withDescendants, type CompanyNode } from '../org.ts'
 
@@ -10,9 +13,11 @@ const CONTEXT_PRESETS = [32, 64, 128, 200].map(size => ({ label: `${String(size)
 interface ModelValues {
   id: string
   displayName?: string
+  description?: string
   upstreamBaseUrl: string
   upstreamModel: string
   upstreamApiKey?: string
+  clearUpstreamApiKey?: boolean
   contextLength: number
   maxOutputTokens?: number | null
   capabilities: Capabilities
@@ -95,6 +100,7 @@ function initialValues(target: Model | 'new'): Partial<ModelValues> {
   return {
     id: target.id,
     displayName: target.displayName ?? '',
+    description: target.description ?? '',
     upstreamBaseUrl: target.upstreamBaseUrl,
     upstreamModel: target.upstreamModel,
     contextLength: target.contextLength,
@@ -106,9 +112,10 @@ function initialValues(target: Model | 'new'): Partial<ModelValues> {
   }
 }
 
-function requestBody(values: ModelValues): Record<string, unknown> {
-  const body: Record<string, unknown> = {
+function requestBody(values: ModelValues, crossOrigin: boolean): ModelUpdateInput {
+  return {
     displayName: values.displayName?.trim() ?? '',
+    description: values.description?.trim() ?? '',
     upstreamBaseUrl: values.upstreamBaseUrl.trim(),
     upstreamModel: values.upstreamModel.trim(),
     contextLength: values.contextLength,
@@ -118,10 +125,8 @@ function requestBody(values: ModelValues): Record<string, unknown> {
     status: values.online ? 'online' : 'offline',
     visibility: values.visibility,
     grants: values.visibility === 'companies' ? values.companies ?? [] : [],
+    ...upstreamKeyPayload(values.upstreamApiKey, values.clearUpstreamApiKey === true, crossOrigin),
   }
-  const key = values.upstreamApiKey?.trim() ?? ''
-  if (key !== '') body['upstreamApiKey'] = key
-  return body
 }
 
 export function ModelDrawer({ target, onClose, onSaved }: {
@@ -139,6 +144,11 @@ export function ModelDrawer({ target, onClose, onSaved }: {
   const [error, setError] = useState<string>()
   const model = target === 'new' ? undefined : target
   const visibility = Form.useWatch('visibility', form)
+  const upstreamBaseUrl = Form.useWatch('upstreamBaseUrl', form)
+  const clearUpstreamApiKey = Form.useWatch('clearUpstreamApiKey', form) === true
+  // Moving the base URL to another origin would send the stored key to a new host.
+  const isCrossOrigin = isCrossOriginUpstreamChange(model, upstreamBaseUrl)
+  const keyCleared = isCrossOrigin && clearUpstreamApiKey
   const open = target !== undefined
 
   useEffect(() => {
@@ -163,19 +173,37 @@ export function ModelDrawer({ target, onClose, onSaved }: {
 
   const probe = async (): Promise<void> => {
     try {
-      await form.validateFields(model === undefined ? ['upstreamBaseUrl', 'upstreamModel', 'upstreamApiKey'] : ['upstreamBaseUrl', 'upstreamModel'])
+      await form.validateFields(model === undefined || (isCrossOrigin && !clearUpstreamApiKey)
+        ? ['upstreamBaseUrl', 'upstreamModel', 'upstreamApiKey']
+        : ['upstreamBaseUrl', 'upstreamModel'])
     } catch {
       return
     }
     const values = form.getFieldsValue()
-    const body: Record<string, string> = { upstreamBaseUrl: values.upstreamBaseUrl.trim(), upstreamModel: values.upstreamModel.trim() }
-    const key = values.upstreamApiKey?.trim() ?? ''
-    if (key !== '') body['upstreamApiKey'] = key
+    const body: ModelProbeInput = {
+      upstreamBaseUrl: values.upstreamBaseUrl.trim(),
+      upstreamModel: values.upstreamModel.trim(),
+      ...upstreamKeyPayload(values.upstreamApiKey, values.clearUpstreamApiKey === true, isCrossOrigin),
+    }
     setProbing(true)
     setOutcome(undefined)
     try {
       const path = model === undefined ? '/models/probe' : `/models/${encodeURIComponent(model.id)}/probe`
-      setOutcome(await api<ProbeOutcome>(path, { method: 'POST', body }))
+      const result = await api<ProbeOutcome>(path, { method: 'POST', body })
+      if (result.ok && typeof result.supportsImage === 'boolean') {
+        const currentDescription = String(form.getFieldValue('description') ?? '')
+        const capabilities = form.getFieldValue('capabilities') as Capabilities | undefined
+        form.setFieldsValue({
+          capabilities: {
+            ...(capabilities ?? { tools: true, image: false, reasoning: false }),
+            image: result.supportsImage,
+          },
+          ...(isAutoModelDescription(currentDescription)
+            ? { description: defaultModelDescription(result.supportsImage) }
+            : {}),
+        })
+      }
+      setOutcome(result)
     } catch (cause) {
       void message.error(errorText(cause))
     } finally {
@@ -187,8 +215,8 @@ export function ModelDrawer({ target, onClose, onSaved }: {
     setBusy(true)
     setError(undefined)
     try {
-      if (model === undefined) await api('/models', { method: 'POST', body: { id: values.id.trim(), ...requestBody(values) } })
-      else await api(`/models/${encodeURIComponent(model.id)}`, { method: 'PATCH', body: requestBody(values) })
+      if (model === undefined) await api('/models', { method: 'POST', body: { id: values.id.trim(), ...requestBody(values, false) } })
+      else await api(`/models/${encodeURIComponent(model.id)}`, { method: 'PATCH', body: requestBody(values, isCrossOrigin) })
       void message.success(model === undefined ? '模型已创建' : '模型配置已保存')
       onSaved()
     } catch (cause) {
@@ -221,6 +249,12 @@ export function ModelDrawer({ target, onClose, onSaved }: {
           <Input className="mono" disabled={model !== undefined} autoComplete="off" />
         </Form.Item>
         <Form.Item name="displayName" label="显示名称"><Input placeholder="留空时显示模型 ID" /></Form.Item>
+        <Form.Item name="description" label="模型描述" extra="点击“测试上游连通性”可自动识别模型模态并回填默认描述，保存前可自由修改。">
+          <Input.TextArea
+            rows={2} maxLength={500} showCount
+            placeholder="例如：多模态模型（支持文本、图片输入），适用于公文分析与看图问答；点击“测试连通性”可自动识别回填"
+          />
+        </Form.Item>
         <Form.Item name="online" label="上线状态" valuePropName="checked"><Switch checkedChildren="在线" unCheckedChildren="离线" /></Form.Item>
 
         <h3 className="form-section">上游网关</h3>
@@ -232,17 +266,53 @@ export function ModelDrawer({ target, onClose, onSaved }: {
         </Form.Item>
         <Form.Item
           name="upstreamApiKey" label="上游 API Key"
-          extra={model === undefined ? undefined : `${model.hasUpstreamApiKey ? `当前密钥 ••••${model.upstreamKeyLast4 ?? ''}。` : ''}留空保持原密钥不变，输入新密钥则覆盖更新。`}
-          rules={model === undefined ? [{ required: true, whitespace: true, message: '请输入上游 API Key' }] : []}
+          dependencies={['upstreamBaseUrl', 'clearUpstreamApiKey']}
+          extra={model === undefined
+            ? undefined
+            : isCrossOrigin
+              ? keyCleared ? '保存后将清空原密钥，访问新上游时不携带鉴权信息。' : '网关地址已跨源变更，原密钥不会发送至新主机，请输入新密钥。'
+              : `${model.hasUpstreamApiKey ? `当前密钥 ••••${model.upstreamKeyLast4 ?? ''}。` : ''}留空保持原密钥不变，输入新密钥则覆盖更新。`}
+          rules={model === undefined
+            ? [{ required: true, whitespace: true, message: '请输入上游 API Key' }]
+            : isCrossOrigin && !clearUpstreamApiKey
+              ? [{ required: true, whitespace: true, message: '跨源修改网关地址时必须输入新 API Key 或勾选清空原密钥' }]
+              : []}
         >
-          <Input.Password className="mono" autoComplete="new-password" placeholder={model === undefined ? undefined : `••••${model.upstreamKeyLast4 ?? ''}`} />
+          <Input.Password
+            className="mono" autoComplete="new-password" disabled={keyCleared}
+            placeholder={model === undefined || isCrossOrigin ? undefined : `••••${model.upstreamKeyLast4 ?? ''}`}
+          />
         </Form.Item>
+        {isCrossOrigin && (
+          <>
+            <Alert
+              type="warning" showIcon style={{ marginBottom: 16 }}
+              message="检测到上游网关地址已跨源变更。为防止原 API Key 泄露至新主机，请重新输入新密钥，或勾选下方“清空原密钥”。"
+            />
+            <Form.Item name="clearUpstreamApiKey" valuePropName="checked">
+              <Checkbox
+                onChange={(event) => {
+                  if (event.target.checked) form.setFieldValue('upstreamApiKey', undefined)
+                }}
+              >
+                清空原密钥（目标上游无需鉴权）
+              </Checkbox>
+            </Form.Item>
+          </>
+        )}
         <div className="probe">
           <Button icon={<ApiOutlined />} loading={probing} onClick={() => { void probe() }}>测试上游连通性</Button>
           {outcome !== undefined && (
             <Alert
-              type={outcome.ok ? 'success' : 'error'} showIcon message={outcome.ok ? '连通正常' : outcome.detail}
-              description={`${outcome.statusCode === null ? '' : `HTTP ${String(outcome.statusCode)}，`}耗时 ${String(outcome.latencyMs)} ms`}
+              type={outcome.ok ? 'success' : 'error'} showIcon
+              message={outcome.ok
+                ? outcome.supportsImage === true
+                  ? '连通正常 · 自动识别为多模态模型（支持：文本、图片）'
+                  : outcome.supportsImage === false
+                    ? '连通正常 · 自动识别为纯文本模型（支持：文本）'
+                    : '连通正常'
+                : outcome.detail}
+              description={`${outcome.statusCode === null ? '' : `HTTP ${String(outcome.statusCode)}，`}耗时 ${String(outcome.latencyMs)} ms · ${outcome.detail}`}
             />
           )}
         </div>

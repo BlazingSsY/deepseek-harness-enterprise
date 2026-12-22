@@ -1,8 +1,9 @@
 /**
  * Agent-preset surface plugin, node half. The empty apply exists so the plugin
  * appears in the host cordis.yml / Loader; the browser half ships the
- * General-settings row through exports["./client"], discovered from the
- * package.json dsh.client declaration.
+ * new-session chip and session-header label through exports["./client"],
+ * discovered from the package.json dsh.client declaration. Its Settings
+ * section and General row are not registered.
  */
 
 /** Host plugin body — no host-side behavior for this surface plugin. */

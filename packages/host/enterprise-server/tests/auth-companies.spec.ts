@@ -89,6 +89,10 @@ async function companiesFixture() {
       using db = new DatabaseSync(dbConfig.dbPath, { readOnly: true })
       return db.prepare("SELECT failed_attempts, locked_until FROM users WHERE username = 'u2001'").get()
     },
+    write(sql: string) {
+      using db = new DatabaseSync(dbConfig.dbPath, { timeout: 5_000 })
+      db.exec(sql)
+    },
   }
 }
 
@@ -101,14 +105,34 @@ describe('GET /auth/companies', () => {
     expect(response.headers.get('cache-control')).toBe('no-store')
     const body = await response.json() as { companies: Array<{ id: string; name: string }> }
     // Roots and siblings follow `sort_order ASC, name ASC`; each parent precedes its descendants.
-    // The fixture tree is 总部集团 → {兄弟单位, 总部子公司 → 下辖研究所} plus the bootstrap 默认单位 root.
-    expect(body.companies.map(company => company.name)).toEqual(['总部集团', '兄弟单位', '总部子公司', '下辖研究所', '默认单位'])
+    // The fixture tree is 总部集团 → {兄弟单位, 总部子公司 → 下辖研究所} plus the filtered bootstrap 默认单位 root.
+    expect(body.companies.map(company => company.name)).toEqual(['总部集团', '兄弟单位', '总部子公司', '下辖研究所'])
     expect(body.companies.find(company => company.name === '下辖研究所')).toMatchObject({ id: 'cmp_companies_grand' })
     for (const company of body.companies) {
       expect(Object.keys(company).sort()).toEqual(['id', 'name'])
       expect(company.id).toMatch(/^cmp_/u)
       expect(company.name).not.toMatch(/级别|层级/u)
     }
+  })
+
+  it('shows the bootstrap company again after it is renamed away from 默认单位', async () => {
+    const fixture = await companiesFixture()
+    fixture.write("UPDATE companies SET name = '重命名后的单位' WHERE name = '默认单位'")
+    const response = await fixture.companies()
+    expect(response.status).toBe(200)
+    const body = await response.json() as { companies: Array<{ id: string; name: string }> }
+    expect(body.companies.map(company => company.name)).toContain('重命名后的单位')
+    expect(body.companies.map(company => company.name)).not.toContain('默认单位')
+  })
+
+  it('keeps child companies attached under 默认单位 visible while hiding only the default parent', async () => {
+    const fixture = await companiesFixture()
+    fixture.write("INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at) SELECT 'cmp_default_child', '默认单位子单位', id, 0, 1763600000000, 1763600000000 FROM companies WHERE name = '默认单位'")
+    const response = await fixture.companies()
+    expect(response.status).toBe(200)
+    const body = await response.json() as { companies: Array<{ id: string; name: string }> }
+    expect(body.companies.map(company => company.name)).not.toContain('默认单位')
+    expect(body.companies).toContainEqual({ id: 'cmp_default_child', name: '默认单位子单位' })
   })
 
   it('LGN-02 rejects non-GET methods with a safe 405 envelope', async () => {
@@ -152,7 +176,17 @@ describe('POST /auth/login company enforcement', () => {
       expect(response.status).toBe(401)
       expect(await response.json()).toEqual(INVALID_CREDENTIALS)
     }
-    expect(fixture.lockState()).toEqual({ failed_attempts: 2, locked_until: null })
+    expect(fixture.lockState()).toEqual({ failed_attempts: 0, locked_until: null })
+    // The first two wrong credentials are tracked only in the in-memory per-(clientIp, username) table.
+    for (let attempt = 3; attempt <= 5; attempt++) {
+      const response = await fixture.login({ username: 'u2001', password: fixture.wrongPassword, companyId: 'cmp_companies_grand' })
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual(INVALID_CREDENTIALS)
+    }
+    const locked = await fixture.login({ username: 'u2001', password: fixture.wrongPassword, companyId: 'cmp_companies_grand' })
+    expect(locked.status).toBe(423)
+    expect(await locked.json()).toEqual({ error: { code: 'account_locked', message: '账号已锁定', retryAfterSeconds: 900 } })
+    expect(fixture.lockState()).toEqual({ failed_attempts: 0, locked_until: null })
   })
 
   it('LGN-02 admits a regular user whose company selection matches their account', async () => {

@@ -1,4 +1,5 @@
 /** Composer model selection injection and inline label extension. */
+import type {} from '@deepseek-ai/cordis'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -15,6 +16,15 @@ export interface ModelLabelOwner {
   placement: 'trigger' | 'menu' | 'option'
   /** Whether this provider/model pair is the current selection. */
   selected: boolean
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Request the settings Models section open and focus its custom-model creation editor.
+     * @mode emit
+     */
+    'settings/models-custom-request'(): void
+  }
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -51,10 +61,8 @@ export interface ModelSelectInjected {
   directory: SnapshotStore<ModelDirectoryState>
   /** Ensure the shared advisory catalog is loaded (errors land on the store). */
   load: () => void
-  /** Trigger a manual catalog refresh (including intranet model sync when mounted). */
+  /** Trigger a catalog refresh (including intranet model sync when mounted). */
   refresh?: () => Promise<void>
-  /** Open Settings directly on the intranet diagnostics page. */
-  openDiagnostics?: () => void
   /**
    * Choose a catalog badge's provider-authored text for the active locale.
    * @param text - the badge's literal text or translations.
@@ -67,4 +75,6 @@ export interface ModelSelectInjected {
    * @returns the Host outcome, or undefined when this Session cannot select a model.
    */
   select: (selection: ModelSelection) => Promise<RemoteResult<void> | undefined>
+  /** Jump to the Models settings custom-model creation flow when the host provides settings navigation. */
+  openCustomModels?: () => void
 }

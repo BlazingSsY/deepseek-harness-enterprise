@@ -9,7 +9,7 @@ import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
-import { installable, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
+import { bundleBusy, installable, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
 
 const INCOMPATIBLE = { name: 'dsh-late', version: '2.0.0', runtimeVersion: '0.1.0', requirements: { '@deepseek-ai/dsh': '^0.2.0' } }
 const ROW_ENTRY = 'include:sidebar' as PluginEntryId
@@ -115,6 +115,16 @@ function bench(overrides: Partial<Record<string, ReturnType<typeof vi.fn>>> = {}
   }
   return { plugins, inventory, probe, controller, face, state, started, track }
 }
+
+it('reports a bundle busy while enabling, updating, or checking an install subject', () => {
+  const install = { subject: { name: 'dsh-x', spec: 'dsh-x', status: 'accepted', kind: 'registry', bundle: true, registry: null, phase: 'checking' } }
+  expect(bundleBusy({ busy: ['dsh-busy'] } as never, 'dsh-busy')).toBe(true)
+  expect(bundleBusy({ busy: [], update: { packageName: 'dsh-updating' } } as never, 'dsh-updating')).toBe(true)
+  expect(bundleBusy({ busy: [], install: { ...install, phase: 'checking' } } as never, 'dsh-x')).toBe(true)
+  expect(bundleBusy({ busy: [], install: { ...install, phase: 'running' } } as never, 'dsh-x')).toBe(true)
+  expect(bundleBusy({ busy: [], install: { ...install, phase: 'idle' } } as never, 'dsh-x')).toBe(false)
+  expect(bundleBusy({ busy: [], install: { ...install, phase: 'checking' } } as never, 'dsh-other')).toBe(false)
+})
 
 it('hands a custom page the shared configuration form of its entry', () => {
   const { face } = bench()

@@ -142,12 +142,47 @@ export function collectSlotEntries(scanRoot: string): SlotEntry[] {
     throw new Error(`gen-client-catalog: ${String(problems.length)} contract violation(s):\n${problems.map(problem => `  ${problem}`).join('\n')}`)
   }
   const entries = resolveSlotEntries(declarations, registrations, types, standardKits(files))
+    .map(normalizeSlotEntry)
   const oversized = oversizedSlotReports(entries)
   if (oversized.length > 0) {
     throw new Error(`gen-client-catalog: ${String(oversized.length)} slot(s) exceed the per-slot report budget `
       + `of ${String(MAX_ENTRY_LINES)} lines:\n${oversized.map(problem => `  ${problem}`).join('\n')}`)
   }
   return entries
+}
+
+/**
+ * Normalize CRLF and bare CR line endings from scanned source text so the
+ * generated catalog never embeds host-specific `\r` escapes.
+ * @param entry - resolved catalog entry with source-derived strings.
+ * @returns the entry with every string normalized to LF line endings.
+ */
+function normalizeSlotEntry(entry: SlotEntry): SlotEntry {
+  const normalize = (text: string): string => text.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+  return {
+    ...entry,
+    key: normalize(entry.key),
+    kind: normalize(entry.kind),
+    scope: normalize(entry.scope),
+    summary: normalize(entry.summary),
+    doc: normalize(entry.doc),
+    registerOptions: entry.registerOptions.map(option => ({
+      ...option,
+      type: normalize(option.type),
+      doc: normalize(option.doc),
+    })),
+    ownerProps: entry.ownerProps.map(normalize),
+    ownerPropsReferences: entry.ownerPropsReferences.map(normalize),
+    standardProps: entry.standardProps.map(normalize),
+    keyDomain: normalize(entry.keyDomain),
+    hookContext: normalize(entry.hookContext),
+    slotInject: normalize(entry.slotInject),
+    declaredBy: normalize(entry.declaredBy),
+    occupants: entry.occupants.map(normalize),
+    replaceRisk: normalize(entry.replaceRisk),
+    example: normalize(entry.example),
+    source: normalize(entry.source),
+  }
 }
 
 /**
@@ -428,7 +463,7 @@ function firstSentence(doc: string): string {
 
 /** Render one value as a single-quoted TypeScript literal. */
 function quote(value: string): string {
-  return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n')}'`
+  return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\r', '\\r').replaceAll('\n', '\\n')}'`
 }
 
 /** Render a readonly string-array literal. */

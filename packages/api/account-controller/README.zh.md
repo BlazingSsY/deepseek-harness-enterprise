@@ -22,7 +22,7 @@ kind: "package-reference"
 
 调用 `startSignIn({ username, password })` 登录企业账号。如果返回状态要求改密，调用 `changePassword({ oldPassword, newPassword })`。用 `cancelSignIn(attemptId)` 取消指定尝试。快照允许重试时，可调用 `retryStartupRefresh()` 续期。
 
-`getState()` 返回当前账号状态。订阅 `watch(signal)` 可获取首个可用快照和后续变更。`getProfile()` 读取缓存的公开资料，完整登录前返回 `null`。账号快照包含公开资料和尝试信息。
+`listNotifications(signal?)` 为已登录账号拉取已发布的客户端通知，未登录时返回空列表。`getState()` 返回当前账号状态。订阅 `watch(signal)` 可获取首个可用快照和后续变更。`getProfile()` 读取缓存的公开资料，完整登录前返回 `null`。账号快照包含公开资料和尝试信息。
 
 弹出退出确认前，调用 `hasRunningAccountTasks()` 检查运行中的任务。`signOut()` 交由身份服务删除本机凭据，并发起后台吊销。
 

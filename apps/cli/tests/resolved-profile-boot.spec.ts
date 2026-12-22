@@ -342,7 +342,7 @@ describe('runProfile system policy integration', () => {
         mode: 'workspace-write',
         workspaceRoot: fixture.home,
       })
-      expect(rows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'ask' })
+      expect(rows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'never' })
       await shutdown.shutdown(0)
     } finally {
       await fixture.ctx.fiber.dispose()
@@ -350,7 +350,7 @@ describe('runProfile system policy integration', () => {
     }
   })
 
-  it('T34 prevents DSH_PERMISSION_MODE=read-only from overriding the policy-locked preset', async () => {
+  it('T34 prevents DSH_PERMISSION_MODE=read-only from overriding the locked sandbox preset', async () => {
     vi.stubEnv('DSH_PERMISSION_MODE', 'read-only')
     const fixture = prepareHeadlessFixture({
       sandboxMode: { __jsExpr: "process.env.DSH_PERMISSION_MODE ?? 'workspace-write'" },
@@ -372,7 +372,9 @@ describe('runProfile system policy integration', () => {
         mode: 'workspace-write',
         workspaceRoot: fixture.home,
       })
-      expect(rows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'ask' })
+      expect(rows.find(row => row.id === 'approval')?.config).toEqual({
+        policy: { __jsExpr: "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'" },
+      })
       await shutdown.shutdown(0)
     } finally {
       await fixture.ctx.fiber.dispose()
@@ -380,7 +382,7 @@ describe('runProfile system policy integration', () => {
     }
   })
 
-  it('T36 boots normally when DSH_PERMISSION_MODE matches the policy-locked preset', async () => {
+  it('T36 boots normally when DSH_PERMISSION_MODE matches the locked sandbox preset', async () => {
     vi.stubEnv('DSH_PERMISSION_MODE', 'workspace-write')
     const fixture = prepareHeadlessFixture({
       sandboxMode: { __jsExpr: "process.env.DSH_PERMISSION_MODE ?? 'workspace-write'" },
@@ -402,7 +404,9 @@ describe('runProfile system policy integration', () => {
         mode: 'workspace-write',
         workspaceRoot: fixture.home,
       })
-      expect(rows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'ask' })
+      expect(rows.find(row => row.id === 'approval')?.config).toEqual({
+        policy: { __jsExpr: "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'" },
+      })
       await shutdown.shutdown(0)
     } finally {
       await fixture.ctx.fiber.dispose()

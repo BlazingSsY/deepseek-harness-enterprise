@@ -172,6 +172,25 @@ export class TestWorkspaces implements IWorkspaces {
   }
 
   /**
+   * Delete archived sessions (recorded). The default mirrors the production
+   * face's observable effect: deleted ids leave the archive and pin sets.
+   * @param sessionIds - archived sessions to delete.
+   */
+  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
+    this.calls.push({ method: 'deleteArchivedSessions', args: [sessionIds] })
+    const stub = this.stubs.get('deleteArchivedSessions')
+    if (stub !== undefined) {
+      await (stub(sessionIds) as Promise<void>)
+      return
+    }
+    const deleted = new Set(sessionIds)
+    await this.update((draft) => {
+      draft.archivedSessionIds = draft.archivedSessionIds.filter(id => !deleted.has(id))
+      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !deleted.has(id))
+    })
+  }
+
+  /**
    * Pin a session (recorded). The default mirrors the production face's
    * observable effect: the id leads the list state's pin set.
    * @param sessionId - session to pin.

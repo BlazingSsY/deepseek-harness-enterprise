@@ -1,10 +1,14 @@
 /** HTTP handlers for the enterprise authentication routes. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { BlockList, isIP } from 'node:net'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { AdminAuditRecorder } from '../services/audit-log-service.ts'
 import { listCompanyOptions, type CompanyOption } from '../db/org-repository.ts'
-import type { AuthAudience, AuthService, ChangePasswordResult, LoginResult } from '../services/auth-service.ts'
+import {
+  isValidPasswordLength, MAX_COMPANY_ID_LENGTH, MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH,
+  type AuthAudience, type AuthService, type ChangePasswordResult, type LoginResult,
+} from '../services/auth-service.ts'
 import { serializeEnterpriseError } from './errors.ts'
 
 /**
@@ -45,6 +49,87 @@ export async function readRequestText(req: IncomingMessage, maxBytes: number): P
     chunks.push(chunk)
   }
   return Buffer.concat(chunks, size).toString('utf8')
+}
+
+/** Trusted-proxy decision used to gate forwarded client IP headers. */
+export interface TrustedProxyMatcher {
+  /**
+   * Decide whether a socket address belongs to a trusted reverse proxy.
+   * @param ip - Peer socket address in IPv4 or IPv6 form.
+   * @returns True when X-Real-IP may be honored for that peer.
+   */
+  isTrusted(ip: string): boolean
+}
+
+/**
+ * Normalize one IPv4/IPv6 literal, stripping zones and unwrapping IPv4-mapped IPv6.
+ * @param raw - Untrusted address text.
+ * @returns Canonical lower-case literal, or undefined when invalid or too long.
+ */
+export function normalizeIp(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 64) return undefined
+  const withoutZone = trimmed.split('%', 1)[0] as string
+  const lower = withoutZone.toLowerCase()
+  const mapped = lower.startsWith('::ffff:') ? lower.slice(7) : undefined
+  if (mapped !== undefined && isIP(mapped) === 4) return mapped
+  return isIP(lower) === 0 ? undefined : lower
+}
+
+/**
+ * Build the trusted proxy matcher from loopback defaults and DSH_TRUSTED_PROXY_IPS.
+ * @param rawEnv - Comma-separated IPv4/IPv6 addresses or CIDR blocks.
+ * @returns A matcher with loopback always trusted.
+ */
+export function createTrustedProxyMatcher(
+  rawEnv: string | undefined = process.env['DSH_TRUSTED_PROXY_IPS'],
+): TrustedProxyMatcher {
+  const blockList = new BlockList()
+  blockList.addSubnet('127.0.0.0', 8, 'ipv4')
+  blockList.addSubnet('::1', 128, 'ipv6')
+  for (const raw of (rawEnv ?? '').split(',')) {
+    const entry = raw.trim()
+    if (entry.length === 0) continue
+    const slashIndex = entry.indexOf('/')
+    const addressText = slashIndex === -1 ? entry : entry.slice(0, slashIndex)
+    const address = normalizeIp(addressText)
+    if (address === undefined) continue
+    const family = isIP(address)
+    const maxPrefix = family === 4 ? 32 : 128
+    const prefixText = slashIndex === -1 ? undefined : entry.slice(slashIndex + 1)
+    if (prefixText !== undefined && !/^\d{1,3}$/u.test(prefixText)) continue
+    const prefix = prefixText === undefined ? maxPrefix : Number(prefixText)
+    if (prefix > maxPrefix) continue
+    blockList.addSubnet(address, prefix, family === 4 ? 'ipv4' : 'ipv6')
+  }
+  return {
+    isTrusted(ip: string): boolean {
+      const normalized = normalizeIp(ip)
+      if (normalized === undefined) return false
+      const family = isIP(normalized)
+      return blockList.check(normalized, family === 4 ? 'ipv4' : 'ipv6')
+    },
+  }
+}
+
+/**
+ * Extract the client IP address used for login rate limiting and lock isolation.
+ * @param req - Incoming HTTP request.
+ * @param trustedProxies - Matcher deciding whether the peer may supply X-Real-IP.
+ * @returns The forwarded address only from trusted peers, otherwise the socket address.
+ */
+export function extractClientIp(
+  req: IncomingMessage, trustedProxies: TrustedProxyMatcher = createTrustedProxyMatcher(),
+): string {
+  const socketIp = normalizeIp(req.socket.remoteAddress ?? '')
+  if (socketIp !== undefined && trustedProxies.isTrusted(socketIp)) {
+    const header = req.headers['x-real-ip']
+    if (typeof header === 'string') {
+      const forwarded = normalizeIp(header)
+      if (forwarded !== undefined) return forwarded
+    }
+  }
+  return socketIp ?? 'unknown'
 }
 
 /**
@@ -90,7 +175,7 @@ export async function readJsonRequest(req: IncomingMessage, maxBytes: number): P
 async function authResponse(
   req: IncomingMessage,
   maxBytes: number,
-  respond: (body: object, authorization: string | undefined) => Response | Promise<Response>,
+  respond: (body: object, authorization: string | undefined, req: IncomingMessage) => Response | Promise<Response>,
 ): Promise<Response> {
   if (req.method !== 'POST') {
     req.resume()
@@ -100,12 +185,12 @@ async function authResponse(
   }
   const body = await readJsonObject(req, maxBytes)
   if (body === undefined) return serializeEnterpriseError('invalid_request')
-  return respond(body, req.headers.authorization)
+  return respond(body, req.headers.authorization, req)
 }
 
 function createAuthPostHandler(
   maxBytes: number,
-  respond: (body: object, authorization: string | undefined) => Response | Promise<Response>,
+  respond: (body: object, authorization: string | undefined, req: IncomingMessage) => Response | Promise<Response>,
 ): WebRoute['handler'] {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     await writeAuthResponse(res, await authResponse(req, maxBytes, respond))
@@ -122,7 +207,10 @@ export async function writeAuthResponse(res: ServerResponse, response: Response)
   const headers = Object.fromEntries(response.headers)
   const contentType = headers['content-type'] ?? ''
   const isText = contentType.startsWith('application/json') || contentType.startsWith('text/')
-  const body = isText ? await response.text() : Buffer.from(await response.arrayBuffer())
+  // `Response.text()` strips a leading UTF-8 BOM; CSV exports keep their BOM bytes intact.
+  const body = contentType.startsWith('text/csv')
+    ? Buffer.from(await response.arrayBuffer())
+    : isText ? await response.text() : Buffer.from(await response.arrayBuffer())
   if (headers['content-type'] === 'application/json') headers['content-type'] = 'application/json; charset=utf-8'
   res.writeHead(response.status, { ...headers, 'cache-control': 'no-store' })
   res.end(body)
@@ -172,28 +260,36 @@ function auditAdminChangePassword(audit: AdminAuditRecorder | undefined, result:
  * @param maxBytes - Maximum JSON request body size in bytes.
  * @param audience - The client or administrator login surface.
  * @param audit - Optional recorder persisting administrator login audit records.
+ * @param trustedProxies - Optional trusted-proxy matcher overriding DSH_TRUSTED_PROXY_IPS.
  * @returns A handler that writes the public login response.
  */
 export function createLoginHandler(
   auth: AuthService, maxBytes: number, audience: AuthAudience = 'client', audit?: AdminAuditRecorder,
+  trustedProxies?: TrustedProxyMatcher,
 ): WebRoute['handler'] {
-  return createAuthPostHandler(maxBytes, async (body) => {
-    if (!('username' in body) || typeof body.username !== 'string' || body.username.length === 0) {
+  return createAuthPostHandler(maxBytes, async (body, _authorization, req) => {
+    if (!('username' in body) || typeof body.username !== 'string' || body.username.length === 0
+      || body.username.length > MAX_USERNAME_LENGTH) {
       return serializeEnterpriseError('invalid_request', { field: 'username' })
     }
-    if (!('password' in body) || typeof body.password !== 'string' || body.password.length === 0) {
+    if (!('password' in body) || typeof body.password !== 'string' || body.password.length === 0
+      || body.password.length > MAX_PASSWORD_LENGTH) {
       return serializeEnterpriseError('invalid_request', { field: 'password' })
     }
-    if ('companyId' in body && typeof body.companyId !== 'string') {
+    if ('companyId' in body && (typeof body.companyId !== 'string' || body.companyId.length > MAX_COMPANY_ID_LENGTH)) {
       return serializeEnterpriseError('invalid_request', { field: 'companyId' })
     }
     const companyId = 'companyId' in body && typeof body.companyId === 'string' ? body.companyId : undefined
 
-    const result = await auth.login(body.username, body.password, audience, companyId)
+    const clientIp = extractClientIp(req, trustedProxies ?? createTrustedProxyMatcher())
+    const result = await auth.login(body.username, body.password, audience, companyId, clientIp)
     if (audience === 'admin') auditAdminLogin(audit, body.username, result)
     if (result.kind === 'success') return Response.json(result.body)
     if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
-    if (result.kind === 'account_locked') return serializeEnterpriseError(result.kind, result)
+    if (result.kind === 'account_locked' || result.kind === 'too_many_requests') {
+      return serializeEnterpriseError(result.kind, result)
+    }
+    if (result.kind === 'invalid_request') return serializeEnterpriseError(result.kind, { field: result.field })
     return serializeEnterpriseError(result.kind)
   })
 }
@@ -261,26 +357,81 @@ export function createLogoutHandler(auth: AuthService, maxBytes: number): WebRou
  * @param maxBytes - Maximum request body size in bytes.
  * @param audience - The client or administrator password change surface.
  * @param audit - Optional recorder persisting administrator change audit records.
+ * @param trustedProxies - Optional trusted-proxy matcher overriding DSH_TRUSTED_PROXY_IPS.
  * @returns A handler that writes replacement credentials or a public error.
  */
 export function createChangePasswordHandler(
   auth: AuthService, maxBytes: number, audience: AuthAudience = 'client', audit?: AdminAuditRecorder,
+  trustedProxies?: TrustedProxyMatcher,
 ): WebRoute['handler'] {
-  return createAuthPostHandler(maxBytes, async (body, authorization) => {
+  return createAuthPostHandler(maxBytes, async (body, authorization, req) => {
     const token = readBearerToken(authorization)
     if (token === undefined) return serializeEnterpriseError('unauthorized')
-    if (!('oldPassword' in body) || typeof body.oldPassword !== 'string' || body.oldPassword.length === 0) {
+    if (!('oldPassword' in body) || typeof body.oldPassword !== 'string' || body.oldPassword.length === 0
+      || body.oldPassword.length > MAX_PASSWORD_LENGTH) {
       return serializeEnterpriseError('invalid_request', { field: 'oldPassword' })
     }
-    if (!('newPassword' in body) || typeof body.newPassword !== 'string' || body.newPassword.length === 0) {
+    if (!('newPassword' in body) || typeof body.newPassword !== 'string' || !isValidPasswordLength(body.newPassword)) {
       return serializeEnterpriseError('invalid_request', { field: 'newPassword' })
     }
 
-    const result = await auth.changePassword(token, body.oldPassword, body.newPassword, audience)
+    const clientIp = extractClientIp(req, trustedProxies ?? createTrustedProxyMatcher())
+    const result = await auth.changePassword(token, body.oldPassword, body.newPassword, audience, clientIp)
     if (audience === 'admin') auditAdminChangePassword(audit, result)
     if (result.kind === 'success') return Response.json(result.body)
     if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
-    if (result.kind === 'account_locked') return serializeEnterpriseError(result.kind, result)
+    if (result.kind === 'invalid_request') return serializeEnterpriseError(result.kind, { field: result.field })
+    if (result.kind === 'too_many_requests') return serializeEnterpriseError(result.kind, result)
+    return serializeEnterpriseError(result.kind)
+  })
+}
+
+function adminSessionHandler(
+  respond: (token: string) => Response | Promise<Response>,
+): WebRoute['handler'] {
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== 'POST') {
+      req.resume()
+      const response = serializeEnterpriseError('method_not_allowed')
+      response.headers.set('allow', 'POST')
+      await writeAuthResponse(res, response)
+      return
+    }
+    req.resume()
+    const token = readBearerToken(req.headers.authorization)
+    const response = token === undefined ? serializeEnterpriseError('unauthorized') : await respond(token)
+    await writeAuthResponse(res, response)
+  }
+}
+
+/**
+ * Create the handler for administrator automatic session renewal.
+ * @param auth - The service that validates and renews administrator sessions.
+ * @returns A handler accepting an optional body and writing a renewed access token.
+ */
+export function createAdminRefreshHandler(auth: AuthService): WebRoute['handler'] {
+  return adminSessionHandler((token) => {
+    const result = auth.refreshAdmin(token)
+    if (result.kind === 'success') return Response.json(result.body)
+    if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
+    return serializeEnterpriseError(result.kind)
+  })
+}
+
+/**
+ * Create the handler for administrator session revocation on logout.
+ * @param auth - The service that validates and revokes administrator sessions.
+ * @param audit - Optional recorder persisting administrator logout audit records.
+ * @returns A handler accepting an optional body and revoking the presented session.
+ */
+export function createAdminLogoutHandler(auth: AuthService, audit?: AdminAuditRecorder): WebRoute['handler'] {
+  return adminSessionHandler((token) => {
+    const result = auth.logoutAdmin(token)
+    if (result.kind === 'success') {
+      if (audit !== undefined) audit.record({ adminUserId: result.userId, action: 'admin.logout', result: 'ok' })
+      return Response.json({ ok: true })
+    }
+    if (result.kind === 'unavailable') return serializeEnterpriseError('service_unavailable')
     return serializeEnterpriseError(result.kind)
   })
 }

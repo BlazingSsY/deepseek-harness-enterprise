@@ -49,8 +49,8 @@ describe('SidebarRoot.module.css', () => {
   })
 
   it('keeps the reviewed expanded spacing separate from rail and caption controls', () => {
-    expect(declarations('.logoRow')?.get('padding')).toBe('8px 0 8px 4px')
-    expect(declarations('.logoRow')?.get('gap')).toBe('4px')
+    expect(declarations('.logoRow')?.get('padding')).toBe('8px 0 8px 8px')
+    expect(declarations('.logoRow')?.get('gap')).toBe('8px')
     expect(declarations('.logoRow')?.get('margin-bottom')).toBe('0')
     expect(declarations('.newSession')?.get('margin')).toBe('0 calc(var(--dsh-sidebar-paint-inset) + 1px) 10px')
     expect(declarations('.newSessionContent')?.get('justify-content')).toBe('center')
@@ -85,21 +85,16 @@ describe('SidebarRoot.module.css', () => {
     expect(declarations('.collapsed .newSession')?.get('width')).toBe('36px')
   })
 
-  it('lays the brand out as one centered [logo] | [title] row', () => {
+  it('lays the brand out as one compact [emblem] [title] row', () => {
     const identity = declarations('.brandIdentity')
     expect(identity?.get('display')).toBe('inline-flex')
     expect(identity?.get('flex')).toBe('1')
     expect(identity?.get('align-items')).toBe('center')
-    // The divider's own margins carry the spacing.
-    expect(identity?.get('gap')).toBe('0')
+    expect(identity?.get('gap')).toBe('10px')
     expect(identity?.get('height')).toBe('28px')
     expect(identity?.get('min-width')).toBe('0')
-    const divider = declarations('.brandDivider')
-    expect(divider?.get('width')).toBe('1px')
-    expect(divider?.get('height')).toBe('13px')
-    expect(divider?.get('margin')).toBe('0 6px')
-    expect(divider?.get('flex-shrink')).toBe('0')
-    expect(divider?.get('background')).toBe('var(--dsw-alias-border-l2)')
+    // The wordmark divider is gone along with the horizontal logo artwork.
+    expect(declarations('.brandDivider')).toBeUndefined()
     // LGO-06: the brand is an inline-size container that keeps its height.
     const brand = declarations('.brand')
     expect(brand?.get('container-type')).toBe('inline-size')
@@ -115,7 +110,7 @@ describe('SidebarRoot.module.css', () => {
     expect(name?.get('white-space')).toBe('nowrap')
     expect(name?.get('flex')).toBe('1')
     expect(name?.get('min-width')).toBe('0')
-    expect(name?.get('text-align')).toBe('center')
+    expect(name?.get('text-align')).toBe('left')
     // Long/localized titles fall back to an ellipsis without overflowing.
     expect(name?.get('overflow')).toBe('hidden')
     expect(name?.get('text-overflow')).toBe('ellipsis')
@@ -125,8 +120,12 @@ describe('SidebarRoot.module.css', () => {
     for (const selector of ['.buildVersion', '.localBuildBrand', '.localBuildTitle', '.copyVersion']) {
       expect(declarations(selector)).toBeUndefined()
     }
-    // The mark artwork keeps its aspect ratio inside its box.
-    expect(declarations('.markImage')?.get('object-fit')).toBe('contain')
-    expect(declarations('.markImage')?.get('display')).toBe('block')
+    // The 24px pure emblem keeps its ratio and never shrinks in the brand row.
+    const mark = declarations('.markImage')
+    expect(mark?.get('object-fit')).toBe('contain')
+    expect(mark?.get('display')).toBe('block')
+    expect(mark?.get('width')).toBe('auto')
+    expect(mark?.get('height')).toBe('24px')
+    expect(mark?.get('flex-shrink')).toBe('0')
   })
 })

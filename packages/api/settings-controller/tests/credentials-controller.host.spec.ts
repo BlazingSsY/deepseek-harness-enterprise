@@ -155,37 +155,38 @@ describe('enterprise mode credential write protection (model-access-T30)', () =>
     return { ctx, controller: ctx.credentialsController }
   }
 
-  it('rejects remote set and unset without mutating stored credentials or logging secrets', async () => {
+  it('allows custom model credentials while rejecting the reserved intranet reference without logging secrets', async () => {
     const { ctx, controller } = await bootEnterprise({ EXISTING_KEY: 'sk-existing' })
     const warnSpy = vi.spyOn(ctx.logger, 'warn')
-    const rogueSecret = 'sk-rogue-secret-value'
+    const customSecret = 'sk-custom-provider-secret'
 
-    const setFailure = await controller.set('DEEPSEEK_API_KEY', rogueSecret).catch((error: unknown) => error)
-    expect(remoteErrorOf(setFailure)).toMatchObject({
-      code: 'credential/rejected',
-      message: 'Credentials are managed by the enterprise deployment',
-      details: { ref: 'DEEPSEEK_API_KEY' },
-    })
-
-    const unsetFailure = await controller.unset('EXISTING_KEY').catch((error: unknown) => error)
-    expect(remoteErrorOf(unsetFailure)).toMatchObject({
-      code: 'credential/rejected',
-      message: 'Credentials are managed by the enterprise deployment',
-      details: { ref: 'EXISTING_KEY' },
-    })
-
-    const described = await controller.describe(['EXISTING_KEY', 'DEEPSEEK_API_KEY'])
+    await controller.set('CUSTOM_MODEL_API_KEY', customSecret)
+    const described = await controller.describe(['EXISTING_KEY', 'CUSTOM_MODEL_API_KEY', 'INTRANET_API_KEY'])
     expect(described).toEqual({
       EXISTING_KEY: { configured: true, source: 'memory', writable: true },
-      DEEPSEEK_API_KEY: { configured: false, writable: true },
+      CUSTOM_MODEL_API_KEY: { configured: true, source: 'memory', writable: true },
+      INTRANET_API_KEY: { configured: false, writable: true },
     })
-    expect(JSON.stringify(described)).not.toContain('sk-existing')
+    expect(JSON.stringify(described)).not.toContain(customSecret)
+    await controller.unset('CUSTOM_MODEL_API_KEY')
+    expect((await controller.describe(['CUSTOM_MODEL_API_KEY'])).CUSTOM_MODEL_API_KEY?.configured).toBe(false)
 
+    const setFailure = await controller.set('INTRANET_API_KEY', 'sk-rogue-secret-value').catch((error: unknown) => error)
+    expect(remoteErrorOf(setFailure)).toMatchObject({
+      code: 'credential/rejected',
+      message: 'Credential reference is reserved by the enterprise deployment',
+      details: { ref: 'INTRANET_API_KEY' },
+    })
+    const unsetFailure = await controller.unset('INTRANET_API_KEY').catch((error: unknown) => error)
+    expect(remoteErrorOf(unsetFailure)).toMatchObject({
+      code: 'credential/rejected',
+      details: { ref: 'INTRANET_API_KEY' },
+    })
     expect(warnSpy).toHaveBeenCalledTimes(2)
     for (const args of warnSpy.mock.calls) {
       const logged = args.map(String).join(' ')
       expect(logged).toContain('model.config.write_rejected')
-      expect(logged).not.toContain(rogueSecret)
+      expect(logged).not.toContain('sk-rogue-secret-value')
       expect(logged).not.toContain('sk-existing')
     }
   })

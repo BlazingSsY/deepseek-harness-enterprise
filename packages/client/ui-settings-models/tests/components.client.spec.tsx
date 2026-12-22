@@ -6,14 +6,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
 import { Context } from '@deepseek-ai/cordis'
 import { bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {
-  CredentialInfo, ModelCatalog, RemoteResult, SettingsNamespaceView,
+  CredentialInfo, LlmConfigurableProvider, LlmProviderInfo, ModelCatalog, RemoteResult, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import {
   ModelsSection, needsSetup, providerCopy, providerTargetLabel, removeProviderProfile,
 } from '../src/client/ModelsSection.tsx'
-import type { ModelsSectionInjected, ModelsSectionProps } from '../src/client/ModelsSection.tsx'
+import type {
+  CustomModelRequestState, ModelsSectionInjected, ModelsSectionProps,
+} from '../src/client/ModelsSection.tsx'
 import { ProviderEditor, pathOps } from '../src/client/ProviderEditor.tsx'
 import type { ProviderEditorProps } from '../src/client/ProviderEditor.tsx'
 import {
@@ -51,6 +54,7 @@ const PiAiConfig = Schema.object({
     apiKeyEnv: Schema.string().role('credential-ref'),
     api: Schema.union(['openai-completions', 'openai-responses', 'anthropic-messages']),
     baseURL: Schema.string(),
+    tlsInsecureSkipVerify: Schema.boolean().default(false),
     reasoning: Schema.union(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
     headers: Schema.dict(Schema.string()),
   })),
@@ -912,7 +916,7 @@ describe('ModelsSection', () => {
     const baseURL = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
     // The deepseek placeholder is pinned to the public endpoint, not the
     // effective value (which may reflect a launch-environment override).
-    expect(baseURL.placeholder).toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+    expect(baseURL.placeholder).toBe(en.deepSeekBaseUrl)
     fireEvent.change(baseURL, { target: { value: 'https://next2' } })
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(1) })
@@ -984,7 +988,7 @@ describe('ModelsSection', () => {
     />)
     fireEvent.click(screen.getByText(en.customized))
     expect(screen.getByLabelText<HTMLInputElement>(en.baseUrl).placeholder)
-      .toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+      .toBe(en.deepSeekBaseUrl)
     expect(screen.queryByLabelText(en.customApi)).toBeNull()
     expect(screen.getByText(en.deepSeekEndpointHint)).toBeTruthy()
     fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'sk-messages-test' } })
@@ -1396,7 +1400,7 @@ describe('ModelsSection', () => {
     />)
     fireEvent.click(screen.getByText(en.customized))
     const baseURL = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
-    expect(baseURL.placeholder).toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+    expect(baseURL.placeholder).toBe(en.deepSeekBaseUrl)
     fireEvent.change(baseURL, { target: { value: 'https://x' } })
     expect(baseURL.value).toBe('https://x')
     fireEvent.change(baseURL, { target: { value: '' } })
@@ -2869,5 +2873,317 @@ describe('ModelsSection policy locking (non-enterprise)', () => {
     })
     expect(screen.getByText('Configured by administrator')).toBeTruthy()
     expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).disabled).toBe(true)
+  })
+})
+
+
+describe('ModelsSection enterprise hybrid custom models', () => {
+  const intranetName = '机载'
+  const piAiProfile: JsonValue = {
+    displayName: 'Acme Gateway',
+    api: 'openai-completions',
+    baseURL: 'https://acme.test/v1',
+    apiKeyEnv: 'ACME_API_KEY',
+    models: [{ id: 'acme-chat', name: 'Acme Chat', input: ['text', 'image'] }],
+  }
+
+  function hybridNamespace(): SettingsNamespaceView {
+    const ns = wireNamespaces().find(view => view.ns === 'llm-pi-ai')!
+    return {
+      ...ns,
+      value: { providers: { acme: piAiProfile } },
+      user: { providers: { acme: piAiProfile } },
+    }
+  }
+
+  function mountEnterpriseHybrid(options: {
+    modelCatalog?: () => Promise<RemoteResult<ModelCatalog>>
+    mutate?: ReturnType<typeof vi.fn>
+    set?: ReturnType<typeof vi.fn>
+    unset?: ReturnType<typeof vi.fn>
+    providers?: LlmProviderInfo[]
+    configurable?: LlmConfigurableProvider[]
+    namespaces?: SettingsNamespaceView[]
+    writable?: boolean
+    request?: { store: SnapshotStore<CustomModelRequestState>; consume?: () => void }
+  } = {}) {
+    const namespaces = options.namespaces ?? [hybridNamespace()]
+    const namespacesRef = { current: namespaces }
+    const mutate = options.mutate ?? vi.fn(async (ns: string, _ops: unknown, revision: number | undefined) => {
+      const view = namespacesRef.current.find(candidate => candidate.ns === ns) ?? hybridNamespace()
+      return remoteOk({ ...view, revision: (revision ?? view.revision) + 1 })
+    })
+    const set = options.set ?? vi.fn(() => Promise.resolve(remoteOk(undefined)))
+    const unset = options.unset ?? vi.fn(() => Promise.resolve(remoteOk(undefined)))
+    const defaultCatalog: ModelCatalog = {
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [
+        {
+          id: 'intranet',
+          name: intranetName,
+          models: [
+            { id: 'text-model', name: 'Text Model', inputModalities: ['text'] },
+            {
+              id: 'vision-model',
+              name: 'Vision Model',
+              description: 'Vision description',
+              inputModalities: ['text', 'image'],
+              badge: { text: { en: 'Fast', zh: '快速' }, tone: 'info' },
+            },
+          ],
+        },
+        { id: 'acme', name: 'Acme Gateway', models: [{ id: 'acme-model', name: 'Acme Model' }] },
+      ],
+      failures: [],
+      catalogStatus: 'ok',
+    }
+    const modelCatalog = vi.fn(options.modelCatalog ?? (async () => remoteOk(defaultCatalog)))
+    const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
+    const providers = options.providers ?? [
+      { id: 'intranet', name: intranetName },
+      { id: 'acme', name: 'Acme Gateway' },
+      { id: 'openai', name: 'openai' },
+    ]
+    const configurable = options.configurable ?? [
+      {
+        provider: 'intranet', displayName: intranetName, settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'intranet'], active: true, declared: true,
+      },
+      {
+        provider: 'openai', displayName: 'openai', settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'openai'], active: true, declared: false,
+      },
+      {
+        provider: 'acme', displayName: 'Acme Gateway', settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'acme'], active: true, declared: true,
+      },
+      {
+        provider: 'plain', displayName: 'Plain', settingsNs: 'llm-plain',
+        settingsPath: ['profiles', 'plain'], active: false, declared: true,
+      },
+    ]
+    const ctx = Object.assign(new Context(), {
+      remote: {
+        session: { modelCatalog },
+        llm: {
+          listProviders: vi.fn(() => Promise.resolve(remoteOk(providers))),
+          listConfigurableProviders: vi.fn(() => Promise.resolve(remoteOk(configurable))),
+          discoverModels,
+        },
+        settings: {
+          describe: vi.fn(() => Promise.resolve(remoteOk({
+            writable: options.writable ?? true,
+            hasDocument: true,
+            namespaces: namespacesRef.current,
+          }))),
+          mutate,
+          update: vi.fn(),
+        },
+        credentials: {
+          describe: vi.fn((refs: string[]) => Promise.resolve(remoteOk(Object.fromEntries(
+            refs.map(ref => [ref, { configured: ref === 'ACME_API_KEY', ...(ref === 'ACME_API_KEY' ? { source: 'file' } : {}), writable: true }]),
+          )))),
+          set,
+          unset,
+        },
+      },
+    })
+    const mirror = new SettingsDescribeMirror(ctx)
+    const controller = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    const renderView = () => render(<ModelsSection
+      controller={controller}
+      useSnapshot={bindSnapshotSelector(controller.store)}
+      operations={createModelsOperations(ctx)}
+      schema={settingsSchema}
+      t={t}
+      {...options.request === undefined ? {} : {
+        customModelRequests: options.request.store,
+        ...options.request.consume === undefined ? {} : { consumeCustomModelRequest: options.request.consume },
+      }}
+      renderSlot={() => null}
+    />)
+    return { ctx, controller, modelCatalog, mutate, set, unset, renderView }
+  }
+
+  it('renders the dynamic enterprise provider first with modality tags and no commercial cards or DeepSeek prompts', async () => {
+    let providerName = intranetName
+    const updatedCatalog = (): ModelCatalog => ({
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [
+        {
+          id: 'intranet',
+          name: providerName,
+          models: [
+            { id: 'text-model', name: 'Text Model', inputModalities: ['text'] },
+            {
+              id: 'vision-model',
+              name: 'Vision Model',
+              description: 'Vision description',
+              inputModalities: ['text', 'image'],
+            },
+          ],
+        },
+        { id: 'acme', name: 'Acme Gateway', models: [{ id: 'acme-model', name: 'Acme Model' }] },
+      ],
+      failures: [],
+      catalogStatus: 'ok',
+    })
+    const modelCatalog = vi.fn(async () => remoteOk(updatedCatalog()))
+    const { controller, renderView } = mountEnterpriseHybrid({ modelCatalog })
+    const view = renderView()
+    await waitFor(() => { expect(screen.getByText('Text Model')).toBeTruthy() })
+    expect(screen.getByText(intranetName)).toBeTruthy()
+    expect(screen.getByText(en.modalityTextImage)).toBeTruthy()
+    expect(screen.getAllByText(en.modalityText)).toHaveLength(1)
+    expect(screen.getByText('Vision description')).toBeTruthy()
+    expect(screen.getByText(en.customModelsTitle)).toBeTruthy()
+    expect(screen.getByText('Acme Gateway')).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.addCustomModel })).toBeTruthy()
+    expect(screen.queryByText('acme-model')).toBeNull()
+    expect(screen.queryByText(en.deepSeekAccount)).toBeNull()
+    expect(screen.queryByText(en.onboardingTitle)).toBeNull()
+    expect(screen.queryByText(en.welcomeTitle)).toBeNull()
+    expect(view.container.textContent).not.toMatch(/DeepSeek|DSH|deepseek-chat|api\.deepseek\.com/i)
+
+    providerName = `${intranetName}研发大模型`
+    await act(async () => { await controller.load() })
+    expect(screen.getByText(providerName)).toBeTruthy()
+    expect(screen.queryByText(intranetName)).toBeNull()
+  })
+
+  it.each(['openai-completions', 'openai-responses', 'anthropic-messages'] as const)(
+    'creates a %s custom provider from the enterprise custom-models section',
+    async (protocol) => {
+      const { mutate, set, renderView } = mountEnterpriseHybrid()
+      renderView()
+      await waitFor(() => { expect(screen.getByText('Text Model')).toBeTruthy() })
+      fireEvent.click(screen.getByRole('button', { name: en.addCustomModel }))
+      expect(screen.queryByRole('tab', { name: en.addCatalog })).toBeNull()
+      const protocolSelect = screen.getByLabelText<HTMLSelectElement>(en.customApi)
+      expect([...protocolSelect.options].map(option => option.value)).toEqual([
+        'openai-completions', 'openai-responses', 'anthropic-messages',
+      ])
+      fireEvent.change(protocolSelect, { target: { value: protocol } })
+      fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'custom-model' } })
+      fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://api.example.com/v1' } })
+      fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'sk-test' } })
+      fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+      fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'custom-model-id' } })
+      fireEvent.click(screen.getByLabelText(`${en.modelAdvanced} 1`))
+      fireEvent.click(screen.getByLabelText(en.modelInputImage))
+      fireEvent.click(screen.getByRole('button', { name: en.create }))
+      await waitFor(() => { expect(mutate).toHaveBeenCalled() })
+      const [ns, ops] = mutate.mock.calls[0] as [string, unknown]
+      expect(ns).toBe('llm-pi-ai')
+      expect(ops).toEqual([{
+        op: 'set',
+        path: ['providers', 'custom-model'],
+        value: {
+          apiKeyEnv: 'CUSTOM_MODEL_API_KEY',
+          api: protocol,
+          baseURL: 'https://api.example.com/v1',
+          models: [{ id: 'custom-model-id', input: ['text', 'image'] }],
+        },
+      }])
+      expect(set).toHaveBeenCalledWith('CUSTOM_MODEL_API_KEY', 'sk-test')
+    },
+  )
+
+  it('edits and deletes an existing custom provider while enterprise models stay read-only', async () => {
+    const { mutate, unset, renderView } = mountEnterpriseHybrid()
+    renderView()
+    await waitFor(() => { expect(screen.getByText('Acme Gateway')).toBeTruthy() })
+    const edit = screen.getByRole('button', {
+      name: providerCopy(en.editProvider, { provider: 'acme', displayName: 'Acme Gateway' }),
+    })
+    fireEvent.click(edit)
+    const row = within(edit.closest('li')!)
+    fireEvent.click(row.getByText(en.customized))
+    fireEvent.change(row.getByLabelText(en.customApi), { target: { value: 'anthropic-messages' } })
+    fireEvent.click(row.getByRole('button', { name: en.apply }))
+    await waitFor(() => { expect(mutate).toHaveBeenCalled() })
+    expect(mutate.mock.calls[0]?.[1]).toEqual([
+      { op: 'set', path: ['providers', 'acme', 'api'], value: 'anthropic-messages' },
+    ])
+    await waitFor(() => { expect(screen.getByText('Acme Gateway')).toBeTruthy() })
+    const remove = screen.getByRole('button', {
+      name: providerCopy(en.removeProvider, { provider: 'acme', displayName: 'Acme Gateway' }),
+    })
+    fireEvent.click(remove)
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', {
+      name: providerCopy(en.deleteConfirm, { provider: 'acme', displayName: 'Acme Gateway' }),
+    }))
+    await waitFor(() => { expect(unset).toHaveBeenCalledWith('ACME_API_KEY') })
+    const last = mutate.mock.calls.at(-1)!
+    expect(last[0]).toBe('llm-pi-ai')
+    expect(last[1]).toEqual([{ op: 'unset', path: ['providers', 'acme'] }])
+  })
+
+  it('opens the custom-model editor and scrolls to it when the cross-plugin request arrives', async () => {
+    const store = createSnapshotStore<CustomModelRequestState>({ pending: false })
+    const consume = vi.fn(() => { store.update((state) => { state.pending = false }) })
+    const scrollIntoView = vi.fn()
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true, writable: true, value: scrollIntoView,
+    })
+    try {
+      const { renderView } = mountEnterpriseHybrid({ request: { store, consume } })
+      renderView()
+      await waitFor(() => { expect(screen.getByText('Text Model')).toBeTruthy() })
+      expect(screen.queryByLabelText(en.customRoute)).toBeNull()
+      act(() => { store.update((state) => { state.pending = true }) })
+      expect(await screen.findByLabelText(en.customRoute)).toBeTruthy()
+      expect(consume).toHaveBeenCalledTimes(1)
+      expect(store.getSnapshot().pending).toBe(false)
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    } finally {
+      if (descriptor === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+    }
+  })
+
+  it('defers a pending request until ready, ignores duplicate pending snapshots, and tolerates missing consume and scroll hooks', async () => {
+    const store = createSnapshotStore<CustomModelRequestState>({ pending: true })
+    const { controller, renderView } = mountEnterpriseHybrid({ request: { store } })
+    renderView()
+    expect(await screen.findByLabelText(en.customRoute)).toBeTruthy()
+    await act(async () => { await controller.load() })
+    expect(screen.getByLabelText(en.customRoute)).toBeTruthy()
+    act(() => { store.set({ pending: true }) })
+    expect(screen.getByLabelText(en.customRoute)).toBeTruthy()
+    act(() => { store.set({ pending: false }) })
+    act(() => { store.set({ pending: true }) })
+    expect(screen.getByLabelText(en.customRoute)).toBeTruthy()
+  })
+
+  it('consumes a custom-model request without opening the add card when settings are read-only', async () => {
+    const store = createSnapshotStore<CustomModelRequestState>({ pending: false })
+    const consume = vi.fn(() => { store.update((state) => { state.pending = false }) })
+    const { renderView } = mountEnterpriseHybrid({ writable: false, request: { store, consume } })
+    renderView()
+    await waitFor(() => { expect(screen.getByText('Text Model')).toBeTruthy() })
+    act(() => { store.update((state) => { state.pending = true }) })
+    await waitFor(() => { expect(consume).toHaveBeenCalledTimes(1) })
+    expect(screen.queryByLabelText(en.customRoute)).toBeNull()
+    expect(screen.getByText(en.readOnly)).toBeTruthy()
+  })
+
+  it('consumes a custom-model request without opening the add card when pi-ai providers are locked', async () => {
+    const locked: SettingsNamespaceView[] = [{
+      ...hybridNamespace(),
+      lockedFields: { providers: { value: {}, source: 'embedded' } },
+    }]
+    const store = createSnapshotStore<CustomModelRequestState>({ pending: false })
+    const consume = vi.fn(() => { store.update((state) => { state.pending = false }) })
+    const { renderView } = mountEnterpriseHybrid({ namespaces: locked, request: { store, consume } })
+    renderView()
+    await waitFor(() => { expect(screen.getByText('Text Model')).toBeTruthy() })
+    act(() => { store.update((state) => { state.pending = true }) })
+    await waitFor(() => { expect(consume).toHaveBeenCalledTimes(1) })
+    expect(screen.queryByLabelText(en.customRoute)).toBeNull()
   })
 })

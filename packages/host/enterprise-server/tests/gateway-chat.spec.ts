@@ -2,7 +2,9 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
+import { createServer, IncomingMessage, ServerResponse, type IncomingHttpHeaders } from 'node:http'
+import { Socket } from 'node:net'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,15 +12,18 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
-import { assert, describe, expect, it, onTestFinished } from 'vitest'
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
 import { readUpstreamTimeoutMs } from '../src/db/repository.ts'
 import { openEnterpriseDb } from '../src/db/schema.ts'
 import { createLoginHandler } from '../src/http/auth-routes.ts'
-import { gatewayRoutes } from '../src/http/gateway-routes.ts'
+import { DEFAULT_GATEWAY_MAX_JSON_BODY_BYTES, gatewayRoutes, resolveGatewayMaxJsonBodyBytes } from '../src/http/gateway-routes.ts'
 import EnterpriseServer from '../src/index.ts'
 import { AuthService } from '../src/services/auth-service.ts'
-import { ProxyService } from '../src/services/proxy-service.ts'
+import {
+  DEFAULT_MAX_NON_STREAMING_RESPONSE_BYTES, DEFAULT_MAX_SSE_LINE_BYTES, ProxyService,
+} from '../src/services/proxy-service.ts'
+import type { ClientKeyId, EnterpriseCompanyId, EnterpriseUserId } from '../src/types.ts'
 
 const START = 1_763_600_000_000
 const CHAT_PATH = '/v1/chat/completions'
@@ -702,6 +707,7 @@ describe('POST /v1/chat/completions proxy', () => {
     expect(JSON.parse(await emptyKey.text())).toMatchObject({
       choices: [{ message: { content: expect.stringContaining('公开内容') as string } }],
     })
+    expect(fixture.calls.at(-1)?.headers.authorization).toBeUndefined()
   })
 
   it('T45 uses a changed upstream key on the next request with the same access token', async () => {
@@ -753,6 +759,85 @@ describe('POST /v1/chat/completions proxy', () => {
       })
     }
     expect(fixture.calls).toHaveLength(0)
+  })
+
+  it('validates n and token bounds and clamps explicit limits to the model cap', async () => {
+    const fixture = await chatFixture()
+    const token = await fixture.login()
+    const invalid: Array<[Record<string, unknown>, string]> = [
+      [{ n: 0 }, 'n'],
+      [{ n: 5 }, 'n'],
+      [{ n: 1.5 }, 'n'],
+      [{ n: '1' }, 'n'],
+      [{ max_tokens: 0 }, 'max_tokens'],
+      [{ max_tokens: -1 }, 'max_tokens'],
+      [{ max_tokens: '24' }, 'max_tokens'],
+      [{ max_completion_tokens: 0 }, 'max_completion_tokens'],
+      [{ max_completion_tokens: -1 }, 'max_completion_tokens'],
+      [{ max_completion_tokens: 2.5 }, 'max_completion_tokens'],
+    ]
+    for (const [patch, field] of invalid) {
+      const response = await fixture.chat(token, { ...TEXT_REQUEST, ...patch })
+      expect(response.status, field).toBe(400)
+      expect(await response.json()).toEqual({
+        error: { code: 'invalid_request', message: '请求参数无效', field },
+      })
+    }
+    expect(fixture.calls).toHaveLength(0)
+
+    const clampedMaxTokens = await fixture.chat(token, {
+      model: 'A', messages: TEXT_REQUEST.messages, max_tokens: 64001,
+    })
+    expect(clampedMaxTokens.status).toBe(200)
+    await clampedMaxTokens.json()
+    expect(fixture.calls[0]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages, max_tokens: 64000,
+    })
+    expect(fixture.calls[0]?.body).not.toHaveProperty('max_completion_tokens')
+
+    const clampedCompletion = await fixture.chat(token, {
+      model: 'A', messages: TEXT_REQUEST.messages, max_completion_tokens: 64001,
+    })
+    expect(clampedCompletion.status).toBe(200)
+    await clampedCompletion.json()
+    expect(fixture.calls[1]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages, max_completion_tokens: 64000,
+    })
+    expect(fixture.calls[1]?.body).not.toHaveProperty('max_tokens')
+
+    fixture.writeModel('UPDATE models SET max_output_tokens = ? WHERE id = ?', '100', 'A')
+    const overOutputLimit = await fixture.chat(token, { ...TEXT_REQUEST, max_tokens: 101 })
+    expect(overOutputLimit.status).toBe(200)
+    await overOutputLimit.json()
+    expect(fixture.calls[2]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages, temperature: 0.4, max_tokens: 100,
+    })
+    expect(fixture.calls[2]?.body).not.toHaveProperty('max_completion_tokens')
+
+    const valid = await fixture.chat(token, { ...TEXT_REQUEST, n: 4, max_tokens: 100, max_completion_tokens: 100 })
+    expect(valid.status).toBe(200)
+    await valid.json()
+    expect(fixture.calls[3]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages, temperature: 0.4,
+      n: 4, max_tokens: 100, max_completion_tokens: 100,
+    })
+    const validNull = await fixture.chat(token, {
+      model: 'A', messages: TEXT_REQUEST.messages, n: 1, max_tokens: null, max_completion_tokens: null,
+    })
+    expect(validNull.status).toBe(200)
+    await validNull.json()
+    expect(fixture.calls[4]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages, n: 1,
+    })
+    const nullN = await fixture.chat(token, {
+      model: 'A', messages: TEXT_REQUEST.messages, n: null,
+    })
+    expect(nullN.status).toBe(200)
+    await nullN.json()
+    expect(fixture.calls[5]?.body).toEqual({
+      model: 'fixture-provider-a', messages: TEXT_REQUEST.messages,
+    })
+    expect(fixture.calls).toHaveLength(6)
   })
 
   it('rejects JSON larger than the configured limit before forwarding', async () => {
@@ -849,6 +934,153 @@ describe('POST /v1/chat/completions proxy', () => {
     } finally {
       bothStarted.resolve(undefined)
     }
+  }, 10_000)
+
+  it('applies streaming backpressure, resumes on drain, and aborts on close or idle timeout', async () => {
+    const firstChunk = chunk('背压首段')
+    const secondChunk = chunk('背压次段', 'stop')
+    const upstream = createServer((request, response) => {
+      const bytes: Buffer[] = []
+      request.on('data', (part: Buffer) => { bytes.push(part) })
+      request.on('end', () => {
+        const payload = JSON.parse(Buffer.concat(bytes).toString('utf8')) as {
+          messages?: Array<{ content?: string }>
+        }
+        const mode = payload.messages?.[0]?.content
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.flushHeaders()
+        if (mode === 'hold-error') {
+          response.write(sse({ error: { message: 'stream failure' } }))
+          return
+        }
+        if (mode === 'tail-close') {
+          response.end('data: ' + JSON.stringify(chunk('尾段')))
+          return
+        }
+        if (mode === 'trailing-close') {
+          response.end('data: ' + JSON.stringify(chunk('尾段')) + '\n')
+          return
+        }
+        response.write(sse(firstChunk))
+        if (mode === 'drain') response.end(sse(secondChunk) + sse('[DONE]'))
+      })
+    })
+    onTestFinished(async () => {
+      if (!upstream.listening) return
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => {
+          if (error === undefined) resolve()
+          else reject(error)
+        })
+        upstream.closeAllConnections()
+      })
+    })
+    const listening = once(upstream, 'listening')
+    upstream.listen(0, '127.0.0.1')
+    await listening
+    const address = upstream.address()
+    assert(address !== null && typeof address !== 'string')
+
+    const db = await openEnterpriseDb({
+      dbPath: ':memory:',
+      bootstrapAdminUsername: 'u1001',
+      bootstrapAdminPassword: randomBytes(24).toString('base64url'),
+    })
+    onTestFinished(() => { if (db.isOpen) db.close() })
+    db.exec("UPDATE users SET role = 'user', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    const user = db.prepare("SELECT id, company_id AS companyId FROM users WHERE username = 'u1001'").get() as {
+      id: string
+      companyId: string
+    }
+    db.prepare(`
+      INSERT INTO models (
+        id, upstream_base_url, upstream_api_key, upstream_model, context_length,
+        supports_tools, supports_image, supports_reasoning, status, visibility, updated_at
+      ) VALUES ('A', ?, 'sk-backpressure', 'fixture-a', 64000, 1, 0, 0, 'online', 'all', ?)
+    `).run('http://127.0.0.1:' + String(address.port) + '/v1', START)
+    const logs: Array<Record<string, unknown>> = []
+    const proxy = new ProxyService(db, () => 100, {
+      info: (_format, details) => { logs.push(details as Record<string, unknown>) },
+    }, () => START)
+    onTestFinished(() => proxy.close())
+    const caller = {
+      userId: brandString<EnterpriseUserId>(user.id),
+      companyId: brandString<EnterpriseCompanyId>(user.companyId),
+      clientKeyId: brandString<ClientKeyId>('ck_backpressure_0001'),
+    }
+
+    const makeResponse = (mode: 'drain' | 'close' | 'timeout' | 'close-error' | 'tail-close' | 'trailing-close') => {
+      const res = new ServerResponse(new IncomingMessage(new Socket()))
+      const state = { status: 0, writes: [] as string[], ended: false, stalled: false }
+      Object.assign(res, {
+        writeHead(status: number) { state.status = status; return res },
+        flushHeaders() {},
+        write(chunk: string | Uint8Array) {
+          state.writes.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+          if (mode === 'trailing-close') {
+            if (state.writes.length === 2) {
+              res.emit('close')
+              return false
+            }
+            return true
+          }
+          if (!state.stalled) {
+            state.stalled = true
+            if (mode === 'drain') setTimeout(() => { res.emit('drain') }, 10)
+            if (mode === 'close' || mode === 'close-error' || mode === 'tail-close') res.emit('close')
+            return false
+          }
+          return true
+        },
+        end() { state.ended = true; return res },
+      })
+      return { res, state }
+    }
+
+    const drained = makeResponse('drain')
+    await proxy.proxyChatCompletion(drained.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'drain' }],
+    })
+    expect(drained.state.status).toBe(200)
+    expect(drained.state.writes.join('')).toContain('背压首段')
+    expect(drained.state.writes.join('')).toContain('背压次段')
+    expect(drained.state.ended).toBe(true)
+    expect(logs.at(-1)).toMatchObject({ status: 200, stream: true })
+
+    const closed = makeResponse('close')
+    await proxy.proxyChatCompletion(closed.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'hold' }],
+    })
+    expect(closed.state.ended).toBe(false)
+    expect(logs.at(-1)).toMatchObject({ status: 499 })
+
+    const closedError = makeResponse('close-error')
+    await proxy.proxyChatCompletion(closedError.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'hold-error' }],
+    })
+    expect(closedError.state.ended).toBe(false)
+    expect(logs.at(-1)).toMatchObject({ status: 499 })
+
+    const timedOut = makeResponse('timeout')
+    await proxy.proxyChatCompletion(timedOut.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'hold' }],
+    })
+    expect(timedOut.state.ended).toBe(true)
+    expect(logs.at(-1)).toMatchObject({ status: 502, code: 'upstream_error' })
+
+    const tailClosed = makeResponse('tail-close')
+    await proxy.proxyChatCompletion(tailClosed.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'tail-close' }],
+    })
+    expect(tailClosed.state.ended).toBe(false)
+    expect(logs.at(-1)).toMatchObject({ status: 499 })
+
+    const trailingClosed = makeResponse('trailing-close')
+    await proxy.proxyChatCompletion(trailingClosed.res, caller, {
+      model: 'A', stream: true, messages: [{ role: 'user', content: 'trailing-close' }],
+    })
+    expect(trailingClosed.state.ended).toBe(false)
+    expect(logs.at(-1)).toMatchObject({ status: 499 })
   }, 10_000)
 
   it('aborts active upstream streams on proxy close and rejects subsequent requests with 503', async () => {
@@ -958,5 +1190,327 @@ describe('POST /v1/chat/completions proxy', () => {
     } finally {
       await frames.return(undefined)
     }
+  }, 10_000)
+
+  it('T11 strips unknown, null, and non-allowlisted fields without injecting max_tokens', async () => {
+    const fixture = await chatFixture()
+    const token = await fixture.login()
+    fixture.writeModel('UPDATE models SET max_output_tokens = ? WHERE id = ?', '2048', 'A')
+    const messages = [{ role: 'user', content: '白名单' }]
+    const stripped = await fixture.chat(token, {
+      model: 'A', messages, temperature: null, unknown_field: 'drop', max_tokens: null,
+      service_tier: 'auto', store: true, metadata: { tenant: 'drop' }, audio: { voice: 'alloy' },
+      web_search_options: { search_context_size: 'low' },
+      reasoning_effort: 'high', thinking: { type: 'enabled' }, chat_template_kwargs: { enable_thinking: true },
+      thinking_token_budget: 2048, enable_thinking: true,
+    })
+    expect(stripped.status).toBe(200)
+    await stripped.text()
+    expect(fixture.calls[0]?.body).toEqual({
+      model: 'fixture-provider-a', messages,
+      reasoning_effort: 'high', thinking: { type: 'enabled' }, chat_template_kwargs: { enable_thinking: true },
+      thinking_token_budget: 2048, enable_thinking: true,
+    })
+    const completionOnly = await fixture.chat(token, {
+      model: 'A', messages: [{ role: 'user', content: '显式上限' }], max_completion_tokens: 8,
+    })
+    expect(completionOnly.status).toBe(200)
+    await completionOnly.text()
+    expect(fixture.calls[1]?.body).toEqual({
+      model: 'fixture-provider-a', messages: [{ role: 'user', content: '显式上限' }], max_completion_tokens: 8,
+    })
+    const omitted = await fixture.chat(token, {
+      model: 'A', messages: [{ role: 'user', content: '未传上限' }],
+    })
+    expect(omitted.status).toBe(200)
+    await omitted.text()
+    expect(fixture.calls[2]?.body).toEqual({
+      model: 'fixture-provider-a', messages: [{ role: 'user', content: '未传上限' }],
+    })
+  })
+
+  it('S-7 forwards assistant tool_calls content null plus stream, tools, and thinking through the allowlist', async () => {
+    const fixture = await chatFixture({
+      reply(response) {
+        startSse(response)
+        response.write(sse(chunk('工具转发')))
+        response.end(sse('[DONE]'))
+      },
+    })
+    const token = await fixture.login()
+    const body = {
+      model: 'A',
+      stream: true,
+      thinking: { type: 'enabled' },
+      tools: [{
+        type: 'function',
+        function: {
+          name: 'lookup', description: 'Lookup a record',
+          parameters: { type: 'object', properties: { id: { type: 'string' } } },
+        },
+      }],
+      messages: [
+        { role: 'user', content: '查询记录' },
+        {
+          role: 'assistant', content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"id":"1"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: '记录内容' },
+      ],
+    }
+    const response = await fixture.chat(token, body)
+    expect(response.status).toBe(200)
+    const frames = await remainingFrames(readSse(response))
+    expect(frames.map(parseFrame)).toEqual([chunk('工具转发'), '[DONE]'])
+    expect(fixture.calls[0]?.body).toEqual({
+      ...body,
+      model: 'fixture-provider-a',
+      stream_options: { include_usage: true },
+    })
+  })
+
+  it('T11 maps a 204 non-streaming upstream body to a safe 502', async () => {
+    const fixture = await chatFixture({
+      reply(response) {
+        response.writeHead(204)
+        response.end()
+      },
+    })
+    const response = await fixture.chat(await fixture.login(), TEXT_REQUEST)
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual(UPSTREAM_ERROR)
+  })
+
+  it('T11 accepts a 3 MiB /v1/chat/completions body with the lifted 16 MiB default and honors env overrides', async () => {
+    const fixture = await chatFixture()
+    const token = await fixture.login()
+    const content = 'x'.repeat(3 * 1024 * 1024)
+    const large = await fixture.chat(token, { model: 'A', messages: [{ role: 'user', content }] })
+    expect(large.status).toBe(200)
+    await large.text()
+    expect((fixture.calls[0]?.body as { messages: Array<{ content: string }> }).messages[0]?.content).toHaveLength(content.length)
+
+    vi.stubEnv('DSH_GATEWAY_MAX_JSON_BODY_BYTES', '256')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    const restricted = await chatFixture()
+    const restrictedToken = await restricted.login()
+    const rejected = await restricted.chat(restrictedToken, {
+      model: 'A', messages: [{ role: 'user', content: 'y'.repeat(512) }],
+    })
+    expect(rejected.status).toBe(400)
+    await rejected.arrayBuffer()
+    expect(restricted.calls).toHaveLength(0)
+  })
+
+  it('T12 aborts an unterminated SSE stream at the 4 MiB hard limit with a safe error frame', async () => {
+    const closed = Promise.withResolvers<boolean>()
+    const fixture = await chatFixture({
+      async reply(response) {
+        startSse(response)
+        response.once('close', () => { closed.resolve(!response.writableFinished) })
+        const block = 'a'.repeat(64 * 1024)
+        try {
+          for (let sent = 0; sent <= 5 * 1024 * 1024 && !response.destroyed; sent += block.length) {
+            if (!response.write(block)) {
+              await new Promise<void>((resolveDrain) => {
+                const cleanup = (): void => {
+                  response.off('drain', onDrain)
+                  response.off('close', onClose)
+                }
+                const onDrain = (): void => { cleanup(); resolveDrain() }
+                const onClose = (): void => { cleanup(); resolveDrain() }
+                response.once('drain', onDrain)
+                response.once('close', onClose)
+              })
+            }
+          }
+          if (!response.destroyed) response.end()
+        } catch {
+          // The proxy aborted the connection after exceeding the line cap.
+        }
+      },
+    })
+    const token = await fixture.login()
+    const response = await fixture.chat(token, { ...TEXT_REQUEST, stream: true })
+    expectSse(response)
+    const frames = await remainingFrames(readSse(response))
+    expect(frames.map(parseFrame)).toEqual([UPSTREAM_ERROR, '[DONE]'])
+    expect(await closed.promise).toBe(true)
+  }, 10_000)
+})
+
+describe('gateway body limits and upstream payload filtering', () => {
+  it('resolves the gateway JSON body limit from env and configured defaults', () => {
+    expect(DEFAULT_GATEWAY_MAX_JSON_BODY_BYTES).toBe(16_777_216)
+    expect(DEFAULT_MAX_SSE_LINE_BYTES).toBe(4 * 1024 * 1024)
+    expect(DEFAULT_MAX_NON_STREAMING_RESPONSE_BYTES).toBe(16 * 1024 * 1024)
+    expect(resolveGatewayMaxJsonBodyBytes(2_097_152, undefined)).toBe(16_777_216)
+    expect(resolveGatewayMaxJsonBodyBytes(128, undefined)).toBe(128)
+    expect(resolveGatewayMaxJsonBodyBytes(2_097_152, ' 1234 ')).toBe(1234)
+    expect(resolveGatewayMaxJsonBodyBytes(2_097_152, '0')).toBe(16_777_216)
+    expect(resolveGatewayMaxJsonBodyBytes(128, 'abc')).toBe(128)
+    expect(resolveGatewayMaxJsonBodyBytes(128, '9'.repeat(20))).toBe(128)
+  })
+
+  it('enforces non-streaming, SSE line, and unsupported stream_options cache limits', async () => {
+    const nonStreamClosed = Promise.withResolvers<boolean>()
+    let injectedAttempts = 0
+    const upstream = createServer((request, response) => {
+      const parts: Buffer[] = []
+      request.on('data', (part: Buffer) => { parts.push(part) })
+      request.on('end', () => {
+        const body = JSON.parse(Buffer.concat(parts).toString('utf8')) as {
+          messages?: Array<{ content?: string }>
+          stream_options?: unknown
+        }
+        const mode = body.messages?.[0]?.content
+        if (mode === 'nonstream-big') {
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.once('close', () => { nonStreamClosed.resolve(!response.writableFinished) })
+          response.write('x'.repeat(64))
+          return
+        }
+        if (mode === 'nonstream-204') {
+          response.writeHead(204)
+          response.end()
+          return
+        }
+        if (mode === 'sse-line-big') {
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.write('data: ' + 'b'.repeat(512) + '\n\n')
+          return
+        }
+        if (mode === 'sse-pending-big') {
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.write('c'.repeat(512))
+          return
+        }
+        if (mode === 'sse-final-big') {
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.write(Buffer.concat([Buffer.from('d'.repeat(254)), Buffer.from([0xc3])]))
+          response.end()
+          return
+        }
+        if (mode === 'cache') {
+          if (body.stream_options !== undefined) {
+            injectedAttempts += 1
+            replyJson(response, 400, { error: { message: 'unknown field stream_options' } })
+            return
+          }
+          startSse(response)
+          response.write(sse(chunk('cache-ok')))
+          response.end(sse('[DONE]'))
+          return
+        }
+        replyJson(response, 200, COMPLETION)
+      })
+    })
+    onTestFinished(async () => {
+      if (!upstream.listening) return
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => {
+          if (error === undefined) resolve()
+          else reject(error)
+        })
+        upstream.closeAllConnections()
+      })
+    })
+    const listening = once(upstream, 'listening')
+    upstream.listen(0, '127.0.0.1')
+    await listening
+    const address = upstream.address()
+    assert(address !== null && typeof address !== 'string')
+    const upstreamBase = 'http://127.0.0.1:' + String(address.port) + '/v1'
+
+    const db = await openEnterpriseDb({
+      dbPath: ':memory:', bootstrapAdminUsername: 'u1001',
+      bootstrapAdminPassword: randomBytes(24).toString('base64url'),
+    })
+    onTestFinished(() => { if (db.isOpen) db.close() })
+    db.exec("UPDATE users SET role = 'user', department = 'D1', must_change_password = 0 WHERE username = 'u1001'")
+    const user = db.prepare("SELECT id, company_id AS companyId FROM users WHERE username = 'u1001'").get() as {
+      id: string
+      companyId: string
+    }
+    const insert = db.prepare(`
+      INSERT INTO models (
+        id, upstream_base_url, upstream_api_key, upstream_model, context_length,
+        supports_tools, supports_image, supports_reasoning, status, visibility, updated_at
+      ) VALUES (?, ?, 'sk-limits', ?, 64000, 1, 0, 0, 'online', 'all', ?)
+    `)
+    insert.run('A', upstreamBase, 'fixture-a', START)
+    insert.run('B', upstreamBase, 'fixture-b', START)
+    let now = START
+    const logs: Array<Record<string, unknown>> = []
+    const proxy = new ProxyService(db, () => 500, {
+      info: (_format, details) => { logs.push(details as Record<string, unknown>) },
+    }, () => now, {
+      maxSseLineBytes: 256,
+      maxNonStreamingResponseBytes: 32,
+      maxUnsupportedStreamOptions: 1,
+      unsupportedStreamOptionsTtlMs: 1000,
+    })
+    onTestFinished(() => proxy.close())
+    const caller = {
+      userId: brandString<EnterpriseUserId>(user.id),
+      companyId: brandString<EnterpriseCompanyId>(user.companyId),
+      clientKeyId: brandString<ClientKeyId>('ck_limits_0001'),
+    }
+    const makeResponse = () => {
+      const res = new ServerResponse(new IncomingMessage(new Socket()))
+      const state = { status: 0, body: '' }
+      Object.assign(res, {
+        writeHead(status: number) { state.status = status; return res },
+        flushHeaders() {},
+        write(chunk: string | Uint8Array) {
+          state.body += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+          return true
+        },
+        end(chunk?: string | Uint8Array) {
+          if (chunk !== undefined) state.body += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+          return res
+        },
+      })
+      return { res, state }
+    }
+    const run = async (body: object) => {
+      const { res, state } = makeResponse()
+      await proxy.proxyChatCompletion(res, caller, body)
+      return state
+    }
+
+    await run({ model: 'A', messages: [{ role: 'user', content: 'nonstream-big' }] })
+    expect(logs.at(-1)).toMatchObject({ status: 502, code: 'upstream_error' })
+    expect(await nonStreamClosed.promise).toBe(true)
+
+    const empty = await run({ model: 'A', messages: [{ role: 'user', content: 'nonstream-204' }] })
+    expect(empty.status).toBe(502)
+
+    for (const mode of ['sse-line-big', 'sse-pending-big', 'sse-final-big']) {
+      const state = await run({ model: 'A', stream: true, messages: [{ role: 'user', content: mode }] })
+      expect(state.body, mode).toContain('upstream_error')
+      expect(state.body, mode).toContain('[DONE]')
+      expect(logs.at(-1), mode).toMatchObject({ status: 502, code: 'upstream_error' })
+    }
+
+    const cacheRequest = (model: string) => run({
+      model, stream: true, messages: [{ role: 'user', content: 'cache' }],
+    })
+    // 1. First A request probes stream_options, gets 400, and caches the fallback.
+    expect((await cacheRequest('A')).body).toContain('cache-ok')
+    expect(injectedAttempts).toBe(1)
+    // 2. Within the TTL, A hits the cache and does not inject stream_options.
+    expect((await cacheRequest('A')).body).toContain('cache-ok')
+    expect(injectedAttempts).toBe(1)
+    // 3. Still within the TTL, B probes and evicts A from the size-1 cache.
+    expect((await cacheRequest('B')).body).toContain('cache-ok')
+    expect(injectedAttempts).toBe(2)
+    // 4. Without advancing the clock, A is no longer cached and probes again.
+    expect((await cacheRequest('A')).body).toContain('cache-ok')
+    expect(injectedAttempts).toBe(3)
+    // 5. Crossing the TTL expires A's entry, forcing one more probe.
+    now += 1_001
+    expect((await cacheRequest('A')).body).toContain('cache-ok')
+    expect(injectedAttempts).toBe(4)
   }, 10_000)
 })

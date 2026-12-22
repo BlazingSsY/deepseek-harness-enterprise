@@ -12,11 +12,14 @@ import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
 import type {
+  WorkspaceArchivedSessionsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
+  WorkspaceDeleteArchivedSessionsRequest,
+  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
@@ -173,13 +176,33 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
-   * Restore one archived Session to Workspace grouping surfaces.
-   * @param request - Session identity to unarchive.
+   * List every archived Session with metadata and live Workspace ownership.
+   * @returns complete archived Session list.
+   */
+  @Remote('listArchivedSessions')
+  listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue> {
+    return this.commands.listArchivedSessions()
+  }
+
+  /**
+   * Restore one archived Session to Workspace grouping surfaces, optionally
+   * moving an orphaned archive into a live target Workspace.
+   * @param request - Session identity to unarchive and optional target Workspace.
    * @returns the complete resulting archive set.
    */
   @Remote('unarchiveSession')
   unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
     return this.commands.unarchiveSession(request)
+  }
+
+  /**
+   * Permanently delete archived Sessions from indexes and physical storage.
+   * @param request - Archived Session identities to delete.
+   * @returns deleted ids and the complete resulting archive set.
+   */
+  @Remote('deleteArchivedSessions')
+  deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue> {
+    return this.commands.deleteArchivedSessions(request)
   }
 
   /**

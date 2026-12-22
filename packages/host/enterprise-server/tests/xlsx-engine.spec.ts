@@ -98,10 +98,11 @@ describe('xlsx writer and reader round-trip', () => {
     ])
     const sheet = parseUserXlsx(bytes)
     expect(sheet.headers).toEqual(HEADERS)
-    expect(sheet.rows).toEqual([
+    expect(sheet.rows).toMatchObject([
       { line: 2, cells: ['zhang.san', '张三', '00101', '华宇集团', '综合部', '{{SECRET_lewzppya}}'] },
       { line: 4, cells: ['li.ming', '李明', '003821', '华宇集团', '研发部', '{{SECRET_q5upwxuv}}'] },
     ])
+    expect(sheet.rows[0]?.sparseCells.get(0)).toBe('zhang.san')
     // The employee number column keeps its leading zeros as plain text.
     expect(sheet.rows[0]?.['cells'][2]).toBe('00101')
   })
@@ -155,10 +156,12 @@ describe('xlsx writer and reader round-trip', () => {
     ])
     const parsed = parseUserXlsx(bytes)
     expect(parsed.headers).toEqual(['账号名', '张三', '保留 空格'])
-    expect(parsed.rows).toEqual([{
+    expect(parsed.rows).toMatchObject([{
       line: 2,
-      cells: ['plain-str', '128', 'TRUE', 'inline', '0.5'],
+      cells: ['plain-str', '128', 'TRUE'],
     }])
+    expect(parsed.rows[0]?.sparseCells.get(3)).toBe('inline')
+    expect(parsed.rows[0]?.sparseCells.get(4)).toBe('0.5')
   })
 
   it('resolves the worksheet through workbook relationships and falls back to sheet1', () => {
@@ -192,7 +195,9 @@ describe('xlsx writer and reader round-trip', () => {
       zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheet, 'utf8'), 0),
     ])
     const parsed = parseUserXlsx(bytes)
-    expect(parsed.rows[0]?.['cells']).toEqual(['1000000000000000', '2.5', '123456789012'])
+    expect(parsed.rows[0]?.['cells']).toEqual(['1000000000000000'])
+    expect(parsed.rows[0]?.sparseCells.get(1)).toBe('2.5')
+    expect(parsed.rows[0]?.sparseCells.get(2)).toBe('123456789012')
   })
 
   it('decodes XML entities and escapes text symmetrically', () => {
@@ -308,5 +313,247 @@ describe('xlsx safety limits', () => {
     } catch (error) {
       expect((error as UserXlsxError).code).toBe('invalid_sheet')
     }
+  })
+
+  it('rejects worksheet columns beyond Excel XFD and sequential column overflow', () => {
+    const workbook = (row: string): Buffer => buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>账号名</t></is></c></row>' + row,
+      ), 'utf8'), 0),
+    ])
+    for (const reference of ['AAAA2', 'XFE2', 'ZZZ2']) {
+      try {
+        parseUserXlsx(workbook('<row r="2"><c r="' + reference + '" t="inlineStr"><is><t>x</t></is></c></row>'))
+        expect.unreachable('column overflow accepted')
+      } catch (error) {
+        expect(error).toBeInstanceOf(UserXlsxError)
+        expect((error as UserXlsxError).code).toBe('invalid_sheet')
+      }
+    }
+    const boundary = parseUserXlsx(workbook(
+      '<row r="2"><c r="XFD2" t="inlineStr"><is><t>last</t></is></c></row>',
+    ))
+    expect(boundary.rows[0]?.sparseCells.get(16_383)).toBe('last')
+    expect(boundary.rows[0]?.cells).toEqual([''])
+    expect(boundary.rows[0]?.cells.length).toBe(1)
+    for (const header of ['DY1', 'XFD1']) {
+      try {
+        parseUserXlsx(buildZip([
+          zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+          zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+          zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(
+            '<row r="1"><c r="' + header + '" t="inlineStr"><is><t>h</t></is></c></row>',
+          ), 'utf8'), 0),
+        ]))
+        expect.unreachable('wide header accepted')
+      } catch (error) {
+        expect(error).toBeInstanceOf(UserXlsxError)
+        expect((error as UserXlsxError).code).toBe('invalid_sheet')
+      }
+    }
+    const sequential = '<c t="inlineStr"><is><t>x</t></is></c>'.repeat(16_385)
+    try {
+      parseUserXlsx(workbook('<row r="2">' + sequential + '</row>'))
+      expect.unreachable('sequential column overflow accepted')
+    } catch (error) {
+      expect((error as UserXlsxError).code).toBe('invalid_sheet')
+    }
+  })
+
+  it('accepts a DX1 128-column header and rejects DY1/XFD1 at the same boundary', () => {
+    const workbookWithHeaderRow = (row: string): Buffer => buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(row), 'utf8'), 0),
+    ])
+    const parsed = parseUserXlsx(workbookWithHeaderRow(
+      '<row r="1"><c r="DX1" t="inlineStr"><is><t>last-header</t></is></c></row>',
+    ))
+    expect(parsed.headers).toHaveLength(128)
+    expect(parsed.headers[127]).toBe('last-header')
+    for (const header of ['DY1', 'XFD1']) {
+      try {
+        parseUserXlsx(workbookWithHeaderRow(
+          '<row r="1"><c r="' + header + '" t="inlineStr"><is><t>h</t></is></c></row>',
+        ))
+        expect.unreachable('header beyond 128 columns accepted')
+      } catch (error) {
+        expect(error).toBeInstanceOf(UserXlsxError)
+        expect((error as UserXlsxError).code).toBe('invalid_sheet')
+      }
+    }
+    const sequentialHeader = (count: number): Buffer => workbookWithHeaderRow(
+      '<row r="1">' + '<c t="inlineStr"><is><t>h</t></is></c>'.repeat(count) + '</row>',
+    )
+    expect(parseUserXlsx(sequentialHeader(128)).headers).toHaveLength(128)
+    try {
+      parseUserXlsx(sequentialHeader(129))
+      expect.unreachable('sequential 129-column header accepted')
+    } catch (error) {
+      expect(error).toBeInstanceOf(UserXlsxError)
+      expect((error as UserXlsxError).code).toBe('invalid_sheet')
+    }
+  })
+
+  it('T13 parses 5,000 sparse XFD rows without allocating dense row arrays', () => {
+    const rows: string[] = ['<row r="1"><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>']
+    for (let line = 2; line <= XLSX_MAX_DATA_ROWS + 1; line++) {
+      rows.push('<row r="' + String(line) + '"><c r="XFD' + String(line) + '" t="inlineStr"><is><t>v</t></is></c></row>')
+    }
+    const parsed = parseUserXlsx(buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(rows.join('')), 'utf8'), 8),
+    ]))
+    expect(parsed.rows).toHaveLength(XLSX_MAX_DATA_ROWS)
+    expect(parsed.rows[0]?.cells.length).toBe(1)
+    expect(parsed.rows[0]?.sparseCells.get(16_383)).toBe('v')
+    expect(parsed.rows.at(-1)?.cells.length).toBe(1)
+  })
+
+  it('rejects worksheets exceeding the total populated cell budget', () => {
+    const row = '<row>' + '<c><v>1</v></c>'.repeat(41) + '</row>'
+    const rows = '<row r="1"><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>' + row.repeat(XLSX_MAX_DATA_ROWS)
+    const bytes = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(rows), 'utf8'), 8),
+    ])
+    try {
+      parseUserXlsx(bytes)
+      expect.unreachable('over-populated worksheet accepted')
+    } catch (error) {
+      expect(error).toBeInstanceOf(UserXlsxError)
+      expect((error as UserXlsxError).code).toBe('invalid_sheet')
+    }
+  }, 10_000)
+
+  it('rejects malformed ZIP structures, unsupported methods, and oversized extracted payloads', () => {
+    const sheet = Buffer.from(sheetXml('<row r="1"><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>'), 'utf8')
+    const valid = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', sheet, 0),
+    ])
+    expect(() => parseUserXlsx(Buffer.alloc(100))).toThrow(/not a valid/iu)
+    const badCentral = Buffer.alloc(22 + 46)
+    badCentral.writeUInt32LE(0x06054b50, 46)
+    badCentral.writeUInt16LE(1, 56)
+    badCentral.writeUInt32LE(0, 62)
+    expect(() => parseUserXlsx(badCentral)).toThrow(/not a valid/iu)
+
+    const centralOverrun = Buffer.from(valid)
+    const eocd = centralOverrun.length - 22
+    const centralOffset = centralOverrun.readUInt32LE(eocd + 16)
+    centralOverrun.writeUInt16LE(0xffff, centralOffset + 28)
+    expect(() => parseUserXlsx(centralOverrun)).toThrow(/not a valid/iu)
+
+    const localBad = Buffer.from(valid)
+    const localOffset = localBad.readUInt32LE(centralOffset + 42)
+    localBad.writeUInt32LE(0, localOffset)
+    expect(() => parseUserXlsx(localBad)).toThrow(/not a valid/iu)
+
+    const dataOverrun = Buffer.from(valid)
+    dataOverrun.writeUInt32LE(0x7fffffff, centralOffset + 20)
+    expect(() => parseUserXlsx(dataOverrun)).toThrow(/not a valid/iu)
+
+    const unsupported = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 99),
+    ])
+    expect(() => parseUserXlsx(unsupported)).toThrow(/not a valid/iu)
+    const badDeflate = buildZip([
+      { name: 'xl/worksheets/sheet1.xml', data: Buffer.from('not-deflate'), method: 8, uncompressedSize: 11 },
+    ])
+    expect(() => parseUserXlsx(badDeflate)).toThrow(/not a valid/iu)
+    expect(() => parseUserXlsx(buildZip([]))).toThrow(/not a valid/iu)
+    const emptyZip = Buffer.alloc(100)
+    emptyZip.writeUInt32LE(0x06054b50, 78)
+    expect(() => parseUserXlsx(emptyZip)).toThrow(/not a valid/iu)
+    const noSheet = buildZip([zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0)])
+    expect(() => parseUserXlsx(noSheet)).toThrow(/no worksheet/iu)
+  }, 10_000)
+
+  it('rejects deflate budget exhaustion and spoofed oversized stored entries', () => {
+    const exhausted = zipEntry('big.bin', Buffer.alloc(XLSX_MAX_UNCOMPRESSED_BYTES, 0x41), 8)
+    exhausted.uncompressedSize = 0
+    const second = zipEntry('second.bin', Buffer.from('AA'), 8)
+    second.uncompressedSize = 0
+    try {
+      parseUserXlsx(buildZip([exhausted, second]))
+      expect.unreachable('deflate budget accepted')
+    } catch (error) {
+      expect((error as UserXlsxError).code).toBe('too_large')
+    }
+    const oversized = zipEntry('huge.bin', Buffer.alloc(XLSX_MAX_UNCOMPRESSED_BYTES + 1, 0x41), 0)
+    oversized.uncompressedSize = 0
+    try {
+      parseUserXlsx(buildZip([oversized]), XLSX_MAX_UNCOMPRESSED_BYTES + 1024)
+      expect.unreachable('oversized stored entry accepted')
+    } catch (error) {
+      expect((error as UserXlsxError).code).toBe('too_large')
+    }
+  }, 15_000)
+
+  it('covers shared strings, typed cells, blank rows, duplicate cells, and sheet relationship fallbacks', () => {
+    const shared = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/sharedStrings.xml', Buffer.from('<sst><si><t>甲</t></si><si/></sst>', 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml(
+        '<row><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>'
+        + '<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2" t="s"><v>5</v></c><c r="C2" t="s"><v>-1</v></c><c r="D2" t="s"><v>bad</v></c></row>'
+        + '<row r="3"><c r="A3" t="str"><v>文本</v></c><c r="B3" t="e"><v>#N/A</v></c><c r="C3" t="b"><v>1</v></c><c r="D3" t="b"><v>0</v></c><c r="E3"><v></v></c><c r="F3"><v>1e999</v></c><c r="G3"><is><t>内置</t></is></c><c r="H3"/><c r="I3" t="str"/></row>'
+        + '<row r="4"><c r="A4" t="inlineStr"><is><t> </t></is></c></row>'
+        + '<row r="5"><c r="A5" t="inlineStr"><is><t>old</t></is></c><c r="A5" t="inlineStr"><is><t>new</t></is></c><c r="A5"/></row>'
+        + '<row r="6"/>'
+        + '<row r="7"><c/></row>',
+      ), 'utf8'), 0),
+    ])
+    const parsed = parseUserXlsx(shared)
+    expect(parsed.headers).toEqual(['h'])
+    expect(parsed.rows).toMatchObject([
+      { line: 2, cells: ['甲'] },
+      { line: 3, cells: ['文本'] },
+      { line: 5, cells: ['new'] },
+    ])
+    expect(parsed.rows[1]?.sparseCells.get(6)).toBe('内置')
+    expect(parsed.rows[1]?.cells).toHaveLength(1)
+    expect(decodeXmlEntities('&unknown; &#x110000;')).toBe('&unknown; &#x110000;')
+
+    const directory = buildZip([
+      zipEntry('xl/dir/', Buffer.alloc(0), 0),
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', Buffer.from(sheetXml('<row r="1"><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>'), 'utf8'), 0),
+    ])
+    expect(parseUserXlsx(directory).headers).toEqual(['h'])
+
+    const fallbackSheet = Buffer.from(sheetXml('<row r="1"><c r="A1" t="inlineStr"><is><t>h</t></is></c></row>'), 'utf8')
+    const noSheetTag = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/workbook.xml', Buffer.from('<workbook/>', 'utf8'), 0),
+      zipEntry('xl/_rels/workbook.xml.rels', Buffer.from('<Relationships/>', 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', fallbackSheet, 0),
+    ])
+    expect(parseUserXlsx(noSheetTag).headers).toEqual(['h'])
+    const noRid = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/workbook.xml', Buffer.from('<workbook><sheets><sheet name="S"/></sheets></workbook>', 'utf8'), 0),
+      zipEntry('xl/_rels/workbook.xml.rels', Buffer.from('<Relationships/>', 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet1.xml', fallbackSheet, 0),
+    ])
+    expect(parseUserXlsx(noRid).headers).toEqual(['h'])
+    const absoluteTarget = buildZip([
+      zipEntry('[Content_Types].xml', Buffer.from(CONTENT_TYPES, 'utf8'), 0),
+      zipEntry('_rels/.rels', Buffer.from(ROOT_RELS, 'utf8'), 0),
+      zipEntry('xl/workbook.xml', Buffer.from(WORKBOOK, 'utf8'), 0),
+      zipEntry('xl/_rels/workbook.xml.rels', Buffer.from('<Relationships><Relationship Id="rId1" Target="/xl/worksheets/sheet2.xml"/></Relationships>', 'utf8'), 0),
+      zipEntry('xl/worksheets/sheet2.xml', fallbackSheet, 0),
+    ])
+    expect(parseUserXlsx(absoluteTarget).headers).toEqual(['h'])
   })
 })

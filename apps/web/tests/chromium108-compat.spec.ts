@@ -218,16 +218,14 @@ describe('Chromium 108 JS polyfills', () => {
   it('installs missing ES2023+ and PDF.js 6 runtime methods onto a Chromium 108 global', async () => {
     class MockPromise<T> extends Promise<T> {}
     class MockArray<T> extends Array<T> {}
-    class MockAbortSignal {
-      static any?: (signals: Iterable<AbortSignal>) => AbortSignal
-    }
+    const MockAbortSignal: { any?: (signals: Iterable<AbortSignal>) => AbortSignal } = {}
     class MockURL extends URL {}
-    class MockObject {
-      static groupBy?: <K extends PropertyKey, T>(
+    const MockObject: {
+      groupBy?: <K extends PropertyKey, T>(
         items: Iterable<T>,
         keySelector: (item: T, index: number) => K,
       ) => Partial<Record<K, T[]>>
-    }
+    } = {}
     class MockMap<K, V> extends Map<K, V> {}
     class MockUint8Array extends Uint8Array {}
     class MockRegExp extends RegExp {}
@@ -238,8 +236,8 @@ describe('Chromium 108 JS polyfills', () => {
     const mockMath: { readonly PI: number; sumPrecise?: (items: Iterable<number>) => number } = { PI: Math.PI }
 
     // Strip inherited static/prototype methods to simulate Chromium 108.
-    Object.defineProperty(MockPromise, 'withResolvers', { value: undefined, configurable: true, writable: true })
-    Object.defineProperty(MockPromise, 'try', { value: undefined, configurable: true, writable: true })
+    void Object.defineProperty(MockPromise, 'withResolvers', { value: undefined, configurable: true, writable: true })
+    void Object.defineProperty(MockPromise, 'try', { value: undefined, configurable: true, writable: true })
     Object.defineProperty(MockArray.prototype, 'toSorted', { value: undefined, configurable: true, writable: true })
     Object.defineProperty(MockArray.prototype, 'toReversed', { value: undefined, configurable: true, writable: true })
     Object.defineProperty(MockArray.prototype, 'toSpliced', { value: undefined, configurable: true, writable: true })

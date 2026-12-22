@@ -218,7 +218,7 @@
    is marked `data-window-drag` in markup (SidebarRoot), so ui-web base.css's
    single darwin rule carries the drag over its own box — below the top strip
    (40–100px: the strip's 52px foot with the row's -12px tuck). The brand rides
-   that box (SidebarRoot renders the wordmark as a plain span there, so the
+   that box (SidebarRoot renders the mark row as a plain span there, so the
    global interactive no-drag rule never subtracts it); the dedicated New
    Session button below keeps the pointer and keyboard paths. Safe as a drag
    source: it precedes the sidebar's overlay slots in document order, so their
@@ -228,11 +228,12 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  /* LGO-06: a 4px leading inset and a 4px gap to the 28px collapse toggle
-     leave the product title its full width at the 264px minimum sidebar. */
-  gap: 4px;
+  /* The pure emblem frees the layout from the old horizontal wordmark: an 8px
+     leading inset plus an 8px gap to the 28px collapse toggle keeps the brand
+     breathing evenly with the title whole at the 264px minimum sidebar. */
+  gap: 8px;
   height: 60px;
-  padding: 8px 0 8px 4px;
+  padding: 8px 0 8px 8px;
   margin-bottom: 0;
   box-sizing: border-box;
   overflow: hidden;
@@ -248,10 +249,10 @@
   overflow: visible;
 }
 
-/* Brand group: a single row, [horizontal logo] | [product title], vertically
-   centered. A button only in behavior (New Session shortcut): the pointer
-   cursor is the sole affordance — no hover chrome on the mark. The title
-   inherits the client's sans-serif UI stack. The brand is an inline-size
+/* Brand group: a single compact row, [square emblem] [product title],
+   vertically centered. A button only in behavior (New Session shortcut): the
+   pointer cursor is the sole affordance — no hover chrome on the mark. The
+   title inherits the client's sans-serif UI stack. The brand is an inline-size
    container so the title scales with the space the row actually leaves it;
    inline-size containment leaves the block axis natural, and the explicit
    28px floor keeps the row from collapsing vertically. */
@@ -277,14 +278,15 @@
   cursor: default;
 }
 
-/* Mark, divider and name share one centered line; the shell owns their
-   spacing and height so either slot occupant can vary in width. The
-   divider's own margins carry the spacing, so the row has no gap. */
+/* Mark and name share one vertically centered line; the shell owns the
+   spacing and height so either slot occupant can vary in width. The compact
+   10px gap keeps the emblem and title reading as one brand lockup without a
+   divider. */
 .brandIdentity {
   display: inline-flex;
   flex: 1;
   align-items: center;
-  gap: 0;
+  gap: 10px;
   height: 28px;
   min-width: 0;
   max-width: 100%;
@@ -297,37 +299,31 @@
   justify-content: center;
 }
 
-/* Brand mark artwork: the shipped horizontal logo (20px tall, 65px wide —
-   proportional to its ~3.23:1 artwork) or the square emblem. Blue artwork on
-   a transparent canvas reads in both light and dark themes. */
+/* Brand mark artwork: the pure square emblem, 24px tall with its intrinsic
+   aspect ratio preserved (width: auto). Blue artwork on a transparent canvas
+   reads in both light and dark themes. */
 .markImage {
   display: block;
+  width: auto;
+  height: 24px;
   object-fit: contain;
-  user-select: none;
-}
-
-/* 1px x 13px hairline between the parent 机载 logo and the app title. */
-.brandDivider {
   flex-shrink: 0;
-  width: 1px;
-  height: 13px;
-  margin: 0 6px;
-  background: var(--dsw-alias-border-l2);
+  user-select: none;
 }
 
 /* Single-line product title in the sidebar nav weight, in an aviation
    navy-slate tuned to the #0080cc 机载 emblem; dark theme uses the
-   luminous bluish label ink for contrast on the dark sidebar. The title
-   fills the remaining width after the divider and centers horizontally
-   within it, scaling with the .brand container within absolute px bounds
-   (root rem scaling cannot inflate it) so the 264px minimum sidebar still
-   holds the full default title while overflowing/long locales fall back to
-   an ellipsis cleanly. */
+   luminous bluish label ink for contrast on the dark sidebar. The title sits
+   immediately right of the emblem's 10px gap and fills the remaining width,
+   scaling with the .brand container within absolute px bounds (root rem
+   scaling cannot inflate it) so the 264px minimum sidebar still holds the
+   full default title while overflowing/long locales fall back to an ellipsis
+   cleanly. */
 .brandName {
   display: block;
   flex: 1;
   min-width: 0;
-  text-align: center;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: clamp(11px, 5.2cqi, 12.5px);

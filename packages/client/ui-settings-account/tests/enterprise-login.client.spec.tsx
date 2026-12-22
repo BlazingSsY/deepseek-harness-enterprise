@@ -358,4 +358,34 @@ describe('company selector (LGN-02)', () => {
     expect(screen.getByRole('alert').textContent).toBe('所选单位与账号所属单位不匹配')
     expect(combobox()).toBeDefined()
   })
+
+  it('shows the unconfigured state for an empty company list and lets an administrator sign in', async () => {
+    const props = actions()
+    render(<EnterpriseLoginOverlay {...props} view={{ ...signedOut, companies: [] }} />, { container: root })
+    fireEvent.focus(combobox())
+    expect(props.refreshCompanies).toHaveBeenCalledOnce()
+    expect(screen.getByText('正在加载单位…')).toBeDefined()
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText('暂未配置可选单位，请联系系统管理员')).toBeDefined()
+    expect(screen.queryByText('未找到匹配单位')).toBeNull()
+    fireEvent.change(screen.getByLabelText('账号名'), { target: { value: 'admin' } })
+    expect(combobox().disabled).toBe(true)
+    const adminPassword = 'fixture-admin'
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: adminPassword } })
+    fireEvent.click(screen.getByRole('button', { name: '登录' }))
+    expect(props.start).toHaveBeenCalledExactlyOnceWith({ username: 'admin', password: adminPassword })
+    await act(async () => { await Promise.resolve() })
+  })
+})
+
+it('shows the matching notice for first-login and expired password-change challenges', () => {
+  const props = actions()
+  const challenge: EnterpriseAccountView = { ...signedOut, status: 'password-change-required' }
+  const view = render(<EnterpriseLoginOverlay {...props} view={challenge} />, { container: root })
+  expect(screen.getByText('首次登录或密码重置后，请先修改密码后再继续使用')).toBeDefined()
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...challenge, passwordChangeReason: 'initial' }} />)
+  expect(screen.getByText('首次登录或密码重置后，请先修改密码后再继续使用')).toBeDefined()
+  view.rerender(<EnterpriseLoginOverlay {...props} view={{ ...challenge, passwordChangeReason: 'expired' }} />)
+  expect(screen.getByText('您的密码已满有效期，请设置新密码后再继续使用')).toBeDefined()
+  expect(screen.queryByText('首次登录或密码重置后，请先修改密码后再继续使用')).toBeNull()
 })

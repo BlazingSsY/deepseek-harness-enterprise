@@ -40,6 +40,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: pulls the Session root standard-hook merge.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import {
+  type ArchivedSessionsInjected,
   type ArchiveSessionInjected, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
@@ -57,10 +58,12 @@ import { SessionRenameDialog } from './session-actions/RenameSession.tsx'
 import { RowActionToast } from './session-actions/RowActionToast.tsx'
 import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker } from './WorkspacePicker.tsx'
+import { ArchivedSessionsSection } from './ArchivedSessionsSection.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
 
 export type { StartSessionOptions, UiWorkspace } from './navigation.ts'
 export type {
+  ArchivedSessionsInjected, ArchivedSessionsProps,
   DirectoryFlowOwnerProps, DirectoryFlowSlotName, DirectoryPickingHooks, DirectoryPickingInjected,
   MenuOpenState, RowToast, SessionRenameTarget, SessionRowOwnerProps, UseMenuOpenState, WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
@@ -379,6 +382,27 @@ export function apply(ctx: Context): void {
     },
     WorkspacePicker,
   ))
+  const archivedSessionsInjected = (): ArchivedSessionsInjected => ({
+    listArchivedSessions: async () => {
+      const result = await ctx.remote.workspace.listArchivedSessions()
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value.items
+    },
+    restoreArchivedSession: async (sessionId, targetWorkspaceId) => {
+      await workspaces.unarchiveSession(sessionId, targetWorkspaceId)
+    },
+    deleteArchivedSessions: async (sessionIds) => {
+      await workspaces.deleteArchivedSessions(sessionIds)
+    },
+  })
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'archived-sessions',
+    order: 30,
+    label: () => ctx.locale.bind(NS)('archived.nav'),
+    locale: NS,
+    inject: archivedSessionsInjected,
+  }, ArchivedSessionsSection))
 }
 
 /**

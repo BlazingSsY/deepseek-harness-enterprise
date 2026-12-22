@@ -4,6 +4,21 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 /** Server-assigned user id with the `usr_` prefix. */
 export type EnterpriseUserId = Branded<'EnterpriseUserId'>
 
+/** Server-assigned notification id with the `ntf_` prefix. */
+export type EnterpriseNotificationId = Branded<'EnterpriseNotificationId'>
+
+/** Published product update delivered to signed-in clients. */
+export interface EnterpriseNotificationItem {
+  readonly id: EnterpriseNotificationId
+  readonly title: string
+  /** Optional release or version capsule; empty when the administrator leaves it blank. */
+  readonly versionTag: string
+  /** Plain-text update body whose line breaks are preserved by clients. */
+  readonly content: string
+  readonly publishedAt: number
+  readonly updatedAt: number
+}
+
 /** Monotonic id for an enterprise sign-in attempt. */
 export type EnterpriseSignInAttemptId = Branded<'EnterpriseSignInAttemptId'>
 
@@ -78,6 +93,9 @@ export type EnterpriseSignOutReason = 'user' | 'expired' | 'disabled' | 'revoked
 /** Whether the account has completed enterprise sign-in. */
 export type EnterpriseAccountStatus = 'signed-out' | 'password-change-required' | 'signed-in'
 
+/** Why the authentication server requires the account to change its password. */
+export type EnterprisePasswordChangeReason = 'initial' | 'expired'
+
 /** Credential-free enterprise account snapshot for `account/watch`. */
 export interface EnterpriseAccountView {
   readonly status: EnterpriseAccountStatus
@@ -87,6 +105,8 @@ export interface EnterpriseAccountView {
   readonly companies?: readonly EnterpriseCompanyOption[]
   /** Whether a startup refresh blocked by a network or TLS failure can be retried. */
   readonly canRetryStartupRefresh?: boolean
+  /** Why the account must change its password while in the password-change-required state. */
+  readonly passwordChangeReason?: EnterprisePasswordChangeReason
 }
 
 declare module '@deepseek-ai/cordis' {

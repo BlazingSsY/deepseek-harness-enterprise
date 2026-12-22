@@ -216,15 +216,15 @@ describe('desktop welcome window removal', () => {
       return runtime.menuTemplates.at(-1)!.flatMap(item => item.submenu ?? [item]).map(item => item.label)
     }
 
-    expect(zh.toggleDevToolsMenu).not.toBe(en.toggleDevToolsMenu)
+    expect(zh.aboutMenu).not.toBe(en.aboutMenu)
     expect(readFileSync(join(userData, 'desktop', 'locale-cache'), 'utf8')).toBe('zh-CN\n')
-    expect(await readMenuLabels()).toContain(zh.toggleDevToolsMenu)
+    expect(await readMenuLabels()).toContain(zh.aboutMenu)
 
     const menusBefore = runtime.menuTemplates.length
     runtime.listeners.get(DESKTOP_IPC.localeChanged)!(ownEvent, 'en')
     expect(readFileSync(join(userData, 'desktop', 'locale-cache'), 'utf8')).toBe('en\n')
     expect(runtime.menuTemplates.length).toBeGreaterThan(menusBefore)
-    expect(await readMenuLabels()).toContain(en.toggleDevToolsMenu)
+    expect(await readMenuLabels()).toContain(en.aboutMenu)
 
     runtime.show.mockClear()
     runtime.focus.mockClear()

@@ -17,20 +17,27 @@ import EnterpriseServer from '../src/index.ts'
 const START = 1_763_600_000_000
 const D2_USER_ID = 'usr_22222222222222222222222222222222'
 const MODEL_A = {
-  id: 'A', object: 'model', displayName: '模型 A', contextLength: 64000, maxOutputTokens: 8192,
+  id: 'A', object: 'model', displayName: '模型 A', display_name: '模型 A', description: '',
+  contextLength: 64000, maxOutputTokens: 8192,
   capabilities: { tools: true, image: false, reasoning: true },
+  input_modalities: ['text'],
 }
 const MODEL_B = {
-  id: 'B', object: 'model', contextLength: 32000,
+  id: 'B', object: 'model', display_name: '', description: '', contextLength: 32000,
   capabilities: { tools: false, image: true, reasoning: false },
+  input_modalities: ['text', 'image'],
 }
 const MODEL_C = {
-  id: 'C', object: 'model', displayName: '模型 C', contextLength: 96000,
+  id: 'C', object: 'model', displayName: '模型 C', display_name: '模型 C', description: '',
+  contextLength: 96000,
   capabilities: { tools: true, image: true, reasoning: false },
+  input_modalities: ['text', 'image'],
 }
 const MODEL_M = {
-  id: 'M', object: 'model', displayName: '模型 M', contextLength: 128000, maxOutputTokens: 4096,
+  id: 'M', object: 'model', displayName: '模型 M', display_name: '模型 M', description: '',
+  contextLength: 128000, maxOutputTokens: 4096,
   capabilities: { tools: false, image: false, reasoning: true },
+  input_modalities: ['text'],
 }
 
 async function modelFixture(companyOnly = false) {
@@ -154,31 +161,31 @@ describe('GET /v1/models visibility', () => {
   it('T32 returns only the public fields and capabilities of the visible models in ID order', async () => {
     const fixture = await modelFixture()
     const accessToken = await fixture.login('u1001')
-    expect(await fixture.models(accessToken)).toEqual({ object: 'list', data: [MODEL_A, MODEL_B] })
+    expect(await fixture.models(accessToken)).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B] })
   })
 
   it('T34 evaluates company grants for each account', async () => {
     const fixture = await modelFixture()
     const d1 = await fixture.login('u1001')
     const d2 = await fixture.login('u2001')
-    expect(await fixture.models(d1)).toEqual({ object: 'list', data: [MODEL_A, MODEL_B] })
-    expect(await fixture.models(d2)).toEqual({ object: 'list', data: [MODEL_A, MODEL_C] })
+    expect(await fixture.models(d1)).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B] })
+    expect(await fixture.models(d2)).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_C] })
   })
 
   it('T36 reflects a newly added model and takes it out of the list immediately after it goes offline', async () => {
     const fixture = await modelFixture()
     const accessToken = await fixture.login('u1001')
     fixture.addModelM()
-    expect(await fixture.models(accessToken)).toEqual({ object: 'list', data: [MODEL_A, MODEL_B, MODEL_M] })
+    expect(await fixture.models(accessToken)).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B, MODEL_M] })
 
     fixture.setModelOffline('M')
-    expect(await fixture.models(accessToken)).toEqual({ object: 'list', data: [MODEL_A, MODEL_B] })
+    expect(await fixture.models(accessToken)).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B] })
   })
 
   it('T37 returns a successful empty list when the account cannot see any models', async () => {
     const fixture = await modelFixture(true)
     const accessToken = await fixture.login('u2001')
-    expect(await fixture.models(accessToken)).toEqual({ object: 'list', data: [] })
+    expect(await fixture.models(accessToken)).toEqual({ object: 'list', providerDisplayName: '机载', data: [] })
   })
 
   it('T38 returns the same visible capabilities on repeated reads without mutating models or grants', async () => {
@@ -187,7 +194,7 @@ describe('GET /v1/models visibility', () => {
     const before = fixture.modelState()
 
     const first = await fixture.models(accessToken)
-    expect(first).toEqual({ object: 'list', data: [MODEL_A, MODEL_B] })
+    expect(first).toEqual({ object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B] })
     expect(await fixture.models(accessToken)).toEqual(first)
     expect(isDeepStrictEqual(fixture.modelState(), before), 'model and grant rows unchanged').toBe(true)
   })
@@ -195,8 +202,8 @@ describe('GET /v1/models visibility', () => {
   it('T39 returns a whole list while another connection takes a model offline', async () => {
     const fixture = await modelFixture()
     const accessToken = await fixture.login('u1001')
-    const before = { object: 'list', data: [MODEL_A, MODEL_B] }
-    const after = { object: 'list', data: [MODEL_A] }
+    const before = { object: 'list', providerDisplayName: '机载', data: [MODEL_A, MODEL_B] }
+    const after = { object: 'list', providerDisplayName: '机载', data: [MODEL_A] }
     expect(await fixture.models(accessToken)).toEqual(before)
 
     // The concurrent SQLite writer represents the administrator action before its HTTP route ships.

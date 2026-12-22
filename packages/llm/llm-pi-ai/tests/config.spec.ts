@@ -85,6 +85,29 @@ describe('modality schema boundary', () => {
   })
 })
 
+describe('tlsInsecureSkipVerify schema boundary', () => {
+  it('defaults to false, accepts true, and resolves through the profile', () => {
+    type Materialized = { providers: Record<string, { tlsInsecureSkipVerify?: unknown }> }
+    const absent = routeWith({})() as Materialized
+    expect(absent.providers['acme-gateway']?.tlsInsecureSkipVerify).toBe(false)
+    expect(resolveProfiles({ 'acme-gateway': {
+      api: 'openai-completions', baseURL: 'https://acme.test', models: [{ id: 'm' }],
+    } }).get('acme-gateway')?.tlsInsecureSkipVerify).toBe(false)
+    expect(resolveProfiles({ 'acme-gateway': {
+      api: 'openai-completions', baseURL: 'https://acme.test', tlsInsecureSkipVerify: true, models: [{ id: 'm' }],
+    } }).get('acme-gateway')?.tlsInsecureSkipVerify).toBe(true)
+  })
+
+  it('rejects a non-boolean programmatic value', () => {
+    expect(() => resolveProfiles({ 'acme-gateway': {
+      api: 'openai-completions',
+      baseURL: 'https://acme.test',
+      models: [{ id: 'm' }],
+      tlsInsecureSkipVerify: 'yes' as never,
+    } })).toThrow(/tlsInsecureSkipVerify must be a boolean/)
+  })
+})
+
 describe('request image policy bounds', () => {
   it.each([
     ['requestImagePixelBudget', 0, /requestImagePixelBudget must be a positive safe integer/],

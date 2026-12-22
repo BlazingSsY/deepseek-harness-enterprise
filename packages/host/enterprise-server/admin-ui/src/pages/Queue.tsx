@@ -36,7 +36,12 @@ export function QueuePage(): ReactNode {
     <div className="page">
       <PageHead
         title="运维总览" note="待办与风险每 30 秒自动刷新。"
-        actions={<Button icon={<ReloadOutlined />} onClick={reload}>刷新</Button>}
+        actions={(
+          <>
+            <Button onClick={() => { navigate('/admin/token-usage') }}>Token 用量看板</Button>
+            <Button icon={<ReloadOutlined />} onClick={reload}>刷新</Button>
+          </>
+        )}
       />
       <LoadError loaded={overview} />
       {data !== undefined && <QueueContent data={data} reload={reload} />}
@@ -83,6 +88,9 @@ function QueueContent({ data, reload }: { data: Overview; reload: () => void }):
       <div className="grid">
         <div className="grid-main"><ServiceQueue data={data} reload={reload} /></div>
         <div className="grid-side">
+          <Panel title="Token 用量监控" extra={<Link to="/admin/token-usage">查看看板</Link>}>
+            <p className="muted">按单位、部门与模型查看输入 / 输出 Token 消耗及调用次数，支持时间筛选与导出 CSV 统计表。</p>
+          </Panel>
           <RuntimeCard data={data} />
           <Activity data={data} />
         </div>

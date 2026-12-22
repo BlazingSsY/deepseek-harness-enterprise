@@ -28,6 +28,21 @@ it('projects UI-safe account fields without DeepSeek platform links', () => {
     status: 'password-change-required',
     attempt: null,
   })
+  expect(accountView({ status: 'password-change-required', attempt: null, passwordChangeReason: 'expired' })).toEqual({
+    status: 'password-change-required',
+    attempt: null,
+    passwordChangeReason: 'expired',
+  })
+  expect(accountView({
+    status: 'password-change-required',
+    attempt: { id: 'test', phase: 'failed', errorCode: 'invalid-credentials' },
+    passwordChangeReason: 'initial',
+  })).toEqual({
+    status: 'password-change-required',
+    attempt: { id: 'test', phase: 'failed', errorCode: 'invalid-credentials' },
+    passwordChangeReason: 'initial',
+  })
+  expect(() => accountView({ status: 'signed-out', attempt: null, passwordChangeReason: 'unknown' })).toThrow()
   for (const authorizeUrl of ['file:///tmp/example', 'javascript:alert(1)', 'http://example.com/login']) {
     expect(() => accountView({ status: 'signed-out', attempt: { id: 'test', phase: 'waiting-browser', authorizeUrl } })).toThrow()
   }

@@ -26,6 +26,47 @@ import { INVALID_CREDENTIAL_CODE, LlmError, normalizeApiKey } from '@deepseek-ai
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { catalogModels } from './catalog.ts'
+import { createCustomProviderFetch } from './custom-fetch.ts'
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface LlmModelDiscoveryRequest {
+    /**
+     * Skip TLS certificate verification for this draft interrogation only.
+     * Used by the custom-model editor when the provider is not saved yet.
+     */
+    tlsInsecureSkipVerify?: boolean
+  }
+}
+
+/**
+ * Tail marker the client appends to `provider` when a draft probe needs the
+ * per-provider TLS override. The Remote request codec strips undeclared fields,
+ * so this marker carries the draft toggle across that boundary without
+ * changing the shared LLM discovery contract.
+ */
+export const TLS_DISCOVERY_PROVIDER_MARKER = '\u0000dsh-tls-insecure-skip-verify'
+
+/**
+ * Split the draft TLS marker from a discovery request's provider route.
+ * @param provider - Encoded provider route, optionally carrying the draft TLS marker.
+ * @returns the decoded provider route and optional TLS override flag.
+ */
+export function decodeDiscoveryProvider(provider: string | undefined): {
+  provider?: string
+  tlsInsecureSkipVerify?: boolean
+} {
+  if (provider === undefined) return {}
+  for (const flag of ['1', '0'] as const) {
+    const suffix = `${TLS_DISCOVERY_PROVIDER_MARKER}${flag}`
+    if (!provider.endsWith(suffix)) continue
+    const route = provider.slice(0, -suffix.length)
+    return {
+      ...route.length === 0 ? {} : { provider: route },
+      tlsInsecureSkipVerify: flag === '1',
+    }
+  }
+  return { provider }
+}
 
 /**
  * Protocols whose model listing this module can read. OpenAI protocols use
@@ -271,6 +312,8 @@ export interface StoredModelDiscoveryProfile {
   readonly headers: Readonly<Record<string, string>> | undefined
   /** Resolve the named route's credential only when the draft carries none. */
   readonly resolveApiKey: () => Promise<string | undefined>
+  /** Whether the stored route opted into skipping TLS verification on its own HTTPS requests. */
+  readonly tlsInsecureSkipVerify?: boolean
 }
 
 /**
@@ -287,10 +330,18 @@ export async function discoverModels(
   request: LlmModelDiscoveryOperation,
   storedProfile?: () => StoredModelDiscoveryProfile | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
+  const decoded = decodeDiscoveryProvider(request.provider)
+  const provider = decoded.provider
+  if (provider !== undefined && provider.trim().toLowerCase() === 'intranet') {
+    throw new LlmError(
+      'provider "intranet" is managed by the enterprise catalog and cannot be probed as a custom endpoint',
+      'DISCOVERY_FAILED',
+    )
+  }
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
-  if (request.provider !== undefined) {
-    const installed = catalogModels(request.provider)
+  if (provider !== undefined) {
+    const installed = catalogModels(provider)
     if (installed.size > 0) {
       return [...installed.values()].map(model => ({
         id: model.id,
@@ -303,7 +354,7 @@ export async function discoverModels(
   }
   if (request.baseURL === undefined || request.baseURL.length === 0) {
     throw new LlmError(
-      `pi-ai ships no catalog for provider "${request.provider ?? ''}", so its models can only come from its`
+      `pi-ai ships no catalog for provider "${provider ?? ''}", so its models can only come from its`
       + " endpoint; set a baseURL, or enter this provider's models by hand",
       'DISCOVERY_FAILED',
     )
@@ -329,47 +380,62 @@ export async function discoverModels(
   // deployment-owned Authorization header when neither key exists.
   const stored = storedProfile?.()
   const supplied = request.apiKey ?? await stored?.resolveApiKey()
-  const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
+  // An empty key is the keyless intranet posture, not a credential fault:
+  // no Authorization / x-api-key header is sent at all.
+  const apiKey = supplied === undefined || supplied === '' ? undefined : usableProbeKey(supplied)
+  const tlsInsecureSkipVerify = request.tlsInsecureSkipVerify
+    ?? decoded.tlsInsecureSkipVerify
+    ?? stored?.tlsInsecureSkipVerify
+    ?? false
+  const customFetch = createCustomProviderFetch({
+    tlsInsecureSkipVerify,
+    stripAuthHeaders: apiKey === undefined,
+    allowLocalBridge: true,
+  })
   let response: Response
-  try {
-    const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
-    headers.set('accept', 'application/json')
-    if (api === 'anthropic-messages') {
-      headers.set('anthropic-version', ANTHROPIC_VERSION)
-      if (apiKey !== undefined) headers.set('x-api-key', apiKey)
-    } else if (apiKey !== undefined) {
-      headers.set('authorization', `Bearer ${apiKey}`)
-    }
-    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
-    response = await fetch(url, {
-      method: 'GET',
-      headers,
-      ...request.signal === undefined ? {} : { signal: request.signal },
-    })
-  } catch (error: unknown) {
-    if (request.signal?.aborted) {
-      throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
-    }
-    throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
-  }
-  if (!response.ok) {
-    throw new LlmError(
-      `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
-      'DISCOVERY_FAILED',
-      { status: response.status },
-    )
-  }
   let text: string
   try {
-    text = await readBounded(response, url)
-  } catch (error: unknown) {
-    // Cancellation during the body read rejects with the abort reason, which
-    // may be any value; the caller gets the same coded failure it would have
-    // for a cancellation before the request went out.
-    if (request.signal?.aborted) {
-      throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+    try {
+      const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+      headers.set('accept', 'application/json')
+      if (api === 'anthropic-messages') {
+        headers.set('anthropic-version', ANTHROPIC_VERSION)
+        if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+      } else if (apiKey !== undefined) {
+        headers.set('authorization', `Bearer ${apiKey}`)
+      }
+      for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
+      response = await customFetch(url, {
+        method: 'GET',
+        headers,
+        ...request.signal === undefined ? {} : { signal: request.signal },
+      })
+    } catch (error: unknown) {
+      if (request.signal?.aborted) {
+        throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+      }
+      throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
     }
-    throw error
+    if (!response.ok) {
+      throw new LlmError(
+        `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
+        'DISCOVERY_FAILED',
+        { status: response.status },
+      )
+    }
+    try {
+      text = await readBounded(response, url)
+    } catch (error: unknown) {
+      // Cancellation during the body read rejects with the abort reason, which
+      // may be any value; the caller gets the same coded failure it would have
+      // for a cancellation before the request went out.
+      if (request.signal?.aborted) {
+        throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+      }
+      throw error
+    }
+  } finally {
+    customFetch.close()
   }
   let body: unknown
   try {

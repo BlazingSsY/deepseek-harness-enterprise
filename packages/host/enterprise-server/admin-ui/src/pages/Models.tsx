@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { App as AntApp, Button, Input, Segmented, Space, Switch, Table, Tag, Tooltip } from 'antd'
+import { App as AntApp, Button, Input, Modal, Segmented, Space, Switch, Table, Tag, Tooltip } from 'antd'
 import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { api, errorText, type Model, type ProbeOutcome, type Visibility } from '../api.ts'
+import {
+  api, errorText, type Model, type ModelProbeInput, type ModelUpdateInput, type ProbeOutcome, type RuntimeSettings, type Visibility,
+} from '../api.ts'
 import { LoadError, Mono, PageHead, Panel, runBatch, StatStrip, useLoad } from '../components.tsx'
 import { formatTime, formatTokens, gatewayOf } from '../format.ts'
 import { ModelDrawer } from './ModelDrawer.tsx'
@@ -29,6 +31,13 @@ export function ModelsPage(): ReactNode {
   const { message, modal, notification } = AntApp.useApp()
   const query = useMemo(() => new URLSearchParams(location.search), [])
   const models = useLoad(signal => api<Model[]>('/models', { signal }))
+  const settings = useLoad(signal => api<RuntimeSettings>('/settings', { signal }))
+  const [providerOverride, setProviderOverride] = useState<string>()
+  const [providerEditing, setProviderEditing] = useState(false)
+  const [providerDraft, setProviderDraft] = useState('')
+  const [providerError, setProviderError] = useState<string>()
+  const [providerBusy, setProviderBusy] = useState(false)
+  const providerName = providerOverride ?? settings.data?.providerDisplayName ?? '机载'
   const initial = query.get('status')
   const [status, setStatus] = useState<StatusFilter>(initial === 'online' || initial === 'offline' ? initial : 'all')
   const [visibility, setVisibility] = useState<VisibilityFilter>('any')
@@ -52,13 +61,15 @@ export function ModelsPage(): ReactNode {
   const text = search.trim().toLowerCase()
   const rows = all.filter(model => (status === 'all' || model.status === status)
     && (visibility === 'any' || model.visibility === visibility)
-    && (text === '' || [model.id, model.displayName ?? '', model.upstreamBaseUrl, model.upstreamModel].some(value => value.toLowerCase().includes(text))))
+    && (text === '' || [model.id, model.displayName ?? '', model.description, model.upstreamBaseUrl, model.upstreamModel].some(value => value.toLowerCase().includes(text))))
   const picked = all.filter(model => selected.includes(model.id))
   const online = all.filter(model => model.status === 'online').length
   const restricted = all.filter(model => model.visibility !== 'all').length
 
   const probe = async (model: Model): Promise<ProbeOutcome> => {
-    const outcome = await api<ProbeOutcome>(modelPath(model.id, '/probe'), { method: 'POST', body: {} })
+    // An empty body probes the stored URL and key, so the cross-origin key guard never applies here.
+    const body: ModelProbeInput = {}
+    const outcome = await api<ProbeOutcome>(modelPath(model.id, '/probe'), { method: 'POST', body })
     setProbes(previous => ({ ...previous, [model.id]: outcome }))
     return outcome
   }
@@ -67,10 +78,18 @@ export function ModelsPage(): ReactNode {
     setBusy('probe:' + model.id)
     try {
       const outcome = await probe(model)
+      const status = outcome.ok
+        ? outcome.supportsImage === true
+          ? '连通正常 · 多模态：文本、图片'
+          : outcome.supportsImage === false
+            ? '连通正常 · 纯文本：文本'
+            : '连通正常'
+        : '连通失败'
       notification[outcome.ok ? 'success' : 'error']({
-        message: `${model.id}：${outcome.ok ? '连通正常' : '连通失败'}`,
+        message: `${model.id}：${status}`,
         description: `${outcome.detail}，耗时 ${String(outcome.latencyMs)} ms`,
       })
+      if (outcome.ok) models.reload()
     } catch (error) {
       void message.error(errorText(error))
     } finally {
@@ -85,13 +104,16 @@ export function ModelsPage(): ReactNode {
       if (!(await probe(model)).ok) failed += 1
     })
     setBusy(undefined)
+    models.reload()
     failed += result.failures.length
     if (failed === 0) void message.success(`${String(targets.length)} 个模型全部连通`)
     else void message.warning(`${String(targets.length)} 个模型中有 ${String(failed)} 个未连通`)
   }
 
-  const setModelStatus = (model: Model, next: Model['status']): Promise<unknown> =>
-    api(modelPath(model.id), { method: 'PATCH', body: { status: next } })
+  const setModelStatus = (model: Model, next: Model['status']): Promise<unknown> => {
+    const body: ModelUpdateInput = { status: next }
+    return api(modelPath(model.id), { method: 'PATCH', body })
+  }
 
   const toggle = (model: Model): void => {
     const next = model.status === 'online' ? 'offline' : 'online'
@@ -133,6 +155,36 @@ export function ModelsPage(): ReactNode {
     })
   }
 
+  const openProviderEditor = (): void => {
+    setProviderDraft(providerName)
+    setProviderError(undefined)
+    setProviderEditing(true)
+  }
+
+  const saveProviderName = async (): Promise<void> => {
+    const trimmed = providerDraft.trim()
+    if (trimmed.length === 0) {
+      setProviderError('请输入客户端供应商显示名称')
+      return
+    }
+    if (trimmed.length > 40) {
+      setProviderError('名称长度不能超过 40 个字符')
+      return
+    }
+    setProviderBusy(true)
+    setProviderError(undefined)
+    try {
+      const next = await api<RuntimeSettings>('/settings', { method: 'PATCH', body: { providerDisplayName: trimmed } })
+      setProviderOverride(next.providerDisplayName)
+      setProviderEditing(false)
+      void message.success('客户端供应商名称已保存并生效')
+    } catch (error) {
+      setProviderError(errorText(error))
+    } finally {
+      setProviderBusy(false)
+    }
+  }
+
   const remove = (model: Model): void => {
     modal.confirm({
       title: `删除模型 ${model.id}？`, content: '模型配置、上游 Key 与授权关系将一并删除，无法恢复。', okText: '删除', okButtonProps: { danger: true },
@@ -150,12 +202,17 @@ export function ModelsPage(): ReactNode {
   }
 
   return (
-    <div className="page">
+    <div className="page page-wide">
       <PageHead
         title="模型目录"
         actions={<Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing('new') }}>新建模型</Button>}
       />
       <LoadError loaded={models} />
+      <div className="provider-bar" role="group" aria-label="客户端供应商名称">
+        <span className="provider-bar-label">客户端供应商名称：</span>
+        <strong>{providerName}</strong>
+        <Button size="small" onClick={openProviderEditor}>修改名称</Button>
+      </div>
       <StatStrip
         stats={[
           { label: '全部模型', value: all.length, badge: '已接入', active: status === 'all', onClick: () => { setStatus('all'); setSearch('') } },
@@ -198,19 +255,33 @@ export function ModelsPage(): ReactNode {
         )}
       >
         <Table<Model>
-          rowKey="id" dataSource={rows} loading={models.loading && models.data === undefined} scroll={{ x: 1110 }}
-          rowSelection={{ selectedRowKeys: selected, onChange: (keys) => { setSelected(keys.map(String)) } }}
+          rowKey="id" dataSource={rows} loading={models.loading && models.data === undefined} scroll={{ x: 1582 }}
+          rowSelection={{ columnWidth: 64, selectedRowKeys: selected, onChange: (keys) => { setSelected(keys.map(String)) } }}
           pagination={{ defaultPageSize: 20, hideOnSinglePage: true, showTotal: total => `共 ${String(total)} 个模型` }}
           columns={[
             {
-              title: '模型', width: 176, render: (_, model) => (
+              title: '模型', width: 220, render: (_, model) => (
                 <div className="stacked">
                   <button type="button" className="cell-link mono" onClick={() => { setEditing(model) }}>{model.id}</button>
                   {model.displayName !== null && <small>{model.displayName}</small>}
                 </div>
               ),
             },
-            { title: '上游', ellipsis: true, render: (_, model) => <div className="stacked" title={model.upstreamBaseUrl}><Mono>{model.upstreamBaseUrl.replace(/^https?:\/\//u, '')}</Mono><small className="mono">{model.upstreamModel}</small></div> },
+            {
+              title: '输入模态', width: 108, render: (_, model) => (
+                <Tag color={model.capabilities.image ? 'blue' : 'default'}>
+                  {model.capabilities.image ? '文本、图片' : '文本'}
+                </Tag>
+              ),
+            },
+            {
+              title: '模型描述', width: 190, ellipsis: true, render: (_, model) => (
+                <Tooltip title={model.description === '' ? '暂无描述' : model.description}>
+                  <span>{model.description === '' ? '—' : model.description}</span>
+                </Tooltip>
+              ),
+            },
+            { title: '上游', width: 200, ellipsis: true, render: (_, model) => <div className="stacked" title={model.upstreamBaseUrl}><Mono>{model.upstreamBaseUrl.replace(/^https?:\/\//u, '')}</Mono><small className="mono">{model.upstreamModel}</small></div> },
             {
               title: '能力', width: 186, render: (_, model) => (
                 <Space size={4}>
@@ -262,6 +333,20 @@ export function ModelsPage(): ReactNode {
         target={rotating} onClose={() => { setRotating(undefined) }}
         onSaved={() => { setRotating(undefined); setSelected([]); models.reload() }}
       />
+      <Modal
+        title="修改客户端供应商名称" open={providerEditing} width={460} okText="保存" confirmLoading={providerBusy}
+        destroyOnHidden onCancel={() => { setProviderEditing(false) }} onOk={() => { void saveProviderName() }}
+        afterClose={() => { setProviderError(undefined) }}
+      >
+        <p className="muted">客户端模型选择下拉菜单与设置页中展示的企业模型分组名称，修改保存后客户端自动热同步生效。</p>
+        <Input
+          aria-label="客户端供应商显示名称" maxLength={40} showCount value={providerDraft}
+          status={providerError === undefined ? undefined : 'error'}
+          onChange={(event) => { setProviderDraft(event.target.value); setProviderError(undefined) }}
+          onPressEnter={() => { void saveProviderName() }}
+        />
+        {providerError !== undefined && <p className="field-error" role="alert">{providerError}</p>}
+      </Modal>
     </div>
   )
 }

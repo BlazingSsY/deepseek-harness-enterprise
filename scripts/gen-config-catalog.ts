@@ -1036,12 +1036,13 @@ export function computeConfigCatalogOutputs(scanRoot: string = root): ReadonlyMa
       readFileSync(resolve(scanRoot, 'scripts/translation-pairing.manifest.json'), 'utf8'),
     )),
   }
-  const en = render(entries, 'en')
-  const zh = rewriteTranslationLinkLocales(
+  const normalizeNewlines = (text: string): string => text.replace(/\r\n?/gu, '\n')
+  const en = normalizeNewlines(render(entries, 'en'))
+  const zh = normalizeNewlines(rewriteTranslationLinkLocales(
     render(entries, 'zh'),
     { ...context, sourcePath: PATHS.zh },
     languageSwitcherTargets(PATHS.source),
-  ).content
+  ).content)
   return new Map([
     [PATHS.source, en],
     [PATHS.zh, zh],

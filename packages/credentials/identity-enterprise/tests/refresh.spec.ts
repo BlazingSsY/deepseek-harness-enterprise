@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -60,7 +60,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-async function boot(stored?: typeof STORED) {
+async function boot(stored?: typeof STORED, persistSession = true) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-refresh-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const path = join(home, '.credentials.yaml')
@@ -79,7 +79,7 @@ async function boot(stored?: typeof STORED) {
   }
   const signedIn = vi.fn()
   ctx.on('enterprise-identity/signed-in', signedIn)
-  const identity = ctx.plugin(EnterpriseIdentity)
+  const identity = ctx.plugin(EnterpriseIdentity, { persistSession })
   cleanups.push(() => identity.dispose())
   await identity
   return { ctx, path, signedIn }
@@ -157,6 +157,7 @@ it('removes a grant issued for a different authentication base before making any
 it.each([
   ['refresh_token_invalid', 401, 'session-expired'],
   ['account_disabled', 403, 'account-disabled'],
+  ['password_change_required', 403, 'session-expired'],
 ] as const)('account-T9 deletes the stored grant on %s', async (code, status, errorCode) => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(rejectedRefresh(code, status))
   const { ctx, signedIn } = await boot({ ...STORED, refreshExpiresAt: Date.now() - 60_000 })
@@ -238,4 +239,46 @@ it('account-T12 parallel accessToken calls share one rotation and both receive t
   await expect(Promise.all([first, second])).resolves.toEqual(['fixture-access-2', 'fixture-access-2'])
   expect(fetcher).toHaveBeenCalledTimes(3)
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-refresh-2' } })
+})
+
+it('account-T58 refreshes an in-memory session from memory without writing credentials', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json({
+      ...ROTATED, accessToken: 'fixture-login-access', refreshToken: 'fixture-login-refresh', accessExpiresAt: Date.now() + 1,
+    }))
+    .mockResolvedValueOnce(Response.json({
+      ...ROTATED, accessToken: 'fixture-memory-rotated-access', refreshToken: 'fixture-memory-rotated-refresh',
+    }))
+  const { ctx, path } = await boot(undefined, false)
+
+  await ctx.enterpriseIdentity.startSignIn(INPUT)
+  await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-memory-rotated-access')
+  await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-memory-rotated-access')
+
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher).toHaveBeenNthCalledWith(3, AUTH_BASE + '/refresh', expect.objectContaining({
+    method: 'POST', body: '{"refreshToken":"fixture-login-refresh"}',
+  }))
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(ctx.credentials.readRecord(KEY)).resolves.toBeUndefined()
+})
+
+it('maps a 403 password_change_required refresh to session-expired for an in-memory session', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json({
+      ...ROTATED, accessToken: 'fixture-login-access', refreshToken: 'fixture-login-refresh',
+      accessExpiresAt: Date.now() + 1, refreshExpiresAt: Date.now() - 60_000,
+    }))
+    .mockResolvedValueOnce(rejectedRefresh('password_change_required', 403))
+  const { ctx, path } = await boot(undefined, false)
+
+  await ctx.enterpriseIdentity.startSignIn(INPUT)
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'expired' })
+  expect(ctx.enterpriseIdentity.getState()).toMatchObject({
+    status: 'signed-out', profile: null, attempt: { phase: 'failed', errorCode: 'session-expired' },
+  })
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(ctx.credentials.readRecord(KEY)).resolves.toBeUndefined()
 })

@@ -26,8 +26,6 @@
  * @module @deepseek-ai/dsh-fs-sandbox
  */
 
-import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import type { Config as LocalConfig } from '@deepseek-ai/dsh-fs-local'
@@ -36,10 +34,9 @@ import type {
   FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsInfo, FsMoveOutcome,
   FsPathInfo, FsTarget, FsVersion, FsWriteIntent, FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
-import { writableRoots } from '@deepseek-ai/dsh-sandbox'
+import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder, writableRoots } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
-import { isPathUnder } from './containment.ts'
 
 /**
  * Plugin config: the local backend's knobs verbatim (`cwd` resolution default
@@ -71,26 +68,17 @@ export class SandboxedFileSystem extends LocalFileSystem {
     return this.defaultMode
   }
 
-  private hostedWorkspaceFenceRoot(): string | undefined {
-    const raw = process.env['DSH_WORKSPACE_ROOT']?.trim()
-    return raw ? raw : undefined
-  }
-
   private async canonicalFenceRoot(): Promise<string | undefined> {
-    const raw = this.hostedWorkspaceFenceRoot()
-    if (raw === undefined) return undefined
-    try {
-      return await realpath(raw)
-    } catch {
-      return resolve(raw)
-    }
+    const raw = hostedWorkspaceRoot()
+    return raw === undefined ? undefined : canonicalizePathForFence(raw)
   }
 
   private async assertInsideWorkspaceFence(target: FsTarget, operation: string): Promise<FsTarget> {
     const fenceRoot = await this.canonicalFenceRoot()
     if (fenceRoot === undefined) return target
     const fresh = await this.resolve(target.displayPath)
-    if (!(await isPathUnder(fresh.targetKey, fenceRoot))) {
+    const physical = await canonicalizePathForFence(fresh.targetKey)
+    if (!(await isPathUnder(physical, fenceRoot))) {
       throw new FsError(
         `cannot ${operation} "${target.displayPath}": file access denied outside hosted workspace root`,
         'FS_SANDBOX_DENIED',
@@ -108,7 +96,8 @@ export class SandboxedFileSystem extends LocalFileSystem {
     const fenceRoot = await this.canonicalFenceRoot()
     if (fenceRoot !== undefined) {
       const resolved = await this.resolve(path, opts)
-      if (!(await isPathUnder(resolved.targetKey, fenceRoot))) {
+      const physical = await canonicalizePathForFence(resolved.targetKey)
+      if (!(await isPathUnder(physical, fenceRoot))) {
         throw new FsError(
           `cannot stat "${path}": file access denied outside hosted workspace root`,
           'FS_SANDBOX_DENIED',

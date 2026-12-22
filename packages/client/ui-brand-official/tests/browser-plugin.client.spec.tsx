@@ -5,6 +5,7 @@ import { cleanup, render } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { apply, inject } from '../src/client/index.ts'
 import { OfficialBrandMark, OfficialBrandName } from '../src/client/Brand.tsx'
+import { OFFICIAL_BRAND_NAME } from '../src/client/locales.ts'
 import { apply as hostApply } from '../src/index.ts'
 
 afterEach(() => {
@@ -70,9 +71,10 @@ describe('official browser-brand plugin', () => {
     for (const hole of HOLES) expect(after.slots.entries(hole)).toHaveLength(1)
   })
 
-  it('renders the 机载 mark in every requested presentation', () => {
+  it('renders the pure square emblem in every requested presentation', () => {
+    expect(OFFICIAL_BRAND_NAME).toBe('JZ Harness')
     // The name renders the shell-supplied product title as plain text; the
-    // shell owns the divider and typography, so the occupant adds no chrome.
+    // shell owns the spacing and typography, so the occupant adds no chrome.
     const name = render(<OfficialBrandName title="机载Harness办公助手" />)
     expect(name.container.textContent).toBe('机载Harness办公助手')
     expect(name.container.children).toHaveLength(0)
@@ -85,18 +87,25 @@ describe('official browser-brand plugin', () => {
     const squareImg = square.container.querySelector('img')
     expect(squareImg?.getAttribute('width')).toBe('34')
     expect(squareImg?.getAttribute('height')).toBe('34')
+    expect(squareImg?.getAttribute('alt')).toBe('')
     square.unmount()
 
     const rail = render(<OfficialBrandMark size={24} variant="square" />)
     expect(rail.container.querySelector('img')?.getAttribute('width')).toBe('24')
+    expect(rail.container.querySelector('img')?.getAttribute('height')).toBe('24')
     rail.unmount()
 
-    // The sidebar shell requests 20px (LGO-06), matching its own fallback logo.
-    const wide = render(<OfficialBrandMark size={20} variant="horizontal" />)
+    // The sidebar shell pairs the 24px square emblem with the product title.
+    const wide = render(<OfficialBrandMark size={24} variant="horizontal" />)
     const wideImg = wide.container.querySelector('img')
-    expect(wideImg?.getAttribute('height')).toBe('20')
-    // The horizontal artwork keeps its ~3.23:1 ratio: 20px tall ≈ 65px wide.
-    expect(wideImg?.getAttribute('width')).toBe('65')
-    expect(wideImg?.getAttribute('src')).not.toBe(squareImg?.getAttribute('src'))
+    expect(wideImg?.getAttribute('height')).toBe('24')
+    expect(wideImg?.getAttribute('width')).toBe('24')
+    expect(wideImg?.getAttribute('alt')).toBe('')
+    expect(wideImg?.getAttribute('src')).toBe(squareImg?.getAttribute('src'))
+    wide.unmount()
+
+    const hosted = render(<OfficialBrandMark size={24} className="host-mark" />)
+    expect(hosted.container.querySelector('img')?.className).toContain('host-mark')
+    hosted.unmount()
   })
 })

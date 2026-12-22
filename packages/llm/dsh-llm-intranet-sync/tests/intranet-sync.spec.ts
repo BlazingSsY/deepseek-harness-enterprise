@@ -1,23 +1,46 @@
 /** Gateway routing, discovery failures, and request metadata through the real adapter. */
 
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { afterEach, beforeEach, expect, it, vi, type TestContext } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { EnterpriseModelCapability, SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import { EnterpriseIdentityError, type EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise'
 import LlmRuntime, { BlockAssembler, createToolResultMessage, createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import * as IntranetSync from '../src/index.ts'
-import { probeIntranetModels } from '../src/discovery.ts'
-import { gatewayBase } from '../src/config.ts'
+import { IntranetDiscoveryError, probeIntranetCatalog, probeIntranetModels } from '../src/discovery.ts'
+import { Config, gatewayBase } from '../src/config.ts'
+import { gatewayCredentials } from '../src/gateway-credentials.ts'
 import { SAFE_USER_ID_RE, UserModelCache } from '../src/model-cache.ts'
 import { IntranetSyncController } from '../src/sync-controller.ts'
+import type { IntranetCatalogSnapshot, IntranetDiscoveredModel } from '../src/types.ts'
 import { gateway, signedIn, textReply, toolReply } from './gateway.ts'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const native = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...native,
+    readFile: vi.fn((...args: Parameters<typeof native.readFile>) => native.readFile(...args)),
+  }
+})
+vi.mock('node:path', async (importOriginal) => {
+  const native = await importOriginal<typeof import('node:path')>()
+  return { ...native, dirname: vi.fn((path: string) => native.dirname(path)) }
+})
+vi.mock('@deepseek-ai/dsh-atomic-write', async (importOriginal) => {
+  const native = await importOriginal<typeof import('@deepseek-ai/dsh-atomic-write')>()
+  return {
+    ...native,
+    writeFileAtomic: vi.fn((...args: Parameters<typeof native.writeFileAtomic>) => native.writeFileAtomic(...args)),
+  }
+})
 
 const realSetTimeout = globalThis.setTimeout
 const realClearTimeout = globalThis.clearTimeout
@@ -38,6 +61,7 @@ beforeEach(async () => {
 afterEach(async () => {
   const cleanups = testCleanups.splice(0).reverse()
   for (const cleanup of cleanups) await cleanup()
+  vi.unstubAllEnvs()
   if (hadDshHome) process.env.DSH_HOME = previousDshHome
   else delete process.env.DSH_HOME
   await rm(dshHome, { force: true, maxRetries: 10, recursive: true, retryDelay: 20 })
@@ -128,6 +152,32 @@ it('T16 publishes a removed model at the configured refresh interval', async (te
   expect(updated.mock.calls).toEqual([['intranet']])
 })
 
+it('T60 replaces the catalog and cache when model grants are revoked and added', async (test) => {
+  const { ctx, fetchSpy, updated, controller } = await mountedCatalog(test)
+  fetchSpy.mockResolvedValueOnce(listing('A', 'C'))
+  expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 2 })
+  expect(await modelIds(ctx)).toEqual(['A', 'C'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([{ id: 'A', inputModalities: ['text'] }, { id: 'C', inputModalities: ['text'] }])
+
+  updated.mockClear()
+  fetchSpy.mockResolvedValueOnce(listing('D'))
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(await modelIds(ctx)).toEqual(['D'])
+  expect(updated.mock.calls).toEqual([['intranet']])
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([{ id: 'D', inputModalities: ['text'] }])
+})
+
+it('T61 mounts IntranetModels as a Cordis plugin and removes it with the sync plugin fiber', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'A' }] }
+  const ctx = await host(test, server.baseUrl)
+  const fiber = await ctx.plugin(IntranetSync, {})
+  expect(ctx.get('intranetModels')).toBeInstanceOf(IntranetSync.IntranetModels)
+  await fiber.dispose()
+  expect(ctx.get('intranetModels')).toBeUndefined()
+})
+
 it('T17 keeps quiet when two listings describe the same effective capabilities', async (test) => {
   const { ctx, fetchSpy, updated } = await mountedCatalog(test)
   fetchSpy.mockResolvedValueOnce(Response.json({ data: [
@@ -144,6 +194,8 @@ it.for([
   { field: 'context', change: { contextLength: 65536 }, info: { context: { contextWindow: 65536 } } },
   { field: 'output', change: { maxOutputTokens: 2048 }, info: { defaultMaxTokens: 2048 } },
   { field: 'image input', change: { capabilities: { image: true } }, info: { inputModalities: ['text', 'image'] } },
+  { field: 'image modalities', change: { input_modalities: ['text', 'image'] }, info: { inputModalities: ['text', 'image'] } },
+  { field: 'description', change: { description: 'Updated description' }, info: { description: 'Updated description' } },
   { field: 'reasoning', change: { capabilities: { reasoning: true } }, info: { reasoning: { efforts: expect.any(Array) as unknown[] } } },
 ])('T17 publishes a changed $field for an existing model', async ({ change, info }, test) => {
   const { ctx, fetchSpy, updated } = await mountedCatalog(test)
@@ -436,12 +488,12 @@ it.for([false, true])('T10 discards a late startup response across sign-out (sam
   expect(fetchSpy).toHaveBeenCalledTimes(again ? 2 : 1)
 })
 
-it('discovers from embedded configuration on activation and defaults to a 30-minute refresh', async (test) => {
+it('discovers from embedded configuration on activation and defaults to a 3-minute refresh', async (test) => {
   const { ctx, endpoint, fetchSpy } = await timedGateway(test)
   await ctx.plugin(IntranetSync, {})
   expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({ method: 'GET' }))
   expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual(['model'])
-  await vi.advanceTimersByTimeAsync(1_799_999)
+  await vi.advanceTimersByTimeAsync(179_999)
   expect(fetchSpy).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(1)
   expect(fetchSpy).toHaveBeenCalledTimes(2)
@@ -524,10 +576,38 @@ it('streams a tool call and preserves the tool/result relationship on the next r
   ])
   expect(server.requests[2]?.body).toMatchObject({ messages })
   expect(server.requests.every(request => request.authorization === 'Bearer fixture-access')).toBe(true)
-  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024, inputModalities: ['text'] })
 })
 
-it('uses embedded model capabilities when discovery supplies only the id', async (test) => {
+it('keeps intranet inference direct with its client key when a desktop loopback bridge is online', async (test) => {
+  const server = await gateway(test)
+  let bridgeHits = 0
+  const bridge = createHttpServer((request: IncomingMessage, response: ServerResponse) => {
+    bridgeHits += 1
+    request.resume()
+    response.writeHead(500, { 'content-type': 'application/json' })
+    response.end('{}')
+  })
+  test.onTestFinished(() => new Promise<void>((resolve, reject) => {
+    bridge.close((error) => { if (error) reject(error); else resolve() })
+    bridge.closeAllConnections()
+  }))
+  await new Promise<void>(resolve => bridge.listen(0, '127.0.0.1', resolve))
+  const address = bridge.address()
+  if (address === null || typeof address === 'string') throw new Error('bridge did not bind')
+  vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_URL', `http://127.0.0.1:${String(address.port)}/local-llm-forward`)
+  vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_TOKEN', 'bridge-token-test')
+
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, {})
+  const result = await generate(ctx, { messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] })] })
+  expect(result.finish).toEqual({ kind: 'stop' })
+  expect(bridgeHits).toBe(0)
+  expect(server.requests.map(request => request.path)).toEqual(['/v1/models', '/v1/chat/completions'])
+  expect(server.requests[1]).toMatchObject({ authorization: 'Bearer fixture-access', clientKey: 'k-fixture' })
+})
+
+it('uses embedded capacity fallbacks while absent upstream modalities default to text', async (test) => {
   const server = await gateway(test)
   server.listing = { data: [{ id: 'model' }] }
   const ctx = await host(test, `${server.baseUrl}/v1/`, [{
@@ -535,7 +615,7 @@ it('uses embedded model capabilities when discovery supplies only the id', async
     capabilities: { tools: true, image: true, reasoning: false },
   }])
   const fiber = await ctx.plugin(IntranetSync, {})
-  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 32768 }, defaultMaxTokens: 2048, inputModalities: ['text', 'image'] })
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 32768 }, defaultMaxTokens: 2048, inputModalities: ['text'] })
   await fiber.dispose()
   expect(ctx.llm.listProviders()).toEqual([])
   await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })).rejects.toMatchObject({ code: 'NO_DISCOVERY' })
@@ -543,6 +623,7 @@ it('uses embedded model capabilities when discovery supplies only the id', async
 
 it('sends a declared image through the Host attachment service and retains discovered capacity', async (test) => {
   const server = await gateway(test)
+  server.listing = { data: [{ id: 'model', context_window: 8192, max_tokens: 1024, description: ' Vision model ', input_modalities: ['text', 'image'] }] }
   const ctx = await host(test, server.baseUrl, [{
     id: 'model', contextLength: 32768,
     capabilities: { tools: true, image: true, reasoning: false },
@@ -562,7 +643,7 @@ it('sends a declared image through the Host attachment service and retains disco
     { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
   ])
   expect(server.requests[1]?.body).toMatchObject({ messages: [expect.objectContaining({ content })] })
-  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024 })
+  expect(await ctx.llm.resolveModelInfo('intranet', 'model')).toMatchObject({ context: { contextWindow: 8192 }, defaultMaxTokens: 1024, inputModalities: ['text', 'image'], description: 'Vision model' })
 })
 
 it('reports HTTP failure facts and leaves the initial catalog empty after discovery fails', async (test) => {
@@ -577,6 +658,7 @@ it('reports HTTP failure facts and leaves the initial catalog empty after discov
   expect((await ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet' })).map(model => model.id)).toEqual(['model'])
   expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual([])
   await expect(ctx.llm.discoverModels(IntranetSync.name, { baseURL: 'http://other.invalid' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
+  await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'other' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
   await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet', api: 'anthropic-messages' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
   await expect(ctx.llm.discoverModels(IntranetSync.name, { provider: 'intranet', apiKey: 'k-obsolete' })).rejects.toMatchObject({ code: 'INVALID_DISCOVERY' })
 })
@@ -650,6 +732,7 @@ it('normalizes HTTPS domain gateway bases while preserving the portless domain h
   expect(gatewayBase('https://harness.jz/v1/')).toBe(domainGatewayV1)
   expect(gatewayBase('https://harness.jz:443')).toBe(domainGatewayV1)
   expect(gatewayBase('https://gw.intra.test:8443/v1')).toBe('https://gw.intra.test:8443/v1')
+  expect(() => gatewayBase('not a url')).toThrow(/absolute HTTP\(S\) URL/)
 })
 
 it('classifies DNS resolution failures distinctly from refused connections and other transport failures', async (test) => {
@@ -776,12 +859,14 @@ it.for(['unchanged', 'switch-user', 'signed-out', 'fresh'] as const)('T13 decide
   expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access'), ...(outcome === 'fresh' ? [dual('chat/completions', 'replacement')] : [])])
 })
 
-it.for([{ status: 401, code: 'client_key_invalid' }, { status: 403, code: 'account_disabled' }])(
+it.for([{ status: 401, code: 'client_key_invalid' }, { status: 403, code: 'account_disabled' }, { status: 403, code: 'password_change_required' }])(
   'T13 handles $code without replaying the request', async ({ status, code }, test) => {
     const { server, identity, stream, wire } = await route(test)
     server.chatErrors.push({ status, code })
     expect((await stream()).finish.kind).toBe('error')
-    expect(identity.invalidateAccessToken.mock.calls).toEqual(code === 'account_disabled' ? [['fixture-access', code]] : [])
+    expect(identity.invalidateAccessToken.mock.calls).toEqual(
+      code === 'account_disabled' || code === 'password_change_required' ? [['fixture-access', code]] : [],
+    )
     expect(wire().slice(1)).toEqual([dual('chat/completions', 'fixture-access')])
   },
 )
@@ -881,8 +966,8 @@ it('T36–39 merges capabilities field by field, keeps the first id and warns on
   await expect(model('A')).resolves.toMatchObject({ name: 'Gateway A', context: { contextWindow: 32768 }, defaultMaxTokens: 512, inputModalities: ['text'] })
   expect((await model('A')).reasoning).toBeUndefined()
   expect((await model('R1')).reasoning).toBeUndefined()
-  await expect(model('B')).resolves.toMatchObject({ name: 'B', context: { contextWindow: 131072 }, defaultMaxTokens: 16384 })
-  await expect(model('C')).resolves.toMatchObject({ name: 'Embedded', context: { contextWindow: 65536 }, defaultMaxTokens: 4096, inputModalities: ['text', 'image'] })
+  await expect(model('B')).resolves.toMatchObject({ name: 'B', context: { contextWindow: 131072 }, defaultMaxTokens: 16384, inputModalities: ['text'] })
+  await expect(model('C')).resolves.toMatchObject({ name: 'Embedded', context: { contextWindow: 65536 }, defaultMaxTokens: 4096, inputModalities: ['text'] })
   expect((await model('C')).reasoning).toBeDefined()
   for (const field of ['contextLength', 'maxOutputTokens', 'image', 'reasoning']) {
     expect(warn.mock.calls.some(args => args.join(' ').includes('intranet.capability.invalid') && args.join(' ').includes(field))).toBe(true)
@@ -891,6 +976,93 @@ it('T36–39 merges capabilities field by field, keeps the first id and warns on
   expect(found).toContainEqual(expect.objectContaining({ id: 'think', reasoning: true, inputModalities: ['text', 'image'] }))
   identity.profile = undefined
   await expect(ctx.llm.listModels('intranet')).resolves.toEqual([])
+})
+
+it('normalizes discovery image capabilities, input modalities, and bounded descriptions', async (test) => {
+  const server = await gateway(test)
+  server.listing = { data: [
+    { id: 'caps-true', capabilities: { image: true }, description: '  Caps description  ' },
+    { id: 'caps-false', capabilities: { image: false }, input_modalities: ['text', 'image'], description: '   ' },
+    { id: 'snake', input_modalities: ['text', 'image'], description: 42 },
+    { id: 'camel', inputModalities: ['image'] },
+    { id: 'plain' },
+    { id: 'invalid-cap', capabilities: { image: 'yes' }, description: 'x'.repeat(600) },
+    null,
+    'ignored',
+    { id: 123 },
+  ] }
+  const onInvalidCapability = vi.fn()
+  const models = await probeIntranetModels({
+    baseURL: server.baseUrl, accessToken: 'fixture-access', clientKey: 'k-fixture',
+    discoveryTimeoutMs: 3000, onInvalidCapability,
+  })
+  expect(models).toEqual([
+    { id: 'caps-true', inputModalities: ['text', 'image'], description: 'Caps description' },
+    { id: 'caps-false', inputModalities: ['text'] },
+    { id: 'snake', inputModalities: ['text', 'image'] },
+    { id: 'camel', inputModalities: ['text', 'image'] },
+    { id: 'plain', inputModalities: ['text'] },
+    { id: 'invalid-cap', inputModalities: ['text'], description: 'x'.repeat(500) },
+  ])
+  expect(onInvalidCapability).toHaveBeenCalledWith('invalid-cap', 'image')
+})
+
+it('parses enriched models-map listings with stable key and id alignment', async (test) => {
+  const server = await gateway(test)
+  server.listing = { models: {
+    alias: { id: 'canonical', description: 'Alias description', input_modalities: ['text', 'image'] },
+    primitive: 'ignored',
+    '': { id: 'fallback', description: 'Fallback description' },
+  } }
+  const models = await probeIntranetModels({
+    baseURL: server.baseUrl, accessToken: 'fixture-access', clientKey: 'k-fixture',
+    discoveryTimeoutMs: 3000,
+  })
+  expect(models).toEqual([
+    { id: 'alias', inputModalities: ['text', 'image'], description: 'Alias description' },
+    { id: 'fallback', inputModalities: ['text'], description: 'Fallback description' },
+  ])
+})
+
+it('republishes and rewrites the cache when only model metadata changes', async (test) => {
+  const { ctx, fetchSpy, controller, updated } = await mountedCatalog(test)
+  fetchSpy.mockResolvedValueOnce(Response.json({ data: [
+    { id: 'A', description: 'Old description', input_modalities: ['text', 'image'] },
+    { id: 'B' },
+  ] }))
+  expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 2 })
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(await ctx.llm.resolveModelInfo('intranet', 'A')).toMatchObject({
+    inputModalities: ['text', 'image'], description: 'Old description',
+  })
+  expect((await ctx.llm.listModels('intranet')).find(model => model.id === 'A')).toMatchObject({
+    inputModalities: ['text', 'image'], description: 'Old description',
+  })
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toMatchObject([
+    { id: 'A', inputModalities: ['text', 'image'], description: 'Old description' },
+    { id: 'B', inputModalities: ['text'] },
+  ])
+
+  updated.mockClear()
+  fetchSpy.mockResolvedValueOnce(Response.json({ data: [
+    { id: 'A', description: 'New description', input_modalities: ['text', 'image'] },
+    { id: 'B' },
+  ] }))
+  expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 2 })
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(await ctx.llm.resolveModelInfo('intranet', 'A')).toMatchObject({ description: 'New description' })
+  expect((await ctx.llm.listModels('intranet')).find(model => model.id === 'A')).toMatchObject({ description: 'New description' })
+
+  updated.mockClear()
+  fetchSpy.mockResolvedValueOnce(listing('A', 'B'))
+  expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 2 })
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(await ctx.llm.resolveModelInfo('intranet', 'A')).toMatchObject({ inputModalities: ['text'] })
+  expect(await ctx.llm.resolveModelInfo('intranet', 'A')).not.toHaveProperty('description')
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([
+    { id: 'A', inputModalities: ['text'] },
+    { id: 'B', inputModalities: ['text'] },
+  ])
 })
 
 it.for(['signed-out', 'expired', 'disabled'] as const)('maps explicit discovery identity %s to an authentication failure', async (reason, test) => {
@@ -1106,6 +1278,43 @@ it('T30 triggers a single GET /v1/models when two concurrent sessions are reject
   await settleHeldRefresh(ctx, held, updated)
 })
 
+it('T64 catches a rejected model-rejected refresh, logs a warning, and keeps the stream intact', async (test) => {
+  const { server, identity, ctx } = await catalogWithModels(test, ['A', 'B'])
+  const warn = vi.spyOn(ctx.logger, 'warn')
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  test.onTestFinished(() => {
+    process.off('unhandledRejection', onUnhandled)
+    warn.mockRestore()
+  })
+  let tokenReads = 0
+  identity.accessToken.mockImplementation(async () => {
+    tokenReads += 1
+    if (tokenReads > 1) throw new Error('fixture identity backend unavailable')
+    return 'fixture-access'
+  })
+  server.replies.push([
+    JSON.stringify({ error: { code: 'model_not_permitted', message: 'private detail' } }),
+    '[DONE]',
+  ])
+
+  const result = await generate(ctx, { model: 'A', messages: [] })
+  expect(result.finish).toMatchObject({
+    kind: 'error',
+    failure: { code: 'MODEL_NOT_FOUND', status: 403, serverCode: 'model_not_permitted' },
+  })
+  await expect.poll(() =>
+    warn.mock.calls.some(args => args[0] === 'intranet.sync.model-rejected.failed'),
+  ).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(unhandled).toEqual([])
+  const rejectionWarnings = warn.mock.calls.filter(args => args[0] === 'intranet.sync.model-rejected.failed')
+  expect(rejectionWarnings).toHaveLength(1)
+  expect(rejectionWarnings[0]?.[1]).toMatchObject({ message: 'fixture identity backend unavailable' })
+  expect(tokenReads).toBe(2)
+})
+
 async function mountWithController(
   ctx: Context,
   settings: IntranetSync.IntranetSyncConfig = {},
@@ -1129,6 +1338,7 @@ it('T31 falls back to the user cache on offline startup with full capabilities a
       {
         id: 'A',
         displayName: 'Model A',
+        description: ' Multimodal description ',
         contextLength: 32768,
         maxOutputTokens: 2048,
         capabilities: { image: true, reasoning: true },
@@ -1156,9 +1366,10 @@ it('T31 falls back to the user cache on offline startup with full capabilities a
         contextWindow: 32768,
         maxTokens: 2048,
         inputModalities: ['text', 'image'],
+        description: 'Multimodal description',
         reasoning: true,
       },
-      { id: 'B' },
+      { id: 'B', inputModalities: ['text'] },
     ],
   })
   expect(rawCache).not.toContain('fixture-access')
@@ -1186,7 +1397,11 @@ it('T31 falls back to the user cache on offline startup with full capabilities a
     context: { contextWindow: 32768 },
     defaultMaxTokens: 2048,
     inputModalities: ['text', 'image'],
+    description: 'Multimodal description',
     reasoning: { efforts: expect.any(Array) as unknown[] },
+  })
+  expect((await ctx2.llm.listModels('intranet')).find(model => model.id === 'A')).toMatchObject({
+    inputModalities: ['text', 'image'], description: 'Multimodal description',
   })
   expect(identity2.accessToken).toHaveBeenCalledTimes(1)
 
@@ -1242,7 +1457,59 @@ it.for([
   expect(controller.catalogStatus()).toBe('ok')
   await settleTimed(dispose())
   const overwritten: unknown = JSON.parse(await readFile(cacheFile, 'utf8'))
-  expect(overwritten).toEqual({ schema: 1, models: [{ id: 'recovered' }] })
+  expect(overwritten).toEqual({ schema: 1, models: [{ id: 'recovered', inputModalities: ['text'] }] })
+})
+
+it('loads legacy cache entries without modalities or description as text-only models', async (test) => {
+  const cacheDir = join(dshHome, 'cache', 'intranet-models')
+  const cacheFile = join(cacheDir, 'usr_legacy.json')
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+  await writeFile(cacheFile, JSON.stringify({ schema: 1, models: [{ id: 'legacy', name: 'Legacy' }] }), 'utf8')
+  const identity = signedIn()
+  if (identity.profile === undefined) throw new Error('missing fixture profile')
+  identity.profile = { ...identity.profile, userId: 'usr_legacy' as EnterpriseUserId }
+  const { ctx, fetchSpy } = await timedGateway(test, identity)
+  fetchSpy.mockRejectedValueOnce(new TypeError('offline fixture failure'))
+  const { controller } = await mountWithController(ctx)
+  expect(controller.catalogStatus()).toBe('cached')
+  const resolved = await ctx.llm.resolveModelInfo('intranet', 'legacy')
+  expect(resolved).toMatchObject({ name: 'Legacy', inputModalities: ['text'] })
+  expect(resolved).not.toHaveProperty('description')
+  expect((await ctx.llm.listModels('intranet'))[0]).not.toHaveProperty('description')
+})
+
+it('normalizes cached descriptions and rejects malformed cache metadata', async () => {
+  const cacheDir = join(dshHome, 'cache', 'intranet-models')
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+  const cache = new UserModelCache()
+  await cache.write('usr_meta', [
+    { id: 'A', inputModalities: ['text', 'image'], description: '  Trimmed  ' },
+    { id: 'B', inputModalities: ['text'], description: '   ' },
+    { id: 'C' },
+    { id: 'A', name: 'Duplicate' },
+  ])
+  expect(await cache.read('usr_meta')).toEqual([
+    { id: 'A', inputModalities: ['text', 'image'], description: 'Trimmed' },
+    { id: 'B', inputModalities: ['text'] },
+    { id: 'C', inputModalities: ['text'] },
+  ])
+  await cache.write('usr_long', [{ id: 'L', inputModalities: ['text'], description: 'x'.repeat(600) }])
+  expect((await cache.read('usr_long'))?.[0]?.description).toHaveLength(500)
+  const warn = vi.fn()
+  const reader = new UserModelCache({ warn })
+  const invalid = [
+    { schema: 1, models: [{ id: 'A', inputModalities: 'text' }] },
+    { schema: 1, models: [{ id: 'A', inputModalities: [42] }] },
+    { schema: 1, models: [{ id: 'A', inputModalities: ['audio'] }] },
+    { schema: 1, models: [{ id: 'A', description: 42 }] },
+    { schema: 1, models: { id: 'A' } },
+  ]
+  for (const [index, payload] of invalid.entries()) {
+    const userId = `usr_invalid_${String(index)}`
+    await writeFile(join(cacheDir, `${userId}.json`), JSON.stringify(payload), 'utf8')
+    expect(await reader.read(userId)).toBeUndefined()
+  }
+  expect(warn).toHaveBeenCalled()
 })
 
 it('T34 keeps the cache consistent and avoids duplicate broadcasts or rewrites when unchanged', async (test) => {
@@ -1262,7 +1529,7 @@ it('T34 keeps the cache consistent and avoids duplicate broadcasts or rewrites w
   expect(writeSpy).not.toHaveBeenCalled()
   await settleTimed(dispose())
   const cached: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_fixture.json'), 'utf8'))
-  expect(cached).toEqual({ schema: 1, models: [{ id: 'A' }, { id: 'B' }] })
+  expect(cached).toEqual({ schema: 1, models: [{ id: 'A', inputModalities: ['text'] }, { id: 'B', inputModalities: ['text'] }] })
 })
 
 it('T35 isolates per-user caches when sign-out and another user sign-in overlap cache writes', async (test) => {
@@ -1318,8 +1585,8 @@ it('T35 isolates per-user caches when sign-out and another user sign-in overlap 
 
   const file1: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_one.json'), 'utf8'))
   const file2: unknown = JSON.parse(await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_two.json'), 'utf8'))
-  expect(file1).toEqual({ schema: 1, models: [{ id: 'A' }] })
-  expect(file2).toEqual({ schema: 1, models: [{ id: 'B' }] })
+  expect(file1).toEqual({ schema: 1, models: [{ id: 'A', inputModalities: ['text'] }] })
+  expect(file2).toEqual({ schema: 1, models: [{ id: 'B', inputModalities: ['text'] }] })
 
   const offlineIdentity = signedIn()
   offlineIdentity.profile = profile2
@@ -1349,14 +1616,14 @@ it('RL-37 rejects unsafe userId values in UserModelCache and serializes same-use
 
   for (const valid of ['usr_01', 'user.name-1_2', 'a'.repeat(64)]) {
     await cache.write(valid, [{ id: 'M' }])
-    expect(await cache.read(valid)).toEqual([{ id: 'M' }])
+    expect(await cache.read(valid)).toEqual([{ id: 'M', inputModalities: ['text'] }])
   }
 
   await Promise.all([
     cache.write('usr_seq', [{ id: 'first' }]),
     cache.write('usr_seq', [{ id: 'second' }]),
   ])
-  expect(await cache.read('usr_seq')).toEqual([{ id: 'second' }])
+  expect(await cache.read('usr_seq')).toEqual([{ id: 'second', inputModalities: ['text'] }])
 })
 
 async function captureRejection(work: Promise<unknown>): Promise<unknown> {
@@ -1599,7 +1866,7 @@ it('model-access-T17: isolates per-user catalogs on account switch without leaki
 
   expect(ctx.intranetModels.catalogStatus()).toBe('ok')
   expect(await modelIds(ctx)).toEqual(['A'])
-  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A' }])
+  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A', inputModalities: ['text'] }])
 
   identity.profile = undefined
   ctx.emit('enterprise-identity/signed-out', 'user')
@@ -1652,7 +1919,7 @@ it('model-access-T19: stays never-fetched with empty models when new user initia
   const ctx = await host(test, 'https://gateway.intra.test', [], identity)
   await ctx.plugin(IntranetSync, {})
   expect(await modelIds(ctx)).toEqual(['A'])
-  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A' }])
+  await expect.poll(() => new UserModelCache().read(profile1.userId)).toEqual([{ id: 'A', inputModalities: ['text'] }])
 
   identity.profile = undefined
   ctx.emit('enterprise-identity/signed-out', 'user')
@@ -1728,7 +1995,7 @@ it('model-access-T21: discards a late previous-user response even when fetch ign
 
   expect(ctx.intranetModels.catalogStatus()).toBe('ok')
   expect(await modelIds(ctx)).toEqual(['B'])
-  await expect.poll(() => new UserModelCache().read(profile2.userId)).toEqual([{ id: 'B' }])
+  await expect.poll(() => new UserModelCache().read(profile2.userId)).toEqual([{ id: 'B', inputModalities: ['text'] }])
 })
 
 function systemPolicyFixture(
@@ -1786,7 +2053,7 @@ it('T56 routes discovery and inference through lockedGatewayBase and filters cat
     '/v1/models',
   ])
 
-  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-a' }, { id: 'model-b' }])
+  await expect.poll(() => new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-a', inputModalities: ['text'] }, { id: 'model-b', inputModalities: ['text'] }])
 })
 
 it('T57 exposes an empty catalog without NO_ADAPTER when offline user cache has zero overlap with allowedModelIds', async (test) => {
@@ -1802,7 +2069,7 @@ it('T57 exposes an empty catalog without NO_ADAPTER when offline user cache has 
   expect(controller.catalogStatus()).toBe('cached')
   expect(ctx.llm.listProviders().map(provider => provider.id)).toContain('intranet')
   await expect(ctx.llm.listModels('intranet')).resolves.toEqual([])
-  expect(await new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-b' }])
+  expect(await new UserModelCache().read('usr_fixture')).toEqual([{ id: 'model-b', inputModalities: ['text'] }])
   await dispose()
 
   // Relaxing systemPolicy.allowedModelIds on a later restart immediately exposes the preserved cache entry.
@@ -1884,4 +2151,604 @@ it('T59 keeps the filtered catalog consistent across consecutive refreshes witho
   expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
   expect(await modelIds(ctx)).toEqual(['model-a'])
   expect(updated.mock.calls).toEqual([['intranet']])
+})
+
+
+it('defaults the intranet provider display name to 机载', async (test) => {
+  expect(IntranetSync.Config({}).displayName).toBe('机载')
+  const server = await gateway(test)
+  server.listing = { data: [{ id: 'A' }] }
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, {})
+  expect(ctx.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('机载')
+})
+
+it('parses providerDisplayName from /v1/models trimmed and bounded, ignoring blank and non-string values', async (test) => {
+  const server = await gateway(test)
+  server.listing = { providerDisplayName: '  机载研发大模型  ', data: [{ id: 'A' }] }
+  const probe = { baseURL: server.baseUrl, accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 3000 }
+  await expect(probeIntranetCatalog(probe)).resolves.toEqual({
+    providerDisplayName: '机载研发大模型',
+    models: [{ id: 'A', inputModalities: ['text'] }],
+  })
+  server.listing = { providerDisplayName: 'x'.repeat(60), data: [{ id: 'A' }] }
+  expect((await probeIntranetCatalog(probe)).providerDisplayName).toHaveLength(40)
+  server.listing = { providerDisplayName: '   ', data: [{ id: 'A' }] }
+  expect(await probeIntranetCatalog(probe)).toEqual({ models: [{ id: 'A', inputModalities: ['text'] }] })
+  server.listing = { providerDisplayName: 42, data: [{ id: 'A' }] }
+  expect(await probeIntranetCatalog(probe)).toEqual({ models: [{ id: 'A', inputModalities: ['text'] }] })
+  expect(await probeIntranetModels(probe)).toEqual([{ id: 'A', inputModalities: ['text'] }])
+})
+
+it('republishes, updates the registered provider name, and rewrites cache when only providerDisplayName changes', async (test) => {
+  const server = await gateway(test)
+  server.listing = { providerDisplayName: '机载', data: [{ id: 'A' }] }
+  const ctx = await host(test, server.baseUrl)
+  await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+  expect(ctx.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('机载')
+  const updated = vi.fn()
+  ctx.on('llm/models-updated', updated)
+
+  server.listing = { providerDisplayName: '机载研发大模型', data: [{ id: 'A' }] }
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(ctx.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('机载研发大模型')
+  await expect.poll(async () => (await new UserModelCache().readCatalog('usr_fixture'))?.providerDisplayName)
+    .toBe('机载研发大模型')
+  await expect.poll(() => new UserModelCache().read('usr_fixture'))
+    .toEqual([{ id: 'A', inputModalities: ['text'] }])
+
+  updated.mockClear()
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(updated).not.toHaveBeenCalled()
+
+  server.listing = { data: [{ id: 'A' }] }
+  expect(await ctx.intranetModels.refresh(new AbortController().signal)).toEqual({ modelCount: 1 })
+  expect(updated.mock.calls).toEqual([['intranet']])
+  expect(ctx.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('机载')
+  await expect.poll(async () => await readFile(join(dshHome, 'cache', 'intranet-models', 'usr_fixture.json'), 'utf8'))
+    .toBe('{"schema":1,"models":[{"id":"A","inputModalities":["text"]}]}\n')
+})
+
+it('restores cached providerDisplayName on offline startup and falls back to config default when absent', async (test) => {
+  const server = await gateway(test)
+  server.listing = { providerDisplayName: 'Cached Enterprise Provider', data: [{ id: 'A' }] }
+  const ctx1 = await host(test, server.baseUrl)
+  const first = await mountWithController(ctx1)
+  expect(ctx1.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('Cached Enterprise Provider')
+  await first.dispose()
+  await expect.poll(async () => (await new UserModelCache().readCatalog('usr_fixture'))?.providerDisplayName)
+    .toBe('Cached Enterprise Provider')
+
+  server.status = 503
+  const ctx2 = await host(test, server.baseUrl)
+  const second = await mountWithController(ctx2)
+  expect(second.controller.catalogStatus()).toBe('cached')
+  expect(ctx2.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('Cached Enterprise Provider')
+  expect(await modelIds(ctx2)).toEqual(['A'])
+  await second.dispose()
+
+  await new UserModelCache().write('usr_fixture', [{ id: 'A' }])
+  const ctx3 = await host(test, server.baseUrl)
+  const third = await mountWithController(ctx3)
+  expect(third.controller.catalogStatus()).toBe('cached')
+  expect(ctx3.llm.listProviders().find(provider => provider.id === 'intranet')?.name).toBe('机载')
+  await third.dispose()
+})
+
+it('normalizes and validates cached providerDisplayName metadata', async () => {
+  const cacheDir = join(dshHome, 'cache', 'intranet-models')
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+  const cache = new UserModelCache()
+  await cache.write('usr_named', [{ id: 'A' }], `  ${'N'.repeat(60)}  `)
+  expect(await cache.readCatalog('usr_named')).toEqual({
+    providerDisplayName: 'N'.repeat(40),
+    models: [{ id: 'A', inputModalities: ['text'] }],
+  })
+  await cache.write('usr_blank_name', [{ id: 'A' }], '   ')
+  expect(await cache.readCatalog('usr_blank_name')).toEqual({ models: [{ id: 'A', inputModalities: ['text'] }] })
+  await writeFile(join(cacheDir, 'usr_bad_name.json'), JSON.stringify({
+    schema: 1, providerDisplayName: 42, models: [{ id: 'A' }],
+  }), 'utf8')
+  await writeFile(join(cacheDir, 'usr_empty_name.json'), JSON.stringify({
+    schema: 1, providerDisplayName: '   ', models: [{ id: 'A' }],
+  }), 'utf8')
+  const warn = vi.fn()
+  const reader = new UserModelCache({ warn })
+  expect(await reader.readCatalog('usr_bad_name')).toBeUndefined()
+  expect(await reader.readCatalog('usr_empty_name')).toBeUndefined()
+  expect(warn).toHaveBeenCalled()
+})
+
+describe('lane D coverage hardening', () => {
+  async function directController(
+    test: TestContext,
+    probe: (signal: AbortSignal) => Promise<IntranetCatalogSnapshot>,
+    options: {
+      config?: IntranetSync.IntranetSyncConfig
+      cache?: UserModelCache
+      onCatalogChanged?: () => void
+      identity?: ReturnType<typeof signedIn>
+    } = {},
+  ) {
+    const identity = options.identity ?? signedIn()
+    const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+    const controller = new IntranetSyncController(
+      ctx,
+      Config({ refreshIntervalMs: 60_000, ...options.config }),
+      probe,
+      () => new Map(),
+      options.cache ?? new UserModelCache(ctx.logger),
+      options.onCatalogChanged,
+    )
+    registerTestCleanup(test, () => controller.dispose())
+    return { ctx, identity, controller }
+  }
+
+  it('binds gateway credentials to the initiating account and maps every failure class', async () => {
+    const identity = signedIn()
+    const credentials = gatewayCredentials(identity as never)
+    await expect(credentials.accessToken()).resolves.toBe('fixture-access')
+
+    await expect(credentials.discover(async () => 'ok', AbortSignal.abort())).rejects.toMatchObject({ code: 'ABORTED' })
+
+    const aborting = new AbortController()
+    identity.accessToken.mockImplementationOnce(async () => { aborting.abort(); return 'late-token' })
+    await expect(credentials.discover(async () => 'ok', aborting.signal)).rejects.toMatchObject({ code: 'ABORTED' })
+
+    identity.accessToken.mockRejectedValueOnce(new EnterpriseIdentityError('network'))
+    await expect(credentials.discover(async () => 'ok', new AbortController().signal)).rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
+
+    const profile = identity.profile
+    identity.profile = undefined
+    await expect(credentials.discover(async () => 'ok', new AbortController().signal)).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+    identity.profile = profile
+
+    identity.accessToken.mockResolvedValueOnce('')
+    await expect(credentials.accessToken()).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+
+    identity.accessToken.mockImplementationOnce(async () => {
+      identity.profile = undefined
+      return 'detached-token'
+    })
+    await expect(credentials.accessToken()).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+    identity.profile = profile
+
+    const abortDuringSend = new AbortController()
+    await expect(credentials.discover(async () => {
+      abortDuringSend.abort()
+      throw new IntranetDiscoveryError(401, 'unauthorized')
+    }, abortDuringSend.signal)).rejects.toBeInstanceOf(IntranetDiscoveryError)
+
+    identity.accessToken.mockResolvedValueOnce('fixture-access')
+    await expect(credentials.discover(async () => {
+      identity.profile = undefined
+      throw new IntranetDiscoveryError(401, 'unauthorized')
+    }, new AbortController().signal)).rejects.toBeInstanceOf(IntranetDiscoveryError)
+  })
+
+  it('reads a non-record listing payload through its raw models map without a provider display name', async (test) => {
+    const server = await gateway(test)
+    server.listing = []
+    Reflect.defineProperty(Array.prototype, 'models', { configurable: true, value: { A: { id: 'A' } } })
+    test.onTestFinished(() => { Reflect.deleteProperty(Array.prototype, 'models') })
+    const snapshot = await probeIntranetCatalog({
+      baseURL: server.baseUrl, accessToken: 'fixture-access', clientKey: 'k-fixture', discoveryTimeoutMs: 3000,
+    })
+    expect(snapshot).toEqual({ models: [{ id: 'A', inputModalities: ['text'] }] })
+  })
+
+  it('maps pre-aborted and rejected manual refreshes into redacted RemoteErrors', async (test) => {
+    const { ctx, identity } = await catalogWithModels(test, ['A', 'B'])
+    const aborted = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(AbortSignal.abort())))
+    expect(aborted?.code).toBe('gateway/cancelled')
+
+    identity.accessToken.mockRejectedValueOnce(new Error('identity backend down'))
+    const failed = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+    expect(failed?.code).toBe('intranet/refresh-failed')
+    if (failed?.code !== 'intranet/refresh-failed') throw new Error('expected refresh failure')
+    expect(failed.details).toEqual({ reason: 'unavailable' })
+
+    identity.accessToken.mockRejectedValueOnce('plain string failure')
+    const nonError = remoteErrorOf(await captureRejection(ctx.intranetModels.refresh(new AbortController().signal)))
+    expect(nonError?.code).toBe('intranet/refresh-failed')
+    if (nonError?.code !== 'intranet/refresh-failed') throw new Error('expected refresh failure')
+    expect(nonError.details).toEqual({ reason: 'unavailable' })
+  })
+
+  it('maps a superseded signed-out manual refresh to intranet/not-signed-in', async (test) => {
+    const { ctx, identity, fetchSpy } = await mountedCatalog(test, { refreshIntervalMs: 60_000 })
+    const started = Promise.withResolvers<undefined>()
+    fetchSpy.mockImplementationOnce((_input, init) => {
+      started.resolve(undefined)
+      const signal = init?.signal
+      return new Promise<Response>((_resolve, reject) => {
+        const abort = () => { reject(new Error('aborted')) }
+        if (signal?.aborted) abort()
+        else signal?.addEventListener('abort', abort, { once: true })
+      })
+    })
+    const refreshed = captureRejection(ctx.intranetModels.refresh(new AbortController().signal))
+    await started.promise
+    identity.profile = undefined
+    ctx.emit('enterprise-identity/signed-out', 'user')
+    const error = remoteErrorOf(await refreshed)
+    expect(error?.code).toBe('intranet/not-signed-in')
+  })
+
+  it('maps a superseded refresh on an active account to intranet/refresh-failed reason superseded', async (test) => {
+    const { ctx, controller, fetchSpy } = await mountedCatalog(test, { refreshIntervalMs: 60_000 })
+    const started = Promise.withResolvers<undefined>()
+    const pending = Promise.withResolvers<Response>()
+    fetchSpy.mockImplementationOnce(() => { started.resolve(undefined); return pending.promise })
+    const refreshed = captureRejection(ctx.intranetModels.refresh(new AbortController().signal))
+    await started.promise
+    const account = Reflect.get(controller, 'account') as { lifetime: AbortController }
+    account.lifetime.abort()
+    pending.resolve(listing('A', 'B'))
+    const error = remoteErrorOf(await refreshed)
+    expect(error?.code).toBe('intranet/refresh-failed')
+    if (error?.code !== 'intranet/refresh-failed') throw new Error('expected refresh failure')
+    expect(error.details).toEqual({ reason: 'superseded' })
+  })
+
+  it('skips provider re-registration when the adapter registration handle is unavailable', async (test) => {
+    const server = await gateway(test)
+    const ctx = await host(test, server.baseUrl)
+    const registerSpy = vi.spyOn(ctx.llm, 'registerAdapter').mockReturnValueOnce(undefined as never)
+    test.onTestFinished(() => { registerSpy.mockRestore() })
+    await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+    expect(ctx.intranetModels.catalogStatus()).toBe('ok')
+  })
+
+  it('derives model input and reasoning fallbacks for cached models missing modalities', async (test) => {
+    const embedded: EnterpriseModelCapability[] = [
+      { id: 'img', contextLength: 4096, maxOutputTokens: 1024, capabilities: { tools: true, image: true, reasoning: true } },
+      { id: 'noimg', contextLength: 4096, maxOutputTokens: 1024, capabilities: { tools: true, image: false, reasoning: false } },
+    ]
+    const identity = signedIn()
+    const ctx = await host(test, 'https://gateway.intra.test', embedded, identity)
+    const cachedModels: IntranetDiscoveredModel[] = [
+      { id: 'plain' },
+      { id: 'r1' },
+      { id: 'img' },
+      { id: 'noimg' },
+      { id: 'explicit', inputModalities: ['text'], reasoning: false },
+    ]
+    const readSpy = vi.spyOn(UserModelCache.prototype, 'readCatalog').mockResolvedValue({ models: cachedModels })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('offline fixture failure'))
+    test.onTestFinished(() => {
+      readSpy.mockRestore()
+      fetchSpy.mockRestore()
+    })
+    const { controller, dispose } = await mountWithController(ctx, { refreshIntervalMs: 60_000 })
+    expect(controller.catalogStatus()).toBe('cached')
+    expect(await ctx.llm.resolveModelInfo('intranet', 'plain')).toMatchObject({ name: 'plain', inputModalities: ['text'] })
+    expect((await ctx.llm.resolveModelInfo('intranet', 'r1')).reasoning).toBeDefined()
+    expect(await ctx.llm.resolveModelInfo('intranet', 'img')).toMatchObject({ inputModalities: ['text', 'image'] })
+    expect((await ctx.llm.resolveModelInfo('intranet', 'img')).reasoning).toBeDefined()
+    expect(await ctx.llm.resolveModelInfo('intranet', 'noimg')).toMatchObject({ inputModalities: ['text'] })
+    expect((await ctx.llm.resolveModelInfo('intranet', 'noimg')).reasoning).toBeUndefined()
+    expect(await ctx.llm.resolveModelInfo('intranet', 'explicit')).toMatchObject({ inputModalities: ['text'] })
+    await dispose()
+  })
+
+  it('logs a rejected scheduled refresh without leaking an unhandled rejection', async (test) => {
+    const identity = signedIn()
+    let failing = false
+    const { ctx, controller } = await directController(test, async () => {
+      if (failing) throw new Error('timer probe failure')
+      return { models: [{ id: 'A' }] }
+    }, { identity, config: { refreshIntervalMs: 20 } })
+    const error = vi.spyOn(ctx.logger, 'error')
+    test.onTestFinished(() => { error.mockRestore() })
+    await controller.start()
+    failing = true
+    await expect.poll(() => error.mock.calls.length, { timeout: 2000 }).toBeGreaterThan(0)
+    expect(error.mock.calls.some(args => args[0] === 'intranet model refresh failed')).toBe(true)
+    await controller.dispose()
+  })
+
+  it('redacts every cache write failure shape in the controller warning', async (test) => {
+    const cases: Array<{ failure: string | Error | { code?: string | number } | null; suffix: string }> = [
+      { failure: Object.assign(new Error('disk full'), { code: 'ENOSPC' }), suffix: 'code=ENOSPC' },
+      { failure: 'raw string failure', suffix: 'code=WRITE_FAILED' },
+      { failure: null, suffix: 'code=WRITE_FAILED' },
+      { failure: {}, suffix: 'code=WRITE_FAILED' },
+      { failure: { code: 42 }, suffix: 'code=WRITE_FAILED' },
+      { failure: { code: '' }, suffix: 'code=WRITE_FAILED' },
+    ]
+    for (const { failure, suffix } of cases) {
+      const ctx = await host(test, 'https://gateway.intra.test', [], signedIn())
+      const warn = vi.spyOn(ctx.logger, 'warn')
+      const cache = new UserModelCache(ctx.logger)
+      vi.spyOn(cache, 'writeCatalog').mockImplementationOnce(async () => { throw failure })
+      const controller = new IntranetSyncController(
+        ctx, Config({ refreshIntervalMs: 60_000 }),
+        async () => ({ models: [{ id: 'A' }] }),
+        () => new Map(),
+        cache,
+      )
+      await controller.start()
+      await controller.dispose()
+      const logs = warn.mock.calls.flat().join(' ')
+      expect(logs).toContain('intranet.cache.write_failed')
+      expect(logs).toContain(suffix)
+      warn.mockRestore()
+    }
+  })
+
+  it('warns with INVALID_USER_ID when cache read fails and keeps syncing unavailable', async (test) => {
+    const identity = signedIn()
+    if (identity.profile === undefined) throw new Error('missing profile')
+    identity.profile = { ...identity.profile, userId: 'bad/user' as EnterpriseUserId }
+    const { ctx, controller } = await directController(test, async () => {
+      throw new LlmError('offline', 'DISCOVERY_FAILED')
+    }, { identity })
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    test.onTestFinished(() => { warn.mockRestore() })
+    await controller.start()
+    expect(controller.catalogStatus()).toBe('never-fetched')
+    const logs = warn.mock.calls.flat().join(' ')
+    expect(logs).toContain('intranet.cache.corrupted')
+    expect(logs).toContain('code=INVALID_USER_ID')
+  })
+
+  it('covers sign-in guards, account replacement notification, and pre-aborted sync signals', async (test) => {
+    const { ctx, identity, controller } = await directController(test, async () => ({ models: [{ id: 'A' }] }))
+    const updated = vi.fn()
+    ctx.on('llm/models-updated', updated)
+    await controller.start()
+    expect(controller.catalogStatus()).toBe('ok')
+
+    if (identity.profile === undefined) throw new Error('missing profile')
+    ctx.emit('enterprise-identity/signed-in', { ...identity.profile, userId: 'usr_other' as EnterpriseUserId })
+    expect(controller.catalogStatus()).toBe('ok')
+
+    updated.mockClear()
+    const nextProfile = { ...identity.profile, userId: 'usr_second' as EnterpriseUserId }
+    identity.profile = nextProfile
+    await ctx.parallel('enterprise-identity/signed-in', nextProfile)
+    expect(updated).toHaveBeenCalled()
+
+    await expect(controller.sync('manual', AbortSignal.abort())).resolves.toEqual({ status: 'cancelled' })
+
+    let checks = 0
+    const flakySignal = new AbortController().signal
+    Object.defineProperty(flakySignal, 'aborted', { get: () => { checks += 1; return checks > 1 } })
+    await expect(controller.sync('manual', flakySignal)).resolves.toEqual({ status: 'cancelled' })
+    expect(checks).toBeGreaterThanOrEqual(2)
+    await controller.dispose()
+  })
+
+  it('discards a successful probe when the current account changed mid-flight', async (test) => {
+    const identity = signedIn()
+    let immediate = true
+    const deferred = Promise.withResolvers<IntranetCatalogSnapshot>()
+    const started = Promise.withResolvers<undefined>()
+    const { controller } = await directController(test, () => {
+      if (immediate) return Promise.resolve({ models: [{ id: 'A' }] })
+      started.resolve(undefined)
+      return deferred.promise
+    }, { identity })
+    await controller.start()
+    immediate = false
+    const syncing = controller.sync()
+    await started.promise
+    if (identity.profile === undefined) throw new Error('missing profile')
+    identity.profile = { ...identity.profile, userId: 'usr_changed' as EnterpriseUserId }
+    deferred.resolve({ models: [{ id: 'B' }] })
+    await expect(syncing).resolves.toEqual({ status: 'superseded' })
+  })
+
+  it('discards an aborted account probe as superseded when the account is still current', async (test) => {
+    const identity = signedIn()
+    let immediate = true
+    const deferred = Promise.withResolvers<IntranetCatalogSnapshot>()
+    const started = Promise.withResolvers<undefined>()
+    const { controller } = await directController(test, () => {
+      if (immediate) return Promise.resolve({ models: [{ id: 'A' }] })
+      started.resolve(undefined)
+      return deferred.promise
+    }, { identity })
+    await controller.start()
+    immediate = false
+    const syncing = controller.sync()
+    await started.promise
+    const account = Reflect.get(controller, 'account') as { lifetime: AbortController }
+    account.lifetime.abort()
+    deferred.resolve({ models: [{ id: 'B' }] })
+    await expect(syncing).resolves.toEqual({ status: 'superseded' })
+  })
+
+  it('propagates manual-refresh rejections as Errors and handles non-Error rejections', async (test) => {
+    const identity = signedIn()
+    let failure: string | Error | undefined
+    const { controller } = await directController(test, async () => {
+      if (failure !== undefined) throw failure
+      return { models: [{ id: 'A' }] }
+    }, { identity })
+    await controller.start()
+    failure = new Error('probe explosion')
+    await expect(controller.sync('manual', new AbortController().signal)).rejects.toThrow('probe explosion')
+    failure = 'plain failure'
+    await expect(controller.sync('manual', new AbortController().signal)).rejects.toThrow('plain failure')
+  })
+
+  it('discards a cache read that settles after sign-out', async (test) => {
+    const identity = signedIn()
+    const cacheReadStarted = Promise.withResolvers<undefined>()
+    const releaseCacheRead = Promise.withResolvers<undefined>()
+    const cache = new UserModelCache()
+    vi.spyOn(cache, 'readCatalog').mockImplementation(async () => {
+      cacheReadStarted.resolve(undefined)
+      await releaseCacheRead.promise
+      return undefined
+    })
+    const ctx = await host(test, 'https://gateway.intra.test', [], identity)
+    const controller = new IntranetSyncController(
+      ctx, Config({ refreshIntervalMs: 60_000 }),
+      async () => { throw new LlmError('offline', 'DISCOVERY_FAILED') },
+      () => new Map(),
+      cache,
+    )
+    registerTestCleanup(test, () => controller.dispose())
+    const starting = controller.start()
+    await cacheReadStarted.promise
+    ctx.emit('enterprise-identity/signed-out', 'user')
+    releaseCacheRead.resolve(undefined)
+    await starting
+    expect(controller.catalogStatus()).toBe('signed-out')
+    await controller.dispose()
+  })
+
+  it('logs notify callback and listener failures without breaking sync', async (test) => {
+    const { ctx, controller } = await directController(test, async () => ({ models: [{ id: 'A' }] }), {
+      onCatalogChanged: () => { throw new Error('registration update failed') },
+    })
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    test.onTestFinished(() => { warn.mockRestore() })
+    await controller.start()
+    expect(warn.mock.calls.flat().join(' ')).toContain('intranet provider registration update failed')
+
+    const emitCtx = await host(test, 'https://gateway.intra.test', [], signedIn())
+    const emitWarn = vi.spyOn(emitCtx.logger, 'warn')
+    const emitSpy = vi.spyOn(emitCtx, 'emit').mockImplementation(() => { throw new Error('catalog listener failed') })
+    const emitController = new IntranetSyncController(
+      emitCtx, Config({ refreshIntervalMs: 60_000 }),
+      async () => ({ models: [{ id: 'A' }] }),
+      () => new Map(),
+      new UserModelCache(emitCtx.logger),
+    )
+    registerTestCleanup(test, () => emitController.dispose())
+    await emitController.start()
+    expect(emitWarn.mock.calls.flat().join(' ')).toContain('intranet catalog update listener failed')
+    emitSpy.mockRestore()
+    emitWarn.mockRestore()
+  })
+
+  it('rejects activation without enterpriseConfig before registering a route', async () => {
+    const ctx = new Context()
+    await expect(IntranetSync.apply(ctx, {})).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
+  })
+
+  it('leaves request headers untouched for providers other than the configured intranet route', async (test) => {
+    const server = await gateway(test)
+    const ctx = await host(test, server.baseUrl)
+    await ctx.plugin(IntranetSync, { refreshIntervalMs: 60_000 })
+    const headers = new Headers()
+    const result = ctx.waterfall('llm-pi-ai/request-headers', {
+      provider: 'other', model: 'm', baseURL: 'https://example.test',
+    } as never, headers, () => headers)
+    expect(result).toBe(headers)
+    expect(headers.get('x-dsh-client-key')).toBeNull()
+  })
+
+  it('ignores sign-out without an account and treats spurious abort codes as unavailable', async (test) => {
+    const signedOutIdentity = signedIn()
+    signedOutIdentity.profile = undefined
+    const signedOut = await directController(test, async () => ({ models: [{ id: 'A' }] }), { identity: signedOutIdentity })
+    await signedOut.controller.start()
+    signedOut.ctx.emit('enterprise-identity/signed-out', 'user')
+    expect(signedOut.controller.catalogStatus()).toBe('signed-out')
+    await expect(signedOut.controller.discover()).resolves.toEqual([{ id: 'A' }])
+
+    const identity = signedIn()
+    let failure: LlmError | undefined
+    const active = await directController(test, async () => {
+      if (failure !== undefined) throw failure
+      return { models: [{ id: 'A' }] }
+    }, { identity })
+    await active.controller.start()
+    failure = new LlmError('spurious abort', 'ABORTED')
+    await expect(active.controller.sync('manual', new AbortController().signal)).resolves.toEqual({ status: 'unavailable' })
+    failure = new LlmError('missing credential', 'MISSING_CREDENTIAL')
+    await expect(active.controller.sync('manual', new AbortController().signal)).resolves.toEqual({ status: 'unavailable' })
+  })
+
+  it('keeps cached status transitions quiet when refreshed data is unchanged', async (test) => {
+    const identity = signedIn()
+    let offline = true
+    const snapshot: IntranetCatalogSnapshot = { models: [{ id: 'A' }] }
+    const cache = new UserModelCache()
+    const readSpy = vi.spyOn(cache, 'readCatalog').mockResolvedValue({ models: [{ id: 'A' }] })
+    const writeSpy = vi.spyOn(cache, 'writeCatalog')
+    test.onTestFinished(() => {
+      readSpy.mockRestore()
+      writeSpy.mockRestore()
+    })
+    const { controller } = await directController(test, async () => {
+      if (offline) throw new LlmError('offline', 'DISCOVERY_FAILED')
+      return snapshot
+    }, { identity, cache })
+    await controller.start()
+    expect(controller.catalogStatus()).toBe('cached')
+    offline = false
+    expect(await controller.sync()).toEqual({ status: 'ok', modelCount: 1 })
+    expect(writeSpy).not.toHaveBeenCalled()
+    expect(controller.catalogStatus()).toBe('ok')
+  })
+
+  it('covers model-cache read error mapping, path validation, and write recovery branches', async () => {
+    const warn = vi.fn()
+    const cache = new UserModelCache({ warn })
+    vi.mocked(readFile).mockRejectedValueOnce(new Error('raw read failure'))
+    expect(await cache.read('usr_read_fail')).toBeUndefined()
+    expect(warn.mock.calls.flat().join(' ')).toContain('code=READ_ERROR')
+
+    warn.mockClear()
+    vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+    expect(await cache.read('usr_read_code')).toBeUndefined()
+    expect(warn.mock.calls.flat().join(' ')).toContain('code=EACCES')
+
+    vi.mocked(dirname).mockReturnValueOnce('/tampered-cache-path')
+    await expect(cache.read('usr_dir_mismatch')).rejects.toThrow(/invalid cache path/i)
+
+    const scoped = new UserModelCache(undefined, dshHome)
+    await scoped.write('usr_scoped', [{ id: 'A' }])
+    expect(await scoped.read('usr_scoped')).toEqual([{ id: 'A', inputModalities: ['text'] }])
+
+    const file = join(dshHome, 'cache', 'intranet-models', 'usr_chain.json')
+    const writes = Reflect.get(cache, 'writes') as Map<string, Promise<void>>
+    writes.set(file, Promise.reject(new Error('previous write failed')))
+    await cache.write('usr_chain', [{ id: 'A' }])
+    expect(await cache.read('usr_chain')).toEqual([{ id: 'A', inputModalities: ['text'] }])
+
+    vi.mocked(writeFileAtomic).mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }))
+    await expect(cache.write('usr_atomic_fail', [{ id: 'A' }])).rejects.toThrow('disk full')
+    expect(writes.has(join(dshHome, 'cache', 'intranet-models', 'usr_atomic_fail.json'))).toBe(false)
+    await cache.write('usr_atomic_fail', [{ id: 'A' }])
+    expect(await cache.read('usr_atomic_fail')).toEqual([{ id: 'A', inputModalities: ['text'] }])
+
+    vi.mocked(writeFileAtomic).mockRejectedValueOnce(Object.assign(new Error('first failed'), { code: 'ENOSPC' }))
+    const firstWrite = cache.write('usr_race', [{ id: 'A' }])
+    const secondWrite = cache.write('usr_race', [{ id: 'B' }])
+    await expect(firstWrite).rejects.toThrow('first failed')
+    await secondWrite
+    expect(await cache.read('usr_race')).toEqual([{ id: 'B', inputModalities: ['text'] }])
+  })
+
+  it('rejects malformed cached model entries across every sanitizer branch', async () => {
+    const cacheDir = join(dshHome, 'cache', 'intranet-models')
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+    const warn = vi.fn()
+    const reader = new UserModelCache({ warn })
+    const payloads = [
+      { schema: 1, models: [null] },
+      { schema: 1, models: [{ id: 'A', name: 42 }] },
+      { schema: 1, models: [{ id: 'A', name: '' }] },
+      { schema: 1, models: [{ id: 'A', contextWindow: 0 }] },
+      { schema: 1, models: [{ id: 'A', contextWindow: 'bad' }] },
+      { schema: 1, models: [{ id: 'A', maxTokens: -5 }] },
+      { schema: 1, models: [{ id: 'A', reasoning: 'yes' }] },
+      null,
+      [],
+    ]
+    for (const [index, payload] of payloads.entries()) {
+      const userId = `usr_malformed_${String(index)}`
+      await writeFile(join(cacheDir, `${userId}.json`), JSON.stringify(payload), 'utf8')
+      expect(await reader.read(userId)).toBeUndefined()
+    }
+    expect(warn).toHaveBeenCalled()
+  })
 })

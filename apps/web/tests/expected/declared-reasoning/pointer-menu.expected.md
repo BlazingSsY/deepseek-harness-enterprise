@@ -10,3 +10,4 @@
       - menuitemradio "Acme Think"
       - menuitemradio "Acme Swift" [checked]
       - menuitemradio "Acme Lite"
+  - button "自定义模型"

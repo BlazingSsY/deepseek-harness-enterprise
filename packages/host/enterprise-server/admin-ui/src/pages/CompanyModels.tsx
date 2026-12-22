@@ -338,7 +338,7 @@ export function CompanyModelsDrawer({
     const remainingIds = remainingForNarrow.map(entry => entry.id)
     const narrowedIds = [...narrowedAll].sort()
     const nextScopedIds = [...granted].sort()
-    const companyIdsToUpdate = targetCompanyIds.filter((cid) =>
+    const companyIdsToUpdate = targetCompanyIds.filter(cid =>
       scopedModels.some((model) => {
         const had = cid === company.id ? baselineGranted.has(model.id) : model.grants.includes(cid)
         return had !== granted.has(model.id)

@@ -537,6 +537,11 @@ declare class Session {
     projections?: readonly SessionMessageProjection[],
     ): Session;
   /**
+   * Read a detached current snapshot of this Session's events asynchronously.
+   * @returns a frozen event array in append order.
+   */
+  events(): Promise<readonly SessionEvent[]>;
+  /**
    * Return the immutable event stored at one exact sequence number.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
@@ -872,6 +877,17 @@ Source: [`packages/session/session-audit-jsonl/src/index.ts`](../../packages/ses
 Host service backing the generated `ctx.remote.session` namespace.
 
 ```ts cordis-catalog
+/**
+ * Release every resident Agent, Session, and derived cache for one Session
+ * and its live subagent descendants, then broadcast one `api-session/removed`
+ * event per released identity so connected Clients drop the rows instead of
+ * reclassifying them as Ungrouped. A live Agent is disposed through its
+ * factory handle; a stale Session without an Agent is detached directly.
+ * @param sessionId - Session identity being permanently deleted.
+ * @returns resolution after all resident state is released and announced.
+ */
+async evictSession(sessionId: SessionId): Promise<void>
+
 /**
  * Resolve or resume one ordinary Session for another Host API domain.
  * @param sessionId - Session identity whose Agent owns the operation.
@@ -1214,6 +1230,16 @@ async flush(session: Session): Promise<boolean>
  * @returns the session, or undefined when no live session has that id.
  */
 get(id: SessionId): Session | undefined
+
+/**
+ * Remove one live session from the store by id. An announced session emits
+ * its paired `session/disposed` event; a session whose creation dispatch or
+ * append is still unwinding defers removal until that synchronous boundary
+ * completes, matching the detach capability returned by `enter`.
+ * @param id - the session id to remove.
+ * @returns true when a live session with that id existed, false otherwise.
+ */
+remove(id: SessionId): boolean
 
 /**
  * All live sessions, in creation order.

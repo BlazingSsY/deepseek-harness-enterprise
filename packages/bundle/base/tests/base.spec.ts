@@ -112,7 +112,7 @@ describe('dsh-base bundle', () => {
     expect(existsSync(resolve(root, 'windows.cordis.patch.yml'))).toBe(false)
   })
 
-  it('removes danger-full-access from release bundles and clamps DSH_PERMISSION_MODE (T2, T6, T7)', () => {
+  it('exposes all three permission presets and shell tools without forced per-command approval', () => {
     const root = fileURLToPath(new URL('..', import.meta.url))
     type PatchEntry = {
       id?: string
@@ -130,27 +130,27 @@ describe('dsh-base bundle', () => {
     const baseRows = flattenRows(loadPatch(resolve(root, 'cordis.patch.yml')))
     const permissionRow = baseRows.find(row => row.id === 'permission')
     const presets = permissionRow?.config?.['presets'] as Record<string, unknown> | undefined
-    expect(Object.keys(presets ?? {})).toEqual(['read-only', 'workspace-write'])
-    expect(presets).not.toHaveProperty('danger-full-access')
+    expect(Object.keys(presets ?? {})).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+    expect(presets?.['danger-full-access']).toEqual({ sandbox: 'danger-full-access', approval: 'never' })
 
     const baseApproval = baseRows.find(row => row.id === 'approval')
-    expect(baseApproval?.config).toEqual({ policy: 'ask', allowRuntimeNever: false })
+    expect(baseApproval?.config).toEqual({ policy: 'ask', allowRuntimeNever: true })
     expect(baseRows.find(row => row.id === 'tool-bash')?.config?.['requireApprovalPerCommand']).not.toBe(true)
     expect(baseRows.find(row => row.id === 'tool-pwsh')?.config?.['requireApprovalPerCommand']).not.toBe(true)
 
     const baseSandbox = baseRows.find(row => row.id === 'sandbox-policy')
-    expect(baseSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write'])
+    expect(baseSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
 
     const headlessRows = flattenRows(loadPatch(resolve(root, '../headless/cordis.patch.yml')))
     const headlessSandbox = headlessRows.find(row => row.id === 'sandbox-policy')
-    expect(headlessSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write'])
+    expect(headlessSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
     expect(headlessRows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'ask', allowRuntimeNever: true })
 
     for (const row of [baseSandbox, headlessSandbox]) {
       const modeExpr = (row?.config?.['mode'] as { __jsExpr?: string } | undefined)?.__jsExpr
       expect(modeExpr).toBeDefined()
       expect(evaluate({ process: { env: {} } }, modeExpr!)).toBe('workspace-write')
-      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'danger-full-access' } } }, modeExpr!)).toBe('workspace-write')
+      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'danger-full-access' } } }, modeExpr!)).toBe('danger-full-access')
       expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'unexpected-mode' } } }, modeExpr!)).toBe('workspace-write')
       expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'read-only' } } }, modeExpr!)).toBe('read-only')
       expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'workspace-write' } } }, modeExpr!)).toBe('workspace-write')
@@ -163,8 +163,8 @@ describe('dsh-base bundle', () => {
       const presetRows = flattenRows(loadPatch(resolve(root, `../web-app/presets/${presetName}.patch.yml`)))
       const presetRow = presetRows.find(row => row.id === `preset-${presetName}`)
       const plugins = (presetRow?.config?.['plugins'] as PatchEntry[] | undefined) ?? []
-      expect(plugins.find(plugin => plugin.id === 'tool-bash')?.config).toEqual({ requireApprovalPerCommand: true })
-      expect(plugins.find(plugin => plugin.id === 'tool-pwsh')?.config).toEqual({ requireApprovalPerCommand: true })
+      expect(plugins.find(plugin => plugin.id === 'tool-bash')?.config).toBeUndefined()
+      expect(plugins.find(plugin => plugin.id === 'tool-pwsh')?.config).toBeUndefined()
     }
 
     const minimalRows = flattenRows(loadPatch(resolve(root, '../web-app/presets/minimal.patch.yml')))
@@ -172,7 +172,7 @@ describe('dsh-base bundle', () => {
     const minimalPlugins = ((minimalPreset?.config?.['plugins'] as PatchEntry[] | undefined) ?? []).flatMap(
       plugin => Array.isArray(plugin.config) ? [plugin, ...(plugin.config as PatchEntry[])] : [plugin],
     )
-    expect(minimalPlugins.find(plugin => plugin.id === 'persistent-bash')?.config?.['requireApprovalPerCommand']).toBe(true)
-    expect(minimalPlugins.find(plugin => plugin.id === 'persistent-pwsh')?.config?.['requireApprovalPerCommand']).toBe(true)
+    expect(minimalPlugins.find(plugin => plugin.id === 'persistent-bash')?.config?.['requireApprovalPerCommand']).not.toBe(true)
+    expect(minimalPlugins.find(plugin => plugin.id === 'persistent-pwsh')?.config?.['requireApprovalPerCommand']).not.toBe(true)
   })
 })

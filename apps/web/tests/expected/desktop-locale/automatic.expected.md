@@ -3,9 +3,7 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
-    - button "Agent 预设"
-  - button "打开配置文件"
+    - button "已归档会话"
   - button "关闭"
   - text: 权限 选择新会话的默认权限模式
   - button "工作区内修改"

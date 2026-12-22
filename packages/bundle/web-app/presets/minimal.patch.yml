@@ -15,7 +15,7 @@
               # (dsh-llm's {{model}} variable is not mounted on this preset),
               # and no complete:true — the locked harness:identity section
               # stays part of every assembled prompt.
-              prefix: You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.
+              prefix: 你是“机载Harness办公助手”，专业高效的软件工程与办公智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。
               includeRuntimeContext: false
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
@@ -52,7 +52,6 @@
                 disabled: !!js process.platform === 'win32'
                 config:
                   timeoutMs: 300000
-                  requireApprovalPerCommand: true
                   description: |-
                     Run commands in a bash shell
                     * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
@@ -72,7 +71,6 @@
                 disabled: !!js process.platform !== 'win32'
                 config:
                   timeoutMs: 300000
-                  requireApprovalPerCommand: true
                   description: |-
                     Run commands in a PowerShell shell
                     * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.

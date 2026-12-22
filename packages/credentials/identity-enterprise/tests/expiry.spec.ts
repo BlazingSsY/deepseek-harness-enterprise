@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -43,7 +43,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-async function boot() {
+async function boot(persistSession = true) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-expiry-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const path = join(home, '.credentials.yaml')
@@ -57,7 +57,7 @@ async function boot() {
   const credentials = ctx.plugin(LocalCredentialProvider, { path, watch: false })
   cleanups.push(() => credentials.dispose())
   await credentials
-  const identity = ctx.plugin(EnterpriseIdentity)
+  const identity = ctx.plugin(EnterpriseIdentity, { persistSession })
   cleanups.push(() => identity.dispose())
   await identity
 
@@ -243,4 +243,25 @@ it('account-T17 a failed refresh started by an old 401 cannot expire a newer log
   await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-other-access')
   expect(await ctx.credentials.readRecord(KEY)).toMatchObject({ payload: { refreshToken: 'fixture-other-refresh' } })
   expect(notifications).toEqual([['stored']])
+})
+
+it('account-T18 a password_change_required gateway reply expires an in-memory session immediately', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
+  const { ctx, path, notifications } = await boot(false)
+  const token = await ctx.enterpriseIdentity.accessToken()
+
+  await ctx.enterpriseIdentity.invalidateAccessToken(token, 'password_change_required')
+
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(await readView(ctx)).toMatchObject({
+    status: 'signed-out', profile: null, attempt: { phase: 'failed', errorCode: 'session-expired' },
+  })
+  expect(ctx.enterpriseIdentity.profile).toBeUndefined()
+  expect(notifications).toEqual([['signed-out', 'expired', PROFILE.username], ['session-expired']])
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
+  await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
+  expect(fetcher).toHaveBeenCalledTimes(2)
 })

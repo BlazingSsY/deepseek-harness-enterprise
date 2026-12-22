@@ -91,9 +91,10 @@ function observeSse(inspect: (frame: unknown) => void): TransformStream<Uint8Arr
  * Recognize top-level error frames on a single OpenAI completion attempt. The
  * SDK can throw before pi-ai invokes the parsed-event hook.
  * @param credentialBound - limit gateway credentials to the original endpoint and sanitize its HTTP failures.
+ * @param baseFetch - underlying transport for the request; defaults to `globalThis.fetch`.
  * @returns fetch and parsed-event hooks, plus the first structured failure they observed.
  */
-export function observeOpenAIErrors(credentialBound: boolean): {
+export function observeOpenAIErrors(credentialBound: boolean, baseFetch: typeof fetch = globalThis.fetch): {
   fetch: typeof fetch
   readonly failure: LlmFailure | undefined
   onProviderStreamEvent(frame: unknown): void
@@ -110,7 +111,7 @@ export function observeOpenAIErrors(credentialBound: boolean): {
   }
 
   const observe: typeof fetch = async (input, init) => {
-    const response = await fetch(input, credentialBound ? { ...init, redirect: 'error' } : init)
+    const response = await baseFetch(input, credentialBound ? { ...init, redirect: 'error' } : init)
     if (!response.ok && credentialBound) {
       failure = await readGatewayHttpFailure(response)
       return new Response(null, { status: response.status })

@@ -33,6 +33,7 @@ const PiAiConfig = Schema.object({
     displayName: Schema.string(),
     api: Schema.union(PROTOCOLS),
     baseURL: Schema.string(),
+    tlsInsecureSkipVerify: Schema.boolean().default(false),
     models: Schema.array(Schema.object({
       id: Schema.string().required(),
       name: Schema.string(),
@@ -109,6 +110,8 @@ function scriptedFace(options: {
   discover?: ReturnType<typeof vi.fn>
   mutate?: ReturnType<typeof vi.fn>
   set?: ReturnType<typeof vi.fn>
+  unset?: ReturnType<typeof vi.fn>
+  configuredRefs?: readonly string[]
 } = {}) {
   const providers = options.providers ?? {
     openai: { apiKeyEnv: 'OPENAI_API_KEY', baseURL: 'https://proxy.example/v1' },
@@ -117,6 +120,8 @@ function scriptedFace(options: {
   const discover = options.discover ?? vi.fn(() => Promise.resolve(ok([])))
   const mutate = options.mutate ?? vi.fn(() => Promise.resolve(remoteOk(namespace)))
   const set = options.set ?? vi.fn(() => Promise.resolve(remoteOk(undefined)))
+  const unset = options.unset ?? vi.fn(() => Promise.resolve(remoteOk(undefined)))
+  const configuredRefs = new Set(options.configuredRefs ?? [])
   const face = {
     llm: {
       listProviders: vi.fn(() => Promise.resolve(ok(
@@ -139,13 +144,13 @@ function scriptedFace(options: {
     },
     credentials: {
       describe: vi.fn((refs: string[]) => Promise.resolve(remoteOk(
-        Object.fromEntries(refs.map(ref => [ref, { configured: false, writable: true }])),
+        Object.fromEntries(refs.map(ref => [ref, { configured: configuredRefs.has(ref), writable: true }])),
       ))),
       set,
-      unset: vi.fn(),
+      unset,
     },
   }
-  return { face, discover, mutate, set, namespace }
+  return { face, discover, mutate, set, unset, namespace }
 }
 
 type PageContext = ConstructorParameters<typeof ModelsSettingsStore>[0]
@@ -1542,14 +1547,14 @@ describe('hand-declared providers', () => {
     const baseUrl = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
     const protocol = screen.getByLabelText(en.customApi)
 
-    expect(baseUrl.placeholder).toBe('https://gateway.example/v1')
+    expect(baseUrl.placeholder).toBe(en.customBaseUrlPlaceholder)
     fireEvent.change(protocol, { target: { value: 'openai-responses' } })
-    expect(baseUrl.placeholder).toBe('https://gateway.example/v1')
+    expect(baseUrl.placeholder).toBe(en.customBaseUrlPlaceholder)
 
     fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
     fireEvent.change(baseUrl, { target: { value: 'https://acme.test/anthropic' } })
     fireEvent.change(protocol, { target: { value: 'anthropic-messages' } })
-    expect(baseUrl.placeholder).toBe('https://gateway.example')
+    expect(baseUrl.placeholder).toBe(en.customAnthropicBaseUrlPlaceholder)
     expect(baseUrl.value).toBe('https://acme.test/anthropic')
     fireEvent.click(screen.getByRole('button', { name: en.addModel }))
     fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'm' } })
@@ -1798,5 +1803,301 @@ describe('API key field', () => {
     await waitFor(() => { expect(mutate).toHaveBeenCalledOnce() })
     await waitFor(() => { expect(load).toHaveBeenCalledOnce() })
     expect(screen.queryByRole('textbox', { name: en.customRoute })).toBeNull()
+  })
+})
+
+describe('requirement 19: keyless custom providers and TLS skip', () => {
+  function mountCustomCard(
+    overrides: Partial<Parameters<typeof CustomProviderCard>[0]> = {},
+    wire: Parameters<typeof scriptedFace>[0] = {},
+    taken: readonly string[] = ['openai'],
+  ) {
+    const scripted = scriptedFace(wire)
+    const onClose = vi.fn()
+    render(
+      <CustomProviderCard
+        taken={taken}
+        protocols={PROTOCOLS}
+        reasoningLevels={LEVELS}
+        revision={7}
+        operations={operationsWith(scripted.face)}
+        t={t}
+        readOnly={false}
+        onClose={onClose}
+        {...overrides}
+      />,
+    )
+    return { ...scripted, onClose }
+  }
+
+  it('creates a keyless custom provider with optional key copy and no apiKeyEnv', async () => {
+    const { mutate, set, onClose } = mountCustomCard()
+    expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).placeholder).toBe(en.keyPlaceholderOptional)
+    expect(screen.getByText(en.keyOptionalHint)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'keyless-gateway' } })
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'http://127.0.0.1:11434/v1' } })
+    fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+    fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'qwen3' } })
+    expect(buttonNamed(en.create).disabled).toBe(false)
+    fireEvent.click(screen.getByText(en.create))
+
+    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
+    expect(set).not.toHaveBeenCalled()
+    expect(firstMutate(mutate).ops[0]?.value).toEqual({
+      api: 'openai-completions',
+      baseURL: 'http://127.0.0.1:11434/v1',
+      models: [{ id: 'qwen3' }],
+    })
+  })
+
+  it('toggles TLS skip only for HTTPS URLs, probes with it, and persists it on create', async () => {
+    const { discover, mutate, onClose } = mountCustomCard()
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    expect(checkbox.disabled).toBe(true)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHttpsOnly)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'secure-gateway' } })
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://secure.intra.test/v1' } })
+    fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+    fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'local-model' } })
+    expect(checkbox.disabled).toBe(false)
+    expect(screen.queryByText(en.tlsInsecureSkipVerifyHttpsOnly)).toBeNull()
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHint)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'http://secure.intra.test/v1' } })
+    expect(checkbox.disabled).toBe(true)
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHttpsOnly)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(en.baseUrl), { target: { value: 'https://secure.intra.test/v1' } })
+    expect(checkbox.checked).toBe(false)
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await waitFor(() => { expect(discover).toHaveBeenCalled() })
+    expect(lastProbe(discover)).toMatchObject({
+      baseURL: 'https://secure.intra.test/v1',
+      api: 'openai-completions',
+      tlsInsecureSkipVerify: true,
+    })
+    expect(String((lastProbe(discover) as { provider?: string }).provider))
+      .toContain('\u0000dsh-tls-insecure-skip-verify1')
+
+    fireEvent.click(screen.getByText(en.create))
+    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
+    expect(firstMutate(mutate).ops[0]?.value).toMatchObject({
+      baseURL: 'https://secure.intra.test/v1',
+      tlsInsecureSkipVerify: true,
+    })
+  })
+
+  it('edits a declared custom provider with optional key hint, TLS toggle, and probe markers', async () => {
+    const { discover, mutate } = await mountSection({
+      discover: vi.fn(() => Promise.resolve(ok([]))),
+      providers: {
+        'acme-gateway': {
+          api: 'openai-completions', baseURL: 'https://gateway.acme.example/v1', models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['acme-gateway'],
+    })
+    openEditor('acme-gateway')
+    const keyInput = screen.getByLabelText<HTMLInputElement>(en.keyInput)
+    expect(keyInput.placeholder).toBe(en.keyPlaceholderOptional)
+    expect(screen.getByText(en.keyOptionalHint)).toBeTruthy()
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    expect(checkbox.disabled).toBe(false)
+    fireEvent.click(checkbox)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHint)).toBeTruthy()
+
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await waitFor(() => { expect(discover).toHaveBeenCalled() })
+    expect(lastProbe(discover)).toMatchObject({
+      baseURL: 'https://gateway.acme.example/v1',
+      tlsInsecureSkipVerify: true,
+    })
+    expect(String((lastProbe(discover) as { provider?: string }).provider))
+      .toContain('\u0000dsh-tls-insecure-skip-verify1')
+
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledOnce() })
+    expect(firstMutate(mutate).ops).toContainEqual({
+      op: 'set', path: ['providers', 'acme-gateway', 'tlsInsecureSkipVerify'], value: true,
+    })
+  })
+
+  it('sends an explicit TLS-off probe when editing a stored TLS-skip route on non-HTTPS URLs', async () => {
+    const { discover, mutate } = await mountSection({
+      discover: vi.fn(() => Promise.resolve(ok([]))),
+      providers: {
+        'secure-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://secure.intra.test/v1',
+          tlsInsecureSkipVerify: true,
+          models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['secure-gateway'],
+    })
+    openEditor('secure-gateway')
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    expect(checkbox.checked).toBe(true)
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(false)
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await waitFor(() => { expect(discover).toHaveBeenCalled() })
+    expect(lastProbe(discover)).toMatchObject({ tlsInsecureSkipVerify: false })
+    expect(String((lastProbe(discover) as { provider?: string }).provider))
+      .toContain('\u0000dsh-tls-insecure-skip-verify0')
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledOnce() })
+    expect(firstMutate(mutate).ops).toContainEqual({
+      op: 'set', path: ['providers', 'secure-gateway', 'tlsInsecureSkipVerify'], value: false,
+    })
+  })
+
+  it('clears a stored TLS skip when editing the base URL to plain HTTP and never revives it', async () => {
+    const { discover, mutate } = await mountSection({
+      discover: vi.fn(() => Promise.resolve(ok([]))),
+      providers: {
+        'secure-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://secure.intra.test/v1',
+          tlsInsecureSkipVerify: true,
+          models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['secure-gateway'],
+    })
+    openEditor('secure-gateway')
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    expect(checkbox.checked).toBe(true)
+    const url = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
+
+    fireEvent.change(url, { target: { value: 'http://secure.intra.test/v1' } })
+    expect(checkbox.checked).toBe(false)
+    expect(checkbox.disabled).toBe(true)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHttpsOnly)).toBeTruthy()
+    fireEvent.change(url, { target: { value: 'https://secure.intra.test/v1' } })
+    expect(checkbox.checked).toBe(false)
+
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await waitFor(() => { expect(discover).toHaveBeenCalled() })
+    expect(lastProbe(discover)).toMatchObject({ tlsInsecureSkipVerify: false })
+    expect(String((lastProbe(discover) as { provider?: string }).provider))
+      .toContain('\u0000dsh-tls-insecure-skip-verify0')
+
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledOnce() })
+    expect(firstMutate(mutate).ops).toContainEqual({
+      op: 'set', path: ['providers', 'secure-gateway', 'tlsInsecureSkipVerify'], value: false,
+    })
+  })
+
+  it('clears a freshly checked TLS skip when the base URL becomes HTTP or is emptied', async () => {
+    await mountSection({
+      providers: {
+        'acme-gateway': { api: 'openai-completions', baseURL: 'https://gateway.acme.example/v1', models: [{ id: 'm' }] },
+      },
+      declaredRoutes: ['acme-gateway'],
+    })
+    openEditor('acme-gateway')
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    const url = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(true)
+    fireEvent.change(url, { target: { value: 'http://gateway.acme.example/v1' } })
+    expect(checkbox.checked).toBe(false)
+
+    fireEvent.change(url, { target: { value: 'https://gateway.acme.example/v1' } })
+    fireEvent.change(url, { target: { value: '' } })
+    expect(url.value).toBe('')
+    expect(checkbox.checked).toBe(false)
+  })
+
+  it('disables the TLS toggle on a non-HTTPS custom endpoint', async () => {
+    await mountSection({
+      providers: {
+        'plain-gateway': { api: 'openai-completions', baseURL: 'http://127.0.0.1:8080/v1', models: [{ id: 'm' }] },
+      },
+      declaredRoutes: ['plain-gateway'],
+    })
+    openEditor('plain-gateway')
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: en.tlsInsecureSkipVerify })
+    expect(checkbox.disabled).toBe(true)
+    expect(screen.getByText(en.tlsInsecureSkipVerifyHttpsOnly)).toBeTruthy()
+  })
+
+  it('hides missing-key faults for a declared custom route and allows clearing a saved key', async () => {
+    const { mutate, unset } = await mountSection({
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'ACME_GATEWAY_API_KEY',
+          api: 'openai-completions',
+          baseURL: 'https://gateway.acme.example/v1',
+          models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['acme-gateway'],
+      configuredRefs: ['ACME_GATEWAY_API_KEY'],
+    })
+    expect(screen.queryByRole('img', { name: en.credentialMissing })).toBeNull()
+    openEditor('acme-gateway')
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'replacement' } })
+    expect(screen.queryByRole('checkbox', { name: en.clearKey })).toBeNull()
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: '' } })
+    const clearAgain = screen.getByRole<HTMLInputElement>('checkbox', { name: en.clearKey })
+    expect(clearAgain).toBeTruthy()
+    fireEvent.click(clearAgain)
+    fireEvent.click(screen.getByText(en.apply))
+
+    await waitFor(() => { expect(unset).toHaveBeenCalledWith('ACME_GATEWAY_API_KEY') })
+    expect(firstMutate(mutate).ops).toEqual([
+      { op: 'unset', path: ['providers', 'acme-gateway', 'apiKeyEnv'] },
+    ])
+  })
+
+  it('does not show missing-key copy when a declared custom route never configured a key', async () => {
+    await mountSection({
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'ACME_GATEWAY_API_KEY',
+          api: 'openai-completions',
+          baseURL: 'http://127.0.0.1:11434/v1',
+          models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['acme-gateway'],
+    })
+    expect(screen.queryByRole('img', { name: en.credentialMissing })).toBeNull()
+    openEditor('acme-gateway')
+    expect(screen.getByText(en.keyOptionalHint)).toBeTruthy()
+    expect(screen.queryByText(en.keyFallbackMissing.replace('{hint}', 'ACME_GATEWAY_API_KEY'))).toBeNull()
+  })
+
+  it('reports a refused saved-key removal without closing the editor', async () => {
+    const unset = vi.fn(() => Promise.resolve(remoteFail('key is read-only')))
+    const { mutate } = await mountSection({
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'ACME_GATEWAY_API_KEY',
+          api: 'openai-completions',
+          baseURL: 'https://gateway.acme.example/v1',
+          models: [{ id: 'm' }],
+        },
+      },
+      declaredRoutes: ['acme-gateway'],
+      configuredRefs: ['ACME_GATEWAY_API_KEY'],
+      unset,
+    })
+    openEditor('acme-gateway')
+    fireEvent.click(screen.getByRole('checkbox', { name: en.clearKey }))
+    fireEvent.click(screen.getByText(en.apply))
+    await screen.findByText('key is read-only')
+    expect(unset).toHaveBeenCalledWith('ACME_GATEWAY_API_KEY')
+    expect(mutate).toHaveBeenCalledOnce()
   })
 })

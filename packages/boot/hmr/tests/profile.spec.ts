@@ -333,14 +333,12 @@ it('T14 preserves systemPolicy locks without duplicate stacking across profile H
   expect(ctx.get('profileProbe')).toBe('policy-locked|reloaded-home')
   expect(ctx.get('bannedProbe')).toBeUndefined()
   const liveEntries = [...ctx.loader.entries()].filter(entry => entry.options.id === 'probe' || entry.options.id === 'banned')
-  expect(liveEntries.map(entry => ({
-    id: entry.options.id,
-    disabled: entry.options.disabled,
-    config: entry.options.config as unknown,
-  }))).toEqual([
-    { id: 'probe', disabled: undefined, config: { value: 'policy-locked', label: 'reloaded-home' } },
-    { id: 'banned', disabled: true, config: undefined },
+  expect(liveEntries.map(entry => ({ id: entry.options.id, disabled: entry.options.disabled }))).toEqual([
+    { id: 'probe', disabled: undefined },
+    { id: 'banned', disabled: true },
   ])
+  expect(liveEntries[0]?.options.config).toEqual({ value: 'policy-locked', label: 'reloaded-home' })
+  expect(liveEntries[1]?.options.config).toBeUndefined()
   const composed = composeEntries([readProfilePatches('test', profile)])
   expect(composed.filter(entry => entry.id === 'probe')).toEqual([
     { id: 'probe', name: 'cordis:probe', config: { value: 'policy-locked', label: 'reloaded-home' } },

@@ -20,7 +20,7 @@
     # with the built-in harness:identity contract; no upstream model-vendor
     # branding and no {{model}} interpolation here.
     personaPrefix: >-
-      You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.
+      你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。
 
 # Full-text session search is opt-in (the base row's `openAt: never`). This
 # restatement keeps the Web values on one ephemeral in-memory index; a

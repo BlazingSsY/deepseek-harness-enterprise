@@ -3,7 +3,10 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import { hashPassword } from '../crypto/password.ts'
-import { DEFAULT_COMPANY_NAME, DEFAULT_DEPARTMENT_NAME } from './schema.ts'
+import {
+  DEFAULT_COMPANY_NAME, DEFAULT_DEPARTMENT_NAME, DEFAULT_PASSWORD_MAX_AGE_DAYS, DEFAULT_PROVIDER_DISPLAY_NAME,
+  PASSWORD_MAX_AGE_DAYS_MAX, PASSWORD_MAX_AGE_DAYS_MIN, PROVIDER_DISPLAY_NAME_MAX_LENGTH,
+} from './schema.ts'
 import type { ClientKeyId, EnterpriseCompanyId, EnterpriseDepartmentId, EnterpriseUserId } from '../types.ts'
 
 /**
@@ -51,10 +54,10 @@ export function seedEnterpriseDb(
   db.prepare(`
     INSERT INTO users (
       id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
-      role, status, must_change_password, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', 'active', 1, ?, ?)
+      role, status, must_change_password, password_changed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', 'active', 1, ?, ?, ?)
   `).run(id, username, username, username, companyId, DEFAULT_COMPANY_NAME, departmentId, DEFAULT_DEPARTMENT_NAME,
-    passwordHash, now, now)
+    passwordHash, now, now, now)
 
   db.prepare(`
     INSERT INTO settings (key, value) VALUES
@@ -63,8 +66,11 @@ export function seedEnterpriseDb(
       ('access_ttl_seconds', '900'),
       ('refresh_ttl_seconds', '2592000'),
       ('upstream_timeout_ms', ?),
-      ('jwt_secret', ?)
-  `).run(String(upstreamTimeoutMs), randomBytes(32).toString('hex'))
+      ('provider_display_name', ?),
+      ('jwt_secret', ?),
+      ('password_max_age_days', ?)
+  `).run(String(upstreamTimeoutMs), DEFAULT_PROVIDER_DISPLAY_NAME, randomBytes(32).toString('hex'),
+    String(DEFAULT_PASSWORD_MAX_AGE_DAYS))
 }
 
 /** Stored account fields used for token issuance. */
@@ -86,7 +92,29 @@ export type AuthUser = {
 export type LoginUser = AuthUser & {
   passwordHash: string
   mustChangePassword: number
+  passwordChangedAt: number
+  createdAt: number
   lockedUntil: number | null
+}
+
+/** Reason the account must change its password before normal use. */
+export type PasswordChangeReason = 'initial' | 'expired'
+
+/**
+ * Decide whether an account must change its password for a first-login flag or age policy.
+ * @param account - Stored flags and timestamps for the account.
+ * @param maxAgeDays - Maximum allowed days since the last password change.
+ * @param now - Current time in Unix milliseconds.
+ * @returns The change requirement reason, or undefined when the credential is usable.
+ */
+export function resolvePasswordChangeRequirement(
+  account: { mustChangePassword: number; passwordChangedAt: number; createdAt: number },
+  maxAgeDays: number,
+  now: number,
+): PasswordChangeReason | undefined {
+  if (account.mustChangePassword === 1) return 'initial'
+  const effectiveChangedAt = account.passwordChangedAt > 0 ? account.passwordChangedAt : account.createdAt
+  return now - effectiveChangedAt >= maxAgeDays * 86_400_000 ? 'expired' : undefined
 }
 
 /** Internal identifier of a stored refresh token. */
@@ -94,7 +122,8 @@ export type RefreshTokenId = Branded<'RefreshTokenId'>
 
 const LOGIN_COLUMNS = 'id, username, display_name AS displayName, employee_no AS employeeNo, company_id AS companyId, company, '
   + 'department_id AS departmentId, department, password_hash AS passwordHash, status, role, '
-  + 'must_change_password AS mustChangePassword, locked_until AS lockedUntil, token_version AS tokenVersion'
+  + 'must_change_password AS mustChangePassword, password_changed_at AS passwordChangedAt, '
+  + 'created_at AS createdAt, locked_until AS lockedUntil, token_version AS tokenVersion'
 
 /**
  * Read the current login record for a username.
@@ -122,23 +151,6 @@ export function readAuthSetting(
 }
 
 /**
- * Count a failed verification and set a lock if it crosses the threshold.
- * @param db - Open enterprise database in the credential verification transaction.
- * @param userId - User whose password was rejected.
- * @param threshold - Failure count that triggers a lock.
- * @param now - Current time in Unix milliseconds.
- * @param lockedUntil - New lock deadline in Unix milliseconds.
- */
-export function recordLoginFailure(
-  db: DatabaseSync, userId: EnterpriseUserId, threshold: number, now: number, lockedUntil: number,
-): void {
-  db.prepare(
-    'UPDATE users SET failed_attempts = failed_attempts + 1, locked_until = CASE '
-      + 'WHEN locked_until > ? THEN locked_until WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END WHERE id = ?',
-  ).run(now, threshold, lockedUntil, userId)
-}
-
-/**
  * Clear a user's failed attempts and lock after successful verification.
  * @param db - Open enterprise database in the login transaction.
  * @param userId - User whose password was accepted.
@@ -153,12 +165,15 @@ export function clearLoginFailures(db: DatabaseSync, userId: EnterpriseUserId): 
  * @param userId - User receiving the token.
  * @param tokenHash - SHA-256 digest of the refresh token, encoded as hex.
  * @param now - Token issuance time in Unix milliseconds.
+ * @param chainCreatedAt - Original login timestamp of the rotation chain in Unix milliseconds. Defaults to now.
  * @returns The ID of the inserted refresh token row.
  */
-export function insertRefreshToken(db: DatabaseSync, userId: EnterpriseUserId, tokenHash: string, now: number): RefreshTokenId {
+export function insertRefreshToken(
+  db: DatabaseSync, userId: EnterpriseUserId, tokenHash: string, now: number, chainCreatedAt: number = now,
+): RefreshTokenId {
   const id = brandString<RefreshTokenId>('rt_' + randomBytes(16).toString('hex'))
   db.prepare('INSERT INTO refresh_tokens (id, user_id, token_hash, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, userId, tokenHash, now, now)
+    .run(id, userId, tokenHash, chainCreatedAt, now)
   return id
 }
 
@@ -166,6 +181,11 @@ type RefreshRecord = AuthUser & {
   refreshId: RefreshTokenId
   lastUsedAt: number
   revokedAt: number | null
+  replacedBy: RefreshTokenId | null
+  tokenCreatedAt: number
+  mustChangePassword: number
+  passwordChangedAt: number
+  createdAt: number
 }
 
 /**
@@ -178,7 +198,9 @@ export function findRefreshToken(db: DatabaseSync, tokenHash: string): RefreshRe
   return db.prepare(`
     SELECT u.id, u.username, u.display_name AS displayName, u.employee_no AS employeeNo, u.company_id AS companyId,
       u.company, u.department_id AS departmentId, u.department, u.status, u.role, u.token_version AS tokenVersion,
-      t.id AS refreshId, t.last_used_at AS lastUsedAt, t.revoked_at AS revokedAt
+      u.must_change_password AS mustChangePassword, u.password_changed_at AS passwordChangedAt,
+      u.created_at AS createdAt, t.id AS refreshId, t.last_used_at AS lastUsedAt, t.revoked_at AS revokedAt,
+      t.created_at AS tokenCreatedAt, t.replaced_by AS replacedBy
     FROM refresh_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?
   `).get(tokenHash) as RefreshRecord | undefined
 }
@@ -236,9 +258,9 @@ export function replaceUserPassword(
   db: DatabaseSync, userId: EnterpriseUserId, passwordHash: string, tokenVersion: number, now: number, mustChangePassword = false,
 ): void {
   db.prepare(
-    'UPDATE users SET password_hash = ?, must_change_password = ?, failed_attempts = 0, locked_until = NULL, '
-      + 'token_version = ?, updated_at = ? WHERE id = ?',
-  ).run(passwordHash, Number(mustChangePassword), tokenVersion, now, userId)
+    'UPDATE users SET password_hash = ?, must_change_password = ?, password_changed_at = ?, '
+      + 'failed_attempts = 0, locked_until = NULL, token_version = ?, updated_at = ? WHERE id = ?',
+  ).run(passwordHash, Number(mustChangePassword), now, tokenVersion, now, userId)
   revokeUserRefreshTokens(db, userId, now)
 }
 
@@ -261,9 +283,15 @@ export function findActiveClientKeyId(db: DatabaseSync, keyHash: string): Client
  */
 export function findGatewayAccount(
   db: DatabaseSync, userId: EnterpriseUserId,
-): Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'> | undefined {
-  return db.prepare('SELECT company_id AS companyId, status, token_version AS tokenVersion FROM users WHERE id = ?').get(userId) as
-    Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'> | undefined
+): Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'>
+  & { mustChangePassword: number; passwordChangedAt: number; createdAt: number } | undefined {
+  return db.prepare(`
+    SELECT company_id AS companyId, status, token_version AS tokenVersion,
+      must_change_password AS mustChangePassword, password_changed_at AS passwordChangedAt,
+      created_at AS createdAt
+    FROM users WHERE id = ?
+  `).get(userId) as Pick<AuthUser, 'companyId' | 'status' | 'tokenVersion'>
+    & { mustChangePassword: number; passwordChangedAt: number; createdAt: number } | undefined
 }
 
 /**
@@ -279,6 +307,7 @@ export function recordClientKeyUsage(db: DatabaseSync, keyId: ClientKeyId, now: 
 type VisibleModelRow = {
   id: string
   displayName: string | null
+  description: string
   contextLength: number
   maxOutputTokens: number | null
   supportsTools: number
@@ -304,8 +333,8 @@ const VISIBLE_MODEL_FILTER = `
  */
 export function listVisibleModels(db: DatabaseSync, companyId: EnterpriseCompanyId): VisibleModelRow[] {
   return db.prepare(`
-    SELECT model.id, model.display_name AS displayName, model.context_length AS contextLength,
-      model.max_output_tokens AS maxOutputTokens, model.supports_tools AS supportsTools,
+    SELECT model.id, model.display_name AS displayName, model.description AS description,
+      model.context_length AS contextLength, model.max_output_tokens AS maxOutputTokens, model.supports_tools AS supportsTools,
       model.supports_image AS supportsImage, model.supports_reasoning AS supportsReasoning
     FROM models AS model
     WHERE ${VISIBLE_MODEL_FILTER}
@@ -317,12 +346,18 @@ export function listVisibleModels(db: DatabaseSync, companyId: EnterpriseCompany
 export interface UpstreamModelTarget {
   /** Public model identifier. */
   id: string
+  /** Configured display name for the model, or null when unset. */
+  displayName: string | null
   /** Upstream OpenAI-compatible base URL. */
   upstreamBaseUrl: string
   /** Upstream bearer credential kept strictly server-side. */
   upstreamApiKey: string
   /** Model identifier forwarded in the upstream payload. */
   upstreamModel: string
+  /** Maximum accepted context length for boundary checks. */
+  contextLength: number
+  /** Optional maximum output tokens configured for the model. */
+  maxOutputTokens: number | null
 }
 
 /**
@@ -336,8 +371,9 @@ export function findVisibleUpstreamModel(
   db: DatabaseSync, modelId: string, companyId: EnterpriseCompanyId,
 ): UpstreamModelTarget | undefined {
   return db.prepare(`
-    SELECT model.id, model.upstream_base_url AS upstreamBaseUrl,
-      model.upstream_api_key AS upstreamApiKey, model.upstream_model AS upstreamModel
+    SELECT model.id, model.display_name AS displayName, model.upstream_base_url AS upstreamBaseUrl,
+      model.upstream_api_key AS upstreamApiKey, model.upstream_model AS upstreamModel,
+      model.context_length AS contextLength, model.max_output_tokens AS maxOutputTokens
     FROM models AS model
     WHERE model.id = ? AND (${VISIBLE_MODEL_FILTER})
   `).get(modelId, companyId) as UpstreamModelTarget | undefined
@@ -417,18 +453,27 @@ export const SECURITY_SETTING_KEYS = {
   accessTtlSeconds: 'access_ttl_seconds',
   refreshTtlSeconds: 'refresh_ttl_seconds',
   upstreamTimeoutMs: 'upstream_timeout_ms',
+  passwordMaxAgeDays: 'password_max_age_days',
 } as const
 
-/** The security settings that administrators can read and modify. */
-export type SecuritySettings = Record<keyof typeof SECURITY_SETTING_KEYS, number>
+/** Mapping from every administrator runtime setting field to its stored settings key. */
+export const RUNTIME_SETTING_KEYS = {
+  ...SECURITY_SETTING_KEYS,
+  providerDisplayName: 'provider_display_name',
+} as const
+
+/** The runtime settings that administrators can read and modify. */
+export type SecuritySettings = Record<keyof typeof SECURITY_SETTING_KEYS, number> & {
+  providerDisplayName: string
+}
 
 /** Fallback upstream timeout used when the settings row is absent. */
 export const FALLBACK_UPSTREAM_TIMEOUT_MS = 30_000
 
 /**
- * Read all five policy settings from one SQLite snapshot.
+ * Read all policy settings from one SQLite snapshot.
  * @param db - Open enterprise database.
- * @returns The current numeric security settings.
+ * @returns The current numeric policy settings and provider display name.
  */
 export function readSecuritySettings(db: DatabaseSync): SecuritySettings {
   return db.prepare(`
@@ -437,8 +482,27 @@ export function readSecuritySettings(db: DatabaseSync): SecuritySettings {
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'lock_seconds') AS lockSeconds,
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'access_ttl_seconds') AS accessTtlSeconds,
       (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'refresh_ttl_seconds') AS refreshTtlSeconds,
-      (SELECT COALESCE(CAST(value AS INTEGER), ?) FROM settings WHERE key = 'upstream_timeout_ms') AS upstreamTimeoutMs
-  `).get(FALLBACK_UPSTREAM_TIMEOUT_MS) as SecuritySettings
+      (SELECT COALESCE(CAST(value AS INTEGER), ?) FROM settings WHERE key = 'upstream_timeout_ms') AS upstreamTimeoutMs,
+      (SELECT COALESCE(CAST(value AS INTEGER), 90) FROM settings WHERE key = 'password_max_age_days') AS passwordMaxAgeDays,
+      COALESCE(
+        NULLIF(TRIM((SELECT value FROM settings WHERE key = 'provider_display_name')), ''),
+        ?
+      ) AS providerDisplayName
+  `).get(FALLBACK_UPSTREAM_TIMEOUT_MS, DEFAULT_PROVIDER_DISPLAY_NAME) as SecuritySettings
+}
+
+/**
+ * Read the effective provider display name for one model catalog request.
+ * Missing, blank, or overlong legacy values fall back to the default name.
+ * @param db - Open enterprise database.
+ * @param fallback - Value used when the settings row is absent or invalid.
+ * @returns The current provider display name.
+ */
+export function readProviderDisplayName(db: DatabaseSync, fallback: string = DEFAULT_PROVIDER_DISPLAY_NAME): string {
+  const value = db.prepare("SELECT value FROM settings WHERE key = 'provider_display_name'").get()?.['value']
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  return trimmed.length >= 1 && trimmed.length <= PROVIDER_DISPLAY_NAME_MAX_LENGTH ? trimmed : fallback
 }
 
 /**
@@ -454,15 +518,32 @@ export function readUpstreamTimeoutMs(db: DatabaseSync, fallback: number): numbe
 }
 
 /**
- * Update the supplied security settings, leaving other settings intact.
+ * Read the effective password maximum age in days for one authentication check.
+ * Missing, non-integer, or out-of-range stored values fall back to 90 days.
+ * @param db - Open enterprise database.
+ * @param fallback - Value used when the settings row is absent or invalid.
+ * @returns The password maximum age in days.
+ */
+export function readPasswordMaxAgeDays(db: DatabaseSync, fallback: number = DEFAULT_PASSWORD_MAX_AGE_DAYS): number {
+  const value = db.prepare("SELECT value FROM settings WHERE key = 'password_max_age_days'").get()?.['value']
+  const parsed = typeof value === 'string' ? Number(value) : NaN
+  return Number.isSafeInteger(parsed) && parsed >= PASSWORD_MAX_AGE_DAYS_MIN && parsed <= PASSWORD_MAX_AGE_DAYS_MAX
+    ? parsed
+    : fallback
+}
+
+/**
+ * Update the supplied runtime settings, inserting missing legacy rows and leaving other settings intact.
  * @param db - Open enterprise database in the settings transaction.
- * @param patch - Validated numeric settings to update.
+ * @param patch - Validated settings to update.
  */
 export function writeSecuritySettings(db: DatabaseSync, patch: Partial<SecuritySettings>): void {
-  const write = db.prepare('UPDATE settings SET value = ? WHERE key = ?')
+  const write = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  )
   for (const field of Object.keys(patch) as Array<keyof SecuritySettings>) {
     const value = patch[field]
-    if (value !== undefined) write.run(String(value), SECURITY_SETTING_KEYS[field])
+    if (value !== undefined) write.run(RUNTIME_SETTING_KEYS[field], String(value))
   }
 }
 
@@ -601,11 +682,11 @@ export function insertAdminUser(
   const id = brandString<EnterpriseUserId>('usr_' + randomBytes(16).toString('hex'))
   const row = db.prepare(
     'INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, '
-      + 'password_hash, role, status, must_change_password, created_at, updated_at) '
-      + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) RETURNING " + ADMIN_USER_COLUMNS,
+      + 'password_hash, role, status, must_change_password, password_changed_at, created_at, updated_at) '
+      + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?) RETURNING " + ADMIN_USER_COLUMNS,
   ).get(
     id, profile.username, profile.displayName, profile.employeeNo, profile.companyId, profile.company,
-    profile.departmentId, profile.department, hash, profile.role, Number(mustChangePassword), now, now,
+    profile.departmentId, profile.department, hash, profile.role, Number(mustChangePassword), now, now, now,
   ) as AdminUserRow
   return adminUser(row)
 }
@@ -665,6 +746,7 @@ function revokeUserRefreshTokens(db: DatabaseSync, id: EnterpriseUserId, now: nu
 export type ModelConfiguration = {
   id: string
   displayName: string | null
+  description: string
   upstreamBaseUrl: string
   upstreamModel: string
   contextLength: number
@@ -695,7 +777,7 @@ type AdminModelRow = Omit<AdminModel, 'capabilities' | 'grants' | 'grantedCompan
 }
 
 const ADMIN_MODEL_COLUMNS = `
-  id, display_name AS displayName, upstream_base_url AS upstreamBaseUrl, upstream_model AS upstreamModel,
+  id, display_name AS displayName, description, upstream_base_url AS upstreamBaseUrl, upstream_model AS upstreamModel,
   context_length AS contextLength, max_output_tokens AS maxOutputTokens,
   supports_tools AS tools, supports_image AS image, supports_reasoning AS reasoning, status, visibility, updated_at AS updatedAt,
   upstream_key_last4 AS upstreamKeyLast4, upstream_api_key IS NOT NULL AND length(upstream_api_key) > 0 AS hasUpstreamApiKey,
@@ -734,7 +816,7 @@ export function upstreamKeyLast4(key: string): string | null {
  * @returns The models ordered by public ID.
  */
 export function listAdminModels(db: DatabaseSync): AdminModel[] {
-  const rows = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models ORDER BY id').all() as unknown as AdminModelRow[]
+  const rows = db.prepare('SELECT ' + ADMIN_MODEL_COLUMNS + ' FROM models ORDER BY id').all() as AdminModelRow[]
   const names = companyNameMap(db)
   return rows.map(row => adminModel(row, names))
 }
@@ -759,7 +841,7 @@ function replaceModelGrants(db: DatabaseSync, model: ModelConfiguration): void {
 
 function modelValues(model: ModelConfiguration, now: number) {
   return [
-    model.displayName, model.upstreamBaseUrl, model.upstreamModel, model.contextLength, model.maxOutputTokens,
+    model.displayName, model.description, model.upstreamBaseUrl, model.upstreamModel, model.contextLength, model.maxOutputTokens,
     Number(model.capabilities.tools), Number(model.capabilities.image), Number(model.capabilities.reasoning),
     model.status, model.visibility, now,
   ] as const
@@ -775,9 +857,9 @@ function modelValues(model: ModelConfiguration, now: number) {
  */
 export function insertAdminModel(db: DatabaseSync, model: ModelConfiguration, key: string, now: number): boolean {
   const result = db.prepare(`
-    INSERT INTO models (id, upstream_api_key, upstream_key_last4, display_name, upstream_base_url, upstream_model, context_length, max_output_tokens,
-      supports_tools, supports_image, supports_reasoning, status, visibility, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+    INSERT INTO models (id, upstream_api_key, upstream_key_last4, display_name, description, upstream_base_url, upstream_model,
+      context_length, max_output_tokens, supports_tools, supports_image, supports_reasoning, status, visibility, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
   `).run(model.id, key, upstreamKeyLast4(key), ...modelValues(model, now))
   if (result.changes === 0) return false
   replaceModelGrants(db, model)
@@ -790,15 +872,41 @@ export function insertAdminModel(db: DatabaseSync, model: ModelConfiguration, ke
  * @param model - Validated configuration for the existing model.
  * @param key - Replacement inference credential, or undefined to keep the current credential.
  * @param now - Update time in Unix milliseconds.
+ * @param clearKey - When true, explicitly clears the credential and masked suffix.
  */
-export function updateAdminModel(db: DatabaseSync, model: ModelConfiguration, key: string | undefined, now: number): void {
-  db.prepare(`
-    UPDATE models SET display_name = ?, upstream_base_url = ?, upstream_model = ?, context_length = ?, max_output_tokens = ?,
-      supports_tools = ?, supports_image = ?, supports_reasoning = ?, status = ?, visibility = ?, updated_at = ?,
-      upstream_api_key = COALESCE(?, upstream_api_key),
-      upstream_key_last4 = COALESCE(?, upstream_key_last4) WHERE id = ?
-  `).run(...modelValues(model, now), key ?? null, key === undefined ? null : upstreamKeyLast4(key), model.id)
+export function updateAdminModel(
+  db: DatabaseSync, model: ModelConfiguration, key: string | undefined, now: number, clearKey: boolean = false,
+): void {
+  if (clearKey) {
+    db.prepare(`
+      UPDATE models SET display_name = ?, description = ?, upstream_base_url = ?, upstream_model = ?, context_length = ?, max_output_tokens = ?,
+        supports_tools = ?, supports_image = ?, supports_reasoning = ?, status = ?, visibility = ?, updated_at = ?,
+        upstream_api_key = '', upstream_key_last4 = NULL WHERE id = ?
+    `).run(...modelValues(model, now), model.id)
+  } else {
+    db.prepare(`
+      UPDATE models SET display_name = ?, description = ?, upstream_base_url = ?, upstream_model = ?, context_length = ?, max_output_tokens = ?,
+        supports_tools = ?, supports_image = ?, supports_reasoning = ?, status = ?, visibility = ?, updated_at = ?,
+        upstream_api_key = COALESCE(?, upstream_api_key),
+        upstream_key_last4 = COALESCE(?, upstream_key_last4) WHERE id = ?
+    `).run(...modelValues(model, now), key ?? null, key === undefined ? null : upstreamKeyLast4(key), model.id)
+  }
   replaceModelGrants(db, model)
+}
+
+/**
+ * Synchronize the probed image capability and description of one stored model.
+ * @param db - Open database in the caller's write transaction.
+ * @param id - Public model ID.
+ * @param update - Probed image support and the description to persist.
+ * @param now - Update time in Unix milliseconds.
+ * @returns Whether the model existed and was updated.
+ */
+export function updateModelProbeCapabilities(
+  db: DatabaseSync, id: string, update: { image: boolean; description: string }, now: number,
+): boolean {
+  return db.prepare('UPDATE models SET supports_image = ?, description = ?, updated_at = ? WHERE id = ?')
+    .run(Number(update.image), update.description, now, id).changes !== 0
 }
 
 /**

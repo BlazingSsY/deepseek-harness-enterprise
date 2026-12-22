@@ -135,7 +135,7 @@ interface Workspace {
 
 ## 归档准入
 
-归档是一个注册表全局的持久化集合，注册表拒绝把正在运行的工作藏在它后面。这条规则是本包声明并派发的两个宿主事件之上的能力接缝（[事件](#workspace-events)）：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作。每个提供方像任何监听器一样在根上注册，因此本包不认识 agent、job 或 schedule 的词汇；各族是一个可合并扩展的 map 的键。
+归档是一个注册表全局的持久化集合，注册表拒绝把正在运行的工作藏在它后面。这条规则是本包声明并派发的两个宿主事件之上的能力接缝（[事件](#workspace-events)）：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作。永久删除已归档会话还会增加第三个并行事件 `workspace/session-evict`，它在 `workspace/session-stop` 之后、`sessionPersistence.delete(id)` 之前派发，让提供方释放驻留的 Agent、Session、存活子代理后代与派生缓存；提供方拒绝会在移除任何产物之前中止删除。每个提供方像任何监听器一样在根上注册，因此本包不认识 agent、job 或 schedule 的词汇；各族是一个可合并扩展的 map 的键。
 
 ```ts type-equiv
 /**
@@ -366,11 +366,25 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('archiveSession') archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue>
 
 /**
- * Restore one archived Session to Workspace grouping surfaces.
- * @param request - Session identity to unarchive.
+ * List every archived Session with metadata and live Workspace ownership.
+ * @returns complete archived Session list.
+ */
+@Remote('listArchivedSessions') listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue>
+
+/**
+ * Restore one archived Session to Workspace grouping surfaces, optionally
+ * moving an orphaned archive into a live target Workspace.
+ * @param request - Session identity to unarchive and optional target Workspace.
  * @returns the complete resulting archive set.
  */
 @Remote('unarchiveSession') unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue>
+
+/**
+ * Permanently delete archived Sessions from indexes and physical storage.
+ * @param request - Archived Session identities to delete.
+ * @returns deleted ids and the complete resulting archive set.
+ */
+@Remote('deleteArchivedSessions') deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue>
 
 /**
  * Surface one known unarchived Session ahead of unpinned Sessions.
@@ -561,6 +575,35 @@ archiveSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promi
 unarchiveSession(sessionId: SessionId): Promise<void>
 
 /**
+ * List every archived session with its log-backed title, activity timestamp,
+ * and live-workspace ownership facts. Orphaned archives created by a deleted
+ * workspace remain listed with `workspaceExists: false`.
+ * @returns detached archived-session rows, newest activity first.
+ */
+async listArchivedSessions(): Promise<readonly ArchivedSessionInfo[]>
+
+/**
+ * Permanently delete archived sessions from durable indexes and persistence
+ * storage. Every requested id must already be archived; active turn and
+ * background activity stops first, then each backend artifact is removed and
+ * workspace/archive/pin accounting drops the id atomically in registry order.
+ * @param sessionIds - Archived session ids to delete.
+ * @returns the unique deleted ids in request order.
+ */
+async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<readonly SessionId[]>
+
+/**
+ * Restore one archived session durably. With `targetWorkspaceId`, the session
+ * is moved to that live workspace's account (including orphaned archives
+ * whose original directory differs); without one, its existing account slot
+ * is retained. The session must be archived when a target workspace is named.
+ * @param sessionId - The archived session to restore.
+ * @param targetWorkspaceId - Optional live workspace that should own the restored session.
+ * @returns resolution after durability.
+ */
+restoreArchivedSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>
+
+/**
  * Pin one session durably, prepending it to the registry-global pin set.
  * The session must exist (live or in session persistence) and must not be
  * archived. An already pinned id resolves without writing or reordering.
@@ -615,6 +658,26 @@ Ask the composed providers what still runs for a session before it is archived. 
  * @mode waterfall
  */
 'workspace/session-activity'( request: SessionActivityRequest, next: () => Promise<readonly SessionActivity[]>, ): Promise<readonly SessionActivity[]>
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
+<a id="workspacesession-evict--parallel"></a>
+
+#### `workspace/session-evict` — parallel
+
+Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted. Providers must dispose live instances and derived caches; a rejection aborts the deletion before any artifact is removed.
+
+```ts cordis-catalog
+/**
+ * Release all resident in-memory Agent and Session state for one Session
+ * whose persisted log is about to be permanently deleted. Providers must
+ * dispose live instances and derived caches; a rejection aborts the
+ * deletion before any artifact is removed.
+ * @param request - the session about to be permanently deleted.
+ * @mode parallel
+ */
+'workspace/session-evict'(request: SessionEvictionRequest): Promise<void> | void
 ```
 
 Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)

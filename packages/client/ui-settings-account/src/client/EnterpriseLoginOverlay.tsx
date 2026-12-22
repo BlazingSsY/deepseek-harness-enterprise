@@ -164,7 +164,9 @@ function CompanySelect({ companies, value, onChange, onOpen, loading, exempt, di
           onMouseEnter={() => { setActive(index) }}
           onClick={() => { choose(company) }}>{company.name}</li>)}
         {matches.length === 0 && <li className={css.optionEmpty} role="presentation">
-          {loading ? t('enterpriseCompanyLoading') : t('enterpriseCompanyEmpty')}
+          {loading
+            ? t('enterpriseCompanyLoading')
+            : companies.length === 0 ? t('enterpriseCompanyUnconfigured') : t('enterpriseCompanyEmpty')}
         </li>}
       </ul>}
     </div>
@@ -235,6 +237,9 @@ function CredentialsForm({ view, t, start, changePassword, retryStartupRefresh, 
   return <section className={css.card} role="dialog" aria-modal="true" aria-labelledby={heading}>
     <BrandHeader t={t} />
     <h2 id={heading} className={css.heading}>{t(changing ? 'enterpriseChangeTitle' : 'enterpriseLoginTitle')}</h2>
+    {changing && <p className={css.changeNotice}>
+      {view.passwordChangeReason === 'expired' ? t('enterpriseChangeExpiredNotice') : t('enterpriseChangeInitialNotice')}
+    </p>}
     {(message !== undefined || view?.canRetryStartupRefresh === true) &&
       <p className={css.notice} role="alert">{message ?? t('enterpriseUnreachable')}</p>}
     {view?.canRetryStartupRefresh === true &&

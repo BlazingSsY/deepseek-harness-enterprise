@@ -1,6 +1,8 @@
 /** Page-store join: directory × namespaces × credentials, with last-good rows on failure. */
 import { describe, expect, it, vi } from 'vitest'
-import type { ModelCatalog, RpcResponse } from '@deepseek-ai/dsh-api-remotes/client'
+import type {
+  LlmConfigurableProvider, LlmProviderInfo, ModelCatalog, RpcResponse, SettingsNamespaceView,
+} from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { settingsSchema } from './settings-schema.client.ts'
@@ -578,9 +580,11 @@ describe('ModelsSettingsStore in enterprise mode', () => {
     intranetModels?: { refresh: () => Promise<{ ok: true; value: { modelCount: number } } | { ok: false; error: RemoteError }> },
   ) {
     const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
-    const listProviders = vi.fn(() => Promise.resolve(remoteOk([])))
-    const listConfigurableProviders = vi.fn(() => Promise.resolve(remoteOk([])))
-    const describeSettings = vi.fn(() => Promise.resolve(remoteOk({ writable: true, hasDocument: false, namespaces: [] })))
+    const listProviders = vi.fn(() => Promise.resolve(remoteOk([] as LlmProviderInfo[])))
+    const listConfigurableProviders = vi.fn(() => Promise.resolve(remoteOk([] as LlmConfigurableProvider[])))
+    const describeSettings = vi.fn(() => Promise.resolve(remoteOk({
+      writable: true, hasDocument: false, namespaces: [] as SettingsNamespaceView[],
+    })))
     const describeCredentials = vi.fn(() => Promise.resolve(remoteOk({})))
     const ctx = {
       remote: {
@@ -602,7 +606,7 @@ describe('ModelsSettingsStore in enterprise mode', () => {
     }
   }
 
-  it('loads the catalog solely from session.modelCatalog without invoking discoverModels (model-access-T31)', async () => {
+  it('joins the enterprise catalog with writable settings and directory data without invoking discoverModels (model-access-T31)', async () => {
     const catalog: ModelCatalog = {
       default: null,
       routableProviders: ['intranet'],
@@ -636,7 +640,7 @@ describe('ModelsSettingsStore in enterprise mode', () => {
       status: 'ready',
       error: null,
       credentialError: null,
-      writable: false,
+      writable: true,
       enterpriseMode: true,
       enterpriseCatalog: catalog,
       rows: [],
@@ -644,10 +648,84 @@ describe('ModelsSettingsStore in enterprise mode', () => {
     expect(store.store.getSnapshot().namespaces.size).toBe(0)
     expect(modelCatalog).toHaveBeenCalledTimes(1)
     expect(discoverModels).not.toHaveBeenCalled()
-    expect(listProviders).not.toHaveBeenCalled()
-    expect(listConfigurableProviders).not.toHaveBeenCalled()
-    expect(describeSettings).not.toHaveBeenCalled()
+    expect(listProviders).toHaveBeenCalledTimes(1)
+    expect(listConfigurableProviders).toHaveBeenCalledTimes(1)
+    expect(describeSettings).toHaveBeenCalledTimes(1)
     expect(describeCredentials).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale enterprise catalog response superseded while awaiting it', async () => {
+    const firstCatalog = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
+    let calls = 0
+    const modelCatalog = vi.fn(() => {
+      calls += 1
+      return calls === 1
+        ? firstCatalog.promise
+        : Promise.resolve(remoteOk({
+          default: null,
+          routableProviders: ['intranet'],
+          groups: [{ id: 'intranet', name: 'Newest', models: [{ id: 'new-model', name: 'New Model' }] }],
+          failures: [],
+          catalogStatus: 'ok' as const,
+        }))
+    })
+    const { ctx, mirror } = enterpriseApi(modelCatalog)
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    const first = store.load()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const second = store.load()
+    await second
+    firstCatalog.resolve(remoteOk({
+      default: null,
+      routableProviders: ['intranet'],
+      groups: [{ id: 'intranet', name: 'Stale', models: [{ id: 'old-model', name: 'Old Model' }] }],
+      failures: [],
+      catalogStatus: 'ok' as const,
+    }))
+    await first
+    expect(store.store.getSnapshot().enterpriseCatalog?.groups[0]?.name).toBe('Newest')
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses the enterprise catalog to enrich account availability rows', async () => {
+    const catalog: ModelCatalog = {
+      default: null,
+      routableProviders: ['deepseek-account', 'intranet'],
+      groups: [
+        { id: 'deepseek-account', name: 'DeepSeek Account', models: [{ id: 'account-model', name: 'Account Model' }] },
+        { id: 'intranet', name: 'Enterprise', models: [{ id: 'model-a', name: 'Model A' }] },
+      ],
+      failures: [],
+      catalogStatus: 'ok',
+    }
+    const modelCatalog = vi.fn(async () => remoteOk(catalog))
+    const { ctx, mirror, listProviders, listConfigurableProviders, describeSettings } = enterpriseApi(modelCatalog)
+    listProviders.mockResolvedValue(remoteOk([{ id: 'deepseek-account', name: 'DeepSeek Account' }]))
+    listConfigurableProviders.mockResolvedValue(remoteOk([{
+      provider: 'deepseek-account',
+      displayName: 'DeepSeek Account',
+      settingsNs: 'llm-deepseek-account',
+      settingsPath: [],
+      active: true,
+    }]))
+    describeSettings.mockResolvedValue(remoteOk({
+      writable: true,
+      hasDocument: true,
+      namespaces: [{
+        ns: 'llm-deepseek-account',
+        schema: {},
+        value: {},
+        autoGenerate: true,
+        applies: 'live',
+        secrets: [],
+        revision: 0,
+      }],
+    }))
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    await store.load()
+    const account = store.store.getSnapshot().rows.find(row => row.entry.provider === 'deepseek-account')
+    expect(account?.accountAvailable).toBe(true)
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
   })
 
   it('publishes an error state when session.modelCatalog fails and ignores stale responses', async () => {

@@ -474,6 +474,23 @@ export class JsonlBackendTracker {
   }
 
   /**
+   * Close every open handle for one session before permanent deletion.
+   * @param id - the session whose handles are released.
+   */
+  async closeHandlesFor(id: SessionId): Promise<void> {
+    const handles = [...this.openHandles].filter(handle => handle.id === id)
+    for (const handle of handles) await handle.close()
+  }
+
+  /**
+   * Forget a pending in-memory session without a handle (defensive cleanup).
+   * @param id - the session id to drop.
+   */
+  dropPending(id: SessionId): void {
+    this.pending.delete(id)
+  }
+
+  /**
    * Track one open handle for teardown and, for a write handle, bind it as
    * the session's live event route.
    * @param handle - the just-constructed handle.

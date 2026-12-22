@@ -11,6 +11,8 @@ import type { EnterpriseAccountView } from '@deepseek-ai/dsh-identity-enterprise
 import { AccountMenu, type AccountMenuInjected } from './AccountMenu.tsx'
 import { EnterpriseAccountSection, type EnterpriseAccountSnapshot } from './AccountSection.tsx'
 import { EnterpriseLoginOverlay, type EnterpriseLoginProps } from './EnterpriseLoginOverlay.tsx'
+import { NotificationBell, type NotificationBellInjected } from './NotificationBell.tsx'
+import { NotificationCenter, resolveNotificationStorage } from './notifications.ts'
 import { enterpriseAttemptBusy } from './onboarding-state.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type AccountKey } from './locales.ts'
 
@@ -29,12 +31,22 @@ export const inject = ['slots', 'locale', 'remote', 'remote.account', 'remoteAcc
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register('settings.account', { en, zh, ja, es, fr, de, ru, pt }))
   const t = ctx.locale.bind('settings.account')
+  const notifications = new NotificationCenter({
+    fetch: async (signal) => {
+      const result = await ctx.remote.account.listNotifications(signal)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    storage: resolveNotificationStorage(),
+  })
+  ctx.effect(() => () => { notifications.dispose() }, 'account: notification center lifetime')
   const listeners = new Set<() => void>()
   let snapshot: EnterpriseAccountSnapshot = { view: undefined }
   let revision = 0
   let pending: Promise<void> | undefined
   const publish = (next: EnterpriseAccountSnapshot): void => {
     snapshot = next
+    notifications.setAccount(next.view)
     for (const listener of listeners) listener()
   }
   const update = (view: EnterpriseAccountView): void => {
@@ -155,6 +167,17 @@ export function apply(ctx: Context): void {
   ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.launcher', () => ctx.slots.register({
     name: 'settings.launcher', locale: 'settings.account', inject: () => operations,
   }, AccountMenu)))
+  ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('shell.trailing', () => ctx.slots.register({
+    name: 'shell.trailing',
+    locale: 'settings.account',
+    inject: (): NotificationBellInjected => ({
+      hooks: { notifications },
+      refreshNotifications: () => { void notifications.refresh() },
+      markNotificationRead: (id) => { notifications.markRead(id) },
+      markAllNotificationsRead: () => { notifications.markAllRead() },
+      notificationsOpened: () => { notifications.refreshIfStale() },
+    }),
+  }, NotificationBell)))
   ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('settings.section', () => {
     let unregister: (() => void) | undefined
     const updateSection = (): void => {

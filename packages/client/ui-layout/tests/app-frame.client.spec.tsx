@@ -200,9 +200,13 @@ describe('AppFrame', () => {
     expect(banner.querySelector('button')).toBeNull()
     // PRD v3.2 §3.6.2: plain bold red text only, without the warning-triangle icon.
     expect(banner.querySelector('svg')).toBeNull()
-    const center = banner.parentElement!
-    expect(center.firstElementChild).toBe(banner)
-    expect(banner.nextElementSibling?.querySelector('[data-testid="main-content"]')).not.toBeNull()
+    const row = banner.parentElement!
+    expect(row.hasAttribute('data-shell-banner-row')).toBe(true)
+    expect(row.parentElement?.firstElementChild).toBe(row)
+    expect(row.firstElementChild).toBe(banner)
+    const trailing = row.querySelector('[data-shell-trailing]')
+    expect(trailing?.querySelector('[data-testid="shell.trailing-content"]')).not.toBeNull()
+    expect(row.nextElementSibling?.querySelector('[data-testid="main-content"]')).not.toBeNull()
     expect(frame.querySelectorAll('[data-classified-banner]')).toHaveLength(1)
   })
 
@@ -733,7 +737,7 @@ describe('AppFrame pointer resizing', () => {
 describe('AppFrame frame measurement lifecycle', () => {
   it('coalesces observer reports and publishes the latest frame measurement', () => {
     const { instance, rightOwner } = mountFrame()
-    const observer = observers.at(-1)!
+    const observer = observers[observers.length - 1]!
     act(() => {
       frameWidth = 900
       observer.fire()
@@ -757,7 +761,7 @@ describe('AppFrame frame measurement lifecycle', () => {
 
   it('disconnects the observer and prevents queued or late reports after unmount', () => {
     const { instance, unmount } = mountFrame()
-    const observer = observers.at(-1)!
+    const observer = observers[observers.length - 1]!
     frameWidth = 800
     act(() => { observer.fire() })
     expect(animationFrames.size).toBe(1)

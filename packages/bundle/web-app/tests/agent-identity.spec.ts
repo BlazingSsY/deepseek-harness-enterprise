@@ -53,21 +53,24 @@ describe('dsh-web-app agent identity', () => {
   it('keeps the enterprise office-assistant personaPrefix on the deployment system-prompt row', () => {
     const rows = loadPatch(manifest.dsh!.bundle!.patch![0]!)
     const systemPrompt = rows.find(row => row.id === 'system-prompt')
-    expect(systemPrompt?.config?.personaPrefix).toBe('You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.')
+    expect(systemPrompt?.config?.personaPrefix).toBe('你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。')
+    expect(systemPrompt?.config?.personaPrefix).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     // The deployment persona never suppresses the locked harness:identity section.
     expect(systemPrompt?.config?.includeHarnessIdentity).toBeUndefined()
   })
 
   it.each(['standard', 'ptc', 'cordis'])('aligns the %s preset persona with the built-in identity', (preset) => {
     const config = personaRow(preset).config
-    expect(config?.prefix).toBe('You are “机载Harness办公助手” (机载 Harness Office Assistant), an enterprise coding and office assistant.')
+    expect(config?.prefix).toBe('你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。')
+    expect(config?.prefix).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     expect(config?.complete).toBeUndefined()
   })
 
   it('keeps the minimal preset a pure literal persona that no longer owns the complete prompt', () => {
     const config = personaRow('minimal').config
     // No {{model}} template variable: dsh-llm's variable is not mounted for this preset.
-    expect(config?.prefix).toBe('You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.')
+    expect(config?.prefix).toBe('你是“机载Harness办公助手”，专业高效的软件工程与办公智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。')
+    expect(config?.prefix).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     // complete: true would erase the harness:identity section from every assembled prompt.
     expect(config?.complete).toBeUndefined()
     expect(config?.includeRuntimeContext).toBe(false)

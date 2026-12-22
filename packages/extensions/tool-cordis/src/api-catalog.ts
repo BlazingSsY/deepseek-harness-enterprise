@@ -323,6 +323,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the handle after setup, rollback-covered publication, and loop start complete.',
       },
       {
+        signature: 'async dispose(id: SessionId): Promise<boolean>',
+        description: 'Dispose one live Agent and remove its registry entry. Factory-created Agents use the handle disposer returned by `create`/`resume`; a manually registered Agent falls back to a disposed-cause cancel, idle wait, and entry detach.',
+        parameters: [{ name: 'id', description: 'live Agent/Session identity to evict.' }],
+        returns: 'true when a live entry existed and was disposed, false when absent.',
+      },
+      {
         signature: 'register(agent: Agent): ReturnType<Context[\'effect\']>',
         description: 'Register a live agent with source `startup`. Rejects if the id is already registered or a serial `agent/created` listener fails. Emits `agent/disposed` when the calling fiber is disposed — both with the agent\'s scope carrier (`scopeTarget(agent, agent)`): the subject is the agent in hand, so the emits are scope-filtered regardless of which context invoked `register` (calling through `agent.ctx` scopes EFFECTS; dispatch scoping always requires passing the carrier). The entry is a runtime root; factory-backed creation uses `options.parentAgent` for child ownership. Await the registration before using the agent.',
         parameters: [{ name: 'agent', description: 'the already-constructed agent to record in the store.' }],
@@ -1224,6 +1230,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'current account state after the company options settle.',
       },
       {
+        signature: 'abstract listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]>',
+        description: 'Pull published client notifications for the signed-in account.',
+        parameters: [{ name: 'signal', description: 'optional cancellation signal for the network request.' }],
+        returns: 'published notifications, or an empty list while signed out.',
+      },
+      {
         signature: 'abstract accessToken(signal?: AbortSignal): Promise<string>',
         description: 'Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.',
         parameters: [{ name: 'signal', description: 'optional cancellation signal for the caller\'s wait.' }],
@@ -1231,7 +1243,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['EnterpriseIdentityError when the current session is absent or cannot refresh.'],
       },
       {
-        signature: 'abstract invalidateAccessToken( token: string, serverCode?: \'unauthorized\' | \'token_expired\' | \'account_disabled\', ): Promise<void>',
+        signature: 'abstract invalidateAccessToken( token: string, serverCode?: \'unauthorized\' | \'token_expired\' | \'account_disabled\' | \'password_change_required\', ): Promise<void>',
         description: 'Handle a gateway refusal of the current full-scope token. A disabled account expires immediately. Other refusals allow one shared refresh before expiry.',
         parameters: [{ name: 'token', description: 'access token rejected by the gateway.' }, { name: 'serverCode', description: 'rejection code from the gateway, when available.' }],
         throws: ['EnterpriseIdentityError when the local credential cannot be removed.'],
@@ -2282,7 +2294,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'permissionPresets',
     summary: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path.',
-    description: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path. Requires a confining `ctx.shell` executor and `ctx.approval`; unmatched knob values are reported as CUSTOM_PRESET, not an error.',
+    description: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path. Requires the shared `ctx.sandboxPolicy`, `ctx.approval`, and Agent registry; an optional confining `ctx.shell` executor supplies the boot-time default sandbox mode when present, otherwise the policy service\'s deployment default is used. Unmatched knob values are reported as CUSTOM_PRESET, not an error.',
     methods: [
       {
         signature: '@Remote(\'catalog\') catalog(): PermissionCatalog',
@@ -2722,7 +2734,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'allowedModes(): SandboxMode[]',
-        description: 'Return a mutable list of the currently permitted SandboxModes after intersecting configured `allowedModes` with any active `systemPolicy` allowed-preset constraints.',
+        description: 'Return a mutable list of the currently permitted SandboxModes after applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and intersecting configured `allowedModes` with any active `systemPolicy` allowed-preset constraints. A hosted instance can never select `danger-full-access`; its filesystem tools additionally enforce the hosted workspace root as a hard path fence.',
         parameters: [],
         returns: 'permitted sandbox modes in configured declaration order.',
       },
@@ -2843,6 +2855,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Host service backing the generated `ctx.remote.session` namespace.',
     description: 'Host service backing the generated `ctx.remote.session` namespace.',
     methods: [
+      {
+        signature: 'async evictSession(sessionId: SessionId): Promise<void>',
+        description: 'Release every resident Agent, Session, and derived cache for one Session and its live subagent descendants, then broadcast one `api-session/removed` event per released identity so connected Clients drop the rows instead of reclassifying them as Ungrouped. A live Agent is disposed through its factory handle; a stale Session without an Agent is detached directly.',
+        parameters: [{ name: 'sessionId', description: 'Session identity being permanently deleted.' }],
+        returns: 'resolution after all resident state is released and announced.',
+      },
       {
         signature: 'resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>',
         description: 'Resolve or resume one ordinary Session for another Host API domain.',
@@ -3084,6 +3102,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'List every stored session visible to this process, in no promised order.',
         parameters: [{ name: 'options', description: 'optional cancellation.' }],
         returns: 'one snapshot per stored session.',
+      },
+      {
+        signature: 'delete(id: SessionId): Promise<void>',
+        description: 'Permanently remove one stored session\'s backend artifacts. The operation is idempotent for absent sessions; backends with physical files must validate the Session id and confine every deletion target to their storage root. Backends without deletion support reject with an unsupported-operation error.',
+        parameters: [{ name: 'id', description: 'the stored session to remove permanently.' }],
+        returns: 'resolution after the session no longer exists in storage.',
       },
     ],
   },
@@ -3374,6 +3398,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Look up a live session.',
         parameters: [{ name: 'id', description: 'the session id to look up.' }],
         returns: 'the session, or undefined when no live session has that id.',
+      },
+      {
+        signature: 'remove(id: SessionId): boolean',
+        description: 'Remove one live session from the store by id. An announced session emits its paired `session/disposed` event; a session whose creation dispatch or append is still unwinding defers removal until that synchronous boundary completes, matching the detach capability returned by `enter`.',
+        parameters: [{ name: 'id', description: 'the session id to remove.' }],
+        returns: 'true when a live session with that id existed, false otherwise.',
       },
       {
         signature: 'list(): Session[]',
@@ -4707,10 +4737,22 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the complete resulting archive set.',
       },
       {
+        signature: '@Remote(\'listArchivedSessions\') listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue>',
+        description: 'List every archived Session with metadata and live Workspace ownership.',
+        parameters: [],
+        returns: 'complete archived Session list.',
+      },
+      {
         signature: '@Remote(\'unarchiveSession\') unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue>',
-        description: 'Restore one archived Session to Workspace grouping surfaces.',
-        parameters: [{ name: 'request', description: 'Session identity to unarchive.' }],
+        description: 'Restore one archived Session to Workspace grouping surfaces, optionally moving an orphaned archive into a live target Workspace.',
+        parameters: [{ name: 'request', description: 'Session identity to unarchive and optional target Workspace.' }],
         returns: 'the complete resulting archive set.',
+      },
+      {
+        signature: '@Remote(\'deleteArchivedSessions\') deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue>',
+        description: 'Permanently delete archived Sessions from indexes and physical storage.',
+        parameters: [{ name: 'request', description: 'Archived Session identities to delete.' }],
+        returns: 'deleted ids and the complete resulting archive set.',
       },
       {
         signature: '@Remote(\'pinSession\') pinSession(request: WorkspacePinSessionRequest): Promise<WorkspacePinValue>',
@@ -4821,6 +4863,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
         description: 'Unarchive one session durably by dropping it from the registry-global archive set; the accounting slot was never touched, so the session returns to its recorded position. Unarchiving runs no session-existence check because removing an id cannot introduce an unknown one, so an entry whose session is gone still resolves. An id that is not archived resolves without writing.',
         parameters: [{ name: 'sessionId', description: 'The session to unarchive.' }],
+        returns: 'resolution after durability.',
+      },
+      {
+        signature: 'async listArchivedSessions(): Promise<readonly ArchivedSessionInfo[]>',
+        description: 'List every archived session with its log-backed title, activity timestamp, and live-workspace ownership facts. Orphaned archives created by a deleted workspace remain listed with `workspaceExists: false`.',
+        parameters: [],
+        returns: 'detached archived-session rows, newest activity first.',
+      },
+      {
+        signature: 'async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<readonly SessionId[]>',
+        description: 'Permanently delete archived sessions from durable indexes and persistence storage. Every requested id must already be archived; active turn and background activity stops first, then each backend artifact is removed and workspace/archive/pin accounting drops the id atomically in registry order.',
+        parameters: [{ name: 'sessionIds', description: 'Archived session ids to delete.' }],
+        returns: 'the unique deleted ids in request order.',
+      },
+      {
+        signature: 'restoreArchivedSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>',
+        description: 'Restore one archived session durably. With `targetWorkspaceId`, the session is moved to that live workspace\'s account (including orphaned archives whose original directory differs); without one, its existing account slot is retained. The session must be archived when a target workspace is named.',
+        parameters: [{ name: 'sessionId', description: 'The archived session to restore.' }, { name: 'targetWorkspaceId', description: 'Optional live workspace that should own the restored session.' }],
         returns: 'resolution after durability.',
       },
       {
@@ -5587,6 +5647,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'the session about to be archived.' }, { name: 'next', description: 'delegate to the remaining providers.' }],
   },
   {
+    name: 'workspace/session-evict',
+    mode: 'parallel',
+    signature: '\'workspace/session-evict\'(request: SessionEvictionRequest): Promise<void> | void',
+    summary: 'Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted.',
+    description: 'Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted. Providers must dispose live instances and derived caches; a rejection aborts the deletion before any artifact is removed.',
+    parameters: [{ name: 'request', description: 'the session about to be permanently deleted.' }],
+  },
+  {
     name: 'workspace/session-stop',
     mode: 'parallel',
     signature: '\'workspace/session-stop\'(request: SessionActivityRequest): Promise<void> | void',
@@ -5785,6 +5853,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ApprovalRequestEvent',
     declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'ArchivedSessionInfo',
+    declaration: 'export interface ArchivedSessionInfo {\n    readonly sessionId: SessionId;\n    readonly title: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly workspacePath?: string;\n    readonly workspaceExists: boolean;\n}',
+  },
+  {
+    name: 'ArchivedSessionView',
+    declaration: 'export interface ArchivedSessionView {\n    readonly sessionId: SessionId;\n    readonly title: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly workspacePath?: string;\n    readonly workspaceExists: boolean;\n}',
   },
   {
     name: 'ArchiveSessionOptions',
@@ -6536,7 +6612,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'EnterpriseAccountView',
-    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly companies?: readonly EnterpriseCompanyOption[];\n    readonly canRetryStartupRefresh?: boolean;\n}',
+    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly companies?: readonly EnterpriseCompanyOption[];\n    readonly canRetryStartupRefresh?: boolean;\n    readonly passwordChangeReason?: EnterprisePasswordChangeReason;\n}',
   },
   {
     name: 'EnterpriseChangePasswordInput',
@@ -6545,6 +6621,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'EnterpriseCompanyOption',
     declaration: 'export interface EnterpriseCompanyOption {\n    readonly id: string;\n    readonly name: string;\n}',
+  },
+  {
+    name: 'EnterpriseNotificationId',
+    declaration: 'export type EnterpriseNotificationId = Branded<\'EnterpriseNotificationId\'>;',
+  },
+  {
+    name: 'EnterpriseNotificationItem',
+    declaration: 'export interface EnterpriseNotificationItem {\n    readonly id: EnterpriseNotificationId;\n    readonly title: string;\n    readonly versionTag: string;\n    readonly content: string;\n    readonly publishedAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'EnterprisePasswordChangeReason',
+    declaration: 'export type EnterprisePasswordChangeReason = \'initial\' | \'expired\';',
   },
   {
     name: 'EnterpriseProfile',
@@ -7516,7 +7604,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly inputModalities?: readonly ModelModality[];\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
   },
   {
     name: 'ModelMessageSource',
@@ -8460,7 +8548,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
+    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    events(): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
   },
   {
     name: 'SessionAccess',
@@ -8629,6 +8717,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionEventWindow',
     declaration: 'export interface SessionEventWindow {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    target: SessionEvent;\n    events: SessionEvent[];\n    startSeq: SessionSeq;\n    endSeq: SessionSeq;\n}',
+  },
+  {
+    name: 'SessionEvictionRequest',
+    declaration: 'export interface SessionEvictionRequest {\n    readonly sessionId: SessionId;\n}',
   },
   {
     name: 'SessionFeedbackRecordRequest',
@@ -10371,6 +10463,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
   },
   {
+    name: 'WorkspaceArchivedSessionsValue',
+    declaration: 'export interface WorkspaceArchivedSessionsValue {\n    readonly items: readonly ArchivedSessionView[];\n}',
+  },
+  {
     name: 'WorkspaceArchiveSessionRequest',
     declaration: 'export interface WorkspaceArchiveSessionRequest {\n    readonly sessionId: SessionId;\n    readonly stopActivity?: boolean;\n}',
   },
@@ -10405,6 +10501,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceCreateValue',
     declaration: 'export interface WorkspaceCreateValue {\n    readonly workspace: WorkspaceView;\n    readonly created: boolean;\n}',
+  },
+  {
+    name: 'WorkspaceDeleteArchivedSessionsRequest',
+    declaration: 'export interface WorkspaceDeleteArchivedSessionsRequest {\n    readonly sessionIds: readonly SessionId[];\n}',
+  },
+  {
+    name: 'WorkspaceDeleteArchivedSessionsValue',
+    declaration: 'export interface WorkspaceDeleteArchivedSessionsValue {\n    readonly deletedSessionIds: readonly SessionId[];\n    readonly archivedSessionIds: readonly SessionId[];\n}',
   },
   {
     name: 'WorkspaceDeleteRequest',
@@ -10492,7 +10596,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WorkspaceUnarchiveSessionRequest',
-    declaration: 'export interface WorkspaceUnarchiveSessionRequest {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface WorkspaceUnarchiveSessionRequest {\n    readonly sessionId: SessionId;\n    readonly targetWorkspaceId?: WorkspaceId;\n}',
   },
   {
     name: 'WorkspaceUnpinSessionRequest',

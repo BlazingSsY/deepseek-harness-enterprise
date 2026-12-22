@@ -37,7 +37,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-async function boot(authBase = AUTH_BASE, directory?: string): Promise<Context> {
+async function boot(authBase = AUTH_BASE, directory?: string, persistSession = true): Promise<Context> {
   const home = directory ?? await mkdtemp(join(tmpdir(), 'dsh-enterprise-login-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const ctx = new Context()
@@ -50,7 +50,7 @@ async function boot(authBase = AUTH_BASE, directory?: string): Promise<Context> 
   const credentials = ctx.plugin(LocalCredentialProvider, { path: join(home, '.credentials.yaml'), watch: false })
   cleanups.push(() => credentials.dispose())
   await credentials
-  const identity = ctx.plugin(EnterpriseIdentity)
+  const identity = ctx.plugin(EnterpriseIdentity, { persistSession })
   cleanups.push(() => identity.dispose())
   await identity
   return ctx
@@ -188,6 +188,7 @@ it('account-T47 publishes the first-login challenge, then signs in with the chan
     expect((await changes.next()).value).toMatchObject({ status: 'signed-out' })
     const challenge = await ctx.enterpriseIdentity.startSignIn({ username: LOGIN.username, password: CHANGE.oldPassword })
     expect(challenge).toMatchObject({ status: 'password-change-required', profile: PROFILE })
+    expect(challenge).not.toHaveProperty('passwordChangeReason')
     expect((await changes.next()).value).toEqual(challenge)
     expect(await ctx.credentials.readRecord(KEY)).toBeUndefined()
     expect(signedIn).not.toHaveBeenCalled()
@@ -476,4 +477,33 @@ it('LGN-02 reloads the company options on request', async () => {
   })
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(fetcher).toHaveBeenNthCalledWith(2, AUTH_BASE + '/companies', expect.objectContaining({ method: 'GET' }))
+})
+
+it.each(['initial', 'expired'] as const)('account-T55 carries the %s passwordChangeReason through an in-memory challenge and password change', async (reason) => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json({ ...LIMITED, passwordChangeReason: reason }))
+    .mockResolvedValueOnce(Response.json(FULL))
+  const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-reason-'))
+  const ctx = await boot(AUTH_BASE, home, false)
+
+  const challenge = await ctx.enterpriseIdentity.startSignIn(LOGIN)
+  expect(challenge).toMatchObject({ status: 'password-change-required', profile: PROFILE, passwordChangeReason: reason })
+  expect(ctx.enterpriseIdentity.getState().passwordChangeReason).toBe(reason)
+  const changed = await ctx.enterpriseIdentity.changePassword(CHANGE)
+  expect(changed).toMatchObject({ status: 'signed-in', profile: PROFILE })
+  expect(changed).not.toHaveProperty('passwordChangeReason')
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  await expect(stat(join(home, '.credentials.yaml'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('omits passwordChangeReason on signed-in in-memory snapshots', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FULL))
+  const ctx = await boot(AUTH_BASE, undefined, false)
+
+  const view = await ctx.enterpriseIdentity.startSignIn(LOGIN)
+  expect(view).not.toHaveProperty('passwordChangeReason')
+  expect(ctx.enterpriseIdentity.getState()).not.toHaveProperty('passwordChangeReason')
 })

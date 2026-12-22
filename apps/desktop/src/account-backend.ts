@@ -39,6 +39,8 @@ export interface DesktopAccountAttempt {
 export interface DesktopAccountView {
   readonly status: 'signed-out' | 'credential-stored' | 'password-change-required' | 'signed-in'
   readonly attempt: DesktopAccountAttempt | null
+  /** Why the account must change its password, present only when the server supplied a reason. */
+  readonly passwordChangeReason?: 'initial' | 'expired'
 }
 
 const ACCOUNT_STATUSES: readonly DesktopAccountView['status'][] = [
@@ -72,8 +74,16 @@ export function accountView(value: unknown): DesktopAccountView {
   }
   const status = ACCOUNT_STATUSES.find(candidate => candidate === value.status)
   if (status === undefined) throw new Error('desktop account: invalid state')
+  let passwordChangeReason: DesktopAccountView['passwordChangeReason']
+  if ('passwordChangeReason' in value && value.passwordChangeReason !== undefined) {
+    if (value.passwordChangeReason !== 'initial' && value.passwordChangeReason !== 'expired') {
+      throw new Error('desktop account: invalid state')
+    }
+    passwordChangeReason = value.passwordChangeReason
+  }
+  const changeReason = passwordChangeReason === undefined ? {} : { passwordChangeReason }
   const rawAttempt = value.attempt
-  if (rawAttempt === null) return { status, attempt: null }
+  if (rawAttempt === null) return { status, attempt: null, ...changeReason }
   if (!isRecord(rawAttempt) || typeof rawAttempt.id !== 'string') {
     throw new Error('desktop account: invalid attempt')
   }
@@ -106,6 +116,7 @@ export function accountView(value: unknown): DesktopAccountView {
       ...expiresAt === undefined ? {} : { expiresAt },
       ...errorCode === undefined ? {} : { errorCode },
     },
+    ...changeReason,
   }
 }
 

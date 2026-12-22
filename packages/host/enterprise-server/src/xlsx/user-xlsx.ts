@@ -17,6 +17,12 @@ export const XLSX_MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 /** Hard limit on the number of data rows accepted from one upload. */
 export const XLSX_MAX_DATA_ROWS = 5_000
 
+/** Hard limit on the width of the effective worksheet header row. */
+export const XLSX_MAX_HEADER_COLUMNS = 128
+
+/** Hard limit on the total number of populated cells across the whole worksheet. */
+export const XLSX_MAX_POPULATED_CELLS = 200_000
+
 /** Reason an `.xlsx` upload was refused before parsing rows. */
 export type UserXlsxErrorCode =
   | 'too_large'
@@ -40,8 +46,10 @@ export class UserXlsxError extends Error {
 export interface XlsxRow {
   /** 1-based row number as shown in Excel. */
   line: number
-  /** Cell values by zero-based column index, trimmed to the widest cell. */
+  /** Cell values by zero-based column index within the effective header width. */
   cells: string[]
+  /** Non-empty cell values by zero-based column index, including columns beyond the header. */
+  sparseCells: ReadonlyMap<number, string>
 }
 
 /** Parse result of a user import worksheet. */
@@ -181,11 +189,7 @@ export function decodeXmlEntities(text: string): string {
     if (entity === 'amp') return '&'
     const numeric = entity[0] === '#' ? (entity[1] === 'x' || entity[1] === 'X' ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10)) : NaN
     if (Number.isSafeInteger(numeric) && numeric >= 0 && numeric <= 0x10ffff) {
-      try {
-        return String.fromCodePoint(numeric)
-      } catch {
-        return whole
-      }
+      return String.fromCodePoint(numeric)
     }
     return whole
   })
@@ -213,12 +217,19 @@ function formatNumericCell(text: string): string {
   return fixed.endsWith('.') ? fixed.slice(0, -1) : fixed
 }
 
+const XLSX_MAX_COLUMN_LETTERS = 3
+const XLSX_MAX_COLUMN_INDEX = 16_383
+
 function columnLettersToIndex(letters: string): number {
+  if (letters.length > XLSX_MAX_COLUMN_LETTERS) {
+    throw new UserXlsxError('invalid_sheet', 'The worksheet exceeds the 16,384 column limit (XFD).')
+  }
   let index = 0
   for (const char of letters) {
-    const digit = char.charCodeAt(0) - 64
-    if (digit < 1 || digit > 26) return -1
-    index = index * 26 + digit
+    index = index * 26 + (char.charCodeAt(0) - 64)
+  }
+  if (index - 1 > XLSX_MAX_COLUMN_INDEX) {
+    throw new UserXlsxError('invalid_sheet', 'The worksheet exceeds the 16,384 column limit (XFD).')
   }
   return index - 1
 }
@@ -227,7 +238,7 @@ const ROW_PATTERN = /<row(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/row>)/gu
 const CELL_PATTERN = /<c((?:\s[^>]*)?)(?:\/>|>([\s\S]*?)<\/c>)/gu
 
 function cellValue(match: RegExpExecArray, sharedStrings: string[]): string {
-  const rawType = /\st="([^"]*)"/u.exec(match[1] ?? '')?.[1]
+  const rawType = /\st="([^"]*)"/u.exec(match[1] as string)?.[1]
   const content = match[2] ?? ''
   const valueText = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/u.exec(content)?.[1]
   if (rawType === 's') {
@@ -238,7 +249,7 @@ function cellValue(match: RegExpExecArray, sharedStrings: string[]): string {
     let inline = ''
     const textPattern = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gu
     for (let textMatch = textPattern.exec(content); textMatch !== null; textMatch = textPattern.exec(content)) {
-      inline += decodeXmlEntities(textMatch[1] ?? '')
+      inline += decodeXmlEntities(textMatch[1] as string)
     }
     return inline
   }
@@ -258,8 +269,9 @@ function parseSharedStrings(xml: string | undefined): string[] {
   for (let match = siPattern.exec(xml); match !== null; match = siPattern.exec(xml)) {
     let combined = ''
     const textPattern = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gu
-    for (let textMatch = textPattern.exec(match[1] ?? ''); textMatch !== null; textMatch = textPattern.exec(match[1] ?? '')) {
-      combined += decodeXmlEntities(textMatch[1] ?? '')
+    const siContent = match[1] ?? ''
+    for (let textMatch = textPattern.exec(siContent); textMatch !== null; textMatch = textPattern.exec(siContent)) {
+      combined += decodeXmlEntities(textMatch[1] as string)
     }
     strings.push(combined)
   }
@@ -269,38 +281,61 @@ function parseSharedStrings(xml: string | undefined): string[] {
 function parseWorksheet(xml: string, sharedStrings: string[], maxDataRows: number): { headers: string[]; rows: XlsxRow[] } {
   const rows: XlsxRow[] = []
   let headerCells: string[] = []
+  let headerWidth = 0
   let sawHeader = false
   let rowCounter = 0
+  let populatedCells = 0
 
   ROW_PATTERN.lastIndex = 0
   for (let rowMatch = ROW_PATTERN.exec(xml); rowMatch !== null; rowMatch = ROW_PATTERN.exec(xml)) {
     rowCounter += 1
     const line = Number(/\sr="(\d+)"/u.exec(rowMatch[0])?.[1] ?? rowCounter)
-    const cells: string[] = []
+    const sparseCells = new Map<number, string>()
     let sequentialColumn = 0
     CELL_PATTERN.lastIndex = 0
-    const rowContent = rowMatch[1] ?? ''
+    const rowContent = rowMatch[1] as string
     for (let cellMatch = CELL_PATTERN.exec(rowContent); cellMatch !== null; cellMatch = CELL_PATTERN.exec(rowContent)) {
-      const attrs = cellMatch[1] ?? ''
+      const attrs = cellMatch[1] as string
       const reference = /\sr="([A-Z]+)(?:\d+)?"/u.exec(attrs)?.[1]
+      if (reference === undefined && sequentialColumn > XLSX_MAX_COLUMN_INDEX) {
+        throw new UserXlsxError('invalid_sheet', 'The worksheet exceeds the 16,384 column limit (XFD).')
+      }
       const columnIndex = reference === undefined ? sequentialColumn : columnLettersToIndex(reference)
       sequentialColumn += 1
-      if (columnIndex < 0) continue
       const value = cellValue(cellMatch, sharedStrings)
-      while (cells.length < columnIndex) cells.push('')
-      if (columnIndex === cells.length) cells.push(value)
-      else if (value !== '') cells[columnIndex] = value
+      if (value === '') continue
+      populatedCells += 1
+      if (populatedCells > XLSX_MAX_POPULATED_CELLS) {
+        throw new UserXlsxError('invalid_sheet', 'The worksheet exceeds the 200,000 populated cell limit.')
+      }
+      sparseCells.set(columnIndex, value)
     }
-    // Header labels are matched case- and whitespace-insensitively, but data
+    // Blank rows are skipped everywhere. Header labels are trimmed, while data
     // row cells are preserved verbatim so credential characters (including
     // leading and trailing spaces) survive the round trip.
-    if (cells.every(cell => cell.trim() === '')) continue
+    if (sparseCells.size === 0) continue
+    if ([...sparseCells.values()].every(value => value.trim() === '')) continue
     if (!sawHeader) {
-      headerCells = cells.map(cell => cell.trim())
+      let maxColumn = 0
+      for (const columnIndex of sparseCells.keys()) {
+        if (columnIndex >= XLSX_MAX_HEADER_COLUMNS) {
+          throw new UserXlsxError('invalid_sheet', `The worksheet header exceeds the ${String(XLSX_MAX_HEADER_COLUMNS)} column limit.`)
+        }
+        maxColumn = Math.max(maxColumn, columnIndex)
+      }
+      headerWidth = maxColumn + 1
+      headerCells = new Array<string>(headerWidth).fill('')
+      for (const [columnIndex, value] of sparseCells) {
+        headerCells[columnIndex] = value.trim()
+      }
       sawHeader = true
       continue
     }
-    rows.push({ line, cells })
+    const cells = new Array<string>(headerWidth).fill('')
+    for (const [columnIndex, value] of sparseCells) {
+      if (columnIndex < headerWidth) cells[columnIndex] = value
+    }
+    rows.push({ line, cells, sparseCells })
     if (rows.length > maxDataRows) {
       throw new UserXlsxError('too_many_rows', 'The worksheet exceeds the 5,000 data row limit.')
     }
@@ -380,7 +415,7 @@ const CRC_TABLE = (() => {
 function crc32(buffer: Buffer): number {
   let crc = -1
   for (const byte of buffer) {
-    crc = (crc >>> 8) ^ (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0)
+    crc = (crc >>> 8) ^ (CRC_TABLE[(crc ^ byte) & 0xff] as number)
   }
   return (crc ^ -1) >>> 0
 }

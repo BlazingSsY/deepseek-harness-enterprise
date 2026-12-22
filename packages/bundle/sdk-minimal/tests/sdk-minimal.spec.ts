@@ -74,10 +74,11 @@ describe('dsh-sdk-minimal bundle', () => {
       defaultContextWindow: { __jsExpr: 'Number(process.env.DSH_CONTEXT_WINDOW ?? 1000000)' },
       streamIdleTimeoutMs: 172800000,
     })
+    expect(JSON.stringify(rows.find(row => row.id === 'system-prompt')?.config)).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     expect(rows.find(row => row.id === 'system-prompt')?.config).toEqual({
       includeHarnessIdentity: false,
       includeRuntimeContext: false,
-      personaPrefix: { __jsExpr: "process.env.DSH_SYSTEM_PROMPT ?? 'You are “机载Harness办公助手” (机载 Harness Office Assistant), a helpful software engineer and office assistant.'" },
+      personaPrefix: { __jsExpr: "process.env.DSH_SYSTEM_PROMPT ?? '你是“机载Harness办公助手”，专业高效的软件工程与办公智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。'" },
     })
     expect(rows.find(row => row.id === 'agent-loop')?.config).toEqual({ agents: [] })
     expect(rows.find(row => row.id === 'tool-fs')?.config).toEqual({ read: false, readImage: true, write: false, edit: false })

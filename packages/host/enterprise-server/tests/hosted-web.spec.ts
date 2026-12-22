@@ -1,12 +1,14 @@
 /** Integration and unit tests for per-user hosted `dsh web` session auth, isolation, HTTP/WS proxy, capacity, and lifecycle. */
-import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { ChildProcess } from 'node:child_process'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { connect as netConnect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { applyEntryPatches } from '../../../../vendor/include/src/index.ts'
@@ -16,15 +18,31 @@ import { FsError } from '../../../fs/fs/src/index.ts'
 import SandboxedFileSystem from '../../../fs/fs-sandbox/src/index.ts'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import * as yaml from 'js-yaml'
-import { assert, describe, expect, it, onTestFinished } from 'vitest'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
 import { openEnterpriseDb } from '../src/db/schema.ts'
+import type { EnterpriseUserId } from '../src/types.ts'
+import {
+  authenticateHostedCookie,
+  hostedWebRoutes,
+  readCookieValue,
+  stripAppMountPrefix,
+  writeRawSocketHttpError,
+} from '../src/http/hosted-web-routes.ts'
+import {
+  createDefaultHostedWebLauncher,
+  exchangeInternalAuthCookie,
+  writeEnterpriseCredentialSeed,
+} from '../src/services/hosted-web-manager.ts'
 import EnterpriseServer, {
   assertSafeHostedUserId,
   buildIsolatedChildEnv,
   HostedWebManager,
   InvalidHostedUserIdError,
   renderHostedWebPatchYaml,
+  WorkspaceCapacityError,
+  type HostedWebConfig,
   type HostedWebLaunchContext,
   type HostedWebLaunchedProcess,
   type HostedWebLauncher,
@@ -39,12 +57,25 @@ interface StubInstanceRecord {
   readonly launchToken: string
   readonly internalCookie: string
   readonly context: HostedWebLaunchContext
-  readonly receivedHttp: Array<{ method: string; url: string; host: string | undefined; origin: string | undefined; cookie: string | undefined; body: string }>
-  readonly receivedWs: Array<{ url: string; host: string | undefined; origin: string | undefined; cookie: string | undefined }>
+  readonly receivedHttp: Array<{
+    method: string
+    url: string
+    host: string | undefined
+    origin: string | undefined
+    cookie: string | undefined
+    body: string
+  }>
+  readonly receivedWs: Array<{
+    url: string
+    host: string | undefined
+    origin: string | undefined
+    cookie: string | undefined
+  }>
+  readonly triggerExit: () => void
   stopped: boolean
 }
 
-function createStubLauncher(options: { startDelayMs?: number | undefined } = {}): {
+function createStubLauncher(options: { startDelayMs?: number | undefined; failLaunch?: boolean | undefined } = {}): {
   launcher: HostedWebLauncher
   records: StubInstanceRecord[]
   launchCountByUser: Map<string, number>
@@ -56,6 +87,9 @@ function createStubLauncher(options: { startDelayMs?: number | undefined } = {})
     launchCountByUser.set(context.userId, (launchCountByUser.get(context.userId) ?? 0) + 1)
     if (options.startDelayMs !== undefined && options.startDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, options.startDelayMs))
+    }
+    if (options.failLaunch === true) {
+      throw new Error(`simulated hosted web launch failure for ${context.userId}`)
     }
 
     const launchToken = 'lt_' + randomBytes(12).toString('base64url')
@@ -140,6 +174,7 @@ function createStubLauncher(options: { startDelayMs?: number | undefined } = {})
     })
 
     const port = (server.address() as AddressInfo).port
+    const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
     const record: StubInstanceRecord = {
       userId: context.userId,
       port,
@@ -148,6 +183,9 @@ function createStubLauncher(options: { startDelayMs?: number | undefined } = {})
       context,
       receivedHttp,
       receivedWs,
+      triggerExit: () => {
+        for (const listener of exitListeners) listener(null, 'SIGKILL')
+      },
       stopped: false,
     }
     records.push(record)
@@ -164,6 +202,7 @@ function createStubLauncher(options: { startDelayMs?: number | undefined } = {})
           server.closeAllConnections()
         })
       },
+      onExit: (listener) => { exitListeners.push(listener) },
     }
     return launched
   }
@@ -220,10 +259,12 @@ async function hostedFixture(options: {
   maxInstances?: number
   idleTimeoutMs?: number
   startDelayMs?: number
+  sessionTtlSeconds?: number
+  failLaunch?: boolean
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-enterprise-hosted-web-'))
   const ctx = new Context()
-  const stub = createStubLauncher({ startDelayMs: options.startDelayMs })
+  const stub = createStubLauncher({ startDelayMs: options.startDelayMs, failLaunch: options.failLaunch })
   onTestFinished(async () => {
     try {
       await ctx.fiber.dispose()
@@ -241,9 +282,11 @@ async function hostedFixture(options: {
 
   {
     using db = await openEnterpriseDb(dbConfig)
-    db.prepare(`UPDATE users SET role = 'user', must_change_password = 0 WHERE username = 'u1'`).run()
-    const row = db.prepare(`SELECT id, company_id, department_id FROM users WHERE username = 'u1'`).get() as {
-      id: string; company_id: string; department_id: string
+    db.prepare('UPDATE users SET role = \'user\', must_change_password = 0 WHERE username = \'u1\'').run()
+    const row = db.prepare('SELECT id, company_id, department_id FROM users WHERE username = \'u1\'').get() as {
+      id: string
+      company_id: string
+      department_id: string
     }
     companyId = row.company_id
     users['u1'] = { id: row.id, username: 'u1', password: passphrase }
@@ -286,6 +329,7 @@ async function hostedFixture(options: {
       dataDir: root,
       maxInstances: options.maxInstances ?? 20,
       idleTimeoutMs: options.idleTimeoutMs ?? 1_800_000,
+      ...(options.sessionTtlSeconds === undefined ? {} : { sessionTtlSeconds: options.sessionTtlSeconds }),
       startupTimeoutMs: 10_000,
       gatewayBaseUrl: 'https://harness.jz',
       launcher: stub.launcher,
@@ -369,6 +413,82 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect(wsRes.headersText.toLowerCase()).toContain('x-dsh-hosted-auth: required')
   })
 
+  it('enforces same-origin WebSocket Origin on /app/api/remote.mux before instance startup', async () => {
+    const f = await hostedFixture()
+    const u1 = await f.loginUser('u1')
+    const sessionRes = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(sessionRes.status).toBe(200)
+    const cookieHeader = extractCookiePair(sessionRes.headers.get('set-cookie'))
+    expect(f.stub.records).toHaveLength(1)
+
+    const missingOrigin = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: cookieHeader })
+    missingOrigin.socket.destroy()
+    expect(missingOrigin.statusLine).toContain('403')
+
+    const evilOrigin = await rawUpgrade(f.port, '/app/api/remote.mux', {
+      Cookie: cookieHeader,
+      Origin: 'https://evil.example',
+    })
+    evilOrigin.socket.destroy()
+    expect(evilOrigin.statusLine).toContain('403')
+
+    const nullOrigin = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: cookieHeader, Origin: 'null' })
+    nullOrigin.socket.destroy()
+    expect(nullOrigin.statusLine).toContain('403')
+
+    const publicOrigin = await rawUpgrade(f.port, '/app/api/remote.mux', {
+      Cookie: cookieHeader,
+      Origin: 'https://harness.jz',
+    })
+    expect(publicOrigin.statusLine).toContain('101')
+    publicOrigin.socket.destroy()
+
+    const directOrigin = await rawUpgrade(f.port, '/app/api/remote.mux', {
+      Cookie: cookieHeader,
+      Origin: f.origin,
+    })
+    expect(directOrigin.statusLine).toContain('101')
+    directOrigin.socket.destroy()
+  })
+
+  it('revokes the hosted refresh-token chain when instance launch fails', async () => {
+    const f = await hostedFixture({ failLaunch: true })
+    const u1 = await f.loginUser('u1')
+    const sessionRes = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(sessionRes.status).toBe(503)
+    expect(((await sessionRes.json()) as { error: { code: string } }).error.code).toBe('service_unavailable')
+
+    const credsPath = join(f.root, 'users', u1.userId, 'home', '.credentials.yaml')
+    const hostedRt = /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(credsPath, 'utf8'))?.[1]
+    expect(hostedRt).toBeDefined()
+    const tokenHash = createHash('sha256').update(hostedRt ?? '').digest('hex')
+    using db = new DatabaseSync(f.dbPath)
+    const row = db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
+      { revoked_at: number | null } | undefined
+    expect(row).toBeDefined()
+    expect(row?.revoked_at).not.toBeNull()
+  })
+
+  it('revokes the hosted refresh-token chain when the child process exits unexpectedly', async () => {
+    const f = await hostedFixture()
+    const u1 = await f.loginUser('u1')
+    const sessionRes = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(sessionRes.status).toBe(200)
+    const credsPath = join(f.root, 'users', u1.userId, 'home', '.credentials.yaml')
+    const hostedRt = /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(credsPath, 'utf8'))?.[1]
+    expect(hostedRt).toBeDefined()
+    const tokenHash = createHash('sha256').update(hostedRt ?? '').digest('hex')
+    using db = new DatabaseSync(f.dbPath)
+    const before = db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
+      { revoked_at: number | null } | undefined
+    expect(before?.revoked_at).toBeNull()
+
+    f.stub.records[0]?.triggerExit()
+    const after = db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
+      { revoked_at: number | null } | undefined
+    expect(after?.revoked_at).not.toBeNull()
+  })
+
   it('validates POST /app/session auth, client key, account status, and refreshToken', async () => {
     const f = await hostedFixture()
     const u1 = await f.loginUser('u1')
@@ -403,7 +523,7 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
 
     // Disabled account -> 403
     const disabledLogin = await f.loginUser('u_disabled')
-    f.execSql(`UPDATE users SET status = 'disabled' WHERE username = 'u_disabled'`)
+    f.execSql('UPDATE users SET status = \'disabled\' WHERE username = \'u_disabled\'')
     const disabledRes = await f.createSession(disabledLogin.accessToken, disabledLogin.refreshToken)
     expect(disabledRes.status).toBe(403)
     expect(((await disabledRes.json()) as { error: { code: string } }).error.code).toBe('account_disabled')
@@ -415,16 +535,49 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect(((await expiredRes.json()) as { error: { code: string } }).error.code).toBe('token_expired')
   })
 
+  it('rejects a full access token and dsh_hosted_session cookie at 90 days across session and /app routes', async () => {
+    const day = 86_400_000
+    const f = await hostedFixture({ sessionTtlSeconds: 90 * 86_400 + 60 })
+    f.execSql("UPDATE users SET created_at = 1763600000000, updated_at = 1763600000000, password_changed_at = 1763600000000 WHERE username = 'u1'")
+    f.execSql("UPDATE settings SET value = '7776060' WHERE key = 'access_ttl_seconds'")
+    const u1 = await f.loginUser('u1')
+    const sessionRes = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(sessionRes.status).toBe(200)
+    const cookieHeader = extractCookiePair(sessionRes.headers.get('set-cookie'))
+    f.advance(90 * day)
+
+    const blockedSession = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(blockedSession.status).toBe(403)
+    expect(((await blockedSession.json()) as { error: { code: string } }).error.code).toBe('password_change_required')
+
+    const blockedApp = await fetch(f.origin + '/app/', { headers: { cookie: cookieHeader } })
+    expect(blockedApp.status).toBe(401)
+    expect(blockedApp.headers.get('x-dsh-hosted-auth')).toBe('required')
+
+    const blockedStatus = await fetch(f.origin + '/app/session/status', { headers: { cookie: cookieHeader } })
+    expect(blockedStatus.status).toBe(401)
+    expect(blockedStatus.headers.get('x-dsh-hosted-auth')).toBe('required')
+
+    const wsRes = await rawUpgrade(f.port, '/app/api/remote.mux', { cookie: cookieHeader })
+    wsRes.socket.destroy()
+    expect(wsRes.statusLine).toContain('401')
+    expect(wsRes.headersText.toLowerCase()).toContain('x-dsh-hosted-auth: required')
+  })
+
   it('creates isolated per-user workspace, strips sensitive env, writes credentials seed without plaintext password, and proxies HTTP & WS', async () => {
     const originalBootstrapPw = process.env['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD']
     const originalDbPath = process.env['DSH_ENTERPRISE_DB_PATH']
+    const originalDownloadsDir = process.env['DSH_ENTERPRISE_DOWNLOADS_DIR']
     process.env['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD'] = 'super-secret-admin-pw'
     process.env['DSH_ENTERPRISE_DB_PATH'] = '/secret/enterprise.sqlite'
+    process.env['DSH_ENTERPRISE_DOWNLOADS_DIR'] = '/secret/downloads'
     onTestFinished(() => {
       if (originalBootstrapPw === undefined) delete process.env['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD']
       else process.env['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD'] = originalBootstrapPw
       if (originalDbPath === undefined) delete process.env['DSH_ENTERPRISE_DB_PATH']
       else process.env['DSH_ENTERPRISE_DB_PATH'] = originalDbPath
+      if (originalDownloadsDir === undefined) delete process.env['DSH_ENTERPRISE_DOWNLOADS_DIR']
+      else process.env['DSH_ENTERPRISE_DOWNLOADS_DIR'] = originalDownloadsDir
     })
 
     const f = await hostedFixture()
@@ -478,7 +631,10 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     }
 
     const enterpriseJson = JSON.parse(readFileSync(ws.enterpriseConfigPath, 'utf8')) as {
-      schema: number; authBase: string; gatewayBase: string; clientKey: string
+      schema: number
+      authBase: string
+      gatewayBase: string
+      clientKey: string
     }
     expect(enterpriseJson.schema).toBe(1)
     expect(enterpriseJson.authBase).toBe('https://harness.jz/auth')
@@ -492,9 +648,18 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect(credsYaml).not.toContain(f.users['u1']!.password)
 
     expect(rec.context.env['DSH_HOME']).toBe(ws.homeDir)
+    expect(rec.context.env['DSH_WORKSPACE_ROOT']).toBe(ws.workspaceDir)
     expect(rec.context.env['DSH_DESKTOP_ENTERPRISE_CONFIG']).toBe(ws.enterpriseConfigPath)
+    expect(rec.context.args).toEqual([
+      '--profile', 'web',
+      '--patch', ws.hostedPatchPath,
+      '--no-open',
+      '--host', '127.0.0.1',
+      '--port', '0',
+    ])
     expect(rec.context.env['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD']).toBeUndefined()
     expect(rec.context.env['DSH_ENTERPRISE_DB_PATH']).toBeUndefined()
+    expect(rec.context.env['DSH_ENTERPRISE_DOWNLOADS_DIR']).toBeUndefined()
 
     // HTTP reverse proxy: strips /app prefix, overwrites Host/Origin/Cookie, hides internal Set-Cookie
     const proxiedRes = await fetch(f.origin + '/app/api/echo?foo=bar', {
@@ -578,8 +743,8 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     const c2 = extractCookiePair(s2.headers.get('set-cookie'))
 
     // Hold active WS streams on both u1 and u2 so neither is idle -> u3 must get 503 workspace_capacity_reached.
-    const ws1 = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: c1 })
-    const ws2 = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: c2 })
+    const ws1 = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: c1, Origin: 'https://harness.jz' })
+    const ws2 = await rawUpgrade(f.port, '/app/api/remote.mux', { Cookie: c2, Origin: 'https://harness.jz' })
     expect(ws1.statusLine).toContain('101')
     expect(ws2.statusLine).toContain('101')
 
@@ -660,8 +825,12 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
         PATH: '/usr/bin',
         DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: 'leak',
         DSH_ENTERPRISE_DB_PATH: '/var/lib/enterprise.sqlite',
+        DSH_ENTERPRISE_DOWNLOADS_DIR: '/var/lib/dsh-enterprise/downloads',
         DSH_HOSTED_WEB_CLIENT_KEY: 'dsh_ck_secret',
         DSH_HOSTED_WEB_SESSION_SECRET: 'hmac-secret',
+        HTTPS_PROXY: 'http://proxy.internal:8080',
+        NO_PROXY: 'localhost,127.0.0.1',
+        SSL_CERT_FILE: '/certs/system-ca.pem',
       },
       {
         userRootDir: '/tmp/u1',
@@ -676,10 +845,31 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     )
     expect(scrubbed['DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD']).toBeUndefined()
     expect(scrubbed['DSH_ENTERPRISE_DB_PATH']).toBeUndefined()
+    expect(scrubbed['DSH_ENTERPRISE_DOWNLOADS_DIR']).toBeUndefined()
     expect(scrubbed['DSH_HOSTED_WEB_CLIENT_KEY']).toBeUndefined()
     expect(scrubbed['DSH_HOSTED_WEB_SESSION_SECRET']).toBeUndefined()
     expect(scrubbed['DSH_HOME']).toBe('/tmp/u1/home')
+    expect(scrubbed['DSH_WORKSPACE_ROOT']).toBe('/tmp/u1/workspace')
+    expect(scrubbed['DSH_DESKTOP_ENTERPRISE_CONFIG']).toBe('/tmp/u1/runtime/enterprise.json')
     expect(scrubbed['NODE_EXTRA_CA_CERTS']).toBe('/certs/ca.pem')
+    expect(scrubbed['HTTPS_PROXY']).toBe('http://proxy.internal:8080')
+    expect(scrubbed['NO_PROXY']).toBe('localhost,127.0.0.1')
+    expect(scrubbed['SSL_CERT_FILE']).toBe('/certs/system-ca.pem')
+
+    // Without an explicit override, the inherited CA bundle still reaches the child.
+    const inherited = buildIsolatedChildEnv(
+      { NODE_EXTRA_CA_CERTS: '/certs/inherited-ca.pem' },
+      {
+        userRootDir: '/tmp/u1',
+        homeDir: '/tmp/u1/home',
+        workspaceDir: '/tmp/u1/workspace',
+        runtimeDir: '/tmp/u1/runtime',
+        enterpriseConfigPath: '/tmp/u1/runtime/enterprise.json',
+        hostedPatchPath: '/tmp/u1/runtime/hosted-web.patch.yml',
+        credentialsPath: '/tmp/u1/home/.credentials.yaml',
+      },
+    )
+    expect(inherited['NODE_EXTRA_CA_CERTS']).toBe('/certs/inherited-ca.pem')
   })
 
   it('B1a: disables all non-standard presets, dangerous host plugins, and leaves zero shell/PTC/plugin tools inside preset-standard after patch composition', () => {
@@ -733,9 +923,24 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
       expect(byId.get(mustBeDisabled)?.disabled, `expected ${mustBeDisabled} to be disabled`).toBe(true)
     }
 
+    const identityEnterprise = byId.get('identity-enterprise')
+    expect(identityEnterprise?.config).toMatchObject({ persistSession: true })
+    const renderedPatch = renderHostedWebPatchYaml()
+    expect(renderedPatch).toContain('          fetch: false')
+    expect(renderedPatch).toContain('          search: false')
+    expect(renderedPatch).not.toContain('fetch: true')
+    expect(renderHostedWebPatchYaml()).toContain(
+      'prefix: "你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。"',
+    )
+
     const standardPreset = byId.get('preset-standard')
     assert(standardPreset !== undefined && standardPreset.disabled !== true)
     const plugins = (standardPreset.config as { plugins?: unknown[] })?.plugins ?? []
+    const personaPlugin = plugins.find(item => typeof item === 'object' && item !== null && (item as { id?: string }).id === 'persona') as
+      { config?: { prefix?: string } } | undefined
+    expect(personaPlugin?.config?.prefix).toBe(
+      '你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。',
+    )
     const collectNested = (items: unknown[]): Array<{ id: string | undefined; name: string | undefined }> => {
       const out: Array<{ id: string | undefined; name: string | undefined }> = []
       for (const item of items) {
@@ -777,15 +982,17 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     writeFileSync(allowedFile, 'hello-user1', 'utf8')
     writeFileSync(otherUserFile, 'top-secret-user2', 'utf8')
     writeFileSync(dbFile, 'sqlite-bytes', 'utf8')
+    const escapeLink = join(user1Ws, 'escape')
+    symlinkSync(user2Ws, escapeLink, process.platform === 'win32' ? 'junction' : 'dir')
 
     process.env['DSH_WORKSPACE_ROOT'] = user1Ws
 
-    // 1. SandboxedFileSystem read/list/stat/write fence
+    // 1. SandboxedFileSystem read/list/stat/write fence, including danger-full-access callers
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })
     ctx.provide('sandboxPolicy', {
-      defaultMode: 'workspace-write',
-      resolve: () => ({ mode: 'workspace-write', workspaceRoot: user1Ws }),
+      defaultMode: 'danger-full-access',
+      resolve: () => ({ mode: 'danger-full-access', workspaceRoot: user1Ws }),
     } as never)
     await ctx.plugin(SandboxedFileSystem, { cwd: user1Ws })
 
@@ -795,30 +1002,39 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect((await ctx.fs.listDir(insideDir)).map(e => e.name)).toContain('notes.txt')
 
     const otherTarget = await ctx.fs.resolve(otherUserFile)
-    await expect(ctx.fs.readText(otherTarget)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    await expect(ctx.fs.stat(otherTarget)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    const linkedTarget = await ctx.fs.resolve(join(escapeLink, 'secret.txt'))
+    const dangerPolicy = { mode: 'danger-full-access' as const, workspaceRoot: user1Ws }
+    for (const target of [otherTarget, linkedTarget]) {
+      await expect(ctx.fs.readText(target)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(ctx.fs.stat(target)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(ctx.fs.readBytes(target, undefined, 1024)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      await expect(ctx.fs.writeText(target, 'pwn', undefined, undefined, dangerPolicy)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    }
     await expect(ctx.fs.lstat(otherUserFile)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    await expect(ctx.fs.readBytes(otherTarget, undefined, 1024)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
     await expect(ctx.fs.listDir(await ctx.fs.resolve(user2Ws))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    await expect(ctx.fs.readText(await ctx.fs.resolve(join(user1Ws, '..', '..', 'u2', 'workspace', 'secret.txt'))))
+      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
 
     const dbTarget = await ctx.fs.resolve(dbFile)
     await expect(ctx.fs.readText(dbTarget)).rejects.toBeInstanceOf(FsError)
     await expect(ctx.fs.writeText(dbTarget, 'pwn')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(readFileSync(allowedFile, 'utf8')).toBe('hello-user1')
+    expect(readFileSync(otherUserFile, 'utf8')).toBe('top-secret-user2')
 
     // 2. WorkspaceCommands.create fence
     const registered: string[] = []
-    const fakeWsCtx = {
-      workspaceRegistry: {
-        resolveByPath: async () => undefined,
-        create: async (p: string) => {
-          registered.push(p)
-          return {
-            id: 'ws_1', path: p, title: 'workspace', createdAt: START, updatedAt: START,
-            sessionIds: [], pinnedSessionIds: [], archivedSessionIds: [],
-          }
-        },
+    const fakeWsCtx = new Context()
+    onTestFinished(async () => { await fakeWsCtx.fiber.dispose() })
+    fakeWsCtx.provide('workspaceRegistry', {
+      resolveByPath: async () => undefined,
+      create: async (p: string) => {
+        registered.push(p)
+        return {
+          id: 'ws_1', path: p, title: 'workspace', createdAt: START, updatedAt: START,
+          sessionIds: [], pinnedSessionIds: [], archivedSessionIds: [],
+        }
       },
-    } as unknown as Context
+    } as never)
     const wsCommands = new WorkspaceCommands(fakeWsCtx)
 
     await expect(wsCommands.create({ path: user2Ws })).rejects.toMatchObject({ code: 'workspace/invalid-path' })
@@ -926,4 +1142,1320 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect(proxyAfterBump.status).toBe(401)
     expect(proxyAfterBump.headers.get('x-dsh-hosted-auth')).toBe('required')
   })
+})
+
+class CaptureSocket extends Duplex {
+  readonly writes: Buffer[] = []
+  override _read(): void {}
+  override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    this.writes.push(Buffer.from(chunk))
+    callback()
+  }
+  text(): string {
+    return Buffer.concat(this.writes).toString('utf8')
+  }
+}
+
+async function startMiniHostedServer(
+  db: unknown,
+  manager: Record<string, unknown>,
+  logger?: { warn: (...args: unknown[]) => void },
+): Promise<{
+  origin: string
+  bundle: ReturnType<typeof hostedWebRoutes>
+  close: () => Promise<void>
+}> {
+  const bundle = hostedWebRoutes(db as never, manager as never, 2048, () => START, logger)
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url as string, 'http://x').pathname
+    const route = pathname === '/app' ? bundle.httpRoutes[0] : bundle.httpRoutes[1]
+    void route!.handler(req, res)
+  })
+  await new Promise<void>((resolveListen) => { server.listen(0, '127.0.0.1', resolveListen) })
+  const address = server.address() as AddressInfo
+  return {
+    origin: `http://127.0.0.1:${String(address.port)}`,
+    bundle,
+    close: () => new Promise<void>((resolveClose) => {
+      server.close(() => { resolveClose() })
+      server.closeAllConnections()
+    }),
+  }
+}
+
+async function getUnusedPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolveListen) => { server.listen(0, '127.0.0.1', resolveListen) })
+  const port = (server.address() as AddressInfo).port
+  await new Promise<void>((resolveClose) => {
+    server.close(() => { resolveClose() })
+    server.closeAllConnections()
+  })
+  return port
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 10))
+  }
+  throw new Error('Timed out waiting for condition')
+}
+
+describe('Hosted web route helpers and error branches', () => {
+  it('covers cookie parsing, app mount stripping, and raw socket error writes', () => {
+    expect(readCookieValue(undefined, 'a')).toBeUndefined()
+    expect(readCookieValue('', 'a')).toBeUndefined()
+    expect(readCookieValue('a=1; broken; b= 2 ; a=3', 'a')).toBe('1')
+    expect(readCookieValue('x=y; z', 'a')).toBeUndefined()
+    expect(readCookieValue('a=  spaced  ', 'a')).toBe('spaced')
+
+    expect(stripAppMountPrefix(undefined)).toBe('/')
+    expect(stripAppMountPrefix('/app')).toBe('/')
+    expect(stripAppMountPrefix('/app/api/x?q=1')).toBe('/api/x?q=1')
+    expect(stripAppMountPrefix('/app/')).toBe('/')
+    expect(stripAppMountPrefix('/other')).toBe('/other')
+    expect(stripAppMountPrefix('noslash')).toBe('/noslash')
+
+    const destroyedSocket = { destroyed: true, writable: true, end: vi.fn() }
+    writeRawSocketHttpError(destroyedSocket as never, 400, 'Bad Request')
+    expect(destroyedSocket.end).not.toHaveBeenCalled()
+
+    const unwritableSocket = { destroyed: false, writable: false, end: vi.fn() }
+    writeRawSocketHttpError(unwritableSocket as never, 400, 'Bad Request')
+    expect(unwritableSocket.end).not.toHaveBeenCalled()
+
+    const socket = new CaptureSocket()
+    writeRawSocketHttpError(socket, 403, 'Forbidden', { 'X-Custom': '1' })
+    expect(socket.text()).toContain('HTTP/1.1 403 Forbidden')
+    expect(socket.text()).toContain('X-Custom: 1')
+  })
+
+  it('authenticates hosted cookies against account status, token version, and password age', async () => {
+    const f = await hostedFixture()
+    const u1 = f.users['u1']!
+    const db = new DatabaseSync(f.dbPath)
+    const manager = new HostedWebManager(db, {
+      dataDir: f.root,
+      gatewayBaseUrl: 'https://harness.jz',
+    }, f.root, () => START)
+    onTestFinished(async () => {
+      await manager.close()
+      db.close()
+    })
+
+    const headersNoCookie = {}
+    expect(authenticateHostedCookie(db, manager, headersNoCookie, START)).toBeUndefined()
+    const nonStringHeaders = {}
+    Reflect.set(nonStringHeaders, 'cookie', ['dsh_hosted_session=x'])
+    expect(authenticateHostedCookie(db, manager, nonStringHeaders, START)).toBeUndefined()
+    expect(authenticateHostedCookie(db, manager, { cookie: 'dsh_hosted_session=bad.token' }, START)).toBeUndefined()
+
+    const issued = manager.issueSessionToken(u1.id as never, 0)
+    const headers = { cookie: `dsh_hosted_session=${issued.token}` }
+    expect(authenticateHostedCookie(db, manager, headers, START)?.userId).toBe(u1.id)
+
+    const unknownIssued = manager.issueSessionToken(`usr_${'a'.repeat(32)}` as never, 0)
+    expect(authenticateHostedCookie(db, manager, { cookie: `dsh_hosted_session=${unknownIssued.token}` }, START)).toBeUndefined()
+
+    f.execSql(`UPDATE users SET token_version = 1 WHERE id = '${u1.id}'`)
+    expect(authenticateHostedCookie(db, manager, headers, START)).toBeUndefined()
+    f.execSql(`UPDATE users SET token_version = 0 WHERE id = '${u1.id}'`)
+
+    f.execSql(`UPDATE users SET status = 'disabled' WHERE id = '${u1.id}'`)
+    expect(authenticateHostedCookie(db, manager, headers, START)).toBeUndefined()
+    f.execSql(`UPDATE users SET status = 'active' WHERE id = '${u1.id}'`)
+
+    f.execSql(`UPDATE users SET created_at = ${START}, updated_at = ${START}, password_changed_at = ${START} WHERE id = '${u1.id}'`)
+    expect(authenticateHostedCookie(db, manager, headers, START + 91 * 86_400_000)).toBeUndefined()
+  })
+
+  it('validates hosted route methods, bodies, and default refresh TTL', async () => {
+    const f = await hostedFixture()
+    const u1 = await f.loginUser('u1')
+    const authHeaders = {
+      authorization: `Bearer ${u1.accessToken}`,
+      'x-dsh-client-key': f.clientKey,
+      'content-type': 'application/json',
+    }
+    const badJson = await fetch(f.origin + '/app/session', {
+      method: 'POST',
+      headers: authHeaders,
+      body: 'not-json',
+    })
+    expect(badJson.status).toBe(400)
+
+    const putApp = await fetch(f.origin + '/app', { method: 'PUT' })
+    expect(putApp.status).toBe(405)
+    expect(putApp.headers.get('allow')).toBe('GET, HEAD')
+
+    const patchSession = await fetch(f.origin + '/app/session', { method: 'PATCH' })
+    expect(patchSession.status).toBe(405)
+    expect(patchSession.headers.get('allow')).toBe('POST, DELETE')
+
+    const getLogout = await fetch(f.origin + '/app/session/logout', { method: 'GET' })
+    expect(getLogout.status).toBe(405)
+    expect(getLogout.headers.get('allow')).toBe('POST')
+
+    const postStatus = await fetch(f.origin + '/app/session/status', { method: 'POST' })
+    expect(postStatus.status).toBe(405)
+    expect(postStatus.headers.get('allow')).toBe('GET')
+
+    const deleteNoCookie = await fetch(f.origin + '/app/session', { method: 'DELETE' })
+    expect(deleteNoCookie.status).toBe(200)
+
+    const u2 = await f.loginUser('u2')
+    const created = await f.createSession(u2.accessToken, u2.refreshToken)
+    expect(created.status).toBe(200)
+  })
+
+  it('covers hosted status fallback, missing profile, proxy/upgrade ensure errors, and upstream failures', async () => {
+    const f = await hostedFixture()
+    const alice = f.users['u1']!
+    const db = new DatabaseSync(f.dbPath)
+    const logs: unknown[][] = []
+    const claims = {
+      userId: alice.id,
+      sessionId: 'sid-1',
+      tokenVersion: 0,
+      issuedAt: START,
+      expiresAt: START + 100_000,
+    }
+    const closedPort = await getUnusedPort()
+    let ensureImpl: () => Promise<unknown> = async () => { throw new WorkspaceCapacityError(1) }
+    const handleFor = (port: number): Record<string, unknown> => ({
+      userId: alice.id,
+      port,
+      internalCookie: 'dsh-auth-x=1',
+      workspace: {},
+      touch: () => {},
+      acquireStream: () => () => {},
+    })
+    const manager = {
+      gatewayBaseUrl: 'https://harness.jz',
+      verifySessionToken: (token: unknown) => (token === 'valid-cookie' ? claims : undefined),
+      ensureInstance: () => ensureImpl(),
+      getInstanceState: () => undefined,
+      issueSessionToken: () => ({ token: 'issued', sessionId: 'sid', expiresAt: START + 1_000, maxAgeSeconds: 100 }),
+      formatSessionCookie: (token: string, maxAge: number) => `dsh_hosted_session=${token}; Path=/app; Max-Age=${maxAge}`,
+      formatClearSessionCookie: () => 'dsh_hosted_session=; Max-Age=0',
+      revokeSession: () => {},
+      terminateUser: async () => {},
+    }
+    const mini = await startMiniHostedServer(db, manager, {
+      warn: (...args: unknown[]) => { logs.push(args) },
+    })
+    onTestFinished(async () => {
+      await mini.close()
+      db.close()
+    })
+    const cookieHeader = 'dsh_hosted_session=valid-cookie'
+
+    const statusRes = await fetch(mini.origin + '/app/session/status', { headers: { cookie: cookieHeader } })
+    expect(statusRes.status).toBe(200)
+    expect(((await statusRes.json()) as { instanceState: string }).instanceState).toBe('starting')
+
+    const capacityRes = await fetch(mini.origin + '/app/api/echo', { headers: { cookie: cookieHeader } })
+    expect(capacityRes.status).toBe(503)
+    expect(((await capacityRes.json()) as { error: { code: string } }).error.code).toBe('workspace_capacity_reached')
+
+    ensureImpl = async () => { throw new Error('ensure failed') }
+    const genericRes = await fetch(mini.origin + '/app/api/echo', { headers: { cookie: cookieHeader } })
+    expect(genericRes.status).toBe(503)
+    expect(((await genericRes.json()) as { error: { code: string } }).error.code).toBe('service_unavailable')
+    expect(logs.some(args => args[0] === 'Failed to ensure hosted web workspace for HTTP proxy')).toBe(true)
+
+    ensureImpl = async () => { throw new WorkspaceCapacityError(1) }
+    const capSocket = new CaptureSocket()
+    const upgradeReq = {
+      method: 'GET',
+      url: '/app/api/remote.mux',
+      headers: { cookie: cookieHeader, host: '127.0.0.1', origin: 'https://harness.jz' },
+      socket: capSocket,
+    }
+    await mini.bundle.upgradeRoute.handler(upgradeReq as never, capSocket, Buffer.alloc(0))
+    expect(capSocket.text()).toContain('503 Service Unavailable')
+
+    ensureImpl = async () => { throw new Error('upgrade ensure failed') }
+    const errSocket = new CaptureSocket()
+    const upgradeErrReq = {
+      method: 'GET',
+      url: '/app/api/remote.mux',
+      headers: { cookie: cookieHeader, host: '127.0.0.1', origin: 'https://harness.jz' },
+      socket: errSocket,
+    }
+    await mini.bundle.upgradeRoute.handler(upgradeErrReq as never, errSocket, Buffer.alloc(0))
+    expect(errSocket.text()).toContain('503 Service Unavailable')
+    expect(logs.some(args => args[0] === 'Failed to ensure hosted web workspace for WS upgrade')).toBe(true)
+
+    ensureImpl = async () => handleFor(closedPort)
+    const closedProxy = await fetch(mini.origin + '/app/api/echo', { headers: { cookie: cookieHeader } })
+    expect(closedProxy.status).toBe(502)
+    expect(((await closedProxy.json()) as { error: { code: string } }).error.code).toBe('upstream_error')
+    expect(logs.some(args => args[0] === 'Hosted web upstream request error')).toBe(true)
+
+    const upstream = createServer((req, res) => {
+      req.resume()
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.write('partial')
+      setTimeout(() => { res.socket?.destroy() }, 10)
+    })
+    await new Promise<void>((resolveListen) => { upstream.listen(0, '127.0.0.1', resolveListen) })
+    const upstreamPort = (upstream.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        upstream.close(() => { resolveClose() })
+        upstream.closeAllConnections()
+      })
+    })
+    ensureImpl = async () => handleFor(upstreamPort)
+    const partialResponse = await fetch(mini.origin + '/app/api/echo', { headers: { cookie: cookieHeader } })
+    expect(partialResponse.status).toBe(200)
+    await expect(partialResponse.text()).rejects.toThrow()
+    await waitUntil(() => logs.some(args => args[0] === 'Hosted web upstream response stream error'))
+  })
+
+  it('covers proxied header sanitization, request aborts, and websocket proxy head/error handling', async () => {
+    const f = await hostedFixture()
+    const u1 = await f.loginUser('u1')
+    const alice = f.users['u1']!
+    const db = new DatabaseSync(f.dbPath)
+    const logs: unknown[][] = []
+    const claims = {
+      userId: alice.id,
+      sessionId: 'sid-2',
+      tokenVersion: 0,
+      issuedAt: START,
+      expiresAt: START + 100_000,
+    }
+    const captured: Array<Record<string, unknown>> = []
+    const echoServer = createServer((req, res) => {
+      captured.push(req.headers)
+      req.resume()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise<void>((resolveListen) => { echoServer.listen(0, '127.0.0.1', resolveListen) })
+    const echoPort = (echoServer.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        echoServer.close(() => { resolveClose() })
+        echoServer.closeAllConnections()
+      })
+    })
+    let ensureImpl: () => Promise<unknown> = async () => ({
+      userId: alice.id,
+      port: echoPort,
+      internalCookie: 'dsh-auth-x=1',
+      workspace: {},
+      touch: () => {},
+      acquireStream: () => () => {},
+    })
+    const manager = {
+      gatewayBaseUrl: 'https://harness.jz',
+      verifySessionToken: (token: unknown) => (token === 'valid-cookie' ? claims : undefined),
+      ensureInstance: () => ensureImpl(),
+      getInstanceState: () => 'running',
+      issueSessionToken: () => ({ token: 'issued', sessionId: 'sid', expiresAt: START + 1_000, maxAgeSeconds: 100 }),
+      formatSessionCookie: (token: string, maxAge: number) => `dsh_hosted_session=${token}; Path=/app; Max-Age=${maxAge}`,
+      formatClearSessionCookie: () => 'dsh_hosted_session=; Max-Age=0',
+      revokeSession: () => {},
+      terminateUser: async () => {},
+    }
+    const mini = await startMiniHostedServer(db, manager, {
+      warn: (...args: unknown[]) => { logs.push(args) },
+    })
+    onTestFinished(async () => {
+      await mini.close()
+      db.close()
+    })
+    const port = Number(new URL(mini.origin).port)
+    const cookieHeader = 'dsh_hosted_session=valid-cookie'
+
+    const sendRaw = async (requestText: string): Promise<import('node:net').Socket> => {
+      const socket = netConnect({ host: '127.0.0.1', port })
+      socket.on('error', () => {})
+      await new Promise<void>((resolveConnect) => { socket.once('connect', resolveConnect) })
+      socket.write(requestText)
+      return socket
+    }
+
+    const raw1 = await sendRaw([
+      'GET /app/api/echo HTTP/1.1',
+      `Host: 127.0.0.1:${String(port)}`,
+      `Cookie: ${cookieHeader}`,
+      'Referer: https://example.invalid/',
+      'X-Keep: keep-me',
+      '', '',
+    ].join('\r\n'))
+    await waitUntil(() => captured.length === 1)
+    expect(captured[0]?.['x-keep']).toBe('keep-me')
+    expect(captured[0]?.['referer']).toBeUndefined()
+    raw1.destroy()
+
+    const raw2 = await sendRaw([
+      'GET /app/api/echo HTTP/1.1',
+      `Host: 127.0.0.1:${String(port)}`,
+      `Cookie: ${cookieHeader}`,
+      'Connection: keep-alive, , X-Drop',
+      'X-Drop: drop-me',
+      'X-Keep: yes',
+      '', '',
+    ].join('\r\n'))
+    await waitUntil(() => captured.length === 2)
+    expect(captured[1]?.['x-drop']).toBeUndefined()
+    expect(captured[1]?.['x-keep']).toBe('yes')
+    raw2.destroy()
+
+    let upstreamReqClosed = false
+    const hangServer = createServer((req) => {
+      req.on('close', () => { upstreamReqClosed = true })
+      req.resume()
+    })
+    await new Promise<void>((resolveListen) => { hangServer.listen(0, '127.0.0.1', resolveListen) })
+    const hangPort = (hangServer.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        hangServer.close(() => { resolveClose() })
+        hangServer.closeAllConnections()
+      })
+    })
+    ensureImpl = async () => ({
+      userId: alice.id,
+      port: hangPort,
+      internalCookie: 'dsh-auth-x=1',
+      workspace: {},
+      touch: () => {},
+      acquireStream: () => () => {},
+    })
+    const rawAbort = await sendRaw([
+      'POST /app/api/echo HTTP/1.1',
+      `Host: 127.0.0.1:${String(port)}`,
+      `Cookie: ${cookieHeader}`,
+      'Content-Type: text/plain',
+      'Content-Length: 100',
+      '', 'partial-body',
+    ].join('\r\n'))
+    await waitUntil(() => upstreamReqClosed, 3_000).catch(() => undefined)
+    rawAbort.destroy()
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30))
+
+    const session = await f.createSession(u1.accessToken, u1.refreshToken)
+    expect(session.status).toBe(200)
+    const stubRecord = f.stub.records.find(record => record.userId === alice.id)
+    assert(stubRecord !== undefined, 'Expected hosted stub instance')
+    ensureImpl = async () => ({
+      userId: alice.id,
+      port: stubRecord.port,
+      internalCookie: stubRecord.internalCookie,
+      workspace: {},
+      touch: () => {},
+      acquireStream: () => () => {},
+    })
+    const wsClient = new CaptureSocket()
+    const wsRawHeaders = [
+      'Host', '127.0.0.1',
+      'Cookie', cookieHeader,
+      'Origin', 'https://harness.jz',
+      'Upgrade', 'websocket',
+      'Connection', 'Upgrade',
+      'Sec-WebSocket-Key', 'dGhlIHNhbXBsZSBub25jZQ==',
+      'Sec-WebSocket-Version', '13',
+    ]
+    const wsReq = {
+      method: 'GET',
+      url: '/app/api/remote.mux',
+      headers: {
+        cookie: cookieHeader,
+        host: '127.0.0.1',
+        origin: 'https://harness.jz',
+      },
+      rawHeaders: wsRawHeaders,
+      socket: wsClient,
+    }
+    await mini.bundle.upgradeRoute.handler(wsReq as never, wsClient, Buffer.from('head-bytes'))
+    await waitUntil(() => stubRecord.receivedWs.length >= 1)
+    wsClient.emit('error', new Error('client-ws-error'))
+
+    const closedPort = await getUnusedPort()
+    ensureImpl = async () => ({
+      userId: alice.id,
+      port: closedPort,
+      internalCookie: 'dsh-auth-x=1',
+      workspace: {},
+      touch: () => {},
+      acquireStream: () => () => {},
+    })
+    const wsErrClient = new CaptureSocket()
+    const wsErrReq = { ...wsReq, socket: wsErrClient }
+    await mini.bundle.upgradeRoute.handler(wsErrReq as never, wsErrClient, Buffer.alloc(0))
+    await waitUntil(() => wsErrClient.text().includes('502 Bad Gateway'))
+    expect(logs.some(args => args[0] === 'Hosted web WS upstream socket error')).toBe(true)
+  })
+})
+
+describe('Hosted web route wrapped-db and upstream error branches', () => {
+  it('rejects a missing hosted profile and falls back to the default refresh TTL', async () => {
+    const f = await hostedFixture()
+    const u1 = await f.loginUser('u1')
+    const alice = f.users['u1']!
+    const db = new DatabaseSync(f.dbPath)
+    const claims = {
+      userId: alice.id,
+      sessionId: 'sid-wrap',
+      tokenVersion: 0,
+      issuedAt: START,
+      expiresAt: START + 100_000,
+    }
+    const manager = {
+      gatewayBaseUrl: 'https://harness.jz',
+      verifySessionToken: () => claims,
+      ensureInstance: async () => ({
+        userId: alice.id,
+        port: 1,
+        internalCookie: 'dsh-auth-x=1',
+        workspace: {},
+        touch: () => {},
+        acquireStream: () => () => {},
+      }),
+      getInstanceState: () => 'running',
+      issueSessionToken: () => ({ token: 'issued', sessionId: 'sid', expiresAt: START + 1_000, maxAgeSeconds: 100 }),
+      formatSessionCookie: (token: string, maxAge: number) => `dsh_hosted_session=${token}; Path=/app; Max-Age=${maxAge}`,
+      formatClearSessionCookie: () => 'dsh_hosted_session=; Max-Age=0',
+      revokeSession: () => {},
+      terminateUser: async () => {},
+    }
+    const wrapped = (options: { hideProfile?: boolean; badRefreshTtl?: boolean }): Record<string, unknown> => ({
+      prepare(sql: string) {
+        if (options.hideProfile === true && sql.includes('display_name AS displayName') && sql.includes('employee_no AS employeeNo')) {
+          return { get: () => undefined }
+        }
+        if (options.badRefreshTtl === true && sql === 'SELECT value FROM settings WHERE key = ?') {
+          return {
+            get: (key: string) => (key === 'refresh_ttl_seconds' ? { value: 'abc' } : db.prepare(sql).get(key)),
+          }
+        }
+        return db.prepare(sql)
+      },
+    })
+    const headers = {
+      authorization: `Bearer ${u1.accessToken}`,
+      'x-dsh-client-key': f.clientKey,
+      'content-type': 'application/json',
+    }
+    const missingProfile = await startMiniHostedServer(wrapped({ hideProfile: true }), manager)
+    onTestFinished(async () => { await missingProfile.close() })
+    const missingRes = await fetch(missingProfile.origin + '/app/session', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    })
+    expect(missingRes.status).toBe(401)
+
+    const badTtl = await startMiniHostedServer(wrapped({ badRefreshTtl: true }), manager)
+    onTestFinished(async () => { await badTtl.close() })
+    const ttlRes = await fetch(badTtl.origin + '/app/session', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    })
+    expect(ttlRes.status).toBe(200)
+    db.close()
+  })
+
+  it('covers upstream request errors after response headers are sent', async () => {
+    const f = await hostedFixture()
+    const alice = f.users['u1']!
+    const db = new DatabaseSync(f.dbPath)
+    const logs: unknown[][] = []
+    const dropServer = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.write('partial')
+      setTimeout(() => { req.socket.destroy() }, 20)
+    })
+    await new Promise<void>((resolveListen) => { dropServer.listen(0, '127.0.0.1', resolveListen) })
+    const dropPort = (dropServer.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        dropServer.close(() => { resolveClose() })
+        dropServer.closeAllConnections()
+      })
+    })
+    const claims = {
+      userId: alice.id,
+      sessionId: 'sid-drop',
+      tokenVersion: 0,
+      issuedAt: START,
+      expiresAt: START + 100_000,
+    }
+    const manager = {
+      gatewayBaseUrl: 'https://harness.jz',
+      verifySessionToken: (token: unknown) => (token === 'valid-cookie' ? claims : undefined),
+      ensureInstance: async () => ({
+        userId: alice.id,
+        port: dropPort,
+        internalCookie: 'dsh-auth-x=1',
+        workspace: {},
+        touch: () => {},
+        acquireStream: () => () => {},
+      }),
+      getInstanceState: () => 'running',
+      issueSessionToken: () => ({ token: 'issued', sessionId: 'sid', expiresAt: START + 1_000, maxAgeSeconds: 100 }),
+      formatSessionCookie: (token: string, maxAge: number) => `dsh_hosted_session=${token}; Path=/app; Max-Age=${maxAge}`,
+      formatClearSessionCookie: () => 'dsh_hosted_session=; Max-Age=0',
+      revokeSession: () => {},
+      terminateUser: async () => {},
+    }
+    const mini = await startMiniHostedServer(db, manager, {
+      warn: (...args: unknown[]) => { logs.push(args) },
+    })
+    onTestFinished(async () => {
+      await mini.close()
+      db.close()
+    })
+    const port = Number(new URL(mini.origin).port)
+    const socket = netConnect({ host: '127.0.0.1', port })
+    socket.on('error', () => {})
+    await new Promise<void>((resolveConnect) => { socket.once('connect', resolveConnect) })
+    socket.write([
+      'POST /app/api/echo HTTP/1.1',
+      `Host: 127.0.0.1:${String(port)}`,
+      'Cookie: dsh_hosted_session=valid-cookie',
+      'Content-Type: text/plain',
+      'Content-Length: 1000',
+      '', 'partial-request-body',
+    ].join('\r\n'))
+    await waitUntil(() => logs.some(args => args[0] === 'Hosted web upstream response stream error'), 3_000)
+    socket.destroy()
+  })
+})
+
+async function createManagerHarness(options: {
+  config?: Partial<HostedWebConfig>
+  launcher?: HostedWebLauncher
+  clock?: () => number
+  logger?: { info?: (...args: unknown[]) => void; warn: (...args: unknown[]) => void }
+} = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-manager-unit-'))
+  const dbPath = join(root, 'enterprise.sqlite')
+  const db = await openEnterpriseDb({
+    dbPath,
+    bootstrapAdminUsername: 'admin',
+    bootstrapAdminPassword: 'admin-password-123',
+  })
+  const admin = db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }
+  let now = START
+  const manager = new HostedWebManager(db, {
+    dataDir: root,
+    gatewayBaseUrl: 'https://harness.jz',
+    sessionSecret: 'unit-session-secret',
+    ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
+    ...options.config,
+  }, root, options.clock ?? (() => now), options.logger)
+  return {
+    root,
+    dbPath,
+    db,
+    manager,
+    userId: admin.id as never,
+    now: () => now,
+    advance(ms: number) { now += ms },
+    async cleanup(): Promise<void> {
+      try { await manager.close() } catch { /* ignore */ }
+      try { db.close() } catch { /* ignore */ }
+      await rm(root, { recursive: true, force: true })
+    },
+  }
+}
+
+function signHostedToken(secret: string, payloadText: string, version = 'v1'): string {
+  const key = createHmac('sha256', secret).update('dsh-hosted-web-session-v1').digest()
+  const payload = Buffer.from(payloadText, 'utf8').toString('base64url')
+  const sig = createHmac('sha256', key).update(payload).digest('base64url')
+  return `${version}.${payload}.${sig}`
+}
+
+describe('Hosted web manager units and credential helpers', () => {
+  it('injects loopback bridge env and normalizes gateway base URL variants', async () => {
+    const workspace = {
+      userRootDir: '/tmp/u',
+      homeDir: '/tmp/u/home',
+      workspaceDir: '/tmp/u/workspace',
+      runtimeDir: '/tmp/u/runtime',
+      enterpriseConfigPath: '/tmp/u/runtime/enterprise.json',
+      hostedPatchPath: '/tmp/u/runtime/hosted-web.patch.yml',
+      credentialsPath: '/tmp/u/home/.credentials.yaml',
+    }
+    const env = buildIsolatedChildEnv({ PATH: '/bin' }, workspace, undefined, {
+      url: 'http://127.0.0.1:1234/local-llm-forward',
+      token: 'bridge-token',
+    })
+    expect(env['DSH_LOCAL_LLM_BRIDGE_URL']).toBe('http://127.0.0.1:1234/local-llm-forward')
+    expect(env['DSH_LOCAL_LLM_BRIDGE_TOKEN']).toBe('bridge-token')
+
+    const v1 = await createManagerHarness({ config: { gatewayBaseUrl: 'https://example.internal/v1' } })
+    onTestFinished(() => v1.cleanup())
+    expect(v1.manager.gatewayBaseUrl).toBe('https://example.internal')
+
+    const auth = await createManagerHarness({ config: { gatewayBaseUrl: 'https://example.internal/auth/' } })
+    onTestFinished(() => auth.cleanup())
+    expect(auth.manager.gatewayBaseUrl).toBe('https://example.internal')
+
+    const plain = await createManagerHarness({ config: { gatewayBaseUrl: 'https://example.internal/custom' } })
+    onTestFinished(() => plain.cleanup())
+    expect(plain.manager.gatewayBaseUrl).toBe('https://example.internal/custom')
+  })
+
+  it('upserts credential seeds for new, headerless, sectioned, replaced, and trailing record layouts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-credentials-seed-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const credentialsPath = join(root, '.credentials.yaml')
+    const seed = {
+      profile: {
+        userId: brandString<EnterpriseUserId>('usr_' + '1'.repeat(32)),
+        username: 'alice',
+        displayName: 'Alice',
+        employeeNo: 'E001',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 123456,
+    }
+    const expectMarker = (token: string): void => {
+      const content = readFileSync(credentialsPath, 'utf8')
+      expect(content).toContain(`refreshToken: "${token}"`)
+      expect(content).toContain('identity-enterprise/default:')
+    }
+
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-new', seed)
+    expectMarker('rt-new')
+
+    writeFileSync(credentialsPath, '', 'utf8')
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-empty', seed)
+    expect(readFileSync(credentialsPath, 'utf8')).toContain('version: 1\nrecords:\n')
+    expectMarker('rt-empty')
+
+    writeFileSync(credentialsPath, 'custom: 1\n', 'utf8')
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-norecords', seed)
+    expect(readFileSync(credentialsPath, 'utf8')).toContain('custom: 1\nrecords:\n')
+    expectMarker('rt-norecords')
+
+    writeFileSync(credentialsPath, [
+      'version: 1',
+      'records:',
+      '  other/entry:',
+      '    kind: x',
+      'extra-top: yes',
+      '',
+    ].join('\n'), 'utf8')
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-insert', seed)
+    const inserted = readFileSync(credentialsPath, 'utf8')
+    expect(inserted).toContain('other/entry:')
+    expect(inserted).toContain('extra-top: yes')
+    expectMarker('rt-insert')
+
+    writeFileSync(credentialsPath, [
+      'version: 1',
+      'records:',
+      '  identity-enterprise/default:',
+      '    old: true',
+      '  sibling/entry:',
+      '    value: 1',
+      'extra-top: yes',
+      '',
+    ].join('\n'), 'utf8')
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-replace', seed)
+    const replaced = readFileSync(credentialsPath, 'utf8')
+    expect(replaced).toContain('sibling/entry:')
+    expect(replaced).toContain('extra-top: yes')
+    expectMarker('rt-replace')
+
+    writeFileSync(credentialsPath, [
+      'version: 1',
+      'records:',
+      '  identity-enterprise/default:',
+      '    old: true',
+      '',
+    ].join('\n'), 'utf8')
+    writeEnterpriseCredentialSeed(credentialsPath, 'https://x/auth', 'rt-tail', seed)
+    expectMarker('rt-tail')
+  })
+
+  it('exchanges launch tokens with cookie filtering, missing cookie rejection, timeout, and connection errors', async () => {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url as string, 'http://127.0.0.1')
+      const token = url.searchParams.get('token')
+      if (token === 'ok') {
+        res.setHeader('set-cookie', ['other=cookie; Path=/', 'dsh-auth-test=secret; Path=/'])
+        res.end('ok')
+        return
+      }
+      if (token === 'none') {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      // 'hang' intentionally never responds.
+    })
+    await new Promise<void>((resolveListen) => { server.listen(0, '127.0.0.1', resolveListen) })
+    const port = (server.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        server.close(() => { resolveClose() })
+        server.closeAllConnections()
+      })
+    })
+    expect(await exchangeInternalAuthCookie(port, 'ok', 500)).toBe('dsh-auth-test=secret')
+    await expect(exchangeInternalAuthCookie(port, 'none', 500)).rejects.toThrow('did not issue a dsh-auth-* cookie')
+    await expect(exchangeInternalAuthCookie(port, 'hang', 30)).rejects.toThrow('Timed out exchanging internal launch token')
+    const unused = await getUnusedPort()
+    await expect(exchangeInternalAuthCookie(unused, 'x', 500)).rejects.toThrow()
+  })
+
+  it('validates hosted session cookies across malformed, tampered, invalid-payload, expired, and revoked forms', async () => {
+    const h = await createManagerHarness()
+    onTestFinished(() => h.cleanup())
+    const manager = h.manager
+    const secret = 'unit-session-secret'
+    expect(manager.verifySessionToken(undefined)).toBeUndefined()
+    expect(manager.verifySessionToken('')).toBeUndefined()
+    expect(manager.verifySessionToken('a.b')).toBeUndefined()
+    expect(manager.verifySessionToken(signHostedToken(secret, '{}', 'v2'))).toBeUndefined()
+    expect(manager.verifySessionToken('v1..sig')).toBeUndefined()
+
+    const validPayload = {
+      v: 1,
+      uid: h.userId,
+      sid: 'sid-1',
+      tv: 0,
+      iat: START,
+      exp: START + 1_000,
+    }
+    const validToken = signHostedToken(secret, JSON.stringify(validPayload))
+    expect(manager.verifySessionToken(validToken)).toEqual({
+      userId: h.userId,
+      sessionId: 'sid-1',
+      tokenVersion: 0,
+      issuedAt: START,
+      expiresAt: START + 1_000,
+    })
+
+    const [version, payload, sig] = validToken.split('.') as [string, string, string]
+    expect(manager.verifySessionToken(`${version}.${payload}.abc`)).toBeUndefined()
+    expect(manager.verifySessionToken(`${version}.${payload}.${'A'.repeat(sig.length)}`)).toBeUndefined()
+    expect(manager.verifySessionToken(signHostedToken(secret, 'not-json'))).toBeUndefined()
+    for (const invalidJson of ['null', '[]', '"text"']) {
+      expect(manager.verifySessionToken(signHostedToken(secret, invalidJson))).toBeUndefined()
+    }
+    const invalidPayloads = [
+      { ...validPayload, v: 2 },
+      { ...validPayload, uid: 1 },
+      { ...validPayload, sid: 1 },
+      { ...validPayload, tv: '0' },
+      { ...validPayload, tv: 1.5 },
+      { ...validPayload, iat: 'x' },
+      { ...validPayload, exp: 'x' },
+      { ...validPayload, uid: '../evil' },
+      { ...validPayload, exp: START - 1 },
+    ]
+    for (const invalidPayload of invalidPayloads) {
+      expect(manager.verifySessionToken(signHostedToken(secret, JSON.stringify(invalidPayload)))).toBeUndefined()
+    }
+
+    manager.revokeSession('sid-1', START + 1_000)
+    expect(manager.verifySessionToken(validToken)).toBeUndefined()
+    h.advance(2_000)
+    manager.revokeSession('sid-2', h.now() + 10_000)
+  })
+
+  it('handles closed manager, missing user termination, and idle reaping with no instances', async () => {
+    const h = await createManagerHarness()
+    onTestFinished(() => h.cleanup())
+    expect(h.manager.getInstanceState('usr_missing')).toBeUndefined()
+    await h.manager.terminateUser('usr_missing')
+    expect(await h.manager.reapIdleInstances()).toEqual([])
+    await h.manager.close()
+    await expect(h.manager.ensureInstance(h.userId)).rejects.toThrow('HostedWebManager is closed')
+    await h.manager.close()
+  })
+
+  it('runs the default hosted web launcher through ready, exit, timeout, noisy stdout, and kill/shutdown paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-launcher-unit-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const scriptPath = join(root, 'fake-web.mjs')
+    writeFileSync(scriptPath, String.raw`
+import http from 'node:http'
+const mode = process.env['FAKE_WEB_MODE'] || 'ready'
+const badPort = process.env['FAKE_BAD_PORT'] || ''
+const token = 'launch-token'
+if (mode === 'exit') {
+  process.stderr.write('early-exit-detail')
+  setTimeout(() => process.exit(2), 20)
+} else if (mode === 'timeout') {
+  setInterval(() => {}, 1000)
+} else if (mode === 'badport') {
+  process.stdout.write('dsh web: http://127.0.0.1:' + badPort + '/?token=' + token + '\n')
+  setInterval(() => {}, 1000)
+} else {
+  const ignoreTerm = mode === 'ready-no-term'
+  if (ignoreTerm) process.on('SIGTERM', () => {})
+  else process.on('SIGTERM', () => { process.exit(0) })
+  const server = http.createServer((req, res) => {
+    res.end('ok')
+  })
+  server.listen(0, '127.0.0.1', () => {
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : 0
+    if (mode === 'noisy') {
+      process.stdout.write('x'.repeat(17000))
+      process.stdout.write('\ndsh web: http://127.0.0.1:' + port + '/?to')
+      process.stdout.write('ken=' + token + '\n')
+      return
+    }
+    process.stdout.write('dsh web: http://127.0.0.1:' + port + '/?to')
+    process.stdout.write('ken=' + token + '\n')
+  })
+}
+`, 'utf8')
+    const makeContext = (mode: string, overrides: Partial<HostedWebLaunchContext> = {}): HostedWebLaunchContext => {
+      const workspaceDir = join(root, `work-${mode}`)
+      mkdirSync(workspaceDir, { recursive: true })
+      const workspace = {
+        userRootDir: join(root, `user-${mode}`),
+        homeDir: join(root, `home-${mode}`),
+        workspaceDir,
+        runtimeDir: join(root, `runtime-${mode}`),
+        enterpriseConfigPath: join(root, `runtime-${mode}`, 'enterprise.json'),
+        hostedPatchPath: join(root, `runtime-${mode}`, 'hosted-web.patch.yml'),
+        credentialsPath: join(root, `home-${mode}`, '.credentials.yaml'),
+      }
+      return {
+        userId: 'usr_launcher',
+        workspace,
+        env: { ...process.env, FAKE_WEB_MODE: mode },
+        args: ['--profile', 'web'],
+        binPath: scriptPath,
+        startupTimeoutMs: 2_000,
+        ...overrides,
+      }
+    }
+
+    const launcher = createDefaultHostedWebLauncher(500)
+    const launched = await launcher(makeContext('ready'))
+    expect(launched.port).toBeGreaterThan(0)
+    expect(launched.launchToken).toBe('launch-token')
+    let exitCalls = 0
+    let exitCode: number | null | undefined
+    launched.onExit?.((code) => {
+      exitCalls += 1
+      exitCode = code
+    })
+    await launched.stop()
+    await waitUntil(() => exitCalls === 1)
+    expect(exitCode === 0 || exitCode === null).toBe(true)
+    await launched.stop()
+    let lateExit = 0
+    launched.onExit?.(() => { lateExit += 1 })
+    expect(lateExit).toBe(1)
+
+    const noisy = await launcher(makeContext('noisy'))
+    expect(noisy.port).toBeGreaterThan(0)
+    expect(noisy.launchToken).toBe('launch-token')
+    await noisy.stop()
+
+    const noTermLauncher = createDefaultHostedWebLauncher(30)
+    const stubborn = await noTermLauncher(makeContext('ready-no-term'))
+    await stubborn.stop()
+
+    await expect(launcher(makeContext('exit'))).rejects.toThrow('exited before ready')
+    await expect(launcher(makeContext('timeout', { startupTimeoutMs: 40 }))).rejects.toThrow('timed out')
+
+    for (const bad of ['0', '70000', '9'.repeat(400)]) {
+      await expect(launcher(makeContext('badport', {
+        env: { ...process.env, FAKE_WEB_MODE: 'badport', FAKE_BAD_PORT: bad },
+        startupTimeoutMs: 400,
+      }))).rejects.toThrow('timed out')
+    }
+
+    const missingCwd = join(root, 'missing-cwd')
+    await expect(launcher(makeContext('ready', {
+      workspace: { ...makeContext('ready').workspace, workspaceDir: missingCwd },
+      startupTimeoutMs: 60,
+    }))).rejects.toThrow('Failed to spawn hosted web process')
+
+    const concurrent = await launcher(makeContext('ready'))
+    const killSpy = vi.spyOn(ChildProcess.prototype, 'kill')
+    await Promise.all([concurrent.stop(), concurrent.stop(), concurrent.stop()])
+    expect(killSpy.mock.calls.filter(call => call[0] === 'SIGTERM')).toHaveLength(1)
+    killSpy.mockRestore()
+
+    const killThrowTarget = await launcher(makeContext('ready'))
+    let killCount = 0
+    const killThrowSpy = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      killCount += 1
+      if (killCount === 1) throw new Error('kill throw')
+      return true
+    })
+    await killThrowTarget.stop()
+    killThrowSpy.mockRestore()
+    await killThrowTarget.stop()
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30))
+
+    const timerLauncher = createDefaultHostedWebLauncher(20)
+    const timerTarget = await timerLauncher(makeContext('ready-no-term'))
+    let timerKillCount = 0
+    const timerKillSpy = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      timerKillCount += 1
+      if (timerKillCount === 1) return true
+      if (timerKillCount === 2) throw new Error('sigkill throw')
+      return true
+    })
+    await timerTarget.stop()
+    timerKillSpy.mockRestore()
+    await timerTarget.stop()
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30))
+  }, 20_000)
+})
+
+describe('Hosted web manager lifecycle edge coverage', () => {
+  it('covers default configuration, POSIX chmod branches, client key files, and revoke failure logging', async () => {
+    const defaults = await createManagerHarness()
+    onTestFinished(() => defaults.cleanup())
+    const secondManager = new HostedWebManager(defaults.db, { sessionSecret: 'defaults-secret' }, defaults.root, () => START)
+    expect(secondManager.dataDir).toBe(defaults.root)
+    expect(secondManager.gatewayBaseUrl).toBe('https://harness.jz')
+    expect(secondManager.dshBinPath).toBe('/app/lib/bin.js')
+    await secondManager.close()
+
+    const originalPlatform = process.platform
+    const chmodRoot = await mkdtemp(join(tmpdir(), 'dsh-chmod-unit-'))
+    onTestFinished(() => rm(chmodRoot, { recursive: true, force: true }))
+    const seed = {
+      profile: {
+        userId: brandString<EnterpriseUserId>('usr_' + '2'.repeat(32)),
+        username: 'bob',
+        displayName: 'Bob',
+        employeeNo: 'E002',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 1000,
+    }
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' })
+      writeEnterpriseCredentialSeed(join(chmodRoot, '.credentials.yaml'), 'https://x/auth', 'rt-linux', seed)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform })
+    }
+
+    const chmodHarness = await createManagerHarness({
+      launcher: async () => { throw new Error('launcher failed for chmod') },
+      config: { dataDir: chmodRoot },
+    })
+    onTestFinished(() => chmodHarness.cleanup())
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' })
+      await expect(chmodHarness.manager.ensureInstance(chmodHarness.userId)).rejects.toThrow('launcher failed for chmod')
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform })
+    }
+
+    const keyRoot = await mkdtemp(join(tmpdir(), 'dsh-client-key-unit-'))
+    onTestFinished(() => rm(keyRoot, { recursive: true, force: true }))
+    writeFileSync(join(keyRoot, 'hosted-web-client-key'), 'dsh_ck_existing_key\n', 'utf8')
+    const keyHarness = await createManagerHarness({
+      launcher: async () => { throw new Error('launcher failed for key') },
+      config: { dataDir: keyRoot },
+    })
+    onTestFinished(() => keyHarness.cleanup())
+    await expect(keyHarness.manager.ensureInstance(keyHarness.userId)).rejects.toThrow('launcher failed for key')
+    const keyConfig = JSON.parse(readFileSync(join(keyRoot, 'users', keyHarness.userId, 'runtime', 'enterprise.json'), 'utf8')) as
+      { clientKey: string }
+    expect(keyConfig.clientKey).toBe('dsh_ck_existing_key')
+
+    const emptyKeyRoot = await mkdtemp(join(tmpdir(), 'dsh-client-key-empty-'))
+    onTestFinished(() => rm(emptyKeyRoot, { recursive: true, force: true }))
+    writeFileSync(join(emptyKeyRoot, 'hosted-web-client-key'), '', 'utf8')
+    const emptyKeyHarness = await createManagerHarness({
+      launcher: async () => { throw new Error('launcher failed for empty key') },
+      config: { dataDir: emptyKeyRoot },
+    })
+    onTestFinished(() => emptyKeyHarness.cleanup())
+    await expect(emptyKeyHarness.manager.ensureInstance(emptyKeyHarness.userId)).rejects.toThrow('launcher failed for empty key')
+    const generatedKey = readFileSync(join(emptyKeyRoot, 'hosted-web-client-key'), 'utf8').trim()
+    expect(generatedKey).toMatch(/^dsh_ck_/u)
+
+    const revokeLogs: unknown[][] = []
+    const revokeStub = createStubLauncher()
+    const revokeHarness = await createManagerHarness({
+      launcher: revokeStub.launcher,
+      logger: { warn: (...args: unknown[]) => { revokeLogs.push(args) } },
+    })
+    onTestFinished(() => revokeHarness.cleanup())
+    await revokeHarness.manager.ensureInstance(revokeHarness.userId, {
+      profile: { ...seed.profile, userId: revokeHarness.userId },
+      refreshExpiresAt: 2000,
+    })
+    revokeHarness.db.close()
+    await revokeHarness.manager.terminateUser(revokeHarness.userId)
+    expect(revokeLogs.some(args => args[0] === 'Failed to revoke hosted web refresh token chain')).toBe(true)
+  })
+
+  it('T9 leaves no active hosted refresh token when workspace preparation fails', async () => {
+    const harness = await createManagerHarness()
+    onTestFinished(() => harness.cleanup())
+    writeFileSync(join(harness.root, 'users'), 'blocked')
+    const seed = {
+      profile: {
+        userId: harness.userId,
+        username: 'carol',
+        displayName: 'Carol',
+        employeeNo: 'E003',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 3000,
+    }
+    await expect(harness.manager.ensureInstance(harness.userId, seed)).rejects.toThrow()
+    expect(harness.db.prepare('SELECT count(*) AS count FROM refresh_tokens').get()).toEqual({ count: 0 })
+  })
+
+  it('T9 revokes credentials before stopping a launched process after launch failure', async () => {
+    let response: ServerResponse | undefined
+    const server = createServer((_req, res) => { response = res })
+    await new Promise<void>((resolveListen) => { server.listen(0, '127.0.0.1', resolveListen) })
+    const port = (server.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        server.close(() => { resolveClose() })
+        server.closeAllConnections()
+      })
+    })
+    let readActiveRefreshTokens: () => number = () => -1
+    let activeAtStop: number | undefined
+    let stopCalls = 0
+    const harness = await createManagerHarness({
+      launcher: async () => ({
+        port,
+        launchToken: 'no-cookie-token',
+        stop: async () => {
+          stopCalls += 1
+          activeAtStop = readActiveRefreshTokens()
+        },
+        onExit: () => {},
+      }),
+    })
+    onTestFinished(() => harness.cleanup())
+    readActiveRefreshTokens = () => {
+      const row = harness.db.prepare('SELECT count(*) AS count FROM refresh_tokens WHERE revoked_at IS NULL').get() as { count: number }
+      return row.count
+    }
+    const seed = {
+      profile: {
+        userId: harness.userId,
+        username: 'carol',
+        displayName: 'Carol',
+        employeeNo: 'E003',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 3000,
+    }
+    const pending = harness.manager.ensureInstance(harness.userId, seed)
+    await waitUntil(() => response !== undefined)
+    response!.writeHead(204)
+    response!.end()
+    await expect(pending).rejects.toThrow('did not issue a dsh-auth-* cookie')
+    expect(stopCalls).toBe(1)
+    expect(activeAtStop).toBe(0)
+  })
+
+  it('T9 keeps a replacement instance when an older reconnect stopEntry finishes later', async () => {
+    const userA = 'usr_' + 'a'.repeat(32)
+    const userB = 'usr_' + 'b'.repeat(32)
+    const stub = createStubLauncher()
+    const releaseA = Promise.withResolvers<undefined>()
+    let delayed = false
+    const launcher: HostedWebLauncher = async (context) => {
+      const launched = await stub.launcher(context)
+      if (context.userId === userA && !delayed) {
+        delayed = true
+        return {
+          ...launched,
+          async stop() {
+            await releaseA.promise
+            await launched.stop()
+          },
+        }
+      }
+      return launched
+    }
+    const harness = await createManagerHarness({ launcher, config: { idleTimeoutMs: 100 } })
+    onTestFinished(() => harness.cleanup())
+    await harness.manager.ensureInstance(userA)
+    await harness.manager.ensureInstance(userB)
+    harness.advance(1_000)
+    const reaping = harness.manager.reapIdleInstances()
+    await waitUntil(() => harness.manager.getInstanceState(userA) === undefined)
+    await harness.manager.terminateUser(userB)
+    await harness.manager.ensureInstance(userB)
+    expect(harness.manager.getInstanceState(userB)).toBe('running')
+    releaseA.resolve(undefined)
+    expect(await reaping).toEqual([userA, userB])
+    expect(harness.manager.activeInstanceCount).toBe(1)
+    expect(harness.manager.getInstanceState(userB)).toBe('running')
+  })
+
+  it('covers startup and post-auth cancellation, onExit idempotence, eviction order, stream release, and stop failures', async () => {
+    const seedProfile = (userId: string) => ({
+      profile: {
+        userId: userId as never,
+        username: 'carol',
+        displayName: 'Carol',
+        employeeNo: 'E003',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 3000,
+    })
+
+    let resolveLauncher: ((launched: HostedWebLaunchedProcess) => void) | undefined
+    const cancelStart = await createManagerHarness({
+      launcher: () => new Promise<HostedWebLaunchedProcess>((resolveLaunched) => { resolveLauncher = resolveLaunched }),
+    })
+    onTestFinished(() => cancelStart.cleanup())
+    const startPromise = cancelStart.manager.ensureInstance(cancelStart.userId, seedProfile(cancelStart.userId))
+    await waitUntil(() => resolveLauncher !== undefined)
+    await cancelStart.manager.terminateUser(cancelStart.userId)
+    const startStopped = vi.fn(async () => {})
+    resolveLauncher?.({
+      port: 1,
+      launchToken: 'cancel-token',
+      stop: startStopped,
+      onExit: () => {},
+    })
+    await expect(startPromise).rejects.toThrow('cancelled during startup')
+    expect(startStopped).toHaveBeenCalled()
+    expect(cancelStart.manager.activeInstanceCount).toBe(0)
+
+    let authResponse: ServerResponse | undefined
+    const authServer = createServer((_req, res) => { authResponse = res })
+    await new Promise<void>((resolveListen) => { authServer.listen(0, '127.0.0.1', resolveListen) })
+    const authPort = (authServer.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        authServer.close(() => { resolveClose() })
+        authServer.closeAllConnections()
+      })
+    })
+    const authStopped = vi.fn(async () => {})
+    const cancelAuth = await createManagerHarness({
+      launcher: async () => ({
+        port: authPort,
+        launchToken: 'auth-token',
+        stop: authStopped,
+        onExit: () => {},
+      }),
+    })
+    onTestFinished(() => cancelAuth.cleanup())
+    const authStart = cancelAuth.manager.ensureInstance(cancelAuth.userId, seedProfile(cancelAuth.userId))
+    await waitUntil(() => authResponse !== undefined)
+    await cancelAuth.manager.terminateUser(cancelAuth.userId)
+    authResponse!.writeHead(302, { 'set-cookie': 'dsh-auth-test=abc; Path=/' })
+    authResponse!.end()
+    await expect(authStart).rejects.toThrow('cancelled after auth exchange')
+    expect(authStopped).toHaveBeenCalled()
+
+    let noCookieResponse: ServerResponse | undefined
+    const noCookieServer = createServer((_req, res) => { noCookieResponse = res })
+    await new Promise<void>((resolveListen) => { noCookieServer.listen(0, '127.0.0.1', resolveListen) })
+    const noCookiePort = (noCookieServer.address() as AddressInfo).port
+    onTestFinished(async () => {
+      await new Promise<void>((resolveClose) => {
+        noCookieServer.close(() => { resolveClose() })
+        noCookieServer.closeAllConnections()
+      })
+    })
+    let exchangeStopCalls = 0
+    const exchangeFail = await createManagerHarness({
+      launcher: async () => ({
+        port: noCookiePort,
+        launchToken: 'no-cookie-token',
+        stop: async () => {
+          exchangeStopCalls += 1
+          throw new Error('stop rejected after exchange failure')
+        },
+        onExit: () => {},
+      }),
+    })
+    onTestFinished(() => exchangeFail.cleanup())
+    const exchangeStart = exchangeFail.manager.ensureInstance(exchangeFail.userId, seedProfile(exchangeFail.userId))
+    await waitUntil(() => noCookieResponse !== undefined)
+    noCookieResponse!.writeHead(204)
+    noCookieResponse!.end()
+    await expect(exchangeStart).rejects.toThrow('did not issue a dsh-auth-* cookie')
+    expect(exchangeStopCalls).toBe(1)
+    expect(exchangeFail.manager.activeInstanceCount).toBe(0)
+
+    const evictionStub = createStubLauncher()
+    const eviction = await createManagerHarness({
+      launcher: evictionStub.launcher,
+      config: { maxInstances: 2 },
+    })
+    onTestFinished(() => eviction.cleanup())
+    const userA = 'usr_' + 'a'.repeat(16)
+    const userB = 'usr_' + 'b'.repeat(16)
+    const userC = 'usr_' + 'c'.repeat(16)
+    await eviction.manager.ensureInstance(userA)
+    await eviction.manager.ensureInstance(userB)
+    eviction.advance(100)
+    const handleA = await eviction.manager.ensureInstance(userA)
+    await eviction.manager.ensureInstance(userC)
+    expect(eviction.manager.activeInstanceCount).toBe(2)
+    expect(evictionStub.records.find(record => record.userId === userB)?.stopped).toBe(true)
+    expect(evictionStub.records.find(record => record.userId === userA)?.stopped).toBe(false)
+    const release = handleA.acquireStream()
+    release()
+    release()
+    const recordA = evictionStub.records.find(record => record.userId === userA)
+    assert(recordA !== undefined)
+    recordA.triggerExit()
+    recordA.triggerExit()
+
+    const evictionFalseStub = createStubLauncher()
+    const evictionFalse = await createManagerHarness({
+      launcher: evictionFalseStub.launcher,
+      config: { maxInstances: 2 },
+    })
+    onTestFinished(() => evictionFalse.cleanup())
+    const userD = 'usr_' + 'd'.repeat(16)
+    const userE = 'usr_' + 'e'.repeat(16)
+    const userF = 'usr_' + 'f'.repeat(16)
+    await evictionFalse.manager.ensureInstance(userD)
+    evictionFalse.advance(100)
+    await evictionFalse.manager.ensureInstance(userE)
+    await evictionFalse.manager.ensureInstance(userF)
+    expect(evictionFalseStub.records.find(record => record.userId === userD)?.stopped).toBe(true)
+
+    const stopLogs: unknown[][] = []
+    const stopStub = createStubLauncher()
+    const stopFailHarness = await createManagerHarness({
+      launcher: async (context) => {
+        const launched = await stopStub.launcher(context)
+        return {
+          ...launched,
+          async stop() {
+            void launched.stop()
+            throw new Error('stop failed')
+          },
+        }
+      },
+      logger: { warn: (...args: unknown[]) => { stopLogs.push(args) } },
+    })
+    onTestFinished(() => stopFailHarness.cleanup())
+    await stopFailHarness.manager.ensureInstance(stopFailHarness.userId)
+    await stopFailHarness.manager.terminateUser(stopFailHarness.userId)
+    expect(stopLogs.some(args => args[0] === 'Failed to stop hosted web instance cleanly')).toBe(true)
+  }, 20_000)
 })

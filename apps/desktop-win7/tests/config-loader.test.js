@@ -82,31 +82,70 @@ test('loadRuntimeConfig merges embedded config with adjacent win7-client.config.
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('UserPreferencesStore remembers username without ever storing passwords or tokens', () => {
+test('UserPreferencesStore persists only serverUrlOverride and never pre-fills legacy accounts', () => {
   const dir = makeTempDir();
   const store = new UserPreferencesStore(dir);
+  const overrideUrl = 'https://intranet.example.local:8443';
 
   store.save({
     rememberUsername: true,
-    username: 'zhangsan',
-    companyId: 'comp-01',
+    username: 'legacy-user',
+    companyId: 'legacy-company',
     password: 'super-secret-password',
     refreshToken: 'secret-refresh-token',
+    serverUrlOverride: overrideUrl,
   });
 
-  const rawFile = fs.readFileSync(path.join(dir, 'preferences.json'), 'utf8');
-  assert.equal(rawFile.includes('super-secret-password'), false);
-  assert.equal(rawFile.includes('secret-refresh-token'), false);
+  const rawText = fs.readFileSync(path.join(dir, 'preferences.json'), 'utf8');
+  const raw = JSON.parse(rawText);
+  assert.deepEqual(Object.keys(raw), ['serverUrlOverride', 'trustedTunnelOriginsByServer']);
+  assert.equal(raw.serverUrlOverride, overrideUrl);
+  assert.deepEqual(raw.trustedTunnelOriginsByServer, {});
+  assert.equal(rawText.includes('legacy-user'), false);
+  assert.equal(rawText.includes('legacy-company'), false);
+  assert.equal(rawText.includes('super-secret-password'), false);
+  assert.equal(rawText.includes('secret-refresh-token'), false);
 
   const loaded = store.load();
-  assert.equal(loaded.rememberUsername, true);
-  assert.equal(loaded.username, 'zhangsan');
-  assert.equal(loaded.companyId, 'comp-01');
+  assert.deepEqual(loaded, {
+    rememberUsername: false,
+    username: '',
+    companyId: '',
+    serverUrlOverride: overrideUrl,
+    trustedTunnelOriginsByServer: {},
+  });
 
-  store.save({ rememberUsername: false, username: 'zhangsan' });
-  const cleared = store.load();
-  assert.equal(cleared.rememberUsername, false);
-  assert.equal(cleared.username, '');
+  // Legacy preferences.json files containing remembered account/company are ignored.
+  fs.writeFileSync(
+    path.join(dir, 'preferences.json'),
+    JSON.stringify({
+      rememberUsername: true,
+      username: 'old-user',
+      companyId: 'old-company',
+      serverUrlOverride: 'https://old.example.local',
+    }),
+    'utf8',
+  );
+  const legacyLoaded = store.load();
+  assert.deepEqual(legacyLoaded, {
+    rememberUsername: false,
+    username: '',
+    companyId: '',
+    serverUrlOverride: 'https://old.example.local',
+    trustedTunnelOriginsByServer: {},
+  });
+
+  // Loading legacy preferences opportunistically scrubs remembered account fields on disk.
+  const scrubbed = JSON.parse(fs.readFileSync(path.join(dir, 'preferences.json'), 'utf8'));
+  assert.deepEqual(Object.keys(scrubbed), ['serverUrlOverride', 'trustedTunnelOriginsByServer']);
+  assert.equal(scrubbed.serverUrlOverride, 'https://old.example.local');
+  assert.deepEqual(scrubbed.trustedTunnelOriginsByServer, {});
+
+  store.save({ rememberUsername: true, username: 'ignored', companyId: 'ignored' });
+  const savedAgain = JSON.parse(fs.readFileSync(path.join(dir, 'preferences.json'), 'utf8'));
+  assert.deepEqual(Object.keys(savedAgain), ['serverUrlOverride', 'trustedTunnelOriginsByServer']);
+  assert.equal(savedAgain.serverUrlOverride, 'https://old.example.local');
+  assert.deepEqual(savedAgain.trustedTunnelOriginsByServer, {});
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -121,6 +160,112 @@ test('B4: enforces https-only serverUrl and only allows loopback http when expli
   assert.equal(parseAndValidateServerUrl('http://127.0.0.1:18088', debugEnv).ok, true);
   assert.equal(parseAndValidateServerUrl('http://localhost:18088', debugEnv).ok, true);
   assert.equal(parseAndValidateServerUrl('http://harness.jz', debugEnv).ok, false);
+});
+
+test('UserPreferencesStore migrates legacy whitelist into server-bucketed tlsMode entries and filters malformed entries', () => {
+  const dir = makeTempDir();
+  const store = new UserPreferencesStore(dir);
+  const filePath = path.join(dir, 'preferences.json');
+  const serverOrigin = 'https://harness.jz';
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      serverUrlOverride: serverOrigin,
+      trustedTunnelOrigins: [
+        { origin: 'http://127.0.0.1:11434', allowInsecureTls: false, grantedAt: 1000 },
+        { origin: 'https://192.168.10.5:8443', allowInsecureTls: true, grantedAt: 2000 },
+        { origin: 'not-a-url', allowInsecureTls: false, grantedAt: 3000 },
+        { origin: 'ftp://10.0.0.1', allowInsecureTls: false, grantedAt: 3000 },
+        { origin: 'http://10.0.0.2:8000', allowInsecureTls: 'yes', grantedAt: 3000 },
+        { origin: 'http://10.0.0.3:8000', allowInsecureTls: false, grantedAt: 'bad' },
+        { origin: 'http://10.1.2.3:8000/path', allowInsecureTls: false, grantedAt: 3000 },
+        null,
+      ],
+    }),
+    'utf8',
+  );
+
+  const loaded = store.load();
+  assert.deepEqual(loaded.trustedTunnelOriginsByServer[serverOrigin], [
+    { origin: 'http://127.0.0.1:11434', tlsMode: 'strict', grantedAt: 1000 },
+    { origin: 'https://192.168.10.5:8443', tlsMode: 'insecure-allowed', grantedAt: 2000 },
+  ]);
+  const migratedRaw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  assert.deepEqual(Object.keys(migratedRaw), ['serverUrlOverride', 'trustedTunnelOriginsByServer']);
+  assert.equal(Object.prototype.hasOwnProperty.call(migratedRaw, 'trustedTunnelOrigins'), false);
+  assert.deepEqual(store.getTrustedTunnelEntry('http://127.0.0.1:11434', serverOrigin), {
+    origin: 'http://127.0.0.1:11434',
+    tlsMode: 'strict',
+    grantedAt: 1000,
+  });
+  assert.equal(store.getTrustedTunnelEntry('http://127.0.0.1:9999', serverOrigin), null);
+
+  // Saving only serverUrlOverride must preserve previously granted tunnel origins.
+  store.save({ serverUrlOverride: serverOrigin });
+  assert.equal(store.load().trustedTunnelOriginsByServer[serverOrigin].length, 2);
+
+  // Grants are bound to the supplied enterprise server origin and explicit tlsMode.
+  const serverB = 'https://ops.example.local:8443';
+  const granted = store.grantTrustedTunnelOrigin('http://10.20.30.40:11434', {
+    serverOrigin,
+    tlsMode: 'strict',
+    now: 5000,
+  });
+  assert.deepEqual(granted, {
+    origin: 'http://10.20.30.40:11434',
+    tlsMode: 'strict',
+    grantedAt: 5000,
+  });
+  assert.equal(store.getTrustedTunnelEntry('http://10.20.30.40:11434', serverB), null,
+    'whitelist entries must be isolated per enterprise server origin');
+
+  // Explicit tlsMode rewrite can upgrade or downgrade without silent monotonic locking.
+  const upgraded = store.grantTrustedTunnelOrigin('http://10.20.30.40:11434', {
+    serverOrigin,
+    tlsMode: 'insecure-allowed',
+    now: 6000,
+  });
+  assert.equal(upgraded.tlsMode, 'insecure-allowed');
+  assert.equal(upgraded.grantedAt, 6000);
+  const downgraded = store.grantTrustedTunnelOrigin('http://10.20.30.40:11434', {
+    serverOrigin,
+    tlsMode: 'strict',
+    now: 7000,
+  });
+  assert.equal(downgraded.tlsMode, 'strict');
+  assert.equal(downgraded.grantedAt, 7000);
+
+  const serverBGrant = store.grantTrustedTunnelOrigin('http://10.20.30.40:11434', {
+    serverOrigin: serverB,
+    allowInsecureTls: true,
+    now: 7100,
+  });
+  assert.equal(serverBGrant.tlsMode, 'insecure-allowed');
+
+  // Revoke removes only one server bucket entry.
+  assert.equal(store.revokeTrustedTunnelOrigin('http://10.20.30.40:11434', serverOrigin), true);
+  assert.equal(store.getTrustedTunnelEntry('http://10.20.30.40:11434', serverOrigin), null);
+  assert.equal(store.getTrustedTunnelEntry('http://10.20.30.40:11434', serverB).tlsMode, 'insecure-allowed');
+  assert.equal(store.revokeTrustedTunnelOrigin('http://10.20.30.40:11434', serverOrigin), false);
+
+  // Clear removes all origins for one server bucket only.
+  assert.equal(store.clearTrustedTunnelOrigins(serverB), true);
+  assert.equal(store.getTrustedTunnelEntry('http://10.20.30.40:11434', serverB), null);
+  assert.equal(store.load().trustedTunnelOriginsByServer[serverOrigin].length, 2);
+  assert.equal(store.clearTrustedTunnelOrigins(serverB), false);
+
+  // The whitelist is bounded to 100 entries.
+  for (let i = 0; i < 120; i += 1) {
+    store.grantTrustedTunnelOrigin(`http://10.0.${Math.floor(i / 250)}.${(i % 250) + 1}:8000`, {
+      serverOrigin,
+      tlsMode: 'strict',
+      now: 8000 + i,
+    });
+  }
+  assert.equal(store.load().trustedTunnelOriginsByServer[serverOrigin].length, 100);
+  assert.throws(() => store.grantTrustedTunnelOrigin('not-a-url', {}), /无效/);
+
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('B4: security guards restrict navigation/redirect URLs and IPC senderFrame strictly', () => {

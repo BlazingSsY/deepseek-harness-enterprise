@@ -91,6 +91,21 @@ it.each([
   expect(JSON.stringify(report)).not.toMatch(/secret|private endpoint/)
 })
 
+it('classifies an unknown non-transport cause as unavailable', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime)
+  ctx.llm.registerAdapter(['intranet-gateway'], new RegisteredAdapter())
+  ctx.llm.registerModelDiscovery('dsh-llm-intranet-sync', () => Promise.reject(new LlmError(
+    'private endpoint',
+    'DISCOVERY_FAILED',
+    { cause: new Error('no transport code') },
+  )))
+  await ctx.plugin(Diagnostics)
+  const report = await ctx.intranetDiagnostics.report(true, new AbortController().signal)
+  expect(report.gateway).toEqual({ diagnosis: 'unavailable', modelCount: null, httpStatus: null })
+})
+
 it('cancels and awaits an active probe when the service unloads', async (test) => {
   const ctx = new Context()
   test.onTestFinished(() => ctx.fiber.dispose())

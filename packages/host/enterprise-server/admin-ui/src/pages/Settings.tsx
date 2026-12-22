@@ -1,14 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { App as AntApp, Button, InputNumber, Select, Skeleton, Space } from 'antd'
+import { App as AntApp, Button, Input, InputNumber, Select, Skeleton, Space } from 'antd'
 import { ApiError, api, errorText, type Overview, type RuntimeSettings } from '../api.ts'
 import { LoadError, PageHead, Panel, useLoad } from '../components.tsx'
 import { formatDuration } from '../format.ts'
 import { setLeaveGuard } from '../router.ts'
 
-type Field = keyof RuntimeSettings
+const NUMERIC_FIELDS = ['lockThreshold', 'lockSeconds', 'accessTtlSeconds', 'refreshTtlSeconds', 'upstreamTimeoutMs', 'passwordMaxAgeDays'] as const
+type Field = typeof NUMERIC_FIELDS[number]
 
 const TIMEOUT_MIN = 5_000
 const TIMEOUT_MAX = 600_000
+const PROVIDER_NAME_MAX = 40
 
 const UNITS = [{ value: 86_400, label: '天' }, { value: 3600, label: '小时' }, { value: 60, label: '分钟' }, { value: 1, label: '秒' }]
 
@@ -85,12 +87,18 @@ function SettingsForm({ initial, onSaved, children }: {
   children: ReactNode
 }): ReactNode {
   const { message, modal } = AntApp.useApp()
-  const [values, setValues] = useState<Record<Field, number | null>>({ ...initial })
+  const [values, setValues] = useState<Record<Field, number | null>>({
+    lockThreshold: initial.lockThreshold, lockSeconds: initial.lockSeconds, accessTtlSeconds: initial.accessTtlSeconds,
+    refreshTtlSeconds: initial.refreshTtlSeconds, upstreamTimeoutMs: initial.upstreamTimeoutMs,
+    passwordMaxAgeDays: initial.passwordMaxAgeDays,
+  })
+  const [providerName, setProviderName] = useState(initial.providerDisplayName)
   const [generation, setGeneration] = useState(0)
   const [busy, setBusy] = useState(false)
   const [serverError, setServerError] = useState<{ field: string; message: string }>()
-  const changed = (Object.keys(initial) as Field[]).filter(field => values[field] !== initial[field])
-  const dirty = changed.length > 0
+  const changed = NUMERIC_FIELDS.filter(field => values[field] !== initial[field])
+  const providerChanged = providerName !== initial.providerDisplayName
+  const dirty = changed.length > 0 || providerChanged
 
   useEffect(() => {
     if (!dirty) return undefined
@@ -111,13 +119,27 @@ function SettingsForm({ initial, onSaved, children }: {
     }
   }, [dirty, modal])
 
+  const nameError = (value: string): string | undefined => {
+    const trimmed = value.trim()
+    if (trimmed.length === 0) return '请输入客户端供应商显示名称'
+    if (trimmed.length > PROVIDER_NAME_MAX) return '名称长度不能超过 40 个字符'
+    return undefined
+  }
   const errorOf = (field: Field): string | undefined => {
     const value = values[field]
     if (value === null) return '请输入数值'
+    if (field === 'passwordMaxAgeDays' && (value < 1 || value > 3650)) return '请输入 1 至 3650 之间的天数'
     if (field === 'upstreamTimeoutMs' && (value < TIMEOUT_MIN || value > TIMEOUT_MAX)) return '请输入 5000 至 600000 之间的毫秒数'
     return serverError?.field === field ? serverError.message : undefined
   }
-  const invalid = changed.some(field => errorOf(field) !== undefined && serverError?.field !== field)
+  const providerError = (): string | undefined =>
+    nameError(providerName) ?? (serverError?.field === 'providerDisplayName' ? serverError.message : undefined)
+  const invalid = changed.some((field) => {
+    const value = values[field]
+    return value === null
+      || (field === 'passwordMaxAgeDays' && (value < 1 || value > 3650))
+      || (field === 'upstreamTimeoutMs' && (value < TIMEOUT_MIN || value > TIMEOUT_MAX))
+  }) || nameError(providerName) !== undefined
 
   const set = (field: Field) => (value: number | null): void => {
     setServerError(undefined)
@@ -125,7 +147,12 @@ function SettingsForm({ initial, onSaved, children }: {
   }
 
   const discard = (): void => {
-    setValues({ ...initial })
+    setValues({
+      lockThreshold: initial.lockThreshold, lockSeconds: initial.lockSeconds, accessTtlSeconds: initial.accessTtlSeconds,
+      refreshTtlSeconds: initial.refreshTtlSeconds, upstreamTimeoutMs: initial.upstreamTimeoutMs,
+      passwordMaxAgeDays: initial.passwordMaxAgeDays,
+    })
+    setProviderName(initial.providerDisplayName)
     setServerError(undefined)
     // Duration fields re-derive their display unit from the restored value.
     setGeneration(value => value + 1)
@@ -134,7 +161,8 @@ function SettingsForm({ initial, onSaved, children }: {
   const save = async (): Promise<void> => {
     setBusy(true)
     try {
-      const patch = Object.fromEntries(changed.map(field => [field, values[field]]))
+      const patch = Object.fromEntries(changed.map(field => [field, values[field]])) as Record<string, number | string | null>
+      if (providerChanged) patch['providerDisplayName'] = providerName.trim()
       const next = await api<RuntimeSettings>('/settings', { method: 'PATCH', body: patch })
       setLeaveGuard(undefined)
       onSaved(next)
@@ -159,6 +187,16 @@ function SettingsForm({ initial, onSaved, children }: {
         <SettingRow title="账号锁定时长" note={`锁定后 ${formatDuration(values.lockSeconds ?? 0)} 自动解锁。`} error={errorOf('lockSeconds')}>
           {duration('lockSeconds', '账号锁定时长')}
         </SettingRow>
+        <SettingRow
+          title="密码有效期"
+          note={`超过 ${String(values.passwordMaxAgeDays ?? 90)} 天未修改密码的账号，须先修改密码后方可继续使用（可设 1 至 3650 天）。`}
+          error={errorOf('passwordMaxAgeDays')}
+        >
+          <InputNumber
+            aria-label="密码有效期" min={1} max={3650} precision={0} value={values.passwordMaxAgeDays}
+            onChange={set('passwordMaxAgeDays')} addonAfter="天" style={{ width: 160 }}
+          />
+        </SettingRow>
       </Panel>
       <Panel title="登录令牌">
         <SettingRow title="访问令牌有效期" note="同时决定管理后台的单次登录时长。" error={errorOf('accessTtlSeconds')}>
@@ -171,6 +209,16 @@ function SettingsForm({ initial, onSaved, children }: {
       <Panel title="模型网关">
         <SettingRow title="上游空闲超时" note={`上游超过 ${formatDuration((values.upstreamTimeoutMs ?? 0) / 1000)}无响应则中断请求，可设 5000 至 600000 毫秒。`} error={errorOf('upstreamTimeoutMs')}>
           <InputNumber aria-label="上游空闲超时" min={1} precision={0} step={1000} value={values.upstreamTimeoutMs} onChange={set('upstreamTimeoutMs')} addonAfter="毫秒" style={{ width: 204 }} />
+        </SettingRow>
+        <SettingRow
+          title="客户端供应商显示名称"
+          note="客户端模型选择下拉菜单与设置页中展示的企业模型分组名称，修改保存后客户端自动热同步生效。"
+          error={providerError()}
+        >
+          <Input
+            aria-label="客户端供应商显示名称" maxLength={PROVIDER_NAME_MAX} showCount value={providerName}
+            onChange={(event) => { setServerError(undefined); setProviderName(event.target.value) }} style={{ width: 320 }}
+          />
         </SettingRow>
       </Panel>
       {children}

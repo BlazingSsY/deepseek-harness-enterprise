@@ -97,6 +97,28 @@ it('allows retry after cancellation and suppresses raw transport errors', async 
   expect(screen.queryByRole('link', { name: en.export })).toBeNull()
 })
 
+it('reports a failed report result through the alert', async () => {
+  const collect = vi.fn<IntranetSectionProps['collect']>().mockResolvedValue({
+    ok: false, error: { code: 'gateway/internal', message: 'unavailable' },
+  } as Result)
+  render(<IntranetSection {...props} collect={collect} />)
+  fireEvent.click(screen.getByRole('button', { name: en.local }))
+  expect((await screen.findByRole('alert')).textContent).toBe(en.error)
+  expect(screen.queryByRole('link', { name: en.export })).toBeNull()
+})
+
+it('labels a preview truncated beyond the JSON preview cap', async () => {
+  const large: Result = {
+    ok: true,
+    value: { ...result.value, environment: { ...result.value.environment, osRelease: 'x'.repeat(21_000) } },
+  }
+  const collect = vi.fn<IntranetSectionProps['collect']>().mockResolvedValue(large)
+  render(<IntranetSection {...props} collect={collect} />)
+  fireEvent.click(screen.getByRole('button', { name: en.local }))
+  await waitFor(() => { expect(screen.getByRole('link', { name: en.export })).toBeTruthy() })
+  expect(screen.getByText(new RegExp(en.truncated))).toBeTruthy()
+})
+
 it.each([
   ['landlock', en['sandboxBackend.landlock'], false],
   ['seatbelt', en['sandboxBackend.seatbelt'], false],

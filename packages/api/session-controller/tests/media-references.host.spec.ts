@@ -202,7 +202,12 @@ describe('SessionMediaReferences /api/file', () => {
       await writeFile(path, PNG_BYTES)
       expect(await responseBytes(await route.call(path))).toEqual(PNG_BYTES)
       const link = join(root, 'linked.png')
-      await symlink(path, link)
+      try {
+        await symlink(path, link)
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return
+        throw error
+      }
       expect(await responseBytes(await route.call(link))).toEqual(PNG_BYTES)
     } finally {
       await rm(outside, { recursive: true, force: true })

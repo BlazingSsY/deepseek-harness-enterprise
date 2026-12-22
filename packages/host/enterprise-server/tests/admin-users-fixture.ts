@@ -124,7 +124,7 @@ export async function userAdminFixture(maxCsvBodyBytes = 10_485_760) {
 
   const adminToken = await adminLogin()
   return {
-    origin, dbPath: dbConfig.dbPath, adminToken, adminLogin, memberPassword, logs, json,
+    origin, dbPath: dbConfig.dbPath, adminToken, adminLogin, memberPassword, clientKey, logs, json,
     advance(ms: number) { now += ms },
     user(method: string, suffix = '', data?: object, token = adminToken) {
       return json('/admin/api/users' + suffix, method, data, token)

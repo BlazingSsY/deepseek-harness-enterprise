@@ -131,32 +131,6 @@ async function assertLivePlugin(page: Page, text = 'Live plugin enabled'): Promi
   expect(await page.evaluate(() => Number(document.documentElement.dataset.liveHits))).toBe(previous + 1)
 }
 
-async function assertLocalDiagnostics(page: Page, runtime: PluginRuntime, endpoint: string, authOrigin: string): Promise<void> {
-  // import { en } from '@deepseek-ai/dsh-client-ui-settings-intranet/client/locales'
-  // Host-face tests mirror Client-owned copy; see this directory's README.
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
-  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
-  await settings.getByRole('button', { name: 'Intranet diagnostics', exact: true }).click()
-  const preview = settings.getByRole('button', { name: /Preview report JSON/u })
-  expect(await preview.count()).toBe(0)
-  expect(await settings.getByRole('link', { name: 'Export JSON', exact: true }).count()).toBe(0)
-  await settings.getByRole('button', { name: 'Read local information', exact: true }).click()
-  await preview.waitFor({ timeout: 30_000 })
-  const json = await preview.locator('..').locator('pre').innerText()
-  expect(JSON.parse(json)).toMatchObject({
-    version: 1,
-    environment: { platform: process.platform, architecture: process.arch, nodeVersion: runtime.nodeVersion },
-    gateway: { diagnosis: 'not-tested', modelCount: null, httpStatus: null },
-  })
-  expect(json).not.toContain('keyless-local-plugin-fixture')
-  expect(json).not.toContain(CLIENT_KEY_FIXTURE)
-  expect(json).not.toContain(endpoint)
-  expect(json).not.toContain(authOrigin)
-  await settings.getByRole('link', { name: 'Export JSON', exact: true }).waitFor()
-  await settings.getByRole('button', { name: 'Close', exact: true }).click()
-  await settings.waitFor({ state: 'hidden' })
-}
-
 async function prepareEnterpriseFixtures(
   world: string,
   runtime: PluginRuntime,
@@ -304,7 +278,7 @@ it('installs a local directory through the official form and retains its client 
   const address = model.address()
   if (address === null || typeof address === 'string') throw new Error('Local model fixture did not listen')
   const endpoint = `http://127.0.0.1:${String(address.port)}`
-  const { authOrigin, enterpriseEnv } = await prepareEnterpriseFixtures(world, runtime)
+  const { enterpriseEnv } = await prepareEnterpriseFixtures(world, runtime)
   const server = new PluginServer(world, endpoint, enterpriseEnv, runtime)
   onTestFinished(() => server.stop())
   const url = await server.start()
@@ -341,7 +315,6 @@ it('installs a local directory through the official form and retains its client 
   await page.goto(url, { waitUntil: 'load' })
   await page.locator('#root:not([inert])').waitFor({ state: 'attached', timeout: 30_000 })
   await page.getByRole('button', { name: 'Settings', exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
-  await assertLocalDiagnostics(page, runtime, endpoint, authOrigin)
   expect(await page.locator('[data-live-client]').count()).toBe(0)
   await page.getByRole('button', { name: 'Plugins', exact: true }).click()
   await page.getByRole('button', { name: 'Add plugin', exact: true }).click()

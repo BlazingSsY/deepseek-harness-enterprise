@@ -648,6 +648,11 @@ interface BrandFit {
   brandScroll: number
   brandClient: number
   brandRight: number
+  markCount: number
+  markWidth: string | null
+  markHeight: string | null
+  markAlt: string | null
+  markSrc: string
   sidebarWidth: number
 }
 
@@ -663,6 +668,8 @@ async function measureSidebarBrand(page: Page): Promise<BrandFit> {
     const nameBox = el.getBoundingClientRect()
     const brandBox = brand.getBoundingClientRect()
     const computed = getComputedStyle(el)
+    const marks = Array.from(brand.querySelectorAll<HTMLImageElement>('img'))
+    const mark = marks[0]
     return {
       text: (el as HTMLElement).innerText,
       textAlign: computed.textAlign,
@@ -674,15 +681,29 @@ async function measureSidebarBrand(page: Page): Promise<BrandFit> {
       brandScroll: brand.scrollWidth,
       brandClient: brand.clientWidth,
       brandRight: brandBox.right,
+      markCount: marks.length,
+      markWidth: mark?.getAttribute('width') ?? null,
+      markHeight: mark?.getAttribute('height') ?? null,
+      markAlt: mark?.getAttribute('alt') ?? null,
+      markSrc: mark?.getAttribute('src') ?? '',
       sidebarWidth: sidebar?.getBoundingClientRect().width ?? 0,
     }
   })
 }
 
-/** LGO-06: default title renders centered and unclipped (scrollWidth <= clientWidth) while keeping ellipsis fallback for long locales. */
+/**
+ * LGO-06: the pure square emblem and default title render unclipped
+ * (scrollWidth <= clientWidth) while keeping ellipsis fallback for long locales.
+ */
 function expectBrandFits(fit: BrandFit, label: string): void {
+  expect(fit.markCount, label).toBe(1)
+  expect(fit.markWidth, label).toBe('24')
+  expect(fit.markHeight, label).toBe('24')
+  expect(fit.markAlt, label).toBe('')
+  expect(fit.markSrc, label).toContain('avic-logo')
+  expect(fit.markSrc, label).not.toContain('avic-airborne')
   expect(fit.text, label).toBe(BRAND_NAME_ZH)
-  expect(fit.textAlign, label).toBe('center')
+  expect(fit.textAlign, label).toBe('left')
   expect(fit.textOverflow, label).toBe('ellipsis')
   expect(fit.nameScroll, label).toBeLessThanOrEqual(fit.nameClient)
   expect(fit.brandScroll, label).toBeLessThanOrEqual(fit.brandClient)

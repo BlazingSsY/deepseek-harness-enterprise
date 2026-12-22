@@ -3,10 +3,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import { readCompany } from '../db/org-repository.ts'
 import {
   deleteAdminModel, insertAdminModel, listAdminModels, listStoredUpstreamModels, readAdminModel, readStoredUpstreamModel,
-  rotateUpstreamKeys, updateAdminModel, upstreamKeyLast4, type AdminModel, type ModelConfiguration, type StoredUpstreamModel,
+  rotateUpstreamKeys, updateAdminModel, updateModelProbeCapabilities, upstreamKeyLast4, type AdminModel,
+  type ModelConfiguration, type StoredUpstreamModel,
 } from '../db/repository.ts'
 import { isJsonObject } from '../http/auth-routes.ts'
-import { parseUpstreamBaseUrl } from './upstream-probe-service.ts'
+import { isCrossOriginUpstreamChange, parseUpstreamBaseUrl } from './upstream-probe-service.ts'
 
 type InvalidModel = { kind: 'invalid_request'; field: string }
 
@@ -14,7 +15,7 @@ type InvalidModel = { kind: 'invalid_request'; field: string }
 export type ModelWriteResult =
   | { kind: 'success'; model: AdminModel }
   | InvalidModel
-  | { kind: 'model_exists' | 'not_found' }
+  | { kind: 'model_exists' | 'not_found' | 'cross_origin_api_key_required' }
 
 /** Result of a batch upstream key rotation. */
 export type RotateKeyResult =
@@ -35,9 +36,32 @@ export type RotateKeyInput = {
   probeFirst?: boolean
 }
 
+/** Maximum accepted length of the administrator-supplied model description. */
+export const MODEL_DESCRIPTION_MAX_LENGTH = 500
+
+/** Default model description used when a probe recognizes image input support. */
+export const AUTO_MODEL_DESCRIPTION_MULTIMODAL = '多模态模型（支持文本、图片输入）'
+
+/** Default model description used when a probe recognizes text-only support. */
+export const AUTO_MODEL_DESCRIPTION_TEXT = '纯文本模型（仅支持文本输入）'
+
+/**
+ * Choose the default automatic description matching a probed image capability.
+ * @param supportsImage - Whether the upstream accepted an image input probe.
+ * @returns The matching default description text.
+ */
+export function defaultModelDescription(supportsImage: boolean): string {
+  return supportsImage ? AUTO_MODEL_DESCRIPTION_MULTIMODAL : AUTO_MODEL_DESCRIPTION_TEXT
+}
+
+function isAutoDescription(description: string): boolean {
+  const trimmed = description.trim()
+  return trimmed === '' || trimmed === AUTO_MODEL_DESCRIPTION_MULTIMODAL || trimmed === AUTO_MODEL_DESCRIPTION_TEXT
+}
+
 const SETTINGS = new Set([
-  'displayName', 'upstreamBaseUrl', 'upstreamApiKey', 'upstreamModel', 'contextLength', 'maxOutputTokens',
-  'capabilities', 'status', 'visibility', 'grants',
+  'displayName', 'description', 'upstreamBaseUrl', 'upstreamApiKey', 'upstreamModel', 'contextLength', 'maxOutputTokens',
+  'capabilities', 'status', 'visibility', 'grants', 'clearUpstreamApiKey',
 ])
 
 function invalid(field: string): InvalidModel {
@@ -84,6 +108,10 @@ function modelConfiguration(
   }
   const displayName = body['displayName']
   if (displayName !== undefined && typeof displayName !== 'string') return invalid('displayName')
+  const rawDescription = body['description']
+  if (rawDescription !== undefined && typeof rawDescription !== 'string') return invalid('description')
+  const description = rawDescription === undefined ? current?.description ?? '' : rawDescription.trim()
+  if (description.length > MODEL_DESCRIPTION_MAX_LENGTH) return invalid('description')
   const capabilities = values['capabilities']
   if (!modelCapabilities(capabilities)) return invalid('capabilities')
   const status = values['status']
@@ -99,6 +127,7 @@ function modelConfiguration(
     contextLength,
     maxOutputTokens: maxOutputTokens === undefined ? current?.maxOutputTokens ?? null : maxOutputTokens,
     displayName: displayName === undefined ? current?.displayName ?? null : displayName || null,
+    description,
     capabilities,
     status,
     visibility,
@@ -142,6 +171,25 @@ export class ModelAdminService {
   }
 
   /**
+   * Persist a successful probe's image modality and fill the automatic default
+   * description while preserving any custom administrator text.
+   * @param id - Public model ID of the probed stored model.
+   * @param supportsImage - Whether the upstream accepted image input.
+   * @returns The updated model view, or undefined when the model no longer exists.
+   */
+  syncProbeCapabilities(id: string, supportsImage: boolean): AdminModel | undefined {
+    return this.transaction(() => {
+      const current = readAdminModel(this.db, id)
+      if (current === undefined) return undefined
+      const description = isAutoDescription(current.description)
+        ? defaultModelDescription(supportsImage)
+        : current.description
+      updateModelProbeCapabilities(this.db, id, { image: supportsImage, description }, this.now())
+      return readAdminModel(this.db, id)
+    })
+  }
+
+  /**
    * Create a model and its company grants.
    * @param body - The administrator's request fields.
    * @returns The masked model view or a public validation or conflict result.
@@ -172,16 +220,24 @@ export class ModelAdminService {
   edit(id: string, body: Record<string, unknown>): ModelWriteResult {
     const unexpected = unexpectedField(body, false)
     if (unexpected !== undefined) return unexpected
+    const clearRaw = body['clearUpstreamApiKey']
+    if (clearRaw !== undefined && typeof clearRaw !== 'boolean') return invalid('clearUpstreamApiKey')
+    const clearUpstreamApiKey = clearRaw === true
     const key = body['upstreamApiKey']
     if (key !== undefined && !nonblank(key)) return invalid('upstreamApiKey')
+    if (clearUpstreamApiKey && key !== undefined) return invalid('upstreamApiKey')
     return this.transaction(() => {
       const current = readAdminModel(this.db, id)
       if (current === undefined) return { kind: 'not_found' }
       const model = modelConfiguration(id, body, current)
       if ('kind' in model) return model
+      if (current.hasUpstreamApiKey && isCrossOriginUpstreamChange(current.upstreamBaseUrl, model.upstreamBaseUrl)
+        && key === undefined && !clearUpstreamApiKey) {
+        return { kind: 'cross_origin_api_key_required' }
+      }
       const grantError = this.checkCompanyGrants(model)
       if (grantError !== undefined) return grantError
-      updateAdminModel(this.db, model, key, this.now())
+      updateAdminModel(this.db, model, key, this.now(), clearUpstreamApiKey)
       return this.updated(id)
     })
   }
@@ -284,7 +340,7 @@ export class ModelAdminService {
       this.db.exec('COMMIT')
       return result
     } catch (error) {
-      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      this.db.exec('ROLLBACK')
       throw error
     }
   }

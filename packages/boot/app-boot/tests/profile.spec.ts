@@ -1673,6 +1673,7 @@ describe('readProfilePatches with systemPolicy', () => {
     expect((first.find(row => row.id === 'permission')?.config as Record<string, unknown>).presets).toEqual({
       'read-only': { sandbox: 'read-only', approval: 'ask' },
       'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+      'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
     })
 
     const standardPlugins = ((first.find(row => row.id === 'preset-standard')?.config) as Record<string, unknown>)

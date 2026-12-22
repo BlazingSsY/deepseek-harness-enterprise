@@ -24,6 +24,10 @@ async function setup() {
     run() { throw new Error('permission admission tests do not execute shell commands') },
     start() { throw new Error('permission admission tests do not execute shell commands') },
   })
+  ctx.provide('sandboxPolicy', {
+    defaultMode: 'workspace-write',
+    allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
+  })
   const register = ctx.sessionProjections.register.bind(ctx.sessionProjections)
   const spy = vi.spyOn(ctx.sessionProjections, 'register').mockImplementation(async (definition) => {
     const handle = await register(definition)
@@ -109,6 +113,10 @@ describe('permission admission during activation', () => {
       resolve() { throw new Error('permission initialization test does not execute shell commands') },
       run() { throw new Error('permission initialization test does not execute shell commands') },
       start() { throw new Error('permission initialization test does not execute shell commands') },
+    })
+    ctx.provide('sandboxPolicy', {
+      defaultMode: 'workspace-write',
+      allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
     })
     ctx.provide('systemPolicy', {
       allowedPermissionPresets: ['read-only', 'workspace-write'],

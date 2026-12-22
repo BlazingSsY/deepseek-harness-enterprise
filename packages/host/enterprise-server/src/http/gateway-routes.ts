@@ -2,11 +2,35 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { readProviderDisplayName } from '../db/repository.ts'
 import { listVisibleForUser } from '../services/model-service.ts'
 import { elapsedMs, logGatewayRequest, type GatewayLogger, type ProxyService } from '../services/proxy-service.ts'
 import { readJsonObject, writeAuthResponse } from './auth-routes.ts'
 import { serializeEnterpriseError } from './errors.ts'
 import { authenticateGatewayRequest, type GatewayAuthentication } from './gateway-guard.ts'
+import { createClientNotificationsHandler } from './notification-routes.ts'
+
+/** Default maximum JSON body size for gateway /v1 routes (16 MiB). */
+export const DEFAULT_GATEWAY_MAX_JSON_BODY_BYTES = 16 * 1024 * 1024
+
+/**
+ * Resolve the effective gateway JSON body limit from environment and configuration.
+ * @param configured - Configured maxJsonBodyBytes value.
+ * @param rawEnv - Optional DSH_GATEWAY_MAX_JSON_BODY_BYTES override.
+ * @returns A positive byte limit, lifting the legacy 2 MiB default to 16 MiB.
+ */
+export function resolveGatewayMaxJsonBodyBytes(
+  configured: number, rawEnv: string | undefined = process.env['DSH_GATEWAY_MAX_JSON_BODY_BYTES'],
+): number {
+  if (rawEnv !== undefined) {
+    const trimmed = rawEnv.trim()
+    if (/^\d+$/u.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+    }
+  }
+  return configured === 2_097_152 ? DEFAULT_GATEWAY_MAX_JSON_BODY_BYTES : configured
+}
 
 async function authorizeGatewayCall(
   req: IncomingMessage,
@@ -48,7 +72,7 @@ async function authorizeGatewayCall(
 }
 
 /**
- * Create the gateway routes for `/v1/models`, `/v1/chat/completions`, and the `/v1` JSON 404 fallback.
+ * Create the gateway routes for `/v1/models`, `/v1/chat/completions`, `/v1/notifications`, and the `/v1` JSON 404 fallback.
  * @param db - Open enterprise database.
  * @param proxy - Upstream chat completion proxy service.
  * @param maxJsonBodyBytes - Maximum JSON request size in bytes.
@@ -71,7 +95,11 @@ export function gatewayRoutes(
         const startedPerf = performance.now()
         const access = await authorizeGatewayCall(req, res, 'GET', '/v1/models', db, clock, logger, startedPerf)
         if (access === undefined) return
-        const response = Response.json({ object: 'list', data: listVisibleForUser(db, access.companyId) })
+        const response = Response.json({
+          object: 'list',
+          providerDisplayName: readProviderDisplayName(db),
+          data: listVisibleForUser(db, access.companyId),
+        })
         await writeAuthResponse(res, response)
         logGatewayRequest(logger, {
           route: '/v1/models',
@@ -105,6 +133,11 @@ export function gatewayRoutes(
         }
         await proxy.proxyChatCompletion(res, access, body)
       },
+    },
+    {
+      kind: 'exact',
+      path: '/v1/notifications',
+      handler: createClientNotificationsHandler(db, clock),
     },
     {
       kind: 'prefix',

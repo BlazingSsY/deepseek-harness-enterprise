@@ -138,6 +138,12 @@ export const IconRefreshOutlineRegular = productIcon('refresh-outline', 'regular
 /** Medium IconRefreshOutline artwork with a 1.3px stroke. */
 export const IconRefreshOutlineMedium = productIcon('refresh-outline', 'medium')
 
+/** Regular one-pixel IconBellOutline artwork. */
+export const IconBellOutlineRegular = productIcon('bell-outline', 'regular')
+
+/** Medium IconBellOutline artwork with a 1.3px stroke. */
+export const IconBellOutlineMedium = productIcon('bell-outline', 'medium')
+
 /** Regular one-pixel IconLikeOutline artwork. */
 export const IconLikeOutlineRegular = productIcon('like-outline', 'regular')
 

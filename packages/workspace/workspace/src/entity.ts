@@ -48,6 +48,15 @@ export interface WorkspaceEntityHost {
   candidateMatches(id: SessionId, path: string): boolean
 
   /**
+   * Whether another live workspace already names the session in its durable
+   * account, including adopted sessions.
+   * @param id - Session being attached.
+   * @param workspaceId - Workspace receiving the attachment.
+   * @returns whether another workspace owns the session account.
+   */
+  ownedElsewhere(id: SessionId, workspaceId: WorkspaceId): boolean
+
+  /**
    * Read one stored session header for attach validation.
    * @param id - The session whose header to read.
    * @returns the header; rejects when session persistence is absent or holds
@@ -100,7 +109,18 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get sessionIds(): readonly SessionId[] {
-    return this.record.sessionIds.filter(id => this.host.candidateMatches(id, this.record.path))
+    const adopted = new Set(this.record.adoptedSessionIds ?? [])
+    return this.record.sessionIds.filter(id => adopted.has(id) || this.host.candidateMatches(id, this.record.path))
+  }
+
+  /**
+   * Whether the durable record names the session, including adopted ids.
+   * @param sessionId - Session identity to test.
+   * @returns true when the record accounts the id.
+   */
+  accountsSession(sessionId: SessionId): boolean {
+    return this.record.sessionIds.includes(sessionId)
+      || this.record.adoptedSessionIds?.includes(sessionId) === true
   }
 
   async setTitle(title: string): Promise<void> {
@@ -113,6 +133,12 @@ export class WorkspaceEntity implements Workspace {
     // (stored header cwd, workspace path) are immutable. Membership itself is
     // decided on the write chain inside `mutate`, never on this snapshot.
     if (!this.record.sessionIds.includes(sessionId)) {
+      if (this.host.ownedElsewhere(sessionId, this.id)) {
+        throw new Error(
+          `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
+          + 'the session is already accounted by another workspace',
+        )
+      }
       const header = await this.host.readSessionHeader(sessionId)
       if (header.cwd === undefined) {
         throw new Error(
@@ -144,6 +170,12 @@ export class WorkspaceEntity implements Workspace {
       }
       this.host.rememberSessionPath(sessionId, cwd)
     }
+    if (this.host.ownedElsewhere(sessionId, this.id)) {
+      throw new Error(
+        `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
+        + 'the session is already accounted by another workspace',
+      )
+    }
     await this.mutate(record => record.sessionIds.includes(sessionId)
       ? record
       : { ...record, sessionIds: [sessionId, ...record.sessionIds] })
@@ -173,9 +205,32 @@ export class WorkspaceEntity implements Workspace {
   }
 
   async detachSession(sessionId: SessionId): Promise<void> {
-    await this.mutate(record => record.sessionIds.includes(sessionId)
-      ? { ...record, sessionIds: record.sessionIds.filter(id => id !== sessionId) }
-      : record)
+    await this.mutate((record) => {
+      const adopted = record.adoptedSessionIds
+      const hasAdopted = adopted?.includes(sessionId) === true
+      if (!record.sessionIds.includes(sessionId) && !hasAdopted) return record
+      return {
+        ...record,
+        sessionIds: record.sessionIds.filter(id => id !== sessionId),
+        ...(adopted === undefined || !hasAdopted
+          ? {}
+          : { adoptedSessionIds: adopted.filter(id => id !== sessionId) }),
+      }
+    })
+  }
+
+  /**
+   * Explicitly restore a session into this workspace across any recorded cwd.
+   * The adopted id survives candidate pruning and preserves the restored slot.
+   * @param sessionId - Session to prepend into this workspace account.
+   */
+  async adoptSession(sessionId: SessionId): Promise<void> {
+    await this.mutate((record) => {
+      const adopted = record.adoptedSessionIds ?? []
+      const sessionIds = [sessionId, ...record.sessionIds.filter(id => id !== sessionId)]
+      const adoptedSessionIds = adopted.includes(sessionId) ? adopted : [...adopted, sessionId]
+      return { ...record, sessionIds, adoptedSessionIds }
+    })
   }
 
   async status(): Promise<'ok' | 'missing-dir'> {
@@ -205,8 +260,9 @@ export class WorkspaceEntity implements Workspace {
     try {
       next = await this.host.table().update(this.id, (current) => {
         const changed = fn(current)
+        const adopted = new Set(changed.adoptedSessionIds ?? [])
         const sessionIds = changed.sessionIds.filter(
-          id => this.host.candidateMatches(id, changed.path),
+          id => adopted.has(id) || this.host.candidateMatches(id, changed.path),
         )
         if (changed === current && sessionIds.length === current.sessionIds.length) {
           throw unchangedSentinel

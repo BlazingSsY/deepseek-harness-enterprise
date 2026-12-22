@@ -119,15 +119,12 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
                 alt=""
                 class="markImage"
                 draggable="false"
-                height="20"
-                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                width="65"
+                height="24"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-logo.png"
+                width="24"
               />
             </div>
           </span>
-          <span
-            class="brandDivider"
-          />
           <span
             class="brandName"
             title="JZ Harness"
@@ -352,15 +349,12 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
                 alt=""
                 class="markImage"
                 draggable="false"
-                height="20"
-                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                width="65"
+                height="24"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-logo.png"
+                width="24"
               />
             </div>
           </span>
-          <span
-            class="brandDivider"
-          />
           <span
             class="brandName"
             title="JZ Harness"
@@ -481,15 +475,12 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
                 alt=""
                 class="markImage"
                 draggable="false"
-                height="20"
-                src="/packages/client/ui-sidebar/src/client/assets/avic-airborne-logo.png"
-                width="65"
+                height="24"
+                src="/packages/client/ui-sidebar/src/client/assets/avic-logo.png"
+                width="24"
               />
             </div>
           </span>
-          <span
-            class="brandDivider"
-          />
           <span
             class="brandName"
             title="机载Harness办公助手"

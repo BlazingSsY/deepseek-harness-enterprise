@@ -180,4 +180,26 @@ describe('approveEscalation', () => {
   it('an outcome outside the closed union trips the exhaustiveness guard (defensive)', async () => {
     await expect(approveEscalation(req(), ingredients({ approver: approver('bogus' as never) }))).rejects.toThrow()
   })
+
+  it('rejects hosted danger-full-access escalation before prompting even when allowedTargets includes it', async () => {
+    const previous = process.env['DSH_WORKSPACE_ROOT']
+    process.env['DSH_WORKSPACE_ROOT'] = '/var/lib/dsh-enterprise/users/u1/workspace'
+    try {
+      const seen: unknown[] = []
+      const warnings: string[] = []
+      await expect(approveEscalation(
+        req({ requestedMode: 'danger-full-access', effectiveMode: 'workspace-write' }),
+        ingredients({
+          approver: approver('allowed-once', r => seen.push(r)),
+          logger: { warn: message => warnings.push(message) },
+        }),
+      )).rejects.toThrow('disallowed in hosted workspaces')
+      expect(seen).toEqual([])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('hosted workspaces')
+    } finally {
+      if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+      else process.env['DSH_WORKSPACE_ROOT'] = previous
+    }
+  })
 })

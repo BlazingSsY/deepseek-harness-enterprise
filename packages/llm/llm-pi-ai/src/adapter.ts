@@ -58,8 +58,10 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
+import { catalogProvider } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
+import { createCustomProviderFetch, KEYLESS_API_KEY_PLACEHOLDER } from './custom-fetch.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { observeOpenAIErrors } from './provider-error.ts'
@@ -126,6 +128,13 @@ export interface PiAiAdapterOptions {
   resolveAttachments?: () => AttachmentStore | undefined
   /** Bridge one attachment reference into the current model-tool execution world. */
   resolveImageAccess?: (attachments: AttachmentStore, ref: ImageAttachmentRef) => ImageAttachmentAccess | undefined
+  /**
+   * Whether this adapter may forward requests through a desktop loopback local
+   * LLM bridge when the environment advertises one. Defaults to `true` for
+   * user-configured routes; enterprise-managed routes pass `false`, which is
+   * the sole switch that disables the loopback bridge.
+   */
+  allowLocalBridge?: boolean
   /**
    * Observe one assistant history message degrading to provider-neutral
    * conversion because its stored replay state is unusable by this build.
@@ -435,6 +444,20 @@ export class PiAiAdapter extends LlmAdapter {
       options.reasoningEffort ?? profile.reasoning,
     )
     const apiKey = credential ?? await this.config.resolveApiKey(options.provider, profile)
+    const hasApiKey = apiKey !== undefined && apiKey.length > 0
+    // Only a hand-declared route (one pi-ai's catalog does not ship) may be
+    // keyless. SDKs for the three protocols insist on a non-empty key to build
+    // their client, so hand them a placeholder that the custom fetch strips
+    // before transmission. Catalog routes keep their own auth semantics.
+    const keylessCustomRoute = catalogProvider(options.provider) === undefined && !hasApiKey
+    const requestApiKey = keylessCustomRoute ? KEYLESS_API_KEY_PLACEHOLDER : apiKey
+    const isEnterpriseDirectRoute = this.config.allowLocalBridge === false
+    const customFetch = createCustomProviderFetch({
+      tlsInsecureSkipVerify: profile.tlsInsecureSkipVerify,
+      stripAuthHeaders: keylessCustomRoute,
+      allowLocalBridge: !isEnterpriseDirectRoute,
+      ...isEnterpriseDirectRoute ? { trustedDirectOrigin: new URL(model.baseUrl).origin } : {},
+    })
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined
@@ -468,11 +491,13 @@ export class PiAiAdapter extends LlmAdapter {
             maxBytes: profile.requestImageMaxBytes,
           },
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history')
-      const providerErrors = model.api === 'openai-completions' ? observeOpenAIErrors(credential !== undefined) : undefined
+      const providerErrors = model.api === 'openai-completions'
+        ? observeOpenAIErrors(credential !== undefined, customFetch)
+        : undefined
       const events = snapshot.models.streamSimple(model, context, {
-        ...profileOptions(profile, reasoning, apiKey),
+        ...profileOptions(profile, reasoning, requestApiKey),
+        fetch: providerErrors === undefined ? customFetch : providerErrors.fetch,
         ...providerErrors === undefined ? {} : {
-          fetch: providerErrors.fetch,
           onProviderStreamEvent: (frame: unknown) => { providerErrors.onProviderStreamEvent(frame) },
         },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
@@ -512,6 +537,7 @@ export class PiAiAdapter extends LlmAdapter {
       throw error
     } finally {
       consumer.abort('pi-ai stream consumer stopped')
+      customFetch.close()
     }
   }
 }
