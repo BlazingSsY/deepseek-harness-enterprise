@@ -1,5 +1,6 @@
 /** Portable Kylin archive layout, reproducibility, verification, and launcher start. */
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -808,4 +809,26 @@ it('removes old branding from the portable README and documents automatic menu r
   expect(readme).toContain('automatically registered in the system')
   expect(readme).not.toContain('创建应用菜单快捷方式')
   expect(readme).not.toContain('Create Application Menu Shortcut')
+})
+
+it('ships a 256x256 non-whale portable icon whose SHA-256 matches the Kylin installer repair script', async () => {
+  const png = await readFile(new URL('../apps/desktop/scripts/portable/jz-harness.png', import.meta.url))
+  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  expect(png.length).toBeGreaterThanOrEqual(24)
+  expect(png.subarray(0, pngSignature.length).equals(pngSignature)).toBe(true)
+  expect(png.subarray(12, 16).toString('ascii')).toBe('IHDR')
+  expect(png.readUInt32BE(16)).toBe(256)
+  expect(png.readUInt32BE(20)).toBe(256)
+
+  const actualSha256 = createHash('sha256').update(png).digest('hex')
+  expect(actualSha256).not.toBe('365f0520216cdf14edf28dd470d24c976fff151e1298ddc41cb8cbcd2b938514')
+  expect(actualSha256).not.toBe('b5de135a8c3d68dd366fb6339e8c1099d5281e1a3135d77da4f42f85481da207')
+  expect(actualSha256.startsWith('d5309d2f')).toBe(false)
+
+  const script = await readFile(new URL('../apps/desktop/scripts/repair-kylin-installer-icon.sh', import.meta.url), 'utf8')
+  expect(script).not.toContain('\r')
+  expect(script).not.toMatch(/whale/iu)
+  const match = /^expected_sha256=([0-9a-f]{64})$/mu.exec(script)
+  expect(match).not.toBeNull()
+  expect(match?.[1]).toBe(actualSha256)
 })

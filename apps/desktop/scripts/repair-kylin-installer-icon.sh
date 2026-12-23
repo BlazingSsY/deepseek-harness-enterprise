@@ -1,8 +1,8 @@
 #!/bin/sh
-# Register the packaged whale in the current user's Kylin Installer preview cache.
+# Register the packaged JZ Harness icon in the current user's Kylin Installer preview cache.
 set -eu
 
-expected_sha256=b5de135a8c3d68dd366fb6339e8c1099d5281e1a3135d77da4f42f85481da207
+expected_sha256=d99183f0002dfb4ec02b792ace1fcd1a386eb0979f6e47bbcb70b1f3b1f49a1f
 temporary_icon=''
 
 message() {

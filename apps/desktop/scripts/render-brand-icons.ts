@@ -10,6 +10,8 @@
  *   on a transparent canvas — never stretched.
  * - `tray-windows.ico`: the multi-size Windows tray bitmaps, rendered by
  *   `render-tray-icon.ts` from the new square master.
+ * - `scripts/portable/jz-harness.png`: the 256 px Kylin portable launcher icon,
+ *   rendered with the same Sharp parameters as `prepareLinuxPackageIcons`.
  *
  * Run from `apps/desktop`:
  * `pnpm run render:brand-icons [square-source.png] [horizontal-source.png]`
@@ -42,6 +44,12 @@ export const APPLICATION_ICON_OUTPUTS = [
   'icon-macos.png',
 ] as const
 
+/** Edge of the committed Kylin portable launcher icon, in pixels. */
+export const PORTABLE_ICON_EDGE = 256
+
+/** Committed 256 px portable launcher icon kept in sync with `prepareLinuxPackageIcons`. */
+export const PORTABLE_ICON_OUTPUT = fileURLToPath(new URL('./portable/jz-harness.png', import.meta.url))
+
 /**
  * Render the square application master: the square brand mark centered
  * aspect-preserving on a transparent square canvas.
@@ -62,6 +70,25 @@ export async function renderApplicationIconMaster(source: Buffer, edge = APPLICA
     .toBuffer()
 }
 
+/**
+ * Render the 256 px Kylin portable launcher icon from the 1024 px application master.
+ * Uses the exact same Sharp resize/PNG parameters as `prepareLinuxPackageIcons` so
+ * the portable template icon, DEB 256 px icon, and repair script SHA-256 remain identical.
+ * @param master - 1024 px square application master PNG bytes.
+ * @param edge - Output canvas edge in pixels.
+ * @returns the PNG bytes.
+ */
+export async function renderPortableIcon(master: Buffer, edge = PORTABLE_ICON_EDGE): Promise<Buffer> {
+  return sharp(master)
+    .resize(edge, edge, {
+      fit: 'contain',
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+      kernel: 'lanczos3',
+    })
+    .png()
+    .toBuffer()
+}
+
 async function main(
   squareSource = process.argv[2] ?? DEFAULT_SQUARE_SOURCE,
   _horizontalSource = process.argv[3] ?? DEFAULT_HORIZONTAL_SOURCE,
@@ -73,8 +100,10 @@ async function main(
   }
   const tray = packIco(await renderTrayIconEntries(master))
   await writeFile(TRAY_ICON_PATHS.output, tray)
+  const portable = await renderPortableIcon(master)
+  await writeFile(PORTABLE_ICON_OUTPUT, portable)
   const { width, height } = await sharp(master).metadata()
-  console.info(`brand icons: wrote ${APPLICATION_ICON_OUTPUTS.join(', ')} (${String(width)}x${String(height)}) and ${TRAY_ICON_PATHS.output}`)
+  console.info(`brand icons: wrote ${APPLICATION_ICON_OUTPUTS.join(', ')} (${String(width)}x${String(height)}), ${TRAY_ICON_PATHS.output}, and ${PORTABLE_ICON_OUTPUT}`)
 }
 
 if (process.argv[1] !== undefined && import.meta.filename === resolve(process.argv[1])) await main()

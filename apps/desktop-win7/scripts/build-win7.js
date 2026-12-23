@@ -5,6 +5,10 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { prepareIcons, injectEnterpriseConfigAndCa } = require('./prepare-assets');
+const {
+  REQUIRED_EXE_ICON_SIZES,
+  inspectWin7ExecutableResources,
+} = require('./after-pack-win7');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(APP_ROOT, 'dist');
@@ -59,6 +63,122 @@ function inspectPeSubsystem(exePath) {
     osVersion: `${majorOs}.${minorOs}`,
     subsystemVersion: `${majorSubsys}.${minorSubsys}`,
     win7Compatible: majorSubsys < 6 || (majorSubsys === 6 && minorSubsys <= 1),
+  };
+}
+
+function assertWin7BuildArtifacts({ exePath, setupPath, unpackedDir, expectedVersion }) {
+  if (!fs.existsSync(exePath)) {
+    throw new Error(`[build-win7] Gate failed: main executable not found at ${exePath}`);
+  }
+
+  // Gate 1: PE32+ x64 Win7 subsystem compatibility
+  const peInfo = inspectPeSubsystem(exePath);
+  if (
+    !peInfo.valid
+    || peInfo.machine !== 'x64 (AMD64)'
+    || peInfo.peType !== 'PE32+'
+    || peInfo.win7Compatible !== true
+  ) {
+    throw new Error(
+      `[build-win7] Gate failed: invalid Win7 PE subsystem header for ${exePath}: ${JSON.stringify(peInfo)}`,
+    );
+  }
+
+  // Gate 2: Main executable RT_GROUP_ICON(id=1) + VS_VERSION_INFO
+  const exeRes = inspectWin7ExecutableResources(exePath);
+  if (!exeRes.mainIconGroup || exeRes.mainIconGroup.id !== 1) {
+    throw new Error(
+      `[build-win7] Gate failed: RT_GROUP_ICON(id=1) missing from main executable ${exePath}`,
+    );
+  }
+
+  const exeSizes = new Set(exeRes.mainIconGroup.icons.map((i) => i.size));
+  const missingExeSizes = REQUIRED_EXE_ICON_SIZES.filter((s) => !exeSizes.has(s));
+  if (missingExeSizes.length > 0) {
+    throw new Error(
+      `[build-win7] Gate failed: main executable missing required icon sizes [${missingExeSizes.join(', ')}] ` +
+        `(found [${exeRes.iconSizes.join(', ')}])`,
+    );
+  }
+
+  for (const icon of exeRes.mainIconGroup.icons) {
+    const expectedFmt = icon.size < 256 ? 'DIB' : 'PNG';
+    if (icon.format !== expectedFmt) {
+      throw new Error(
+        `[build-win7] Gate failed: main executable icon ${icon.size}px format is ${icon.format}, expected ${expectedFmt}`,
+      );
+    }
+  }
+
+  if (exeRes.forbiddenElectronHashesFound.length > 0) {
+    throw new Error(
+      `[build-win7] Gate failed: default Electron icon hash(es) still present in ${exePath}: ` +
+        exeRes.forbiddenElectronHashesFound.join(', '),
+    );
+  }
+
+  const expectedVersionFields = {
+    ProductName: '机载Harness',
+    CompanyName: '机载Harness办公助手',
+    FileDescription: '机载Harness办公助手',
+    InternalName: '机载Harness.exe',
+    OriginalFilename: '机载Harness.exe',
+    FileVersion: expectedVersion,
+    ProductVersion: expectedVersion,
+  };
+  for (const [key, expectedVal] of Object.entries(expectedVersionFields)) {
+    if (exeRes.versionStrings[key] !== expectedVal) {
+      throw new Error(
+        `[build-win7] Gate failed: VS_VERSION_INFO.${key} expected '${expectedVal}', got '${exeRes.versionStrings[key]}'`,
+      );
+    }
+  }
+  if (exeRes.forbiddenVersionStringsFound.length > 0) {
+    const leaked = exeRes.forbiddenVersionStringsFound
+      .map((item) => `${item.key}=${item.value}`)
+      .join('; ');
+    throw new Error(
+      `[build-win7] Gate failed: forbidden GitHub/Electron version strings found in ${exePath}: ${leaked}`,
+    );
+  }
+
+  // Gate 3: Runtime window icon extraResource
+  const runtimeIconPath = path.join(unpackedDir, 'resources', 'assets', 'icon.ico');
+  if (!fs.existsSync(runtimeIconPath) || fs.statSync(runtimeIconPath).size === 0) {
+    throw new Error(
+      `[build-win7] Gate failed: runtime window icon asset missing or empty at ${runtimeIconPath}`,
+    );
+  }
+
+  // Gate 4: NSIS setup executable multi-size icon check
+  const setupRes = inspectWin7ExecutableResources(setupPath);
+  if (!setupRes.primaryIconGroup) {
+    throw new Error(
+      `[build-win7] Gate failed: NSIS setup executable has no RT_GROUP_ICON resource: ${setupPath}`,
+    );
+  }
+  const setupSizes = new Set(setupRes.primaryIconGroup.icons.map((i) => i.size));
+  const missingSetupSizes = REQUIRED_EXE_ICON_SIZES.filter((s) => !setupSizes.has(s));
+  if (missingSetupSizes.length > 0) {
+    throw new Error(
+      `[build-win7] Gate failed: NSIS setup executable missing required icon sizes [${missingSetupSizes.join(', ')}] ` +
+        `(found [${setupRes.iconSizes.join(', ')}])`,
+    );
+  }
+  for (const icon of setupRes.primaryIconGroup.icons) {
+    const expectedFmt = icon.size < 256 ? 'DIB' : 'PNG';
+    if (icon.format !== expectedFmt) {
+      throw new Error(
+        `[build-win7] Gate failed: NSIS setup icon ${icon.size}px format is ${icon.format}, expected ${expectedFmt}`,
+      );
+    }
+  }
+
+  return {
+    peInfo,
+    exeRes,
+    setupRes,
+    runtimeIconPath,
   };
 }
 
@@ -119,7 +239,17 @@ function main() {
   const electronVer = fs.existsSync(versionFilePath)
     ? fs.readFileSync(versionFilePath, 'utf8').trim()
     : 'unknown';
-  const peInfo = fs.existsSync(exePath) ? inspectPeSubsystem(exePath) : null;
+
+  const gateResult = assertWin7BuildArtifacts({
+    exePath,
+    setupPath,
+    unpackedDir: UNPACKED_DIR,
+    expectedVersion: PKG.version,
+  });
+
+  const { peInfo, exeRes, setupRes } = gateResult;
+  const exeIconsLabel = exeRes.iconFormats.map((f) => `${f.size}px:${f.format}`).join(', ');
+  const setupIconsLabel = setupRes.iconFormats.map((f) => `${f.size}px:${f.format}`).join(', ');
 
   console.log('\n=== Win7 Dual-Artifact Build Summary ===');
   for (const artifactPath of [setupPath, portablePath]) {
@@ -129,11 +259,14 @@ function main() {
     console.log(`  SHA-256: ${sha256File(artifactPath)}`);
   }
   console.log(`- Electron binary version: ${electronVer}`);
-  if (peInfo) {
-    console.log(
-      `- PE Header: ${peInfo.machine} ${peInfo.peType}, OS=${peInfo.osVersion}, Subsystem=${peInfo.subsystemVersion}, Win7Compat=${peInfo.win7Compatible}`,
-    );
-  }
+  console.log(
+    `- PE Header: ${peInfo.machine} ${peInfo.peType}, OS=${peInfo.osVersion}, Subsystem=${peInfo.subsystemVersion}, Win7Compat=${peInfo.win7Compatible}`,
+  );
+  console.log(`- Main EXE Icons (id=1): [${exeIconsLabel}]`);
+  console.log(
+    `- Main EXE VersionInfo: ProductName=${exeRes.versionStrings.ProductName}, CompanyName=${exeRes.versionStrings.CompanyName}, FileVersion=${exeRes.versionStrings.FileVersion} (fixed=${exeRes.fixedVersion})`,
+  );
+  console.log(`- Setup EXE Icons (id=${setupRes.primaryIconGroup.id}): [${setupIconsLabel}]`);
 }
 
 if (require.main === module) {
@@ -142,4 +275,5 @@ if (require.main === module) {
 
 module.exports = {
   inspectPeSubsystem,
+  assertWin7BuildArtifacts,
 };

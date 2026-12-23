@@ -82,7 +82,7 @@ Desktop Host 的 Platform API 请求与更新策略请求用相同的 Platform �
 
 关闭主窗口（macOS 的关闭按钮和 ⌘W；Windows 的 ×、Alt+F4 和任务栏"关闭窗口"）会隐藏窗口；Windows 首次隐藏前需要确认。页面和 Host 继续运行，任务不受影响，下次显示时仍是原来的文档，会话、草稿和滚动位置都保留；macOS 全屏窗口先退出全屏再隐藏。macOS 通过 Dock 图标、再次启动或 `dsh://open` 找回窗口，Windows 通过托盘找回。最小化行为不变。进入工作区前关闭欢迎窗口，Windows 上走退出流程，macOS 上应用留在 Dock 中且没有窗口。
 
-Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 机载Harness办公助手"和"退出 机载Harness办公助手"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.svg` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
+Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 机载Harness办公助手"和"退出 机载Harness办公助手"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.png` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
 
 所有普通退出入口——⌘Q、应用菜单、Dock 菜单、Windows 托盘和标题栏"应用程序"菜单，以及关闭欢迎窗口引起的退出——都先向 Host 查询退出会中断什么。Host 通过私有 IPC 通道回答两项事实：与更新重启检查同一口径的运行中任务（运行中的 agent，包括子代理和等待审批的回合、排队消息、运行中或停止中的后台任务），以及本次运行中已加载会话里由 `workspace/session-activity` 的 `schedule` family 报告的已挂定时器的提醒。两项都没有时直接退出，不弹框。否则弹出一个没有父窗口的原生消息框——隐藏的窗口保持隐藏——标题为**退出 机载Harness办公助手？**，正文为三种本地化说明之一：正在运行的任务将会中断、应用关闭期间定时任务不会运行，或两者兼有。"退出"是默认按钮，Esc 等同"取消"；macOS 上"取消"在"退出"左侧，Windows 上"退出"在"取消"左侧，Windows 任务对话框显示应用图标且不跟随应用主题、始终为浅色。Host 尚未就绪或已失败时不可能有任务在跑，直接退出。查询失败或 Host 超过两秒截止时间未答复，按运行中任务处理。弹框打开期间，再次请求退出只会并入同一弹框而不叠加新弹框（macOS 上还会把它提到前面；Electron 不暴露 Windows 任务对话框的句柄）；任务开始或结束不会改变文案；点"退出"不再重新查询即停止应用；点"取消"不发生任何变化。取消由关闭欢迎窗口引起的退出时，欢迎窗口会重新显示。
 
@@ -90,13 +90,13 @@ Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单
 
 以下情况跳过确认：安装更新的重启已确认过任务中断、致命错误恢复对话框中的退出或重启、开发版"重启应用与 Host"命令，以及操作系统关机、重启或注销：Windows 在确定性的会话结束消息上设置该状态；macOS 在关机通知上设置，而其他应用仍可能取消这次关机，因此主窗口下一次获得焦点或显示时会清除它。安装器接管退出时会取消尚未结束的普通退出决策；晚到的查询结果和弹框答复不会再次打开确认框或重复清理。窗口隐藏期间完成的用户主动发起的更新下载，把"安装并重启"确认推迟到窗口再次显示时；强制更新流程沿用其任务栏和 Dock 提醒。Windows 安装程序和卸载程序在应用仍在运行时提示用户先在系统托盘中退出。Desktop 默认未开启定时任务，定时任务的说明只在该功能开启后出现；提醒只在已加载的会话中触发，未加载的会话既不计入，也要等到打开后才会继续。
 
-托盘渲染器以底板中心为基准将鲸鱼放大 20%，保留背景和宽高比；应用和安装器图标保持原有比例。
+托盘渲染器使用 Lanczos3 重采样从正方形应用母版分别缩放出各尺寸托盘位图，在透明画布上按原宽高比居中（`contain`）；应用和安装器图标保持原有比例。
 
 <a id="key-technical-decisions"></a>
 
 ## 关键技术决策
 
-应用、安装程序、托盘、欢迎页和浏览器图标使用 [DeepSeek 官网](https://www.deepseek.com/)的蓝色鲸鱼配白底，蓝色与[官方 favicon](https://www.deepseek.com/favicon.ico)一致（`#4D6BFE`）。1024×1024 的 SVG 和 PNG 位于 `resources/icon.*`、`resources/icon-windows.*` 和 `resources/icon-macos.*`；主界面的文字标志和插图保留现有图案。electron-builder 生成 Windows 多尺寸 ICO。安装程序在两种主题下使用相同图标，准备阶段将 `installer/assets/uninstaller-sidebar.png` 转为 164×314 BMP。
+应用、安装程序、托盘、欢迎页和浏览器图标使用中航机载（AVIC Airborne）官方正方形透明底品牌图标，在透明画布上按原宽高比居中呈现。1024×1024 的 PNG 母版位于 `resources/icon.png`、`resources/icon-windows.png` 和 `resources/icon-macos.png`（由 `pnpm run render:brand-icons` 与 `resources/tray-windows.ico`、`scripts/portable/jz-harness.png` 同步生成）；主界面的文字标志和插图保留现有图案。electron-builder 生成 Windows 多尺寸 ICO。安装程序在两种主题下使用相同图标，准备阶段将 `installer/assets/uninstaller-sidebar.png` 转为 164×314 BMP。
 
 快捷键覆盖保存在 `app.getPath('userData')/keybindings.json`，与 `DSH_HOME` 分离。主进程校验并串行保存修改后才发布已接受键位。读取失败保留上次接受的键位并阻止编辑，包括全部恢复；不可读和未来版本的文件保持不变。开发时可通过 `DSH_DESKTOP_USER_DATA_DIR` 隔离这些偏好，启动器会输出解析后的路径。格式和冲突语义见[快捷键服务](../../packages/client/shortcuts/README.zh.md)。
 
@@ -297,9 +297,9 @@ pnpm --dir apps/desktop run package:kylin:x64
 
 此本地流程准备完整运行时，并在 `apps/desktop/.desktop-build/targets/linux-x64/artifacts/` 下生成 DEB 和 AppImage 软件包，不签名或上传发布，也不配置自动更新。`package:kylin:arm64` 要求架构匹配的 arm64 Linux 构建环境；架构检查会拒绝不匹配的宿主。以普通桌面登录用户运行已安装的应用或 AppImage，不使用 `sudo`。
 
-Linux DEB 软件包将 `desktopName` 设为 `jz-harness.desktop` 并启用 `linux.syncDesktopName`，使桌面入口文件名、Electron 窗口标识和 `StartupWMClass` 保持一致。桌面入口使用安装的 `jz-harness` 图标。打包时将官方白底蓝鲸图案生成为 16、24、32、48、64、128、256 和 512 像素图标，供标准 hicolor 主题查找；原生窗口使用 256 像素图标。图标暂存目录使用 `0755` 权限，PNG 文件使用 `0644` 权限；图片解码或权限校验失败时停止打包。
+Linux DEB 软件包将 `desktopName` 设为 `jz-harness.desktop` 并启用 `linux.syncDesktopName`，使桌面入口文件名、Electron 窗口标识和 `StartupWMClass` 保持一致。桌面入口使用安装的 `jz-harness` 图标。打包时将官方中航机载正方形品牌图标生成为 16、24、32、48、64、128、256 和 512 像素图标，供标准 hicolor 主题查找；原生窗口使用 256 像素图标。图标暂存目录使用 `0755` 权限，PNG 文件使用 `0644` 权限；图片解码或权限校验失败时停止打包。
 
-麒麟安装器在安装前可能显示通用图标，因为预览读取当前图标主题和软件中心缓存，不读取尚未安装的 DEB 内部图标。[离线修复工具](scripts/repair-kylin-installer-icon.sh) 将配套且通过 SHA-256 校验的蓝鲸 PNG 注册到 `~/.cache/uksc/icons/jz-harness.png`。完整解压修复 ZIP，在该目录以桌面用户运行 `sh repair-kylin-installer-icon.sh`，不要使用 `sudo`；随后关闭安装器，再打开原 DEB。工具适用于 AMD64 和 ARM64 安装包，无需联网，不安装应用，也不修改系统安装器自身的标志。
+麒麟安装器在安装前可能显示通用图标，因为预览读取当前图标主题和软件中心缓存，不读取尚未安装的 DEB 内部图标。[离线修复工具](scripts/repair-kylin-installer-icon.sh) 将配套且通过 SHA-256 校验的机载图标 PNG 注册到 `~/.cache/uksc/icons/jz-harness.png`。完整解压修复 ZIP，在该目录以桌面用户运行 `sh repair-kylin-installer-icon.sh`，不要使用 `sudo`；随后关闭安装器，再打开原 DEB。工具适用于 AMD64 和 ARM64 安装包，无需联网，不安装应用，也不修改系统安装器自身的标志。
 
 修复工具通过临时文件和原子重命名，仅替换该用户的预览 PNG。它拒绝 root 运行、PNG 内容校验不符和符号链接缓存目录；替换前的校验或写入失败会保留原图标。可以重复执行；若软件中心清理了缓存，重新运行即可。图标查找已通过未修改的上游 Qt 预览组件验证，并与发行版安装器二进制交叉核对；完整安装器在麒麟真机上的效果仍需人工确认。
 

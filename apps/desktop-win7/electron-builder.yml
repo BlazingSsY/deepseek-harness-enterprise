@@ -3,6 +3,7 @@ productName: 机载Harness
 copyright: Copyright © 2026 AVIC Airborne
 asar: true
 compression: normal
+afterPack: ./scripts/after-pack-win7.js
 
 directories:
   buildResources: build
@@ -24,6 +25,7 @@ extraResources:
   - from: build
     to: assets
     filter:
+      - "icon.ico"
       - "tray-windows.ico"
       - "logo.png"
 
