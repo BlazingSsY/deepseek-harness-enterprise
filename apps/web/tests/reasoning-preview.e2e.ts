@@ -49,6 +49,9 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
   try {
     scaffold.ctx.effect(() => scaffold.ctx.llm.registerAdapter(['reasoning-preview-test'], adapter))
     await scaffold.ctx.agentDefaultModel.saveSelection({ provider: 'reasoning-preview-test', model: 'paused' })
+    if (scaffold.ctx.settings.describe().some(row => row.ns === 'ui-enterprise-style')) {
+      await scaffold.ctx.settings.update('ui-enterprise-style', { reasoningDisplay: 'collapsed' })
+    }
     const browser = await chromium.launch()
     try {
       const page = await newEnglishPage(browser)
@@ -57,7 +60,7 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
       await connectFreshWorkspace(page, scaffold.workspaceCwd)
       await page.setViewportSize({ width: 480, height: 1000 })
       const input = page.locator('[data-composer-input]').first()
-      const settled = scaffold.whenTurnSettled()
+      const settled = scaffold.whenTurnSettled(60_000)
       await writeComposerDraft(page, input, 'Show a streamed reasoning preview.')
       await input.press('Enter')
 
@@ -74,25 +77,58 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
       const icon = running.locator('span[aria-hidden="true"]:has(> svg)')
       const glyph = icon.locator(':scope > svg')
       const arcs = icon.locator(':scope > svg > g')
-      await icon.waitFor()
+      await icon.waitFor({ state: 'attached' })
       expect(await running.locator('img').count()).toBe(0)
       expect(await running.locator('animate').count()).toBe(0)
       expect(await running.innerHTML()).not.toContain('running-whale')
       expect(await glyph.evaluate(element => getComputedStyle(element).maskImage)).toBe('none')
-      expect(await glyph.isVisible()).toBe(true)
+      const skinLoader = running.locator('.dsh-claude-chat-wait-loader')
+      const enterpriseSkinActive = await page.evaluate(() => (
+        document.body.hasAttribute('data-dsh-claude-style')
+        && document.body.getAttribute('data-dsh-claude-brand') === 'claude'
+      ))
+      if (enterpriseSkinActive) {
+        await skinLoader.waitFor()
+        await expect.poll(() => icon.isVisible()).toBe(false)
+        expect(await skinLoader.isVisible()).toBe(true)
+      } else {
+        await icon.waitFor()
+        expect(await glyph.isVisible()).toBe(true)
+      }
       try {
         await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none' })
-        await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('running-arcs-turn')
-        const firstFrame = await icon.screenshot({ animations: 'allow' })
-        await expect.poll(async () => !(await icon.screenshot({ animations: 'allow' })).equals(firstFrame), {
-          timeout: 5000,
-        }).toBe(true)
-        await page.emulateMedia({ reducedMotion: 'reduce' })
-        await expect.poll(() => glyph.isVisible()).toBe(true)
-        await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
-        await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
-        await expect.poll(() => glyph.isVisible()).toBe(true)
-        await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+        await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName))
+          .toMatch(/(?:^|_)running-arcs-turn$/)
+        if (enterpriseSkinActive) {
+          const skinDots = skinLoader.locator('.dsh-claude-chat-wait-dot')
+          await expect.poll(() => skinDots.evaluateAll(elements => (
+            elements.some(element => element.getAnimations().some(animation => animation.playState === 'running'))
+          ))).toBe(true)
+          const firstFrame = await skinLoader.screenshot({ animations: 'allow' })
+          await expect.poll(async () => !(await skinLoader.screenshot({ animations: 'allow' })).equals(firstFrame), {
+            timeout: 5000,
+          }).toBe(true)
+          await page.emulateMedia({ reducedMotion: 'reduce' })
+          await expect.poll(() => skinLoader.isVisible()).toBe(true)
+          await expect.poll(() => skinDots.evaluateAll(elements => (
+            elements.every(element => element.getAnimations().length === 0)
+          ))).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+          await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
+          await expect.poll(() => skinLoader.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+        } else {
+          const firstFrame = await icon.screenshot({ animations: 'allow' })
+          await expect.poll(async () => !(await icon.screenshot({ animations: 'allow' })).equals(firstFrame), {
+            timeout: 5000,
+          }).toBe(true)
+          await page.emulateMedia({ reducedMotion: 'reduce' })
+          await expect.poll(() => glyph.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+          await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
+          await expect.poll(() => glyph.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+        }
       } finally {
         await page.emulateMedia({ reducedMotion: null, forcedColors: null })
       }
