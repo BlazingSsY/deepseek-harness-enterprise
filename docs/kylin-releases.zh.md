@@ -29,9 +29,9 @@ description: "维护私人仓库中麒麟桌面发行版时使用的版本和产
 
 同一应用版本再次发布时递增发行修订号，应用版本变化时从 `1` 重新开始。Git 标签本身不会让 DEB 包成为较新版本：需要通过包管理器升级时，必须提高包版本并重新构建。插件独立维护自身包版本，在 npm 包元数据中声明兼容性。准备与安装方式参见[本地插件包](offline-plugins.zh.md)。
 
-为两种桌面架构打包时，将 `DSH_KYLIN_REVISION` 设为相同的正整数。例如应用版本 `0.2.1-rc.5` 配合修订号 `1`，在全部四个桌面文件名中标注 `0.2.1-rc.5-kylin.1`，并赋予 DEB 包版本 `0.2.1~rc.5-kylin.1`；插件兼容性仍使用应用版本 `0.2.1-rc.5`。客户端在打包后的 manifest（元数据清单）中记录 `dshKylinRevision` 和 `dshKylinVersion`。未设置该变量时保留原有名称和元数据；拒绝空值、零、负数、小数、带前导零、带空白及超出安全整数范围的值。
+为两种桌面架构打包时，将 `DSH_KYLIN_REVISION` 设为相同的正整数。例如应用版本 `0.2.1-rc.5` 配合修订号 `1`，在全部四个桌面文件名中标注 `0.2.1-rc.5-kylin.1`，并赋予 DEB 包版本 `0.2.1~rc.5-kylin.1`；插件兼容性仍使用应用版本 `0.2.1-rc.5`。客户端在打包后的 manifest（元数据清单）中记录 `dshKylinRevision` 和 `dshKylinVersion`。未设置该变量或将其设为空字符串 `""` 时，四个桌面产物均使用固定 `-kylin` 后缀（例如 `0.1.2-kylin`），且构建元数据中的 `distributionRevision` 为 `null`（打包清单省略数字修订号字段）；拒绝纯空白、带前后空白、零、负数、小数、带前导零及超出安全整数范围的值。采用固定 `-kylin` 后缀时，常规迭代直接递增应用版本号即可；若确需在同一应用版本下发布热修重打包，必须显式设置正整数 `DSH_KYLIN_REVISION`（例如 `1`），以便 `apt`/`dpkg` 与企业自动更新区分同版本包。
 
-升级前备份应用数据，并核对每个已安装插件声明的应用版本要求。
+升级前备份应用数据，并核对每个已安装插件声明的应用版本要求。符合插件兼容基线的插件在升级应用版本后直接可用、无需额外操作；仅当用户曾对不兼容插件手动启用绑定精确宿主版本的强制豁免时，升级到新应用版本后须在插件页重新确认一次豁免。
 
 <a id="source-and-assets"></a>
 
@@ -69,7 +69,7 @@ AppImage 用户将可执行文件放到固定位置后，可选择 **应用 → 
 
 此私人仓库仅为专用麒麟打包流程启用 GitHub Actions。继承的工作流包含上游 CI、外部 API 测试、npm/PyPI 发布、Cloudflare 预览和 Pages 部署；本发行版未配置其凭据与 runner 设置。继续逐一禁用所有继承工作流。产品通过此仓库的私人 GitHub Releases 发布，不将应用包发布到公共包注册表。
 
-手动触发的 [Package Kylin AppImage 工作流](../.github/workflows/kylin-package.yml)接收完整的已推送 commit SHA 和正整数发行修订号。不设默认修订号；触发前选择尚未使用的修订号。目标源码必须包含此工作流及其助手脚本。独立的原生 x64 和 ARM64 runner 使用固定的 Bullseye 构建环境、冻结依赖、官方产物构建、定向测试、打包运行时冒烟检查及后续类型检查；x64 还执行 `doc-sync`。随后每个 runner 将最终 AppImage 封装为便携 `.AppImage.tar.gz` 文件夹压缩包，要求压缩包条目、权限和其中的 AppImage 字节与固定布局一致，并用 `--appimage-offset` 启动一次解压后的启动器；该 AppImage 运行时选项在构建环境缺少 FUSE 时触发的解压运行之前即返回。每个成功构建的架构将 AppImage、DEB、便携压缩包、源码提交、锁文件摘要、字节数与 SHA-256 作为 Actions artifact 保留 1 天。此工作流不创建标签或 Release，不上传 Release Assets，也不发布包。
+手动触发的 [Package Kylin AppImage 工作流](../.github/workflows/kylin-package.yml)接收完整的已推送 commit SHA 和可选的正整数发行修订号。留空时使用固定 `-kylin` 后缀；指定正整数修订号时，触发前选择尚未使用的修订号。目标源码必须包含此工作流及其助手脚本。独立的原生 x64 和 ARM64 runner 使用固定的 Bullseye 构建环境、冻结依赖、官方产物构建、定向测试、打包运行时冒烟检查及后续类型检查；x64 还执行 `doc-sync`。随后每个 runner 将最终 AppImage 封装为便携 `.AppImage.tar.gz` 文件夹压缩包，要求压缩包条目、权限和其中的 AppImage 字节与固定布局一致，并用 `--appimage-offset` 启动一次解压后的启动器；该 AppImage 运行时选项在构建环境缺少 FUSE 时触发的解压运行之前即返回。每个成功构建的架构将 AppImage、DEB、便携压缩包、源码提交、锁文件摘要、字节数与 SHA-256 作为 Actions artifact 保留 1 天。此工作流不创建标签或 Release，不上传 Release Assets，也不发布包。
 
 保留产物前，每个 Ubuntu runner 解包最终 AppImage，并针对随包的 Electron、Host、前端和 pnpm 执行[本地插件浏览器场景](../apps/web/tests/README.zh.md)。Chromium 在 Bullseye 构建容器外的 Ubuntu 上运行。场景检查本地诊断、官方添加插件表单、本地目录安装、插件渲染和重启后的配置保留。它验证自包含 fixture（测试前置数据）不请求 npm 注册表；这不能证明任意第三方包都可断网安装。场景失败时停止上传产物；成功时重新核对应用校验和，再向构建记录添加 GUI 验证证据。
 

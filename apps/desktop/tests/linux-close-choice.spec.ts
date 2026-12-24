@@ -131,3 +131,27 @@ it('ignores a late dialog failure after disposal', async () => {
   expect(f.actions.minimize).not.toHaveBeenCalled()
   expect(f.actions.quit).not.toHaveBeenCalled()
 })
+
+it('focuses a minimized window before showing the close choice dialog', async () => {
+  const order: string[] = []
+  const response = Promise.withResolvers<MessageBoxReturnValue>()
+  const show = vi.fn<(options: MessageBoxOptions) => Promise<MessageBoxReturnValue>>(() => {
+    order.push('show')
+    return response.promise
+  })
+  const focus = vi.fn(() => { order.push('focus') })
+  const reportError = vi.fn()
+  const actions = { minimize: vi.fn(), quit: vi.fn() }
+  const choice = new DesktopLinuxCloseChoice({
+    locale: () => resolveDesktopLocale('zh'),
+    show,
+    focus,
+    isMinimized: () => true,
+    reportError,
+  })
+  choice.close(actions)
+  expect(order).toEqual(['focus', 'show'])
+  response.resolve({ response: 0, checkboxChecked: false })
+  await response.promise
+  expect(actions.minimize).toHaveBeenCalledOnce()
+})

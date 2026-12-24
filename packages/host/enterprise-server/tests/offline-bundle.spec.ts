@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it, vi, type TestContext } from 'vitest'
 import { createTrustedProxyMatcher } from '../src/http/auth-routes.ts'
 interface BundleModule {
+  BUNDLE_FILES: string[]
   FORBIDDEN_BUNDLE_FILES: Set<string>
   isForbiddenBundleFile: (relPath: string) => boolean
   pruneStaleServerImageTars: (imagesDir: string, activeFilename: string) => string[]
+  renderBundleReadme: (version?: string) => string
   sanitizeAndWriteBundleChecksums: (
     bundleDir: string,
     options?: { quarantineDir?: string; logger?: (message: string) => void },
@@ -648,9 +650,21 @@ describe('offline container hardening assets', () => {
     const buildScript = readFileSync(join(deployDir, 'build-offline-bundle.mjs'), 'utf8')
     const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
     const deployScript = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    const registerKeyScript = readFileSync(join(deployDir, 'register-client-key.mjs'), 'utf8')
+    const renderedReadme = bundleModule.renderBundleReadme(expectedVersion)
 
     expect(buildScript).toContain(`const SERVER_TAG = '${expectedTag}'`)
     expect(buildScript).toContain(`join(imagesDir, '${expectedTar}')`)
+    expect(buildScript).toContain('writeFileSync(join(BUNDLE_DIR, \'README-服务端部署与配对指南.md\'), renderBundleReadme())')
+    expect(bundleModule.BUNDLE_FILES).toContain('register-client-key.mjs')
+    expect(registerKeyScript).toContain(`(v${expectedVersion}, harness.jz)`)
+    expect(renderedReadme).toContain(`images/${expectedTar}`)
+    expect(renderedReadme).toContain(expectedTag)
+    expect(renderedReadme).toContain('ca.pem')
+    expect(renderedReadme).toContain('离线隔离保存')
+    expect(renderedReadme).not.toContain('`ca.pem` / `ca.key`')
+    expect(renderedReadme).not.toContain('{{SERVER_VERSION}}')
+    expect(renderedReadme).not.toContain('0.1.1')
     expect(compose).toMatch(new RegExp(`^\\s+image:\\s+${expectedTag.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\s*$`, 'mu'))
     expect(deployScript).toContain(`docker image inspect ${expectedTag}`)
     expect(deployScript).toContain(`image ${expectedTag} is not present after docker load`)

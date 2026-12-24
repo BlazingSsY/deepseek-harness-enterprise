@@ -565,6 +565,7 @@ if (!gotSingleInstanceLock) {
       isSessionEnding: () => isSessionEnding,
       isInstallerQuitting: () => Boolean(updaterManager && updaterManager.getSnapshot().installerLaunched),
       isWindowDestroyed: () => !win || win.isDestroyed(),
+      isWindowMinimized: () => !win.isDestroyed() && win.isMinimized(),
       hasTray: () => Boolean(tray && !tray.isDestroyed()),
       showMessageBox: (options) => dialog.showMessageBox(win, options),
       focusWindow: () => showAndFocusMainWindow(),

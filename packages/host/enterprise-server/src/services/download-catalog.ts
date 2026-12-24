@@ -26,19 +26,19 @@ export interface DownloadSlot {
 export const DOWNLOAD_SLOTS: readonly DownloadSlot[] = [
   {
     id: 'kylin-x64-deb',
-    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?_amd64\.deb$/,
+    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.([1-9]\d*))?)?_amd64\.deb$/,
   },
   {
     id: 'kylin-x64-portable',
-    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?-x86_64\.AppImage\.tar\.gz$/,
+    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.([1-9]\d*))?)?-x86_64\.AppImage\.tar\.gz$/,
   },
   {
     id: 'kylin-arm64-deb',
-    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?_arm64\.deb$/,
+    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.([1-9]\d*))?)?_arm64\.deb$/,
   },
   {
     id: 'kylin-arm64-portable',
-    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?-arm64\.AppImage\.tar\.gz$/,
+    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.([1-9]\d*))?)?-arm64\.AppImage\.tar\.gz$/,
   },
   {
     id: 'windows-x64-setup',
@@ -184,11 +184,13 @@ function compareSemver(a: readonly [number, number, number], b: readonly [number
   return 0
 }
 
-function parseFilename(slot: DownloadSlot, filename: string, match: RegExpExecArray): ParsedFilename {
+function parseFilename(slot: DownloadSlot, filename: string, match: RegExpExecArray): ParsedFilename | undefined {
   const version = match[1] as string
   const parts = version.split('.').map(part => Number(part))
+  if (!parts.every(part => Number.isSafeInteger(part))) return undefined
   const isWindows = slot.id === 'windows-x64-setup' || slot.id === 'windows-x64-portable'
   const revision = isWindows || match[2] === undefined ? 0 : Number(match[2])
+  if (!Number.isSafeInteger(revision)) return undefined
   return {
     version,
     versionParts: [parts[0] as number, parts[1] as number, parts[2] as number],
@@ -329,9 +331,13 @@ export class DownloadCatalog {
           this.warnManifestOnce('Download manifest filename does not match slot ' + slot.id + ': ' + rule.filename)
         } else if (fileNames.has(rule.filename)) {
           const parsed = parseFilename(slot, rule.filename, match)
-          const file = await this.resolveRegularFile(rootReal, rule.filename)
-          if (file !== undefined) {
-            chosen = { filename: rule.filename, parsed, ...file }
+          if (parsed === undefined) {
+            this.warnManifestOnce('Download manifest filename does not match slot ' + slot.id + ': ' + rule.filename)
+          } else {
+            const file = await this.resolveRegularFile(rootReal, rule.filename)
+            if (file !== undefined) {
+              chosen = { filename: rule.filename, parsed, ...file }
+            }
           }
         } else {
           packages.push({ id: slot.id, available: false })
@@ -346,6 +352,7 @@ export class DownloadCatalog {
           const match = slot.pattern.exec(filename)
           if (match === null) continue
           const parsed = parseFilename(slot, filename, match)
+          if (parsed === undefined) continue
           const file = await this.resolveRegularFile(rootReal, filename)
           if (file === undefined) {
             ignored.push(filename)

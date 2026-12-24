@@ -326,3 +326,42 @@ test('T10 disposed controller ignores a late dialog error without reporting it',
   assert.equal(harness.calls.errors.length, 0);
   assert.equal(controller.isPending(), false);
 });
+
+test('I5 minimized window restores and focuses before showing close choice dialog', async () => {
+  const order = [];
+  const minimized = makeDeps({
+    isWindowMinimized: () => true,
+    focusWindow: () => { order.push('focus'); },
+    showMessageBox: (options) => {
+      order.push('showMessageBox');
+      return minimized.queue.showMessageBox(options);
+    },
+  });
+  const minimizedController = createWindowCloseController(minimized.deps);
+  const minimizedEvent = makeEvent();
+  minimizedController.handleClose(minimizedEvent);
+  assert.equal(minimizedEvent.prevented, true);
+  await tick();
+  assert.deepEqual(order, ['focus', 'showMessageBox']);
+  minimized.queue.requests[0].resolve({ response: 2, checkboxChecked: false });
+  await tick();
+  assert.equal(minimizedController.isPending(), false);
+
+  const normalOrder = [];
+  const normal = makeDeps({
+    isWindowMinimized: () => false,
+    focusWindow: () => { normalOrder.push('focus'); },
+    showMessageBox: (options) => {
+      normalOrder.push('showMessageBox');
+      return normal.queue.showMessageBox(options);
+    },
+  });
+  const normalController = createWindowCloseController(normal.deps);
+  const normalEvent = makeEvent();
+  normalController.handleClose(normalEvent);
+  await tick();
+  assert.deepEqual(normalOrder, ['showMessageBox']);
+  normal.queue.requests[0].resolve({ response: 2, checkboxChecked: false });
+  await tick();
+  assert.equal(normalController.isPending(), false);
+});

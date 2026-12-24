@@ -133,7 +133,7 @@ function configuredModels(
  * Discover and register an intranet route with the shared pi-ai transport.
  * @param ctx - plugin context with the LLM registry, embedded configuration, and enterprise identity.
  * @param input - discovery timing and model defaults.
- * @returns after initial discovery and registration; unload stops refresh and awaits active probes.
+ * @returns after cache preload, registration, and scheduling background discovery; unload stops refresh and awaits active probes.
  */
 export async function apply(ctx: Context, input: IntranetSyncConfig): Promise<void> {
   const config = Config(input)

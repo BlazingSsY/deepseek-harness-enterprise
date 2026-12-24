@@ -1308,6 +1308,7 @@ async function main(): Promise<void> {
         ? dialog.showMessageBox(mainWindow, options)
         : dialog.showMessageBox(options),
       focus: () => { focusPrimaryWindow() },
+      isMinimized: () => mainWindow !== undefined && !mainWindow.isDestroyed() && mainWindow.isMinimized(),
       reportError: (error) => {
         console.error('desktop linux close choice: failed', error)
         dialog.showErrorBox(locale.messages.aboutProduct, locale.messages.linuxCloseFailed)

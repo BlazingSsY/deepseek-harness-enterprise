@@ -256,9 +256,18 @@ it('supports optional fixed -kylin draft release tags without shell input interp
   )
   expect(draftStep).toBeDefined()
   if (!isRecord(draftStep) || typeof draftStep.run !== 'string') throw new Error('expected draft_release run script')
+  const concurrencyGroup = isRecord(parsed.concurrency) ? parsed.concurrency.group : undefined
+  expect(concurrencyGroup).toBe("kylin-package-${{ inputs.revision || 'fixed-kylin' }}")
+  expect(String(concurrencyGroup)).not.toContain('inputs.source_commit')
   expect(draftStep.run).toContain('DIST_SUFFIX="kylin"')
   expect(draftStep.run).toContain('DIST_SUFFIX="kylin.${REVISION}"')
   expect(draftStep.run).toContain('TAG="draft-kylin-${APP_VERSION}-${DIST_SUFFIX}"')
   expect(draftStep.run).toContain('TITLE="Draft Kylin Build ${APP_VERSION}-${DIST_SUFFIX}"')
+  expect(draftStep.run).not.toContain('gh release edit')
+  expect(draftStep.run).toContain("--json isDraft --jq '.isDraft'")
+  expect(draftStep.run).toContain('gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes')
+  expect(draftStep.run).toMatch(
+    /gh release create "\$TAG" -R "\$GITHUB_REPOSITORY"[\s\S]*--draft --prerelease --target "\$SOURCE_COMMIT"/u,
+  )
   expect(draftStep.run).not.toMatch(/\$\{\{\s*inputs\./u)
 })

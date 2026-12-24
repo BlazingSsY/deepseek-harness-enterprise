@@ -13,7 +13,8 @@
  *  4. Pulls nginx:stable-alpine (linux/amd64) and records both images' exact
  *     tags/digests/sizes in IMAGES_MANIFEST.json.
  *  5. Exports both runtime images into <bundle>/images/*.tar.
- *  6. Copies the compose/nginx/env/deploy files into <bundle>.
+ *  6. Copies the compose/nginx/env/deploy/register-client-key.mjs files into
+ *     <bundle> and renders README-服务端部署与配对指南.md.
  *  7. Strips any legacy root CA private key (`ca.key` / `*.ca.key`) out of the
  *     server deployment bundle into a private quarantine directory and writes
  *     SHA256SUMS.txt covering every remaining bundle file (tars, configs,
@@ -21,7 +22,7 @@
  *
  * Existing pairing material in the bundle (ca.pem, server.crt, server.key,
  * client-embed-metadata.json, Corefile.harness.jz,
- * dnsmasq-harness.jz.conf, register-client-key.mjs) is preserved.
+ * dnsmasq-harness.jz.conf) is preserved.
  * `ca.key` is the offline root CA private key and MUST NEVER be distributed in
  * the server deployment bundle or listed in SHA256SUMS.txt; the server bundle
  * only needs ca.pem (public CA certificate) and its own server.crt/server.key.
@@ -39,6 +40,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
+const SERVER_VERSION = '0.1.2'
 const SERVER_TAG = 'dsh-enterprise-server:0.1.2-offline'
 const NGINX_TAG = 'nginx:stable-alpine'
 const PLATFORM = 'linux/amd64'
@@ -114,9 +116,14 @@ const CONTEXT_ENTRIES = [
 ]
 
 /** Files this script manages inside the bundle directory. */
-const BUNDLE_FILES = [
-  'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh',
+export const BUNDLE_FILES = [
+  'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs',
 ]
+
+/** Render the Chinese offline deployment README from the tracked template. */
+export function renderBundleReadme(version = SERVER_VERSION) {
+  return readFileSync(join(HERE, 'bundle-readme.zh.tmpl'), 'utf8').replaceAll('{{SERVER_VERSION}}', version)
+}
 
 function stageContext(nodeImageDigest) {
   const contextDir = join(HERE, '.docker-context')
@@ -223,7 +230,7 @@ function main() {
   for (const output of REQUIRED_BUILD_OUTPUTS) {
     if (!existsSync(join(REPO, output))) die(`build output missing: ${output} — run the workspace build first`)
   }
-  for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs']) {
+  for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs', 'bundle-readme.zh.tmpl']) {
     if (!existsSync(join(HERE, file))) die(`deploy asset missing: ${file}`)
   }
   if (!existsSync(BUNDLE_DIR)) die(`bundle directory does not exist: ${BUNDLE_DIR}`)
@@ -273,6 +280,7 @@ function main() {
   for (const file of BUNDLE_FILES) {
     cpSync(join(HERE, file), join(BUNDLE_DIR, file))
   }
+  writeFileSync(join(BUNDLE_DIR, 'README-服务端部署与配对指南.md'), renderBundleReadme())
 
   // Host-mounted client installers: README only, never the large packages.
   const DOWNLOADS_README = `客户端安装包挂载目录 / Client installer mount directory

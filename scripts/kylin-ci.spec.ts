@@ -174,7 +174,7 @@ it('keeps dispatch-only builds credential-free and uploads verified assets only 
   expect(value.on.workflow_dispatch?.inputs?.revision?.required).toBe(false)
   expect(value.on.workflow_dispatch?.inputs?.revision?.default).toBe('')
   expect(value['run-name']).toBe("Kylin ${{ inputs.revision || 'kylin' }} from ${{ inputs.source_commit }}")
-  expect(value.concurrency?.group).toBe("kylin-package-${{ inputs.source_commit }}-${{ inputs.revision || 'kylin' }}")
+  expect(value.concurrency?.group).toBe("kylin-package-${{ inputs.revision || 'fixed-kylin' }}")
   const source = value.jobs.source!
   const build = value.jobs.package!
   expect(source.steps).toContainEqual(expect.objectContaining({
@@ -185,6 +185,8 @@ it('keeps dispatch-only builds credential-free and uploads verified assets only 
   expect(draftStep).toBeDefined()
   expect(draftStep?.env?.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}')
   expect(draftStep?.run).toContain('--draft')
+  expect(draftStep?.run).toContain('--target "$SOURCE_COMMIT"')
+  expect(draftStep?.run).toContain('gh release delete "$TAG"')
   expect(build.needs).toBe('source')
   expect(build['runs-on']).toBe('${{ matrix.runner }}')
   expect(build.strategy).toEqual({ 'fail-fast': false, matrix: { include: [

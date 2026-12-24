@@ -3,20 +3,12 @@
    and Chrome 92 render without fallbacks, and every circle, ring, arc, and dot
    is inline SVG geometry, so no rule here rounds a box into a circle. */
 
-/* Canvas fallback for documents without the Host theme bootstrap. It is
-   declared on html so the body-level --dsh-boot-bg that the bootstrap injects
-   (the persisted palette canvas) still reaches .boot by inheritance. */
-:global(html) {
-  --dsh-boot-bg: #f9fbfd;
-}
-
-@media (prefers-color-scheme: dark) {
-  :global(html) {
-    --dsh-boot-bg: #13171e;
-  }
-}
+/* --dsh-boot-bg is always injected on body by the Host theme bootstrap and
+   reaches .boot by inheritance. Never redefine --dsh-boot-bg here; use the
+   private --dsh-boot-fallback-bg variable only when bootstrap is absent. */
 
 .boot {
+  --dsh-boot-fallback-bg: #f9fbfd;
   --dsh-boot-brand: #0081cc;
   --dsh-boot-accent: #38a3e8;
   --dsh-boot-tint: rgba(0, 129, 204, 0.08);
@@ -35,11 +27,11 @@
   height: 100%;
   display: grid;
   place-items: center;
-  background: var(--dsw-alias-bg-base, var(--dsh-boot-bg, Canvas));
+  background: var(--dsw-alias-bg-base, var(--dsh-boot-bg, var(--dsh-boot-fallback-bg, Canvas)));
 }
 
 :global(body[data-ds-dark-theme]) .boot {
-  --dsh-boot-bg: #13171e;
+  --dsh-boot-fallback-bg: #13171e;
   --dsh-boot-brand: #0081cc;
   --dsh-boot-accent: #38a3e8;
   --dsh-boot-tint: rgba(241, 247, 253, 0.92);
@@ -53,6 +45,25 @@
   --dsh-boot-label-primary: #f1f5f9;
   --dsh-boot-label-secondary: #cbd5e1;
   --dsh-boot-label-tertiary: #94a3b8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(html:not([data-ds-theme-source])) .boot {
+    --dsh-boot-fallback-bg: #13171e;
+    --dsh-boot-brand: #0081cc;
+    --dsh-boot-accent: #38a3e8;
+    --dsh-boot-tint: rgba(241, 247, 253, 0.92);
+    --dsh-boot-compass-stroke: rgba(56, 163, 232, 0.55);
+    --dsh-boot-track: rgba(56, 163, 232, 0.22);
+    --dsh-boot-tick: rgba(241, 245, 249, 0.2);
+    --dsh-boot-glow: rgba(0, 129, 204, 0.2);
+    --dsh-boot-glow-low: rgba(56, 163, 232, 0.08);
+    --dsh-boot-alert: #f07171;
+    --dsh-boot-alert-tint: rgba(240, 113, 113, 0.08);
+    --dsh-boot-label-primary: #f1f5f9;
+    --dsh-boot-label-secondary: #cbd5e1;
+    --dsh-boot-label-tertiary: #94a3b8;
+  }
 }
 
 /* Atmospheric glow behind the instrument; .boot keeps its plain background color. */
@@ -177,7 +188,7 @@
 
 .beacon {
   fill: var(--dsh-boot-accent);
-  stroke: var(--dsw-alias-bg-base, var(--dsh-boot-bg, #f9fbfd));
+  stroke: var(--dsw-alias-bg-base, var(--dsh-boot-bg, var(--dsh-boot-fallback-bg, #f9fbfd)));
   stroke-width: 1.5;
 }
 

@@ -1917,6 +1917,33 @@ describe('desktop main startup', () => {
     expect(harness.app.quit).not.toHaveBeenCalled()
   })
 
+  it('restores and focuses a minimized Linux window before showing the close choice dialog', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    const order: string[] = []
+    window.minimize()
+    expect(window.isMinimized()).toBe(true)
+    window.restore.mockClear()
+    window.focus.mockClear()
+    window.restore.mockImplementation(() => {
+      window.minimized = false
+      order.push('restore')
+    })
+    window.focus.mockImplementation(() => { order.push('focus') })
+    harness.dialog.showMessageBox.mockImplementationOnce(async () => {
+      order.push('showMessageBox')
+      return { response: 0, checkboxChecked: false }
+    })
+    window.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(order).toEqual(['restore', 'focus', 'showMessageBox'])
+    expect(window.restore).toHaveBeenCalledOnce()
+    expect(window.focus).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    expect(window.minimize).toHaveBeenCalledTimes(2)
+  })
+
   it('passes Linux window close straight through after powerMonitor shutdown sets sessionEnding', async () => {
     vi.stubGlobal('process', { ...process, platform: 'linux' })
     const host = await readyWorkspace()

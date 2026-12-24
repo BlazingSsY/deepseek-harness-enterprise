@@ -15,6 +15,7 @@ test('main.js close-choice wiring contract: per-window controller, session-end b
   assert.ok(main.includes('const controller = createWindowCloseController({'));
   assert.ok(main.includes('activeCloseChoiceController = controller;'));
   assert.ok(main.includes('isInstallerQuitting: () => Boolean(updaterManager && updaterManager.getSnapshot().installerLaunched),'));
+  assert.ok(main.includes('isWindowMinimized: () => !win.isDestroyed() && win.isMinimized(),'));
   assert.ok(main.includes('showMessageBox: (options) => dialog.showMessageBox(win, options),'));
   assert.ok(main.includes('quitApp: () => { isQuitting = true; app.quit(); },'));
   assert.ok(main.includes("win.on('closed', () => {"));

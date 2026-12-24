@@ -8,6 +8,7 @@ export interface DesktopLinuxCloseChoiceOptions {
   readonly locale: () => DesktopLocale
   readonly show: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>
   readonly focus: () => void
+  readonly isMinimized?: () => boolean
   readonly reportError: (error: unknown) => void
 }
 
@@ -40,6 +41,7 @@ export class DesktopLinuxCloseChoice {
 
   private async choose(actions: CloseActions): Promise<void> {
     try {
+      if (this.options.isMinimized?.()) this.options.focus()
       const { messages } = this.options.locale()
       const result = await this.options.show({ type: 'question', title: messages.aboutProduct,
         message: messages.linuxCloseTitle, detail: messages.linuxCloseDetail,

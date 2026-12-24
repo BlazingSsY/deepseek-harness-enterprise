@@ -23,7 +23,20 @@ import LlmRuntime, { BlockAssembler, createUserMessage, LlmError } from '@deepse
 import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
 import type { DshBundleManifest } from '@deepseek-ai/dsh-package-manifest'
 import * as IntranetSync from '../src/index.ts'
+import { IntranetSyncController } from '../src/sync-controller.ts'
 import { signedIn, toolReply } from './gateway.ts'
+
+async function withInitialSync<T>(action: () => Promise<T>): Promise<T> {
+  const start = vi.spyOn(IntranetSyncController.prototype, 'start')
+  try {
+    const result = await action()
+    const controllers = start.mock.contexts.filter((value): value is IntranetSyncController => value instanceof IntranetSyncController)
+    await Promise.all(controllers.map(controller => controller.waitForInitialSync()))
+    return result
+  } finally {
+    start.mockRestore()
+  }
+}
 
 let root: string | undefined
 let context: Context | undefined
@@ -134,12 +147,14 @@ it.each(['success', 'empty', 'unavailable', 'no-llm'] as const)('loads the plugi
     return new Response(JSON.stringify({ data: response === 'empty' ? [] : [{ id: 'deepseek-r1' }, { id: 'deepseek-v3' }] }))
   })
 
-  const { ctx, entry } = await loadComposition(response !== 'no-llm')
+  const { ctx, entry } = await withInitialSync(() => loadComposition(response !== 'no-llm'))
   if (response === 'no-llm') {
     expect(entry.fiber?.state).toBe(FiberState.PENDING)
     expect(fetchSpy).not.toHaveBeenCalled()
-    await ctx.plugin(LlmRuntime)
-    await ctx.loader.await()
+    await withInitialSync(async () => {
+      await ctx.plugin(LlmRuntime)
+      await ctx.loader.await()
+    })
   }
   expect(entry.fiber?.state).toBe(FiberState.ACTIVE)
 
@@ -172,8 +187,10 @@ it.each(['success', 'empty', 'unavailable', 'no-llm'] as const)('loads the plugi
   await ctx.loader.await()
   expect(ctx.llm.listProviders()).toEqual([])
 
-  await entry.update({ disabled: false })
-  await ctx.loader.await()
+  await withInitialSync(async () => {
+    await entry.update({ disabled: false })
+    await ctx.loader.await()
+  })
   expect(entry.fiber?.state).toBe(FiberState.ACTIVE)
   expect(fetchSpy.mock.calls.filter(([input]) => (input instanceof Request ? input.url : input.toString()).endsWith('/models'))).toHaveLength(2)
   expect((await ctx.llm.listModels('intranet')).map(model => model.id)).toEqual(expectedModels)
@@ -370,7 +387,7 @@ it('mounts intranet sync and aligns diagnostics in the desktop and web compositi
     if (url !== `${gatewayBase}/models`) throw new Error(`unexpected fetch URL: ${url}`)
     return new Response(JSON.stringify({ data: [{ id: 'deepseek-r1' }, { id: 'deepseek-v3' }] }))
   })
-  const reachable = await createLoaderContext({
+  const reachable = await withInitialSync(() => createLoaderContext({
     patches: [{
       insert: [
         { id: 'llm', name: '@deepseek-ai/dsh-llm' },
@@ -384,7 +401,7 @@ it('mounts intranet sync and aligns diagnostics in the desktop and web compositi
       target.provide('enterpriseIdentity', signedIn())
       target.provide('launchEnvironment', createLaunchEnvironmentSnapshot([]))
     },
-  })
+  }))
   const reachableReport = await reachable.ctx.intranetDiagnostics.report(true, new AbortController().signal)
   expect(reachableReport.gateway).toEqual({ diagnosis: 'available', modelCount: 2, httpStatus: null })
 })
@@ -481,7 +498,7 @@ it('prevents duplicate intranet adapters when a home patch re-inserts intranet s
     },
   })
 
-  const sameId = await mountWithHomeInsert('llm-intranet-sync')
+  const sameId = await withInitialSync(() => mountWithHomeInsert('llm-intranet-sync'))
   const sameIdEntries = [...sameId.ctx.loader.entries()].filter(
     entry => entry.options.name === '@deepseek-ai/dsh-llm-intranet-sync',
   )
@@ -496,7 +513,7 @@ it('prevents duplicate intranet adapters when a home patch re-inserts intranet s
   })
 
   fetchSpy.mockClear()
-  const legacyId = await mountWithHomeInsert('dsh-llm-intranet-sync')
+  const legacyId = await withInitialSync(() => mountWithHomeInsert('dsh-llm-intranet-sync'))
   expect(requireEntry(legacyId.ctx, 'llm-intranet-sync').fiber?.state).toBe(FiberState.ACTIVE)
   const duplicateFiber = requireEntry(legacyId.ctx, 'dsh-llm-intranet-sync').fiber
   if (duplicateFiber === undefined) throw new Error('missing duplicate intranet entry fiber')

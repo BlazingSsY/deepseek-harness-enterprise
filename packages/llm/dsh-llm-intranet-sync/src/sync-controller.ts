@@ -65,6 +65,7 @@ export class IntranetSyncController {
   private readonly pendingWrites = new Set<Promise<void>>()
   private readonly allowedModelIds: ReadonlySet<string> | undefined
   private account: AccountCatalog | undefined
+  private initialSync: Promise<SyncOutcome> | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
 
   /**
@@ -120,6 +121,14 @@ export class IntranetSyncController {
     return this.currentAccount?.status ?? 'signed-out'
   }
 
+  /**
+   * Wait for the current signed-in account's background startup sync to settle.
+   * @returns the startup sync outcome, or `undefined` when no startup sync was scheduled.
+   */
+  waitForInitialSync(): Promise<SyncOutcome | undefined> {
+    return this.initialSync ?? Promise.resolve(undefined)
+  }
+
   /** Subscribe before initial discovery so a sign-out can invalidate a pending startup response. */
   async start(): Promise<void> {
     // The dispatch contract awaits listener returns (parallel); the void event signature cannot express that.
@@ -132,15 +141,24 @@ export class IntranetSyncController {
       }
     })
     const profile = this.ctx.enterpriseIdentity.profile
-    if (profile) await this.signIn(profile.userId, 'startup')
+    if (!profile) return
+    const entry = this.ensureAccount(profile.userId)
+    if (!entry) return
+    await this.hydrateCache(entry.account)
+    if (this.currentAccount !== entry.account || this.lifetime.signal.aborted) return
+    const startupSync = this.sync('startup')
+    this.initialSync = startupSync
+    void startupSync.catch((error: unknown) => {
+      this.ctx.logger.warn('intranet initial model sync failed', error)
+    })
   }
 
-  private signIn(userId: EnterpriseUserId, reason: SyncReason): Promise<SyncOutcome> | undefined {
-    if (this.lifetime.signal.aborted || this.ctx.enterpriseIdentity.profile?.userId !== userId) return
-    if (this.account?.userId === userId) return this.account.inflight?.promise
+  private ensureAccount(userId: EnterpriseUserId): { account: AccountCatalog; created: boolean } | undefined {
+    if (this.lifetime.signal.aborted || this.ctx.enterpriseIdentity.profile?.userId !== userId) return undefined
+    if (this.account?.userId === userId) return { account: this.account, created: false }
     const previous = this.account
     this.clearAccount()
-    this.account = {
+    const account: AccountCatalog = {
       userId,
       lifetime: new AbortController(),
       profiles: this.empty,
@@ -148,13 +166,43 @@ export class IntranetSyncController {
       providerDisplayName: this.config.displayName,
       notifiedNeverFetched: previous !== undefined,
     }
+    this.account = account
     if (previous) this.notify()
+    return { account, created: true }
+  }
+
+  private signIn(userId: EnterpriseUserId, reason: SyncReason): Promise<SyncOutcome> | undefined {
+    const entry = this.ensureAccount(userId)
+    if (!entry) return undefined
+    if (!entry.created) return entry.account.inflight?.promise
     return this.sync(reason)
+  }
+
+  private isNeverFetched(account: AccountCatalog): boolean {
+    return account.status === 'never-fetched'
+  }
+
+  private async hydrateCache(account: AccountCatalog): Promise<void> {
+    if (account.cacheChecked || !this.isNeverFetched(account) || this.currentAccount !== account) return
+    account.cacheChecked = true
+    const cached = await this.readCacheSafe(account.userId)
+    if (this.currentAccount !== account || !this.isNeverFetched(account)) return
+    if (cached !== undefined) {
+      const visible = this.filterAllowedModels(cached.models)
+      const cachedName = cached.providerDisplayName ?? this.config.displayName
+      account.profiles = visible.length === 0 ? this.empty : this.buildProfiles(visible, cachedName)
+      account.descriptions = descriptionFingerprint(visible)
+      account.providerDisplayName = cachedName
+      account.status = 'cached'
+      account.notifiedNeverFetched = true
+      this.notify()
+    }
   }
 
   private clearAccount(): void {
     const previous = this.account
     this.account = undefined
+    this.initialSync = undefined
     clearTimeout(this.timer)
     this.timer = undefined
     previous?.lifetime.abort()
@@ -285,10 +333,27 @@ export class IntranetSyncController {
         if (manualSignal?.aborted) return { status: 'cancelled' }
       }
       if (error.failure.status === 401 && error.failure.serverCode === 'client_key_invalid') {
+        if (account.status !== 'ok') {
+          account.profiles = this.empty
+          delete account.descriptions
+          account.providerDisplayName = this.config.displayName
+        }
         account.status = 'invalid-client-config'
         this.ctx.logger.warn('intranet client configuration is invalid (HTTP 401, client_key_invalid). Contact your administrator.')
         this.notify()
         return { status: account.status }
+      }
+      if (
+        (error.code === 'MISSING_CREDENTIAL' || error.code === 'INVALID_CREDENTIAL')
+        && account.status === 'cached'
+      ) {
+        account.profiles = this.empty
+        delete account.descriptions
+        account.providerDisplayName = this.config.displayName
+        account.status = 'never-fetched'
+        account.notifiedNeverFetched = true
+        this.notify()
+        return { status: 'unavailable' }
       }
       if (error.code !== 'MISSING_CREDENTIAL' && error.code !== 'INVALID_CREDENTIAL' && error.code !== 'ABORTED') {
         this.ctx.logger.warn(`intranet model discovery failed (${error.code}${error.failure.status === undefined ? '' : `, HTTP ${error.failure.status}`})`)

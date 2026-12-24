@@ -133,7 +133,7 @@ function NotificationDrawer({ target, onClose, onSaved }: {
           name="versionTag" label="版本号 / 标签（选填）"
           rules={[{ max: VERSION_TAG_MAX, message: `版本标签不能超过 ${String(VERSION_TAG_MAX)} 个字符` }]}
         >
-          <Input className="mono" maxLength={VERSION_TAG_MAX} placeholder="例如：V0.1.1" autoComplete="off" />
+          <Input className="mono" maxLength={VERSION_TAG_MAX} placeholder="例如：V0.1.2" autoComplete="off" />
         </Form.Item>
         <Form.Item
           name="content" label="更新说明内容"

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BootPage } from '../src/boot-page.ts'
 
@@ -142,5 +144,20 @@ describe('BootPage', () => {
     const { el, page } = mount()
     page.dispose()
     expect(el.childNodes).toHaveLength(0)
+  })
+
+  it('preserves inherited --dsh-boot-bg and pairs dark fallback canvas with dark labels', () => {
+    const css = readFileSync(resolve(process.cwd(), 'packages/client/web/src/boot-page.module.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//gu, '')
+    expect(css).not.toMatch(/--dsh-boot-bg\s*:/u)
+    expect(css).toContain(
+      'background: var(--dsw-alias-bg-base, var(--dsh-boot-bg, var(--dsh-boot-fallback-bg, Canvas)));',
+    )
+    const darkFallback = css.match(
+      /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:global\(html:not\(\[data-ds-theme-source\]\)\)\s*\.boot\s*\{([^}]*)\}\s*\}/u,
+    )
+    expect(darkFallback).not.toBeNull()
+    expect(darkFallback?.[1]).toContain('--dsh-boot-fallback-bg: #13171e;')
+    expect(darkFallback?.[1]).toContain('--dsh-boot-label-primary: #f1f5f9;')
   })
 })

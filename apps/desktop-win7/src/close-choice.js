@@ -39,7 +39,12 @@ function createWindowCloseController(deps) {
       noLink: true,
     };
     Promise.resolve()
-      .then(() => deps.showMessageBox(options))
+      .then(() => {
+        if (typeof deps.isWindowMinimized === 'function' && deps.isWindowMinimized()) {
+          deps.focusWindow();
+        }
+        return deps.showMessageBox(options);
+      })
       .then((result) => {
         if (shouldBypass()) return;
         const response = result ? result.response : -1;

@@ -236,8 +236,12 @@ async function createRelease(fixture: Fixture, version: string, releaseNotes = '
 describe('release version parsing and target rules', () => {
   it('normalizes base, composite, prerelease, and explicit revisions and rejects invalid input', () => {
     expect(parseEnterpriseVersion('0.1.1')).toEqual({ appVersion: '0.1.1', revision: 0, displayVersion: '0.1.1' })
+    expect(parseEnterpriseVersion('0.1.2')).toEqual({ appVersion: '0.1.2', revision: 0, displayVersion: '0.1.2' })
     expect(parseEnterpriseVersion('0.1.1-kylin.19')).toEqual({
       appVersion: '0.1.1', revision: 19, displayVersion: '0.1.1-kylin.19',
+    })
+    expect(parseEnterpriseVersion('0.2.1-rc.5-kylin.1')).toEqual({
+      appVersion: '0.2.1-rc.5', revision: 1, displayVersion: '0.2.1-rc.5-kylin.1',
     })
     expect(parseEnterpriseVersion('0.1.1-rc.1')).toEqual({
       appVersion: '0.1.1-rc.1', revision: 0, displayVersion: '0.1.1-rc.1',
@@ -250,6 +254,13 @@ describe('release version parsing and target rules', () => {
     })
     expect(parseEnterpriseVersion('0.1.1-kylin.19', 20)).toBeUndefined()
     expect(parseEnterpriseVersion('0.1.1-kylin.1-kylin.2')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-kylin')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-KYLIN')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-kylin.')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-kylin.abc')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-kylin-1')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-KYLIN.1')).toBeUndefined()
+    expect(parseEnterpriseVersion('0.1.2-rc.1-kylin')).toBeUndefined()
     expect(parseEnterpriseVersion('0.1.1', -1)).toBeUndefined()
     expect(parseEnterpriseVersion('bad')).toBeUndefined()
     expect(parseEnterpriseVersion('0.1.1-kylin.999999999999999999999')).toBeUndefined()
@@ -314,6 +325,9 @@ describe('release administration, publishing, rollback, and update checks', () =
     const listEmpty = await fixture.request('/admin/api/releases', 'GET', fixture.adminToken)
     expect(listEmpty.status).toBe(200)
     expect(await listEmpty.json()).toEqual({ pointers: [], releases: [] })
+
+    const malformedKylin = await fixture.request('/admin/api/releases', 'POST', fixture.adminToken, { version: '0.1.2-kylin' })
+    expect(malformedKylin.status).toBe(400)
 
     const release18 = await createRelease(fixture, '0.1.1-kylin.18', '初始版本')
     expect(release18).toMatchObject({
@@ -617,15 +631,32 @@ describe('release administration, publishing, rollback, and update checks', () =
       [{ version: '0.1.1', revision: -1 }, 'revision'],
       [{ version: '0.1.1', revision: 1.5 }, 'revision'],
       [{ version: '0.1.1', releaseNotes: 3 }, 'releaseNotes'],
+      [{ version: '0.1.2', releaseNotes: 'a'.repeat(10_001) }, 'releaseNotes'],
       [{ version: 'not-a-version' }, 'version'],
     ]
     for (const [body, field] of bodies) {
       const response = await fixture.request('/admin/api/releases', 'POST', fixture.adminToken, body)
       expect(await errorCode(response), JSON.stringify(body)).toMatchObject({ status: 400, code: 'invalid_request', field })
     }
+    const maxNotesCreate = await fixture.request('/admin/api/releases', 'POST', fixture.adminToken, {
+      version: '0.1.3',
+      releaseNotes: 'a'.repeat(10_000),
+    })
+    expect(maxNotesCreate.status).toBe(201)
+    expect(((await maxNotesCreate.json()) as { releaseNotes: string }).releaseNotes).toHaveLength(10_000)
+
     const releaseId = created['id'] as string
     const patchMissing = await fixture.request('/admin/api/releases/' + releaseId, 'PATCH', fixture.adminToken, {})
     expect(await errorCode(patchMissing)).toMatchObject({ status: 400, code: 'invalid_request', field: 'releaseNotes' })
+    const patchTooLong = await fixture.request('/admin/api/releases/' + releaseId, 'PATCH', fixture.adminToken, {
+      releaseNotes: 'a'.repeat(10_001),
+    })
+    expect(await errorCode(patchTooLong)).toMatchObject({ status: 400, code: 'invalid_request', field: 'releaseNotes' })
+    const patchMaxLength = await fixture.request('/admin/api/releases/' + releaseId, 'PATCH', fixture.adminToken, {
+      releaseNotes: 'b'.repeat(10_000),
+    })
+    expect(patchMaxLength.status).toBe(200)
+    expect(((await patchMaxLength.json()) as { releaseNotes: string }).releaseNotes).toHaveLength(10_000)
     const patchUnknown = await fixture.request('/admin/api/releases/rel_missing', 'PATCH', fixture.adminToken, { releaseNotes: 'x' })
     expect(await errorCode(patchUnknown)).toMatchObject({ status: 404, code: 'not_found' })
 
@@ -1246,6 +1277,77 @@ describe('client update routes and artifact downloads', () => {
     expect(await noPointer.json()).toEqual({
       updateAvailable: false, targetKey: NSIS,
       currentVersion: { appVersion: '0.1.1', revision: 0, displayVersion: '0.1.1' }, release: null,
+    })
+  })
+
+  it('defends /updates/check against legacy malformed -kylin rows and allows superseding and deprecating them', async () => {
+    const fixture = await createFixture()
+    const legacyReleaseId = 'rel_legacy_kylin'
+    const legacyArtifactId = 'art_legacy_kylin'
+    const legacyFilename = 'jz-harness_0.1.1-kylin_amd64.deb'
+    const legacyBytes = makeArtifact(DEB_X64, 40, 11)
+    const legacySha = sha256(legacyBytes)
+    {
+      using db = await openEnterpriseDb({ dbPath: fixture.dbPath, bootstrapAdminUsername: 'admin' })
+      db.prepare(`
+        INSERT INTO client_releases (
+          id, app_version, revision, display_version, release_notes, status, created_by, created_at, updated_at, published_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(legacyReleaseId, '0.1.1-kylin', 0, '0.1.1-kylin', '历史遗留记录', 'published', 'usr_admin', START, START, START)
+      db.prepare(`
+        INSERT INTO client_release_artifacts (
+          id, release_id, target_key, platform, arch, package_type, filename, relative_path,
+          size_bytes, sha256, uploaded_by, uploaded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        legacyArtifactId, legacyReleaseId, DEB_X64, 'linux', 'x64', 'deb', legacyFilename,
+        'artifacts/' + legacyArtifactId + '/' + legacyFilename, legacyBytes.length, legacySha, 'usr_admin', START,
+      )
+      db.prepare(`
+        INSERT INTO client_release_pointers (target_key, release_id, artifact_id, is_rollback, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(DEB_X64, legacyReleaseId, legacyArtifactId, 0, 'usr_admin', START)
+    }
+
+    const legacyCheck = await fixture.request(
+      '/updates/check?targetKey=' + DEB_X64 + '&appVersion=0.1.1', 'GET', undefined, undefined, fixture.keyHeaders(),
+    )
+    expect(legacyCheck.status).toBe(200)
+    expect(await legacyCheck.json()).toEqual({
+      updateAvailable: false, isRollback: false, targetKey: DEB_X64,
+      currentVersion: { appVersion: '0.1.1', revision: 0, displayVersion: '0.1.1' }, release: null,
+    })
+
+    const listed = await fixture.request('/admin/api/releases', 'GET', fixture.adminToken)
+    expect(listed.status).toBe(200)
+    const listedBody = await listed.json() as { releases: Array<Record<string, unknown>> }
+    expect(listedBody.releases).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: legacyReleaseId, appVersion: '0.1.1-kylin', revision: 0, displayVersion: '0.1.1-kylin', status: 'published',
+      }),
+    ]))
+
+    const created = await createRelease(fixture, '0.1.2', '正式版')
+    const nextReleaseId = created['id'] as string
+    await fixture.uploadArtifact(nextReleaseId, DEB_X64, filenameFor(DEB_X64, '0.1.2'), makeArtifact(DEB_X64, 40, 12))
+    const published = await fixture.request('/admin/api/releases/' + nextReleaseId + '/publish', 'POST', fixture.adminToken, {})
+    expect(published.status).toBe(200)
+
+    const nextCheck = await fixture.request(
+      '/updates/check?targetKey=' + DEB_X64 + '&appVersion=0.1.1', 'GET', undefined, undefined, fixture.keyHeaders(),
+    )
+    expect(nextCheck.status).toBe(200)
+    const nextBody = await nextCheck.json() as {
+      updateAvailable: boolean
+      release: { displayVersion: string } | null
+    }
+    expect(nextBody.updateAvailable).toBe(true)
+    expect(nextBody.release?.displayVersion).toBe('0.1.2')
+
+    const deprecated = await fixture.request('/admin/api/releases/' + legacyReleaseId + '/deprecate', 'POST', fixture.adminToken, {})
+    expect(deprecated.status).toBe(200)
+    expect(await deprecated.json()).toMatchObject({
+      release: { id: legacyReleaseId, status: 'deprecated' },
     })
   })
 

@@ -27,6 +27,9 @@ export const RELEASE_MAX_CHUNK_BYTES = 16_777_216
 /** Default upload session lifetime in milliseconds (1 hour). */
 export const RELEASE_UPLOAD_TTL_MS = 3_600_000
 
+/** Maximum accepted release notes length in characters. */
+export const RELEASE_NOTES_MAX_LENGTH = 10_000
+
 /** Preferred chunk size advertised to the administrator browser (8 MiB). */
 const PREFERRED_CHUNK_BYTES = 8_388_608
 
@@ -36,6 +39,7 @@ const MAX_CONCURRENT_PART_WRITES = 4
 const REVISION_PATTERN = /^(0|[1-9]\d*)$/u
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/u
 const APP_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u
+const MALFORMED_KYLIN_SUFFIX_PATTERN = /-kylin(?:[.-].*)?$/iu
 
 /** Metadata describing one controlled client release target channel. */
 export interface TargetDefinition {
@@ -172,7 +176,7 @@ export function parseEnterpriseVersion(raw: string, explicitRevision?: number): 
   if (explicitRevision !== undefined && compositeRevision !== undefined && explicitRevision !== compositeRevision) {
     return undefined
   }
-  if (/-kylin\.\d+$/u.test(appVersion)) return undefined
+  if (MALFORMED_KYLIN_SUFFIX_PATTERN.test(appVersion)) return undefined
   if (!APP_VERSION_PATTERN.test(appVersion)) return undefined
   const revision = explicitRevision ?? compositeRevision ?? 0
   if (!Number.isSafeInteger(revision) || revision < 0) return undefined
@@ -359,7 +363,7 @@ export class ReleaseService {
     }
 
     const notesRaw = input['releaseNotes']
-    if (notesRaw !== undefined && typeof notesRaw !== 'string') {
+    if (notesRaw !== undefined && (typeof notesRaw !== 'string' || notesRaw.length > RELEASE_NOTES_MAX_LENGTH)) {
       return fail('invalid_request', 'releaseNotes')
     }
     const releaseNotes = notesRaw ?? ''
@@ -398,7 +402,9 @@ export class ReleaseService {
     if (release === undefined) return fail('not_found')
     if (release.status === 'deprecated') return fail('release_not_editable')
     const notesRaw = input['releaseNotes']
-    if (typeof notesRaw !== 'string') return fail('invalid_request', 'releaseNotes')
+    if (typeof notesRaw !== 'string' || notesRaw.length > RELEASE_NOTES_MAX_LENGTH) {
+      return fail('invalid_request', 'releaseNotes')
+    }
     const current = this.now()
     updateReleaseNotes(this.db, release.id, notesRaw, current)
     return ok(this.buildReleaseDto({ ...release, releaseNotes: notesRaw, updatedAt: current }))
@@ -886,7 +892,10 @@ export class ReleaseService {
     }
     const release = findReleaseById(this.db, pointer.releaseId) as ReleaseRow
     const artifact = findArtifactById(this.db, pointer.artifactId) as ReleaseArtifactRow
-    const activeVersion = parseEnterpriseVersion(release.appVersion, release.revision) as EnterpriseVersion
+    const activeVersion = parseEnterpriseVersion(release.appVersion, release.revision)
+    if (activeVersion === undefined) {
+      return ok({ updateAvailable: false, isRollback: false, targetKey, currentVersion, release: null })
+    }
     const comparison = compareEnterpriseVersion(activeVersion, currentVersion)
     let updateAvailable: boolean
     let isRollback = false

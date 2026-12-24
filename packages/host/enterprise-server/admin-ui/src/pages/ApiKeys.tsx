@@ -197,7 +197,7 @@ function CreateKeyModal({ open, onClose, onCreated }: { open: boolean; onClose: 
         ? (
           <Form form={form} preserve={false} layout="vertical" onFinish={(values) => { void submit(values) }}>
             <Form.Item name="name" label="密钥名称" extra="建议注明用途与客户端版本，便于日后轮换。" rules={[{ required: true, whitespace: true, message: '请输入密钥名称' }]}>
-              <Input autoFocus maxLength={80} placeholder="例如：桌面端 v0.1.1 发行密钥" />
+              <Input autoFocus maxLength={80} placeholder="例如：桌面端 v0.1.2 发行密钥" />
             </Form.Item>
           </Form>
         )

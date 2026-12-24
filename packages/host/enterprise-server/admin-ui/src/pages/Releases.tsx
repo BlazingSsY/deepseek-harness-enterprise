@@ -62,6 +62,8 @@ export function targetFilenameError(key: ReleaseTargetKey, filename: string): st
 }
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u
+const COMPOSITE_KYLIN_VERSION_PATTERN = /^(.+)-kylin\.(\d+)$/u
+const MALFORMED_KYLIN_SUFFIX_PATTERN = /-kylin(?:[.-].*)?$/iu
 
 /**
  * Validate the version form: `0.1.2` or `0.1.1-kylin.19`, with an optional non-negative revision.
@@ -70,11 +72,21 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u
 export function releaseVersionError(version: string, revision?: number | null): string | undefined {
   const value = version.trim()
   if (value === '') return '请输入版本号'
-  if (!VERSION_PATTERN.test(value)) return '版本号格式应为 0.1.2 或 0.1.1-kylin.19'
+  const composite = COMPOSITE_KYLIN_VERSION_PATTERN.exec(value)
+  const baseVersion = composite === null ? value : (composite[1] ?? value)
+  const compositeRevision = composite === null ? undefined : Number(composite[2])
+  if (MALFORMED_KYLIN_SUFFIX_PATTERN.test(baseVersion)) {
+    return '请填写纯净版本号（如 0.1.2），无需带 -kylin 后缀；信创单独修订版请填如 0.1.2-kylin.1'
+  }
+  if (compositeRevision !== undefined && !Number.isSafeInteger(compositeRevision)) {
+    return '版本号格式应为 0.1.2 或 0.1.1-kylin.19'
+  }
+  if (!VERSION_PATTERN.test(baseVersion)) return '版本号格式应为 0.1.2 或 0.1.1-kylin.19'
   if (revision !== undefined && revision !== null) {
-    if (!Number.isInteger(revision) || revision < 0) return '修订号必须是大于或等于 0 的整数'
-    const suffix = /-kylin\.(\d+)$/u.exec(value)
-    if (suffix !== null && Number(suffix[1]) !== revision) return `版本号中的修订号 ${suffix[1] ?? ''} 与填写的修订号 ${String(revision)} 不一致`
+    if (!Number.isSafeInteger(revision) || revision < 0) return '修订号必须是大于或等于 0 的整数'
+    if (compositeRevision !== undefined && compositeRevision !== revision) {
+      return `版本号中的修订号 ${String(compositeRevision)} 与填写的修订号 ${String(revision)} 不一致`
+    }
   }
   return undefined
 }
@@ -293,7 +305,7 @@ function CreateReleaseModal({ open, onClose, onCreated }: { open: boolean; onClo
           <Input className="mono" placeholder="例如：0.1.2" autoComplete="off" maxLength={64} />
         </Form.Item>
         <Form.Item name="revision" label="修订号（选填）" extra="留空时按版本号推断；Windows 统一发版通常为 0。" dependencies={['version']}>
-          <InputNumber min={0} precision={0} style={{ width: '100%' }} placeholder="例如：19" />
+          <InputNumber min={0} max={Number.MAX_SAFE_INTEGER} precision={0} style={{ width: '100%' }} placeholder="例如：19" />
         </Form.Item>
         <Form.Item
           name="releaseNotes" label="发行说明（选填）"

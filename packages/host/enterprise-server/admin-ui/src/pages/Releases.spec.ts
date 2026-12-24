@@ -269,13 +269,22 @@ describe('target key helpers', () => {
 
   it('validates version input and optional revision', () => {
     expect(releaseVersionError('0.1.2')).toBeUndefined()
+    expect(releaseVersionError('0.1.1-kylin.19')).toBeUndefined()
+    expect(releaseVersionError('0.2.1-rc.5-kylin.1')).toBeUndefined()
     expect(releaseVersionError(' 0.1.1-kylin.19 ', 19)).toBeUndefined()
     expect(releaseVersionError('0.1.2', 0)).toBeUndefined()
     expect(releaseVersionError('')).toBe('请输入版本号')
     expect(releaseVersionError('v0.1.2')).toContain('版本号格式')
     expect(releaseVersionError('0.1')).toContain('版本号格式')
+    expect(releaseVersionError('0.1.2-kylin')).toContain('无需带 -kylin 后缀')
+    expect(releaseVersionError('0.1.2-KYLIN')).toContain('无需带 -kylin 后缀')
+    expect(releaseVersionError('0.1.2-kylin.')).toContain('无需带 -kylin 后缀')
+    expect(releaseVersionError('0.1.2-kylin.abc')).toContain('无需带 -kylin 后缀')
+    expect(releaseVersionError('0.1.2-kylin.1-kylin.2')).toContain('无需带 -kylin 后缀')
     expect(releaseVersionError('0.1.2', -1)).toContain('修订号必须')
     expect(releaseVersionError('0.1.2', 1.5)).toContain('修订号必须')
+    expect(releaseVersionError('0.1.2', Number.MAX_SAFE_INTEGER)).toBeUndefined()
+    expect(releaseVersionError('0.1.2', Number.MAX_SAFE_INTEGER + 1)).toContain('修订号必须')
     expect(releaseVersionError('0.1.1-kylin.19', 18)).toContain('不一致')
   })
 

@@ -229,20 +229,58 @@ describe('DownloadCatalog', () => {
 
     const mtimeDir = await makeDir()
     const fixedSameRev = join(mtimeDir, 'jz-harness_0.1.2-kylin_amd64.deb')
-    const zeroSameRev = join(mtimeDir, 'jz-harness_0.1.2-kylin.0_amd64.deb')
+    const paddedSameRev = join(mtimeDir, 'jz-harness_0.01.2-kylin_amd64.deb')
     await writeFile(fixedSameRev, 'fixed-rev0')
-    await writeFile(zeroSameRev, 'explicit-rev0')
+    await writeFile(paddedSameRev, 'padded-rev0')
     await utimes(fixedSameRev, new Date(5_000), new Date(5_000))
-    await utimes(zeroSameRev, new Date(2_000), new Date(2_000))
+    await utimes(paddedSameRev, new Date(2_000), new Date(2_000))
     const mtimeCatalog = new DownloadCatalog(mtimeDir)
     onTestFinished(() => mtimeCatalog.close())
     const mtimeSnapshot1 = await mtimeCatalog.snapshot()
     expect(mtimeSnapshot1.packages.find(pkg => pkg.id === 'kylin-x64-deb')?.filename)
       .toBe('jz-harness_0.1.2-kylin_amd64.deb')
-    await utimes(zeroSameRev, new Date(8_000), new Date(8_000))
+    await utimes(paddedSameRev, new Date(8_000), new Date(8_000))
     const mtimeSnapshot2 = await mtimeCatalog.snapshot()
     expect(mtimeSnapshot2.packages.find(pkg => pkg.id === 'kylin-x64-deb')?.filename)
-      .toBe('jz-harness_0.1.2-kylin.0_amd64.deb')
+      .toBe('jz-harness_0.01.2-kylin_amd64.deb')
+  })
+
+  it('rejects zero, leading-zero, and unsafe-integer Kylin revisions while keeping fixed -kylin and positive revisions', async () => {
+    const invalidDir = await makeDir()
+    const rejectedFiles = [
+      'jz-harness_0.1.2-kylin.0_amd64.deb',
+      'jz-harness_0.1.2-kylin.01_amd64.deb',
+      'jz-harness-0.1.2-kylin.00-x86_64.AppImage.tar.gz',
+      'jz-harness_0.1.2-kylin.999999999999999999999_amd64.deb',
+    ]
+    for (const filename of rejectedFiles) {
+      await writeFile(join(invalidDir, filename), 'invalid-' + filename)
+    }
+    await writeFile(join(invalidDir, 'manifest.json'), JSON.stringify({
+      packages: {
+        'kylin-x64-deb': { filename: 'jz-harness_0.1.2-kylin.999999999999999999999_amd64.deb' },
+      },
+    }))
+    const warnings: unknown[][] = []
+    const invalidCatalog = new DownloadCatalog(invalidDir, {
+      logger: { warn: (...args: unknown[]) => { warnings.push(args) } },
+    })
+    onTestFinished(() => invalidCatalog.close())
+    const invalidSnapshot = await invalidCatalog.snapshot()
+    expect(invalidSnapshot.packages.every(pkg => !pkg.available)).toBe(true)
+    for (const filename of rejectedFiles) {
+      expect(await invalidCatalog.resolveDownload(filename), filename).toBeUndefined()
+    }
+    expect(warnings.length).toBeGreaterThan(0)
+
+    const validDir = await makeDir()
+    await writeFile(join(validDir, 'jz-harness_0.1.2-kylin_amd64.deb'), 'fixed-kylin')
+    await writeFile(join(validDir, 'jz-harness_0.1.2-kylin.1_amd64.deb'), 'kylin-rev1')
+    const validCatalog = new DownloadCatalog(validDir)
+    onTestFinished(() => validCatalog.close())
+    const validSnapshot = await validCatalog.snapshot()
+    expect(validSnapshot.packages.find(pkg => pkg.id === 'kylin-x64-deb')?.filename)
+      .toBe('jz-harness_0.1.2-kylin.1_amd64.deb')
   })
 
   it('rejects symlinks that escape the downloads directory', async () => {
@@ -440,17 +478,17 @@ describe('DownloadCatalog', () => {
 
   it('breaks candidate ties by mtime and tolerates broken symlinks and directory candidates', async () => {
     const dir = await makeDir()
-    const base = join(dir, X64_DEB_BASE)
-    const zero = join(dir, 'jz-harness_0.1.1-kylin.0_amd64.deb')
+    const base = join(dir, 'jz-harness_0.1.1-kylin_amd64.deb')
+    const padded = join(dir, 'jz-harness_0.01.1-kylin_amd64.deb')
     await writeFile(base, 'base')
-    await writeFile(zero, 'zero')
+    await writeFile(padded, 'padded')
     await utimes(base, new Date(1_000), new Date(1_000))
-    await utimes(zero, new Date(2_000), new Date(2_000))
+    await utimes(padded, new Date(2_000), new Date(2_000))
     const logs: unknown[][] = []
     const catalog = new DownloadCatalog(dir, { logger: { debug: (...args: unknown[]) => { logs.push(args) } } })
     onTestFinished(() => catalog.close())
     const snapshot = await catalog.snapshot()
-    expect(snapshot.packages.find(pkg => pkg.id === 'kylin-x64-deb')?.filename).toBe(zero.split(/[\\/]/).pop())
+    expect(snapshot.packages.find(pkg => pkg.id === 'kylin-x64-deb')?.filename).toBe(padded.split(/[\\/]/).pop())
     expect(logs.length).toBeGreaterThan(0)
     const brokenRoot = await makeDir()
     const targetDir = join(brokenRoot, 'target-dir')
