@@ -723,6 +723,109 @@ describe('release administration, publishing, rollback, and update checks', () =
     expect(deprecateRelease.status).toBe(200)
   })
 
+  it('publishes 0.1.2 with fixed -kylin filenames across all six targets and upgrades 0.1.1-kylin.20 and 0.1.1 clients', async () => {
+    const fixture = await createFixture()
+    const release = await createRelease(fixture, '0.1.2', 'V0.1.2 固定 -kylin 发行版')
+    expect(release).toMatchObject({
+      appVersion: '0.1.2',
+      revision: 0,
+      displayVersion: '0.1.2',
+      status: 'draft',
+    })
+    const releaseId = release['id'] as string
+
+    const targetFiles: ReadonlyArray<readonly [typeof ALL_TARGETS[number], string]> = [
+      [NSIS, 'jizai-harness-windows-0.1.2-setup-x64.exe'],
+      [PORTABLE_ZIP, 'jizai-harness-windows-0.1.2-portable-x64.zip'],
+      [DEB_X64, 'jz-harness_0.1.2-kylin_amd64.deb'],
+      [APPIMAGE_X64, 'jz-harness-0.1.2-kylin-x86_64.AppImage'],
+      [DEB_ARM, 'jz-harness_0.1.2-kylin_arm64.deb'],
+      [APPIMAGE_ARM, 'jz-harness-0.1.2-kylin-arm64.AppImage'],
+    ]
+    const uploadedByTarget = new Map<string, { artifactId: string; filename: string; sha256: string }>()
+    for (const [targetKey, filename] of targetFiles) {
+      const bytes = makeArtifact(targetKey, 44, filename.length)
+      const uploaded = await fixture.uploadArtifact(releaseId, targetKey, filename, bytes)
+      expect(uploaded.artifact).toMatchObject({
+        releaseId,
+        targetKey,
+        filename,
+        sizeBytes: 44,
+        sha256: sha256(bytes),
+      })
+      uploadedByTarget.set(targetKey, {
+        artifactId: uploaded.artifact['artifactId'] as string,
+        filename,
+        sha256: sha256(bytes),
+      })
+    }
+
+    const published = await fixture.request('/admin/api/releases/' + releaseId + '/publish', 'POST', fixture.adminToken, {})
+    expect(published.status).toBe(200)
+    const publishedBody = await published.json() as { release: Record<string, unknown>; pointers: Array<Record<string, unknown>> }
+    expect(publishedBody.release).toMatchObject({ status: 'published', displayVersion: '0.1.2' })
+    expect(publishedBody.pointers).toHaveLength(6)
+
+    for (const targetKey of [APPIMAGE_X64, APPIMAGE_ARM, DEB_X64, NSIS] as const) {
+      const expectedArtifact = uploadedByTarget.get(targetKey)
+      if (expectedArtifact === undefined) throw new Error('missing artifact for ' + targetKey)
+
+      const fromKylin20 = await fixture.request(
+        '/updates/check?targetKey=' + targetKey + '&appVersion=' + encodeURIComponent('0.1.1-kylin.20'),
+        'GET', undefined, undefined, fixture.keyHeaders(),
+      )
+      expect(fromKylin20.status).toBe(200)
+      expect(await fromKylin20.json()).toMatchObject({
+        updateAvailable: true,
+        isRollback: false,
+        targetKey,
+        currentVersion: { appVersion: '0.1.1', revision: 20, displayVersion: '0.1.1-kylin.20' },
+        release: {
+          releaseId,
+          appVersion: '0.1.2',
+          revision: 0,
+          displayVersion: '0.1.2',
+          artifact: {
+            artifactId: expectedArtifact.artifactId,
+            targetKey,
+            filename: expectedArtifact.filename,
+            sha256: expectedArtifact.sha256,
+          },
+        },
+      })
+
+      const fromBare011 = await fixture.request(
+        '/updates/check?targetKey=' + targetKey + '&appVersion=0.1.1',
+        'GET', undefined, undefined, fixture.keyHeaders(),
+      )
+      expect(fromBare011.status).toBe(200)
+      expect(await fromBare011.json()).toMatchObject({
+        updateAvailable: true,
+        isRollback: false,
+        targetKey,
+        currentVersion: { appVersion: '0.1.1', revision: 0, displayVersion: '0.1.1' },
+        release: {
+          releaseId,
+          appVersion: '0.1.2',
+          revision: 0,
+          displayVersion: '0.1.2',
+        },
+      })
+
+      const from012 = await fixture.request(
+        '/updates/check?targetKey=' + targetKey + '&appVersion=0.1.2',
+        'GET', undefined, undefined, fixture.keyHeaders(),
+      )
+      expect(from012.status).toBe(200)
+      expect(await from012.json()).toEqual({
+        updateAvailable: false,
+        targetKey,
+        currentVersion: { appVersion: '0.1.2', revision: 0, displayVersion: '0.1.2' },
+        release: null,
+      })
+    }
+  })
+
   it('validates part ordering, size limits, magic bytes, checksums, replacement guards, expiry cleanup, and deprecation', async () => {
     const fixture = await createFixture()
     const release = await createRelease(fixture, '0.2.0', '上传验证')

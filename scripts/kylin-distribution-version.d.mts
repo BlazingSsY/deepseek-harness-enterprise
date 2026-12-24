@@ -1,14 +1,14 @@
 /** Artifact naming and Debian iteration without changing the application version used by plugins. */
 export interface KylinDistributionVersion {
   readonly artifactVersion: string
+  readonly buildNumber: string
   readonly revision?: number
-  readonly buildNumber?: string
 }
 
 /**
- * Resolve an optional positive distribution revision without changing application compatibility.
+ * Resolve the fixed `-kylin` or optional positive distribution revision without changing application compatibility.
  * @param applicationVersion Version declared by the application manifests.
- * @param env Build environment; an absent revision preserves legacy artifact names.
- * @returns Artifact version and optional distribution fields.
+ * @param env Build environment; an absent or empty revision selects the fixed `-kylin` tag.
+ * @returns Artifact version, Debian iteration, and optional distribution revision.
  */
 export function resolveKylinDistributionVersion(applicationVersion: string, env?: NodeJS.ProcessEnv): KylinDistributionVersion

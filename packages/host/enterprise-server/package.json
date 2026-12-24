@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-enterprise-server",
   "description": "Enterprise server health, SQLite persistence, and shared HTTP errors for the DeepSeek Harness",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publishConfig": {
     "access": "public"
   },

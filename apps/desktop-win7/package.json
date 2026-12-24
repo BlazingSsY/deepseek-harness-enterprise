@@ -1,6 +1,6 @@
 {
   "name": "jizai-harness-win7",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "机载Harness办公助手 Windows 7 SP1 独立客户端（Electron 22.3.27）",
   "private": true,
   "main": "src/main.js",

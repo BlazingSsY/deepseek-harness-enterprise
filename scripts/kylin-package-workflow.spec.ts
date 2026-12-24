@@ -243,3 +243,22 @@ it('desktop-app-T33 uploads verified multi-arch artifacts to a GitHub Draft Rele
   const withUploadArtifact = `${enterpriseYaml}\n      - uses: actions/upload-artifact@v7.0.1\n`
   expect(() => { verifyKylinDraftReleaseUpload(withUploadArtifact) }).toThrow(/must not use actions\/upload-artifact/u)
 })
+
+it('supports optional fixed -kylin draft release tags without shell input interpolation', async () => {
+  const enterpriseYaml = await readFile(ENTERPRISE_WORKFLOW_URL, 'utf8')
+  const parsed = load(enterpriseYaml)
+  expect(isRecord(parsed)).toBe(true)
+  if (!isRecord(parsed) || !isRecord(parsed.jobs)) throw new Error('expected workflow jobs')
+  const sourceJob = parsed.jobs.source
+  if (!isRecord(sourceJob) || !Array.isArray(sourceJob.steps)) throw new Error('expected source steps')
+  const draftStep: unknown = sourceJob.steps.find(
+    (step: unknown) => isRecord(step) && step.id === 'draft_release',
+  )
+  expect(draftStep).toBeDefined()
+  if (!isRecord(draftStep) || typeof draftStep.run !== 'string') throw new Error('expected draft_release run script')
+  expect(draftStep.run).toContain('DIST_SUFFIX="kylin"')
+  expect(draftStep.run).toContain('DIST_SUFFIX="kylin.${REVISION}"')
+  expect(draftStep.run).toContain('TAG="draft-kylin-${APP_VERSION}-${DIST_SUFFIX}"')
+  expect(draftStep.run).toContain('TITLE="Draft Kylin Build ${APP_VERSION}-${DIST_SUFFIX}"')
+  expect(draftStep.run).not.toMatch(/\$\{\{\s*inputs\./u)
+})

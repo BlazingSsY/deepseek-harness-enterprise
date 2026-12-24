@@ -24,7 +24,7 @@ export type AdminOverview = {
 }
 
 /** The version of the enterprise-server package reported to the management UI. */
-export const ENTERPRISE_SERVICE_VERSION = '0.1.1'
+export const ENTERPRISE_SERVICE_VERSION = '0.1.2'
 
 /**
  * Read the full management overview from one database snapshot.

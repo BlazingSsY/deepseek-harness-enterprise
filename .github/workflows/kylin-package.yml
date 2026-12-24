@@ -1,6 +1,6 @@
 name: Package Kylin AppImage
 
-run-name: Kylin revision ${{ inputs.revision }} from ${{ inputs.source_commit }}
+run-name: Kylin ${{ inputs.revision || 'kylin' }} from ${{ inputs.source_commit }}
 
 on:
   workflow_dispatch:
@@ -10,15 +10,16 @@ on:
         type: string
         required: true
       revision:
-        description: '麒麟发行修订号；同一应用版本必须使用新的正整数'
+        description: '可选麒麟发行修订号；留空使用固定 -kylin，填写正整数则生成 -kylin.<N>'
         type: string
-        required: true
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 concurrency:
-  group: kylin-package-${{ inputs.source_commit }}-${{ inputs.revision }}
+  group: kylin-package-${{ inputs.source_commit }}-${{ inputs.revision || 'kylin' }}
   cancel-in-progress: false
 
 jobs:
@@ -54,8 +55,13 @@ jobs:
         run: |
           set -eu
           APP_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
-          TAG="draft-kylin-${APP_VERSION}-kylin.${REVISION}"
-          TITLE="Draft Kylin Build ${APP_VERSION}-kylin.${REVISION}"
+          if [ -n "${REVISION:-}" ]; then
+            DIST_SUFFIX="kylin.${REVISION}"
+          else
+            DIST_SUFFIX="kylin"
+          fi
+          TAG="draft-kylin-${APP_VERSION}-${DIST_SUFFIX}"
+          TITLE="Draft Kylin Build ${APP_VERSION}-${DIST_SUFFIX}"
           NOTES="source_commit=${SOURCE_COMMIT} run_id=${GITHUB_RUN_ID}"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" \

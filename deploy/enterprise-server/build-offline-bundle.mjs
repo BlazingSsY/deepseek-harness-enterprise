@@ -9,7 +9,7 @@
  *  2. Stages a Docker build context containing the pnpm workspace minus
  *     node_modules, plus this directory's Dockerfile / entrypoint / client
  *     key helper, with the base image digest resolved into the Dockerfile.
- *  3. Builds dsh-enterprise-server:0.1.1-offline (linux/amd64).
+ *  3. Builds dsh-enterprise-server:0.1.2-offline (linux/amd64).
  *  4. Pulls nginx:stable-alpine (linux/amd64) and records both images' exact
  *     tags/digests/sizes in IMAGES_MANIFEST.json.
  *  5. Exports both runtime images into <bundle>/images/*.tar.
@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
-const SERVER_TAG = 'dsh-enterprise-server:0.1.1-offline'
+const SERVER_TAG = 'dsh-enterprise-server:0.1.2-offline'
 const NGINX_TAG = 'nginx:stable-alpine'
 const PLATFORM = 'linux/amd64'
 
@@ -47,10 +47,31 @@ const PLATFORM = 'linux/amd64'
 export const FORBIDDEN_BUNDLE_FILES = new Set(['ca.key'])
 
 const FORBIDDEN_CA_KEY_PATTERN = /^(?:(?:.+\.)?ca\.key(?:\.pem)?|ca[-_]?key\.pem|ca_private\.key|(?:root|intermediate)[-_]?ca(?:[-_]?key\.pem|\.key(?:\.pem)?)|.+\.(?:p12|pfx|p8|jks))$/i
+const STALE_SERVER_IMAGE_TAR_PATTERN = /^dsh-enterprise-server-.+-amd64\.tar$/u
 
 /** Return true when a bundle path looks like a root CA private key or PKCS#12/PFX container. */
 export function isForbiddenBundleFile(relPath) {
   return FORBIDDEN_CA_KEY_PATTERN.test(basename(relPath))
+}
+
+/**
+ * Remove stale `dsh-enterprise-server-*-amd64.tar` archives from `imagesDir`
+ * while keeping `activeFilename`, `nginx-stable-alpine-amd64.tar`, and any
+ * unrelated files intact.
+ *
+ * @param {string} imagesDir - Absolute path to `<bundle>/images`.
+ * @param {string} activeFilename - Current server tar basename to preserve.
+ * @returns {string[]} Sorted basenames of stale tar files removed.
+ */
+export function pruneStaleServerImageTars(imagesDir, activeFilename) {
+  if (!existsSync(imagesDir)) return []
+  const removed = []
+  for (const entry of readdirSync(imagesDir).sort()) {
+    if (entry === activeFilename || !STALE_SERVER_IMAGE_TAR_PATTERN.test(entry)) continue
+    rmSync(join(imagesDir, entry), { force: true })
+    removed.push(entry)
+  }
+  return removed
 }
 
 function log(message) {
@@ -237,8 +258,11 @@ function main() {
   // Export images into the bundle.
   const imagesDir = join(BUNDLE_DIR, 'images')
   mkdirSync(imagesDir, { recursive: true })
-  const serverTar = join(imagesDir, 'dsh-enterprise-server-0.1.1-amd64.tar')
+  const serverTar = join(imagesDir, 'dsh-enterprise-server-0.1.2-amd64.tar')
   const nginxTar = join(imagesDir, 'nginx-stable-alpine-amd64.tar')
+  for (const stale of pruneStaleServerImageTars(imagesDir, basename(serverTar))) {
+    log(`removed stale server image tar: images/${stale}`)
+  }
   for (const old of [serverTar, nginxTar]) rmSync(old, { force: true })
   log(`docker save ${SERVER_TAG} -> ${relative(BUNDLE_DIR, serverTar)}`)
   run('docker', ['save', '-o', serverTar, SERVER_TAG])

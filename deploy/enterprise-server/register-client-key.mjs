@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 const dbPath = process.argv[2] ?? process.env.DSH_ENTERPRISE_DB_PATH ?? "/var/lib/dsh-enterprise-server/enterprise.sqlite"
 const keyId = "ck_969aa027a5b4be3de51aa716bf0f9fd7"
-const keyName = "麒麟桌面客户端内置接入密钥 (v0.1.1, harness.jz)"
+const keyName = "麒麟桌面客户端内置接入密钥 (v0.1.2, harness.jz)"
 const keyHash = "9e9a2ad1a54ef1d4e129fc262d63e5ce6f505eb5e41a93d7bfc55595d8eecc2a"
 const last4 = "aTBA"
 

@@ -26,19 +26,19 @@ export interface DownloadSlot {
 export const DOWNLOAD_SLOTS: readonly DownloadSlot[] = [
   {
     id: 'kylin-x64-deb',
-    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin\.(\d+))?_amd64\.deb$/,
+    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?_amd64\.deb$/,
   },
   {
     id: 'kylin-x64-portable',
-    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin\.(\d+))?-x86_64\.AppImage\.tar\.gz$/,
+    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?-x86_64\.AppImage\.tar\.gz$/,
   },
   {
     id: 'kylin-arm64-deb',
-    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin\.(\d+))?_arm64\.deb$/,
+    pattern: /^jz-harness_(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?_arm64\.deb$/,
   },
   {
     id: 'kylin-arm64-portable',
-    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin\.(\d+))?-arm64\.AppImage\.tar\.gz$/,
+    pattern: /^jz-harness-(\d+\.\d+\.\d+)(?:-kylin(?:\.(\d+))?)?-arm64\.AppImage\.tar\.gz$/,
   },
   {
     id: 'windows-x64-setup',
@@ -129,6 +129,7 @@ interface ParsedFilename {
   readonly version: string
   readonly versionParts: readonly [number, number, number]
   readonly revision: number
+  readonly kylinTagRank: number
   readonly windowsPrefixRank: number
 }
 
@@ -192,6 +193,7 @@ function parseFilename(slot: DownloadSlot, filename: string, match: RegExpExecAr
     version,
     versionParts: [parts[0] as number, parts[1] as number, parts[2] as number],
     revision,
+    kylinTagRank: !isWindows && /-kylin(?:[._-]|$)/u.test(filename) ? 1 : 0,
     windowsPrefixRank: isWindows && /^jizai-harness-windows-/iu.test(filename) ? 1 : 0,
   }
 }
@@ -206,6 +208,9 @@ function compareCandidates(a: CandidateFile, b: CandidateFile): number {
   const semver = compareSemver(b.parsed.versionParts, a.parsed.versionParts)
   if (semver !== 0) return semver
   if (a.parsed.revision !== b.parsed.revision) return b.parsed.revision - a.parsed.revision
+  if (a.parsed.kylinTagRank !== b.parsed.kylinTagRank) {
+    return b.parsed.kylinTagRank - a.parsed.kylinTagRank
+  }
   if (a.parsed.windowsPrefixRank !== b.parsed.windowsPrefixRank) {
     return b.parsed.windowsPrefixRank - a.parsed.windowsPrefixRank
   }
@@ -452,7 +457,7 @@ export class DownloadCatalog {
 
     return {
       snapshot: {
-        version: manifest?.version ?? latestVersion ?? '0.1.1',
+        version: manifest?.version ?? latestVersion ?? '0.1.2',
         generatedAt,
         packages,
       },
@@ -463,7 +468,7 @@ export class DownloadCatalog {
   private emptyScan(generatedAt: string): ScanResult {
     return {
       snapshot: {
-        version: '0.1.1',
+        version: '0.1.2',
         generatedAt,
         packages: DOWNLOAD_SLOTS.map(slot => ({ id: slot.id, available: false })),
       },

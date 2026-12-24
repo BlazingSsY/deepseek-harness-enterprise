@@ -43,17 +43,13 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
   writeFileSync(afterRemove, createLinuxVoiceAfterRemoveScript(), { mode: 0o755 })
   return {
     ...metadata,
-    ...(distribution.revision === undefined ? {} : {
-      buildNumber: distribution.buildNumber,
-    }),
+    buildNumber: distribution.buildNumber,
     deb: {
       ...metadata.deb,
       depends: [...new Set([...metadata.deb.depends, 'python3'])],
       afterRemove,
       fpm: [...metadata.deb.fpm ?? [], `--before-remove=${beforeRemove}`],
-      ...(distribution.revision === undefined ? {} : {
-        artifactName: `jz-harness_${distribution.artifactVersion}_\${arch}.\${ext}`,
-      }),
+      artifactName: `jz-harness_${distribution.artifactVersion}_\${arch}.\${ext}`,
     },
     linux: {
       ...metadata.linux,
@@ -67,9 +63,7 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
           Comment: metadata.linux.description,
         },
       },
-      ...(distribution.revision === undefined ? {} : {
-        artifactName: `jz-harness-${distribution.artifactVersion}-\${arch}.\${ext}`,
-      }),
+      artifactName: `jz-harness-${distribution.artifactVersion}-\${arch}.\${ext}`,
     },
     appImage: {
       ...metadata.appImage,
@@ -92,10 +86,8 @@ export function createLinuxElectronBuilderConfig(env = process.env, preparedRoot
     extraMetadata: {
       desktopName: `${metadata.executableName}.desktop`,
       dshDesktopAppId: metadata.appId,
-      ...(distribution.revision === undefined ? {} : {
-        dshKylinRevision: distribution.revision,
-        dshKylinVersion: distribution.artifactVersion,
-      }),
+      dshKylinVersion: distribution.artifactVersion,
+      ...(distribution.revision === undefined ? {} : { dshKylinRevision: distribution.revision }),
       ...packaged === undefined ? {} : { dshBuildCommit: packaged.commit, dshBuildDirty: packaged.dirty },
     },
     protocols: [{ name: 'JZ Harness', schemes: ['dsh'] }],

@@ -138,7 +138,7 @@ function readPackageDefaults() {
   const pkgPath = path.join(APP_ROOT, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   return {
-    version: pkg.version || '0.1.1',
+    version: pkg.version || '0.1.2',
   };
 }
 

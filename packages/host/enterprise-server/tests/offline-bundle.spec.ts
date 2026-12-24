@@ -10,6 +10,7 @@ import { createTrustedProxyMatcher } from '../src/http/auth-routes.ts'
 interface BundleModule {
   FORBIDDEN_BUNDLE_FILES: Set<string>
   isForbiddenBundleFile: (relPath: string) => boolean
+  pruneStaleServerImageTars: (imagesDir: string, activeFilename: string) => string[]
   sanitizeAndWriteBundleChecksums: (
     bundleDir: string,
     options?: { quarantineDir?: string; logger?: (message: string) => void },
@@ -610,5 +611,48 @@ describe('offline container hardening assets', () => {
     } finally {
       stderrSpy.mockRestore()
     }
+  })
+
+  it('prunes stale enterprise-server image tars while preserving the active tar and nginx tar', () => {
+    const parent = makeTempParent()
+    const missingImagesDir = join(parent, 'missing-images')
+    expect(bundleModule.pruneStaleServerImageTars(missingImagesDir, 'dsh-enterprise-server-0.1.2-amd64.tar')).toEqual([])
+
+    const imagesDir = join(parent, 'images')
+    mkdirSync(imagesDir, { recursive: true })
+    writeFileSync(join(imagesDir, 'dsh-enterprise-server-0.1.0-amd64.tar'), 'old-0.1.0')
+    writeFileSync(join(imagesDir, 'dsh-enterprise-server-0.1.1-amd64.tar'), 'old-0.1.1')
+    writeFileSync(join(imagesDir, 'dsh-enterprise-server-0.1.2-amd64.tar'), 'active-0.1.2')
+    writeFileSync(join(imagesDir, 'nginx-stable-alpine-amd64.tar'), 'nginx')
+    writeFileSync(join(imagesDir, 'notes.txt'), 'keep')
+
+    const removed = bundleModule.pruneStaleServerImageTars(imagesDir, 'dsh-enterprise-server-0.1.2-amd64.tar')
+    expect(removed).toEqual([
+      'dsh-enterprise-server-0.1.0-amd64.tar',
+      'dsh-enterprise-server-0.1.1-amd64.tar',
+    ])
+    expect(existsSync(join(imagesDir, 'dsh-enterprise-server-0.1.0-amd64.tar'))).toBe(false)
+    expect(existsSync(join(imagesDir, 'dsh-enterprise-server-0.1.1-amd64.tar'))).toBe(false)
+    expect(existsSync(join(imagesDir, 'dsh-enterprise-server-0.1.2-amd64.tar'))).toBe(true)
+    expect(existsSync(join(imagesDir, 'nginx-stable-alpine-amd64.tar'))).toBe(true)
+    expect(existsSync(join(imagesDir, 'notes.txt'))).toBe(true)
+  })
+
+  it('keeps offline bundle image tags and tar names aligned with enterprise-server package.json version', () => {
+    const packageJsonPath = fileURLToPath(new URL('../package.json', import.meta.url))
+    const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { version: string }
+    const expectedVersion = pkg.version
+    const expectedTag = `dsh-enterprise-server:${expectedVersion}-offline`
+    const expectedTar = `dsh-enterprise-server-${expectedVersion}-amd64.tar`
+
+    const buildScript = readFileSync(join(deployDir, 'build-offline-bundle.mjs'), 'utf8')
+    const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
+    const deployScript = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+
+    expect(buildScript).toContain(`const SERVER_TAG = '${expectedTag}'`)
+    expect(buildScript).toContain(`join(imagesDir, '${expectedTar}')`)
+    expect(compose).toMatch(new RegExp(`^\\s+image:\\s+${expectedTag.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\s*$`, 'mu'))
+    expect(deployScript).toContain(`docker image inspect ${expectedTag}`)
+    expect(deployScript).toContain(`image ${expectedTag} is not present after docker load`)
   })
 })

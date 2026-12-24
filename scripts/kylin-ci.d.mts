@@ -3,10 +3,10 @@
 /**
  * Validate dispatch text before using it as a Git revision or distribution filename.
  * @param sourceCommit Complete lowercase Git commit id.
- * @param revision Positive decimal distribution revision.
+ * @param revision Optional positive decimal distribution revision; empty uses fixed `-kylin`.
  * @returns Validated immutable build inputs.
  */
-export function parseKylinCiInputs(sourceCommit: string | undefined, revision: string | undefined): {
+export function parseKylinCiInputs(sourceCommit: string | undefined, revision?: string): {
   sourceCommit: string
   revision: string
 }
@@ -15,10 +15,10 @@ export function parseKylinCiInputs(sourceCommit: string | undefined, revision: s
  * Resolve the three files required from one native desktop build.
  * @param version Application manifest version.
  * @param arch Native Linux architecture.
- * @param revision Validated distribution revision.
+ * @param revision Optional validated distribution revision; empty uses fixed `-kylin`.
  * @returns AppImage, DEB, and portable AppImage archive filenames; unsupported architectures and unsafe versions fail.
  */
-export function kylinCiArtifactNames(version: string, arch: string, revision: string): string[]
+export function kylinCiArtifactNames(version: string, arch: string, revision?: string): string[]
 
 /**
  * Read exact output bytes after all build checks complete; missing or linked files fail.
@@ -42,7 +42,7 @@ export function inspectKylinCiArtifacts(directory: string, names: readonly strin
  */
 export function verifyKylinGuiInputs(record: unknown, expected: {
   sourceCommit: string
-  revision: string
+  revision?: string | undefined
   arch: string
   version: string
   lockfileSha256: string

@@ -14,7 +14,7 @@
 
 services:
   enterprise-server:
-    image: dsh-enterprise-server:0.1.1-offline
+    image: dsh-enterprise-server:0.1.2-offline
     pull_policy: never
     # Docker init (tini) acts as PID 1 to reap zombie hosted `dsh web` children.
     # The container deliberately has no hardcoded `user:`: it starts as root so

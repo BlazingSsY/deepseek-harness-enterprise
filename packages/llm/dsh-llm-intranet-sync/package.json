@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-llm-intranet-sync",
   "description": "DeepSeek Harness Intranet Dynamic Model Sync Plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publishConfig": {
     "access": "public"
   },

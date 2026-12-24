@@ -13,7 +13,7 @@
 # Build (from the repository root, with the workspace already built):
 #   docker build --platform linux/amd64 \
 #     -f deploy/enterprise-server/Dockerfile \
-#     -t dsh-enterprise-server:0.1.1-offline .
+#     -t dsh-enterprise-server:0.1.2-offline .
 #
 # The build context must contain the whole pnpm workspace (package.json,
 # pnpm-workspace.yaml, pnpm-lock.yaml, patches/, vendor/, packages/, apps/,

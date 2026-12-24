@@ -74,8 +74,8 @@ for tar in images/*.tar; do
   log "docker load -i $tar"
   docker load -i "$tar"
 done
-docker image inspect dsh-enterprise-server:0.1.1-offline >/dev/null 2>&1 \
-  || die "image dsh-enterprise-server:0.1.1-offline is not present after docker load"
+docker image inspect dsh-enterprise-server:0.1.2-offline >/dev/null 2>&1 \
+  || die "image dsh-enterprise-server:0.1.2-offline is not present after docker load"
 docker image inspect nginx:stable-alpine >/dev/null 2>&1 \
   || die "image nginx:stable-alpine is not present after docker load"
 

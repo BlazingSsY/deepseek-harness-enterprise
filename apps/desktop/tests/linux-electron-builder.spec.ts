@@ -77,25 +77,28 @@ async function fixture(includeRuntime: boolean) {
 
 it.each(['x64', 'arm64'])('maps the complete prepared Linux %s runtime and shell files', (arch) => {
   const config = createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: arch })
+  const normalize = (value: string | undefined): string => (value ?? '').replaceAll('\\', '/')
   expect(config.electronFuses).toBeUndefined()
-  expect(config.electronDist).toContain(`linux-${arch}/electron`)
+  expect(typeof config.electronDist).toBe('string')
+  expect(typeof config.electronDist === 'string' ? normalize(config.electronDist) : undefined).toContain(`linux-${arch}/electron`)
   expect(config.files).toContain('lib/main.js')
   expect(config.files).toContain('!**/._*')
   if (!Array.isArray(config.files) || !Array.isArray(config.extraResources)) throw new Error('missing Linux file mappings')
   const mappings = config.files.filter(file => typeof file !== 'string')
-  expect(mappings.some(file => file.to === 'dsh' && file.from?.endsWith(`linux-${arch}/dsh`))).toBe(true)
-  expect(mappings.some(file => file.to === 'dsh/node_modules' && file.from?.endsWith(`linux-${arch}/dsh/node_modules`))).toBe(true)
+  expect(mappings.some(file => file.to === 'dsh' && normalize(file.from).endsWith(`linux-${arch}/dsh`))).toBe(true)
+  expect(mappings.some(file => file.to === 'dsh/node_modules' && normalize(file.from).endsWith(`linux-${arch}/dsh/node_modules`))).toBe(true)
   expect(config.extraResources.some(file => typeof file !== 'string' && file.to === 'runtime'
-    && file.from?.endsWith(`linux-${arch}/runtime`))).toBe(true)
+    && normalize(file.from).endsWith(`linux-${arch}/runtime`))).toBe(true)
   expect(config.extraResources.some(file => typeof file !== 'string' && file.to === 'THIRD_PARTY_NOTICES.md'
-    && file.from?.endsWith('THIRD_PARTY_NOTICES.md'))).toBe(true)
+    && normalize(file.from).endsWith('THIRD_PARTY_NOTICES.md'))).toBe(true)
 })
 
 it('packages lifecycle hooks and the system interpreter for DEB-only voice cleanup', () => {
   const config = createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64', DSH_KYLIN_REVISION: '2' })
   expect(config.deb?.depends).toContain('python3')
-  expect(config.deb?.afterRemove).toMatch(/linux-x64\/voice-after-remove\.tpl$/u)
-  expect(config.deb?.fpm).toEqual([expect.stringMatching(/^--before-remove=.*linux-x64\/voice-before-remove\.sh$/u)])
+  expect(config.deb?.afterRemove?.replaceAll('\\', '/')).toMatch(/linux-x64\/voice-after-remove\.tpl$/u)
+  expect(config.deb?.fpm?.map(flag => flag.replaceAll('\\', '/')))
+    .toEqual([expect.stringMatching(/^--before-remove=.*linux-x64\/voice-before-remove\.sh$/u)])
 })
 
 it('provides readable DEB lifecycle scripts before packing a fresh target', async () => {
@@ -180,17 +183,22 @@ it.each(['x64', 'arm64'])('assigns a newer Debian iteration and distinct %s arti
     .toBe(manifest.version.replaceAll('-', '~'))
 })
 
-it('preserves the original package version and names without a Kylin revision', () => {
-  const config = createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64' })
-  expect(config.buildNumber).toBeUndefined()
-  expect(config.linux?.artifactName).toBe('jz-harness-${version}-${arch}.${ext}')
-  expect(config.deb?.artifactName).toBe('jz-harness_${version}_${arch}.${ext}')
+it.each([undefined, ''])('uses the fixed -kylin tag and keeps version untouched when DSH_KYLIN_REVISION is %j', (revision) => {
+  const env: NodeJS.ProcessEnv = revision === undefined
+    ? { DSH_DESKTOP_TARGET_ARCH: 'x64' }
+    : { DSH_DESKTOP_TARGET_ARCH: 'x64', DSH_KYLIN_REVISION: revision }
+  const config = createLinuxElectronBuilderConfig(env)
+  expect(config.buildNumber).toBe('kylin')
+  expect(config.linux?.artifactName).toBe(`jz-harness-${manifest.version}-kylin-\${arch}.\${ext}`)
+  expect(config.deb?.artifactName).toBe(`jz-harness_${manifest.version}-kylin_\${arch}.\${ext}`)
+  expect(config.extraMetadata).toMatchObject({ dshKylinVersion: `${manifest.version}-kylin` })
   expect(config.extraMetadata).not.toHaveProperty('dshKylinRevision')
+  expect(config.extraMetadata.version).toBeUndefined()
 })
 
 it('rejects an invalid Kylin revision before assembling the Linux payload', () => {
   expect(() => createLinuxElectronBuilderConfig({ DSH_DESKTOP_TARGET_ARCH: 'x64', DSH_KYLIN_REVISION: '01' }))
-    .toThrow('DSH_KYLIN_REVISION must be a positive safe integer')
+    .toThrow(/DSH_KYLIN_REVISION must be.*positive safe integer/u)
 })
 
 it('uses ordinary Linux files when probing for an absent optional Office engine', async () => {

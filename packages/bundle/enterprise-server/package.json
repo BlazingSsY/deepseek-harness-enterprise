@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-enterprise-server-bundle",
   "description": "Standalone dsh profile for the SQLite-backed enterprise server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publishConfig": {
     "access": "public"
   },

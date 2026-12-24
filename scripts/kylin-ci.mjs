@@ -204,29 +204,38 @@ export function preflightKylinEnterpriseEmbed(
   }
 }
 
+function resolveExpectedDistributionRevision(revision) {
+  const normalized = revision === undefined ? '' : revision
+  const { revision: parsed } = resolveKylinDistributionVersion('0.0.0', { DSH_KYLIN_REVISION: normalized })
+  return parsed ?? null
+}
+
 /**
  * Validate dispatch text before using it as a Git revision or distribution filename.
  * @param {string | undefined} sourceCommit Complete lowercase Git commit id.
- * @param {string | undefined} revision Positive decimal distribution revision.
+ * @param {string | undefined} [revision] Optional positive decimal distribution revision; empty uses fixed `-kylin`.
  * @returns {{ sourceCommit: string, revision: string }} Validated immutable build inputs.
  */
 export function parseKylinCiInputs(sourceCommit, revision) {
   if (typeof sourceCommit !== 'string' || !/^[0-9a-f]{40}$/u.test(sourceCommit)) {
     throw new Error('Kylin CI: source_commit must be a complete lowercase 40-character commit SHA')
   }
-  if (revision === undefined) throw new Error('Kylin CI: revision is required')
-  resolveKylinDistributionVersion('0.0.0', { DSH_KYLIN_REVISION: revision })
-  return { sourceCommit, revision }
+  if (revision !== undefined && typeof revision !== 'string') {
+    throw new Error('Kylin CI: DSH_KYLIN_REVISION must be empty or a positive safe integer')
+  }
+  const normalizedRevision = revision ?? ''
+  resolveKylinDistributionVersion('0.0.0', { DSH_KYLIN_REVISION: normalizedRevision })
+  return { sourceCommit, revision: normalizedRevision }
 }
 
 /**
  * Resolve the three files required from one native desktop build.
  * @param {string} version Application manifest version.
  * @param {string} arch Native Linux architecture.
- * @param {string} revision Validated distribution revision.
+ * @param {string} [revision] Optional validated distribution revision; empty uses fixed `-kylin`.
  * @returns {string[]} AppImage, DEB, and portable AppImage archive filenames; unsupported architectures and unsafe versions fail.
  */
-export function kylinCiArtifactNames(version, arch, revision) {
+export function kylinCiArtifactNames(version, arch, revision = '') {
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version)) throw new Error('Kylin CI: invalid application version')
   if (arch !== 'x64' && arch !== 'arm64') throw new Error('Kylin CI: architecture must be x64 or arm64')
   const { artifactVersion } = resolveKylinDistributionVersion(version, { DSH_KYLIN_REVISION: revision })
@@ -261,15 +270,16 @@ export async function inspectKylinCiArtifacts(directory, names) {
 /**
  * Require the retained build record to identify the source and exact files being tested.
  * @param {unknown} record Parsed build record.
- * @param {{ sourceCommit: string, revision: string, arch: string, version: string, lockfileSha256: string }} expected Current source and target.
+ * @param {{ sourceCommit: string, revision?: string, arch: string, version: string, lockfileSha256: string }} expected Current source and target.
  * @param {Array<{ name: string, bytes: number, sha256: string }>} assets Checksums read from the final files.
  * @param {boolean} appImageQualified Whether the prior AppImage GUI stage must already have passed.
  * @returns {void} Mismatched, incomplete or already qualified records throw.
  */
 export function verifyKylinGuiInputs(record, expected, assets, appImageQualified = false) {
+  const expectedRevision = resolveExpectedDistributionRevision(expected.revision)
   if (record === null || typeof record !== 'object' || Array.isArray(record)
     || record.schemaVersion !== 1 || record.sourceCommit !== expected.sourceCommit || record.sourceDirty !== false
-    || record.distributionRevision !== Number(expected.revision) || record.architecture !== expected.arch
+    || record.distributionRevision !== expectedRevision || record.architecture !== expected.arch
     || record.applicationVersion !== expected.version || record.lockfileSha256 !== expected.lockfileSha256
     || !Array.isArray(record.checks) || !record.checks.every(check => typeof check === 'string')
     || !['official-artifacts-build', 'packaged-runtime-smoke', 'build:check'].every(check => record.checks.includes(check))
@@ -325,7 +335,7 @@ async function finalizeKylinBuild(inputs, { arch, version, names, directory, loc
   const assets = await inspectKylinCiArtifacts(directory, names)
   const report = {
     schemaVersion: 1, sourceCommit: inputs.sourceCommit, sourceDirty: false,
-    applicationVersion: version, distributionRevision: Number(inputs.revision), architecture: arch,
+    applicationVersion: version, distributionRevision: resolveExpectedDistributionRevision(inputs.revision), architecture: arch,
     lockfileSha256, builderNode: process.versions.node,
     builderGlibc: process.report.getReport().header.glibcVersionRuntime,
     checks: ['focused-tests', 'acp-stdout-expected', 'official-artifacts-build', 'packaged-runtime-smoke', 'build:check',

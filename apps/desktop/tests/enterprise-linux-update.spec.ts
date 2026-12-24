@@ -191,11 +191,41 @@ describe('enterprise update configuration and version parsing', () => {
     expect(parseEnterpriseApplicationVersion({ version: '0.1.1-kylin.19' })).toEqual({
       appVersion: '0.1.1', revision: 19, displayVersion: '0.1.1-kylin.19',
     })
+    expect(parseEnterpriseApplicationVersion({ version: '0.1.2', dshKylinVersion: '0.1.2-kylin' })).toEqual({
+      appVersion: '0.1.2', revision: 0, displayVersion: '0.1.2',
+    })
     expect(resolveLinuxEnterpriseTargetKey('x64', 'deb')).toBe('kylin-x64-deb')
     expect(resolveLinuxEnterpriseTargetKey('x64', 'appimage')).toBe('kylin-x64-appimage')
     expect(resolveLinuxEnterpriseTargetKey('arm64', 'deb')).toBe('kylin-arm64-deb')
     expect(resolveLinuxEnterpriseTargetKey('arm64', 'appimage')).toBe('kylin-arm64-appimage')
     expect(resolveLinuxEnterpriseTargetKey('ia32', 'deb')).toBeUndefined()
+  })
+
+  it('checks for updates cleanly from fixed -kylin 0.1.2 (revision 0) manifest metadata', async () => {
+    const fixedCurrent = parseEnterpriseApplicationVersion({ version: '0.1.2', dshKylinVersion: '0.1.2-kylin' })
+    expect(fixedCurrent).toEqual({ appVersion: '0.1.2', revision: 0, displayVersion: '0.1.2' })
+    const targetKey = 'kylin-x64-appimage'
+    const server = await startServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+      expect(url.pathname).toBe('/updates/check')
+      expect(url.searchParams.get('targetKey')).toBe(targetKey)
+      expect(url.searchParams.get('appVersion')).toBe('0.1.2')
+      expect(url.searchParams.get('revision')).toBe('0')
+      jsonResponse(response, {
+        updateAvailable: false,
+        isRollback: false,
+        targetKey,
+        currentVersion: fixedCurrent,
+        release: null,
+      })
+    })
+    const root = await tempDirectory()
+    const client = new EnterpriseUpdateClient({
+      config: testClientConfig(server.origin), userData: root, targetKey, currentVersion: fixedCurrent,
+    })
+    const checked = await client.check()
+    expect(checked.result.updateAvailable).toBe(false)
+    expect(checked.result.release).toBeNull()
   })
 })
 

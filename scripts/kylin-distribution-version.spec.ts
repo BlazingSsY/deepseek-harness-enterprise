@@ -1,8 +1,11 @@
 import { expect, it } from 'vitest'
 import { resolveKylinDistributionVersion } from './kylin-distribution-version.mjs'
 
-it('preserves legacy artifact naming when no distribution revision is selected', () => {
-  expect(resolveKylinDistributionVersion('0.2.1-alpha.2', {})).toEqual({ artifactVersion: '0.2.1-alpha.2' })
+it.each([undefined, ''])('selects the fixed -kylin tag when DSH_KYLIN_REVISION is %j', (revision) => {
+  const env: NodeJS.ProcessEnv = revision === undefined ? {} : { DSH_KYLIN_REVISION: revision }
+  const result = resolveKylinDistributionVersion('0.2.1-alpha.2', env)
+  expect(result).toEqual({ artifactVersion: '0.2.1-alpha.2-kylin', buildNumber: 'kylin' })
+  expect(result).not.toHaveProperty('revision')
 })
 
 it.each(['1', '2', '10'])('distinguishes distribution %s without changing the application version', (revision) => {
@@ -11,8 +14,8 @@ it.each(['1', '2', '10'])('distinguishes distribution %s without changing the ap
   })
 })
 
-it.each(['', '0', '-1', '01', '1.0', '2 ', ' 2', '2\n', '+2', '1e2', 'NaN', '9007199254740992', '../2'])
+it.each([' ', '\t', 'kylin', '-kylin', ';echo 1', '0', '-1', '01', '1.0', '2 ', ' 2', '2\n', '+2', '1e2', 'NaN', '9007199254740992', '../2'])
 ('rejects invalid revision %j before selecting output names', (revision) => {
   expect(() => resolveKylinDistributionVersion('0.2.1-alpha.2', { DSH_KYLIN_REVISION: revision }))
-    .toThrow('DSH_KYLIN_REVISION must be a positive safe integer')
+    .toThrow(/DSH_KYLIN_REVISION must be.*positive safe integer/u)
 })

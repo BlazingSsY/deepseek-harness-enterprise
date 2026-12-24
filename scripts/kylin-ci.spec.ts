@@ -10,8 +10,10 @@ import { inspectKylinCiArtifacts, kylinCiArtifactNames, parseKylinCiInputs, veri
 
 const sourceCommit = 'a'.repeat(40)
 
-it('accepts an immutable commit and distribution revision', () => {
+it('accepts an immutable commit with an optional distribution revision', () => {
   expect(parseKylinCiInputs(sourceCommit, '2')).toEqual({ sourceCommit, revision: '2' })
+  expect(parseKylinCiInputs(sourceCommit, '')).toEqual({ sourceCommit, revision: '' })
+  expect(parseKylinCiInputs(sourceCommit, undefined)).toEqual({ sourceCommit, revision: '' })
 })
 
 it.each([undefined, '', 'main', 'a'.repeat(39), 'A'.repeat(40), `${sourceCommit}\n`, '$(touch unwanted)'])
@@ -19,7 +21,7 @@ it.each([undefined, '', 'main', 'a'.repeat(39), 'A'.repeat(40), `${sourceCommit}
   expect(() => parseKylinCiInputs(value, '2')).toThrow(/complete lowercase 40-character commit SHA/u)
 })
 
-it.each([undefined, '', '0', '-1', '01', '2.0', '2\n', '2; echo unsafe', '9007199254740992'])
+it.each([' ', 'kylin', '0', '-1', '01', '2.0', '2\n', '2; echo unsafe', '9007199254740992'])
 ('rejects revision text %j before creating distribution filenames', (value) => {
   expect(() => parseKylinCiInputs(sourceCommit, value)).toThrow(/revision|DSH_KYLIN_REVISION/u)
 })
@@ -33,6 +35,13 @@ it.each([
     `jz-harness_0.2.1-rc.2-kylin.2_${debArch}.deb`,
     `jz-harness-0.2.1-rc.2-kylin.2-${appImageArch}.AppImage.tar.gz`,
   ])
+  for (const fixedRevision of ['', undefined] as const) {
+    expect(kylinCiArtifactNames('0.1.2', arch, fixedRevision)).toEqual([
+      `jz-harness-0.1.2-kylin-${appImageArch}.AppImage`,
+      `jz-harness_0.1.2-kylin_${debArch}.deb`,
+      `jz-harness-0.1.2-kylin-${appImageArch}.AppImage.tar.gz`,
+    ])
+  }
 })
 
 it('rejects architecture and version text that cannot identify a native archive', () => {
@@ -48,10 +57,22 @@ it('qualifies only the recorded source, target and exact output bytes', () => {
     checks: ['official-artifacts-build', 'packaged-runtime-smoke', 'build:check'], assets }
   expect(() => { verifyKylinGuiInputs(record, expected, assets) }).not.toThrow()
   for (const changed of [null, { ...record, sourceCommit: 'd'.repeat(40) }, { ...record, architecture: 'x64' },
+    { ...record, distributionRevision: null },
     { ...record, sourceDirty: true }, { ...record, checks: [] },
     { ...record, checks: [...record.checks, 'appimage-diagnostics-and-local-plugin-gui'] },
     { ...record, assets: [{ ...assets[0], sha256: 'd'.repeat(64) }] }]) {
     expect(() => { verifyKylinGuiInputs(changed, expected, assets) }).toThrow(/build record/u)
+  }
+  const fixedExpected = { sourceCommit, revision: '', arch: 'arm64', version: '0.1.2', lockfileSha256: 'b'.repeat(64) }
+  const fixedExpectedOmitted = { sourceCommit, arch: 'arm64', version: '0.1.2', lockfileSha256: 'b'.repeat(64) }
+  const fixedRecord = { ...record, applicationVersion: '0.1.2', distributionRevision: null }
+  expect(() => { verifyKylinGuiInputs(fixedRecord, fixedExpected, assets) }).not.toThrow()
+  expect(() => { verifyKylinGuiInputs(fixedRecord, fixedExpectedOmitted, assets) }).not.toThrow()
+  expect(() => { verifyKylinGuiInputs(fixedRecord, { ...fixedExpected, revision: undefined }, assets) }).not.toThrow()
+  for (const invalidFixedRevision of [0, undefined, 2]) {
+    expect(() => {
+      verifyKylinGuiInputs({ ...fixedRecord, distributionRevision: invalidFixedRevision }, fixedExpected, assets)
+    }).toThrow(/build record/u)
   }
   const appImagePassed = { ...record, checks: [...record.checks, 'appimage-diagnostics-and-local-plugin-gui'] }
   expect(() => { verifyKylinGuiInputs(appImagePassed, expected, assets, true) }).not.toThrow()
@@ -101,7 +122,14 @@ interface Step {
 }
 
 interface Workflow {
-  on: Record<string, unknown>
+  'run-name'?: string
+  concurrency?: { group?: string }
+  on: {
+    workflow_dispatch?: {
+      inputs?: Record<string, { required?: boolean; default?: string }>
+    }
+    [key: string]: unknown
+  }
   permissions: Record<string, string>
   jobs: Record<string, {
     needs?: string
@@ -143,6 +171,10 @@ function assertManualDraftReleaseBuild(value: Workflow): void {
 it('keeps dispatch-only builds credential-free and uploads verified assets only to a Draft Release', async () => {
   const value = await workflow()
   assertManualDraftReleaseBuild(value)
+  expect(value.on.workflow_dispatch?.inputs?.revision?.required).toBe(false)
+  expect(value.on.workflow_dispatch?.inputs?.revision?.default).toBe('')
+  expect(value['run-name']).toBe("Kylin ${{ inputs.revision || 'kylin' }} from ${{ inputs.source_commit }}")
+  expect(value.concurrency?.group).toBe("kylin-package-${{ inputs.source_commit }}-${{ inputs.revision || 'kylin' }}")
   const source = value.jobs.source!
   const build = value.jobs.package!
   expect(source.steps).toContainEqual(expect.objectContaining({

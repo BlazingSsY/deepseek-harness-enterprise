@@ -225,6 +225,19 @@ it('names the archive and folder after the AppImage and lists a fixed layout', (
   ])
 })
 
+it.each([
+  ['jz-harness-0.1.2-kylin-x86_64.AppImage', 'jz-harness-0.1.2-kylin-x86_64', '0.1.2-kylin', 'x86_64'],
+  ['jz-harness-0.1.2-kylin-arm64.AppImage', 'jz-harness-0.1.2-kylin-arm64', '0.1.2-kylin', 'arm64'],
+])('names fixed -kylin portable layout for %s', (fixedAppImage, folder, version, arch) => {
+  const layout = kylinPortableLayout(fixedAppImage)
+  expect(layout).toMatchObject({
+    archive: `${fixedAppImage}.tar.gz`, folder, version, arch,
+  })
+  expect(layout.entries.map(entry => entry.path.slice(layout.folder.length))).toEqual([
+    '', '/.launcher', '/.launcher/jz-harness.png', '/.launcher/launch.sh', '/JZ Harness.desktop', '/README.txt', `/${fixedAppImage}`,
+  ])
+})
+
 it.each(['jz-harness_0.2.1_arm64.deb', '../jz-harness-0.2.1-x86_64.AppImage', 'jz-harness-0.2.1-amd64.AppImage'])
 ('rejects %j as a portable AppImage name', (name) => {
   expect(() => kylinPortableLayout(name)).toThrow(/unsupported AppImage name/u)

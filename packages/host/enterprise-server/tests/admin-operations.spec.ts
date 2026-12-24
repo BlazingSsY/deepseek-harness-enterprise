@@ -14,6 +14,7 @@ import { assert, expect, onTestFinished, test } from 'vitest'
 import { hashPassword } from '../src/crypto/password.ts'
 import { openEnterpriseDb } from '../src/db/schema.ts'
 import EnterpriseServer from '../src/index.ts'
+import { ENTERPRISE_SERVICE_VERSION, OverviewService } from '../src/services/overview-service.ts'
 
 const START = 1_763_600_000_000
 const MEMBER_ID = 'usr_0123456789abcdef0123456789abcdef'
@@ -194,6 +195,7 @@ test('T90 overview returns counts, service queue, runtime summary, and recent au
   expect(queue['activeAdminCount']).toBe(1)
   expect(queue['staleClientKeys']).toEqual([])
   const runtime = overview['runtime'] as Record<string, unknown>
+  expect(runtime['serviceVersion']).toBe('0.1.2')
   expect(runtime['schemaVersion']).toBe(8)
   expect(runtime['healthy']).toBe(true)
   expect(runtime['settings']).toEqual({
@@ -247,6 +249,24 @@ test('T90 overview returns counts, service queue, runtime summary, and recent au
   expect(((empty['queue'] as Record<string, unknown>)['noOnlineModels'])).toBe(true)
 
   expect((await fixture.json('/admin/api/overview', 'GET')).status).toBe(401)
+
+  // OverviewService reports healthy: false when the liveness probe fails while preserving the 0.1.2 version.
+  using probeDb = new DatabaseSync(fixture.dbPath, { readOnly: true })
+  const failingProbeDb = new Proxy(probeDb, {
+    get(target, prop): unknown {
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          if (sql === 'SELECT 1') throw new Error('probe failed')
+          return target.prepare(sql)
+        }
+      }
+      return Reflect.get(target, prop, target)
+    },
+  })
+  const degraded = new OverviewService(failingProbeDb, () => START, 8).read()
+  expect(degraded.runtime.serviceVersion).toBe(ENTERPRISE_SERVICE_VERSION)
+  expect(degraded.runtime.serviceVersion).toBe('0.1.2')
+  expect(degraded.runtime.healthy).toBe(false)
 })
 
 test('T91 probes upstream gateways with sanitized outcomes and no secret leakage', async () => {
