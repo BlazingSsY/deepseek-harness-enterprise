@@ -2,6 +2,9 @@
   - text: 设置
   - navigation:
     - button "通用设置"
+    - button "外观与色调"
+    - button "主窗口与侧栏"
+    - button "动效与渲染"
     - button "模型"
     - button "已归档会话"
   - button "关闭"
@@ -11,7 +14,7 @@
   - tablist "添加方式":
     - tab "第三方模型提供商" [selected]
     - tab "自定义模型 API"
-  - paragraph: 从内置目录中选择 OpenAI、Anthropic、Kimi 等提供商，填入其 API 密钥即可使用。
+  - paragraph: 从内置目录中选择 OpenAI、Kimi 等提供商，填入其 API 密钥即可使用。
   - tabpanel "第三方模型提供商":
     - text: 提供商
     - combobox "提供商":

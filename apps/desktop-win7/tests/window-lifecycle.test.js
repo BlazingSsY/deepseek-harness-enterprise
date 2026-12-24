@@ -9,8 +9,21 @@ const { buildCookieRemovalUrl } = require('../src/cookie-utils');
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('main.js close-to-quit cleanup contract: bounded logout, cookie flush, no tray hide on close', () => {
+test('main.js close-choice wiring contract: per-window controller, session-end bypass, bounded logout and cookie flush', () => {
   const main = read('src/main.js');
+  assert.ok(main.includes("const { createWindowCloseController } = require('./close-choice');"));
+  assert.ok(main.includes('const controller = createWindowCloseController({'));
+  assert.ok(main.includes('activeCloseChoiceController = controller;'));
+  assert.ok(main.includes('isInstallerQuitting: () => Boolean(updaterManager && updaterManager.getSnapshot().installerLaunched),'));
+  assert.ok(main.includes('showMessageBox: (options) => dialog.showMessageBox(win, options),'));
+  assert.ok(main.includes('quitApp: () => { isQuitting = true; app.quit(); },'));
+  assert.ok(main.includes("win.on('closed', () => {"));
+  assert.ok(main.includes("win.on('session-end', () => { isSessionEnding = true; });"));
+  assert.ok(main.includes("win.on('close', (event) => { controller.handleClose(event); });"));
+  assert.ok(main.includes('controller.dispose();'));
+  assert.ok(main.includes('if (activeCloseChoiceController) activeCloseChoiceController.dispose();'));
+  assert.ok(main.includes('[win7-tray] Tray unavailable, falling back to taskbar minimize:'));
+  assert.ok(main.includes("label: '退出程序'"));
   assert.equal(main.includes("mainWindow.on('close'"), false);
   assert.equal(main.includes('mainWindow.hide()'), false);
   assert.equal(main.includes('if (!isQuitting && tray)'), false);
@@ -132,13 +145,17 @@ test('login renderer distinguishes expired vs initial password change and remove
 test('changed text files stay pure LF (0 CR bytes)', () => {
   const files = [
     'src/api-client.js',
+    'src/close-choice.js',
     'src/config-loader.js',
     'src/cookie-utils.js',
     'src/main.js',
+    'src/preload.js',
     'src/session-manager.js',
     'src/renderer/login.html',
     'src/renderer/login.js',
+    'tests/close-choice.test.js',
     'tests/config-loader.test.js',
+    'tests/preload-zoom.test.js',
     'tests/session-manager.test.js',
     'tests/window-lifecycle.test.js',
   ];

@@ -2,6 +2,9 @@
   - text: 设置
   - navigation:
     - button "通用设置"
+    - button "外观与色调"
+    - button "主窗口与侧栏"
+    - button "动效与渲染"
     - button "模型"
     - button "已归档会话"
   - button "关闭"
@@ -19,8 +22,8 @@
       - group:
         - text: 自定义设置 API 地址
         - textbox "API 地址":
-          - /placeholder: https://api.example.com/anthropic（示例地址）
-        - text: 请填写兼容 Anthropic Messages 协议的 API 地址。
+          - /placeholder: https://api.internal/messages（示例地址）
+        - text: 请填写兼容 Messages 协议的 API 地址。
         - region "模型目录":
           - text: 模型目录 已自定义模型目录
           - button "恢复默认模型"

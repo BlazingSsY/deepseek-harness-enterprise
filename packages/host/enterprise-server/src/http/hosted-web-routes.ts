@@ -9,6 +9,7 @@ import {
   type HostedInstanceHandle,
   type HostedSessionClaims,
   type HostedUserProfile,
+  type HostedUserSeed,
   type HostedWebLogger,
   type HostedWebManager,
   WorkspaceCapacityError,
@@ -78,6 +79,25 @@ function readHostedUserProfile(db: DatabaseSync, userId: EnterpriseUserId): Host
     FROM users WHERE id = ?
   `).get(userId) as HostedUserProfile | undefined
   return row
+}
+
+/**
+ * Build the cold-start credential seed for one hosted user from the database.
+ * @param db - Enterprise SQLite database used to read the profile and refresh TTL.
+ * @param userId - Enterprise user identifier to seed.
+ * @param clock - Timestamp provider in milliseconds.
+ * @returns Fresh seed input, or undefined when the user profile no longer exists.
+ */
+export function buildHostedUserSeed(
+  db: DatabaseSync,
+  userId: EnterpriseUserId,
+  clock: () => number,
+): HostedUserSeed | undefined {
+  const profile = readHostedUserProfile(db, userId)
+  if (profile === undefined) return undefined
+  const refreshTtlSeconds = Number(readAuthSetting(db, 'refresh_ttl_seconds'))
+  const refreshExpiresAt = clock() + (Number.isFinite(refreshTtlSeconds) && refreshTtlSeconds > 0 ? refreshTtlSeconds : 2_592_000) * 1000
+  return { profile, refreshExpiresAt }
 }
 
 /**
@@ -369,20 +389,14 @@ export function hostedWebRoutes(
     }
 
     const account = findGatewayAccount(db, access.userId)
-    const profile = readHostedUserProfile(db, access.userId)
-    if (account === undefined || account.status !== 'active' || profile === undefined) {
+    const seed = buildHostedUserSeed(db, access.userId, clock)
+    if (account === undefined || account.status !== 'active' || seed === undefined) {
       await writeAuthResponse(res, serializeEnterpriseError('unauthorized'))
       return
     }
 
-    const refreshTtlSeconds = Number(readAuthSetting(db, 'refresh_ttl_seconds'))
-    const refreshExpiresAt = clock() + (Number.isFinite(refreshTtlSeconds) && refreshTtlSeconds > 0 ? refreshTtlSeconds : 2_592_000) * 1000
-
     try {
-      await manager.ensureInstance(access.userId, {
-        profile,
-        refreshExpiresAt,
-      })
+      await manager.ensureInstance(access.userId, seed)
     } catch (error) {
       if (error instanceof WorkspaceCapacityError) {
         await writeAuthResponse(res, capacityReachedResponse())
@@ -506,7 +520,7 @@ export function hostedWebRoutes(
 
       let handle: HostedInstanceHandle
       try {
-        handle = await manager.ensureInstance(claims.userId)
+        handle = await manager.ensureInstance(claims.userId, () => buildHostedUserSeed(db, claims.userId, clock))
       } catch (error) {
         req.resume()
         if (error instanceof WorkspaceCapacityError) {
@@ -541,7 +555,7 @@ export function hostedWebRoutes(
 
       let handle: HostedInstanceHandle
       try {
-        handle = await manager.ensureInstance(claims.userId)
+        handle = await manager.ensureInstance(claims.userId, () => buildHostedUserSeed(db, claims.userId, clock))
       } catch (error) {
         if (error instanceof WorkspaceCapacityError) {
           writeRawSocketHttpError(socket, 503, 'Service Unavailable')

@@ -34,6 +34,7 @@ const { SessionManager } = require('./session-manager');
 const { LocalLlmTunnelClient } = require('./local-llm-tunnel');
 const { buildCookieRemovalUrl } = require('./cookie-utils');
 const { UpdateManager } = require('./update-manager');
+const { createWindowCloseController } = require('./close-choice');
 
 const APP_TITLE = '机载Harness办公助手';
 const LOGIN_HTML_PATH = path.join(__dirname, 'renderer', 'login.html');
@@ -58,6 +59,8 @@ if (!gotSingleInstanceLock) {
   let mainWindow = null;
   let tray = null;
   let isQuitting = false;
+  let isSessionEnding = false;
+  let activeCloseChoiceController = null;
   let quitCleanupDone = false;
   let quitCleanupRunning = false;
   let pendingLoginNotice = '';
@@ -410,13 +413,18 @@ if (!gotSingleInstanceLock) {
   }
 
   function createTray() {
-    const iconPath = resolveAssetPath('tray-windows.ico') || resolveAssetPath('icon.ico');
-    const icon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-    tray = new Tray(icon);
-    tray.setToolTip(APP_TITLE);
-    tray.on('double-click', () => showAndFocusMainWindow());
-    tray.on('click', () => showAndFocusMainWindow());
-    updateTrayMenu();
+    try {
+      const iconPath = resolveAssetPath('tray-windows.ico') || resolveAssetPath('icon.ico');
+      const icon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+      tray = new Tray(icon);
+      tray.setToolTip(APP_TITLE);
+      tray.on('double-click', () => showAndFocusMainWindow());
+      tray.on('click', () => showAndFocusMainWindow());
+      updateTrayMenu();
+    } catch (err) {
+      tray = null;
+      console.warn('[win7-tray] Tray unavailable, falling back to taskbar minimize:', err && err.message ? err.message : err);
+    }
   }
 
   function attachContextMenu(webContents) {
@@ -551,6 +559,24 @@ if (!gotSingleInstanceLock) {
       },
     });
 
+    const win = mainWindow;
+    const controller = createWindowCloseController({
+      isQuitting: () => isQuitting,
+      isSessionEnding: () => isSessionEnding,
+      isInstallerQuitting: () => Boolean(updaterManager && updaterManager.getSnapshot().installerLaunched),
+      isWindowDestroyed: () => !win || win.isDestroyed(),
+      hasTray: () => Boolean(tray && !tray.isDestroyed()),
+      showMessageBox: (options) => dialog.showMessageBox(win, options),
+      focusWindow: () => showAndFocusMainWindow(),
+      hideWindow: () => { if (win && !win.isDestroyed()) win.hide(); },
+      minimizeWindow: () => { if (win && !win.isDestroyed()) win.minimize(); },
+      quitApp: () => { isQuitting = true; app.quit(); },
+      reportError: (err) => { console.error('[win7-close-choice] Dialog failed:', err && err.message ? err.message : err); },
+    });
+    activeCloseChoiceController = controller;
+    win.on('session-end', () => { isSessionEnding = true; });
+    win.on('close', (event) => { controller.handleClose(event); });
+
     Menu.setApplicationMenu(null);
     attachContextMenu(mainWindow.webContents);
 
@@ -591,8 +617,10 @@ if (!gotSingleInstanceLock) {
       }
     });
 
-    mainWindow.on('closed', () => {
-      mainWindow = null;
+    win.on('closed', () => {
+      controller.dispose();
+      if (activeCloseChoiceController === controller) activeCloseChoiceController = null;
+      if (mainWindow === win) mainWindow = null;
     });
 
     loadLoginView();
@@ -867,6 +895,7 @@ if (!gotSingleInstanceLock) {
     if (quitCleanupRunning) return;
     quitCleanupRunning = true;
     isQuitting = true;
+    if (activeCloseChoiceController) activeCloseChoiceController.dispose();
     if (localLlmTunnel) {
       try {
         localLlmTunnel.stop();

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import * as uiPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { useSyncExternalStore, type ComponentProps } from 'react'
 import { ModelCatalogDirectory } from '../src/client/catalog.ts'
 import { ModelDirectory, type ModelDirectoryState } from '../src/client/directory.ts'
+import { ModelDirectoryResolver } from '../src/client/service.ts'
 import { ModelSelect } from '../src/client/ModelSelect.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -1326,6 +1327,159 @@ describe('ModelSelect enterprise refresh and empty states', () => {
       expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本', 'B文本'])
     })
     expect(refreshRemote).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes through a real Cordis remote.intranetModels service without injecting it', async () => {
+    class TracedSelectRemote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote') }
+      $on(): () => void { return () => {} }
+    }
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    new TracedSelectRemote(ctx)
+    const holder = {
+      current: {
+        default: null,
+        routableProviders: ['intranet'],
+        groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+        failures: [],
+        catalogStatus: 'ok',
+      } as ModelCatalog,
+    }
+    let calls = 0
+    const refreshRemote = vi.fn(async () => {
+      calls += 1
+      if (calls === 2) {
+        holder.current = {
+          ...holder.current,
+          groups: [{
+            id: 'intranet',
+            name: 'Intranet',
+            models: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }],
+          }],
+        }
+      }
+      return { ok: true as const, value: { modelCount: calls === 2 ? 2 : 1 } }
+    })
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: holder.current }))
+    ctx.provide('remote.session', { modelCatalog })
+    ctx.provide('remote.intranetModels', { refresh: refreshRemote })
+    ctx.provide('sessions', { scope: () => undefined, binding: () => undefined, subagentAddress: () => undefined })
+    await ctx.plugin(ModelDirectoryResolver).await()
+    const resolver = ctx.get('modelDirectories')
+    if (resolver === undefined) throw new Error('expected modelDirectories service')
+    const catalogDir = Reflect.get(resolver, 'catalog') as ModelCatalogDirectory
+    const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+      kind: 'ready',
+      next: { provider: 'intranet', model: 'A' },
+    })
+    const directory = new ModelDirectory(
+      {
+        selectModel: vi.fn(async (req: { provider: string; model: string }) =>
+          ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })),
+      },
+      SessionId('sess-cordis-refresh'),
+      () => true,
+      catalogDir,
+      projected,
+      () => false,
+    )
+    await directory.load()
+
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory.store}
+        load={() => { void directory.load() }}
+        refresh={() => resolver.refresh()}
+        resolveText={resolveText}
+        select={selection => directory.select(selection)}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    await waitFor(() => { expect(refreshRemote).toHaveBeenCalledTimes(1) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本'])
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    await waitFor(() => {
+      expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本', 'B文本'])
+    })
+    expect(refreshRemote).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(zh['refresh.failed'])).toBeNull()
+  })
+
+  it('shows the localized refresh failure through real Cordis dotted services and keeps loaded models', async () => {
+    class TracedSelectRemote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote') }
+      $on(): () => void { return () => {} }
+    }
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    new TracedSelectRemote(ctx)
+    const current: ModelCatalog = {
+      default: { provider: 'intranet', model: 'A' },
+      routableProviders: ['intranet'],
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'A', name: 'A' }] }],
+      failures: [],
+      catalogStatus: 'ok',
+    }
+    const refreshRemote = vi.fn(async () => ({
+      ok: false as const,
+      error: new RemoteError('intranet/refresh-failed', 'gateway unreachable', {}),
+    }))
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: current }))
+    ctx.provide('remote.session', { modelCatalog })
+    ctx.provide('remote.intranetModels', { refresh: refreshRemote })
+    ctx.provide('sessions', { scope: () => undefined, binding: () => undefined, subagentAddress: () => undefined })
+    await ctx.plugin(ModelDirectoryResolver).await()
+    const resolver = ctx.get('modelDirectories')
+    if (resolver === undefined) throw new Error('expected modelDirectories service')
+    const catalogDir = Reflect.get(resolver, 'catalog') as ModelCatalogDirectory
+    const projected = createSnapshotStore<{ kind: 'ready'; next: ModelSelection | null }>({
+      kind: 'ready',
+      next: { provider: 'intranet', model: 'A' },
+    })
+    const directory = new ModelDirectory(
+      {
+        selectModel: vi.fn(async (req: { provider: string; model: string }) =>
+          ({ ok: true as const, value: { selected: { provider: req.provider, model: req.model } } })),
+      },
+      SessionId('sess-cordis-refresh-failure'),
+      () => true,
+      catalogDir,
+      projected,
+      () => false,
+    )
+    await directory.load()
+
+    render(
+      <ModelSelect
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory.store}
+        load={() => { void directory.load() }}
+        refresh={() => resolver.refresh()}
+        resolveText={resolveText}
+        select={selection => directory.select(selection)}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型，当前 A/ }))
+    await waitFor(() => { expect(refreshRemote).toHaveBeenCalledTimes(1) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(zh['refresh.failed'])
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['A文本'])
+    expect(refreshRemote).toHaveBeenCalledTimes(2)
   })
 
   it('model-access-T23: renders unreachable empty state and retry without fallback models or diagnostics action', async () => {

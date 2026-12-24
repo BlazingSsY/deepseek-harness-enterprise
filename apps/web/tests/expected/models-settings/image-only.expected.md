@@ -2,6 +2,9 @@
   - text: 设置
   - navigation:
     - button "通用设置"
+    - button "外观与色调"
+    - button "主窗口与侧栏"
+    - button "动效与渲染"
     - button "模型"
     - button "已归档会话"
   - button "关闭"
@@ -33,7 +36,7 @@
         - combobox "API 协议":
           - option "OpenAI Chat Completions"
           - option "OpenAI Responses"
-          - option "Anthropic Messages" [selected]
+          - option "Messages 协议" [selected]
         - region "模型目录":
           - text: 模型目录 已自定义模型目录
           - button "恢复默认模型"

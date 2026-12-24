@@ -29,7 +29,7 @@ import sharp from 'sharp'
 import { packIco, renderTrayIconEntries, TRAY_ICON_PATHS } from './render-tray-icon.ts'
 
 /** Default square brand source in the parent workspace. */
-export const DEFAULT_SQUARE_SOURCE = fileURLToPath(new URL('../../../../Logo/avic-logo-pure-hd.png', import.meta.url))
+export const DEFAULT_SQUARE_SOURCE = fileURLToPath(new URL('../../../../Logo/avic-logo-pure-hd-white.png', import.meta.url))
 
 /** Default horizontal brand source in the parent workspace. */
 export const DEFAULT_HORIZONTAL_SOURCE = fileURLToPath(new URL('../../../../Logo/avic-airborne-logo-horizontal-hd.png', import.meta.url))
@@ -52,20 +52,28 @@ export const PORTABLE_ICON_OUTPUT = fileURLToPath(new URL('./portable/jz-harness
 
 /**
  * Render the square application master: the square brand mark centered
- * aspect-preserving on a transparent square canvas.
+ * aspect-preserving on a square canvas. Opaque sources (no alpha channel, such
+ * as the white-background brand mark) are placed on an opaque white canvas and
+ * normalized to RGBA, so `contain` never leaves a transparent seam at the
+ * edges; sources with an alpha channel keep the transparent canvas.
  * @param source - Square brand source PNG (any resolution).
  * @param edge - Output canvas edge in pixels.
  * @returns the PNG bytes.
  */
 export async function renderApplicationIconMaster(source: Buffer, edge = APPLICATION_ICON_EDGE): Promise<Buffer> {
-  return sharp(source)
+  const { hasAlpha } = await sharp(source).metadata()
+  const background = hasAlpha
+    ? { r: 0, g: 0, b: 0, alpha: 0 }
+    : { r: 255, g: 255, b: 255, alpha: 1 }
+  const resized = sharp(source)
     .resize(edge, edge, {
       // `contain` preserves the artwork's aspect ratio (the source is near but
       // not exactly square) instead of stretching it to the canvas.
       fit: 'contain',
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
+      background,
       kernel: 'lanczos3',
     })
+  return (hasAlpha ? resized : resized.ensureAlpha())
     .png({ compressionLevel: 9 })
     .toBuffer()
 }

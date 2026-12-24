@@ -1,5 +1,6 @@
 /** Page-store join: directory × namespaces × credentials, with last-good rows on failure. */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
 import type {
   LlmConfigurableProvider, LlmProviderInfo, ModelCatalog, RpcResponse, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
@@ -806,5 +807,144 @@ describe('ModelsSettingsStore in enterprise mode', () => {
     expect(refresh).not.toHaveBeenCalled()
     expect(listProviders).toHaveBeenCalledTimes(1)
     expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', rows: [] })
+  })
+
+  class TracedStoreRemote extends Service {
+    constructor(ctx: Context) { super(ctx, 'remote') }
+  }
+
+  async function tracedEnterpriseStore(options: {
+    modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>
+    intranetModels?: { refresh: () => Promise<RemoteAnswer<{ modelCount: number }>> }
+  }) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const remote = new TracedStoreRemote(ctx)
+    const modelCatalog = vi.fn(options.modelCatalog)
+    Object.assign(remote, {
+      session: { modelCatalog },
+      llm: {
+        listProviders: vi.fn(async () => remoteOk([] as LlmProviderInfo[])),
+        listConfigurableProviders: vi.fn(async () => remoteOk([] as LlmConfigurableProvider[])),
+        discoverModels: vi.fn(async () => remoteOk([])),
+      },
+      settings: {
+        describe: vi.fn(async () => remoteOk({ writable: true, hasDocument: false, namespaces: [] as SettingsNamespaceView[] })),
+        mutate: vi.fn(),
+      },
+      credentials: { describe: vi.fn(async () => remoteOk({})), set: vi.fn(), unset: vi.fn() },
+    })
+    if (options.intranetModels !== undefined) ctx.provide('remote.intranetModels', options.intranetModels)
+    const mirror = new SettingsDescribeMirror(ctx)
+    let store!: ModelsSettingsStore
+    const fiber = ctx.plugin({
+      inject: ['remote'],
+      apply(scope: Context) {
+        store = new ModelsSettingsStore(scope, settingsSchema, mirror, true)
+      },
+    })
+    await fiber.await()
+    return { ctx, store, modelCatalog, refresh: options.intranetModels?.refresh }
+  }
+
+  const neverFetchedCatalog: ModelCatalog = {
+    default: null,
+    routableProviders: [],
+    groups: [],
+    failures: [],
+    catalogStatus: 'never-fetched',
+  }
+  const recoveredCatalog: ModelCatalog = {
+    default: null,
+    routableProviders: ['intranet'],
+    groups: [{ id: 'intranet', name: 'Enterprise Models', models: [{ id: 'model-a', name: 'Model A' }] }],
+    failures: [],
+    catalogStatus: 'ok',
+  }
+
+  it('retries through a real Cordis dotted intranetModels service without injecting it', async () => {
+    let recovered = false
+    const refresh = vi.fn(async () => {
+      recovered = true
+      return remoteOk({ modelCount: 1 })
+    })
+    const { store, modelCatalog } = await tracedEnterpriseStore({
+      modelCatalog: async () => remoteOk(recovered ? recoveredCatalog : neverFetchedCatalog),
+      intranetModels: { refresh },
+    })
+    await store.load()
+
+    await store.retryEnterpriseCatalog()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(store.store.getSnapshot().enterpriseCatalog).toEqual(recoveredCatalog)
+  })
+
+  it('still reloads the catalog when the dotted intranetModels refresh rejects', async () => {
+    const refresh = vi.fn(async () => { throw new Error('intranet/refresh-failed') })
+    const { store, modelCatalog } = await tracedEnterpriseStore({
+      modelCatalog: async () => remoteOk(recoveredCatalog),
+      intranetModels: { refresh },
+    })
+    const load = vi.spyOn(store, 'load')
+
+    await store.retryEnterpriseCatalog()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
+  })
+
+  it('still reloads the catalog when the dotted intranetModels refresh returns an error result', async () => {
+    const refresh = vi.fn(async () => remoteFail<{ modelCount: number }>('gateway unreachable'))
+    const { store, modelCatalog } = await tracedEnterpriseStore({
+      modelCatalog: async () => remoteOk(neverFetchedCatalog),
+      intranetModels: { refresh },
+    })
+
+    await store.retryEnterpriseCatalog()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: neverFetchedCatalog })
+  })
+
+  it('skips refresh and reloads when Cordis has no dotted intranetModels service mounted', async () => {
+    const { store, modelCatalog } = await tracedEnterpriseStore({
+      modelCatalog: async () => remoteOk(recoveredCatalog),
+    })
+
+    await store.retryEnterpriseCatalog()
+
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
+  })
+
+  it('does not read the remote property when Cordis declares the service but get returns undefined', async () => {
+    const modelCatalog = vi.fn(async () => remoteOk(recoveredCatalog))
+    const ctx = {
+      get: () => undefined,
+      reflect: { props: { 'remote.intranetModels': { type: 'service' } } },
+      remote: {
+        session: { modelCatalog },
+        llm: {
+          listProviders: vi.fn(async () => remoteOk([] as LlmProviderInfo[])),
+          listConfigurableProviders: vi.fn(async () => remoteOk([] as LlmConfigurableProvider[])),
+        },
+        get intranetModels(): never { throw new Error('unsafe remote read') },
+      },
+    } as never
+    const describeFace = {
+      ensure: vi.fn(async () => {}),
+      getSnapshot: () => ({ view: { writable: true, namespaces: [] }, error: null }),
+    }
+    const store = new ModelsSettingsStore(ctx, settingsSchema, describeFace as never, true)
+
+    await store.retryEnterpriseCatalog()
+
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
   })
 })

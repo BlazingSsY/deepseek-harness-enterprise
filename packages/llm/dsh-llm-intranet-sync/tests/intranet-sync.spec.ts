@@ -215,6 +215,7 @@ it('T18 retains the last listing on timeout, logs safe facts and schedules the f
     init?.signal?.addEventListener('abort', () => { reject(new Error('private fixture response')) }, { once: true })
   })).mockResolvedValueOnce(listing('recovered'))
   await vi.advanceTimersByTimeAsync(60_000)
+  expect(timeout).toHaveBeenCalledWith(10_000)
   deadline.abort()
   await vi.advanceTimersByTimeAsync(0)
   expect(await modelIds(ctx)).toEqual(['A', 'B'])
@@ -2156,6 +2157,7 @@ it('T59 keeps the filtered catalog consistent across consecutive refreshes witho
 
 it('defaults the intranet provider display name to 机载', async (test) => {
   expect(IntranetSync.Config({}).displayName).toBe('机载')
+  expect(IntranetSync.Config({}).discoveryTimeoutMs).toBe(10_000)
   const server = await gateway(test)
   server.listing = { data: [{ id: 'A' }] }
   const ctx = await host(test, server.baseUrl)

@@ -1,10 +1,22 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 function isTrustedLocalFileDocument() {
   try {
     return Boolean(window && window.location && window.location.protocol === 'file:');
+  } catch (_) {
+    return false;
+  }
+}
+
+function isTrustedAppMainFrame() {
+  try {
+    return Boolean(process && process.isMainFrame)
+      && Boolean(window && window.location)
+      && (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+      && typeof window.location.pathname === 'string'
+      && (window.location.pathname === '/app' || window.location.pathname.startsWith('/app/'));
   } catch (_) {
     return false;
   }
@@ -31,6 +43,18 @@ if (isTrustedLocalFileDocument()) {
           // Ignore renderer callback errors
         }
       });
+    },
+  });
+}
+
+// Unprivileged zoom bridge stays limited to the top-level hosted application document.
+if (isTrustedAppMainFrame()) {
+  contextBridge.exposeInMainWorld('dshDesktopZoom', {
+    getZoomFactor: () => webFrame.getZoomFactor(),
+    setZoomFactor: (factor) => {
+      const n = typeof factor === 'number' && Number.isFinite(factor) ? Math.min(1.5, Math.max(0.8, factor)) : 1;
+      webFrame.setZoomFactor(n);
+      return n;
     },
   });
 }

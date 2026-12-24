@@ -2184,7 +2184,7 @@ export interface IntranetSyncConfig {
   providerId?: string
   /** Selector label; defaults to 机载. */
   displayName?: string
-  /** Complete discovery deadline in milliseconds; defaults to 3000. */
+  /** Complete discovery deadline in milliseconds; defaults to 10000. */
   discoveryTimeoutMs?: number
   /** Interval between catalog refreshes in milliseconds; defaults to 180000 (3 minutes). */
   refreshIntervalMs?: number

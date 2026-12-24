@@ -334,6 +334,10 @@
     - id: ui-brand-official
       name: '@deepseek-ai/dsh-client-ui-brand-official'
 
+    # Built-in enterprise visual styling and interface customization (derived from dsh-claude-style).
+    - id: ui-enterprise-style
+      name: '@deepseek-ai/enterprise-style'
+
     - id: ui-attachment
       name: '@deepseek-ai/dsh-client-ui-attachment'
 

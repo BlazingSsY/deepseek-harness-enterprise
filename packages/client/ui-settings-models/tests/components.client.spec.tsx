@@ -2445,7 +2445,6 @@ it.each([es, fr, de, ru, pt])('keeps capacity examples in translated validation 
 describe('ModelsSection in enterprise mode', () => {
   function mountEnterprise(options: {
     modelCatalog?: () => Promise<RemoteResult<ModelCatalog>>
-    openDiagnostics?: () => void
     resolveText?: ModelsSectionInjected['resolveText']
     intranetModels?: { refresh: () => Promise<RemoteResult<{ modelCount: number }>> }
   } = {}) {
@@ -2476,7 +2475,9 @@ describe('ModelsSection in enterprise mode', () => {
       failures: [],
       catalogStatus: 'ok' as const,
     })))
+    const openSection = vi.fn()
     const ctx = Object.assign(new Context(), {
+      settingsNavigation: { openSection },
       remote: {
         session: { modelCatalog },
         llm: {
@@ -2504,11 +2505,10 @@ describe('ModelsSection in enterprise mode', () => {
       operations={createModelsOperations(ctx)}
       schema={settingsSchema}
       t={t}
-      {...options.openDiagnostics === undefined ? {} : { openDiagnostics: options.openDiagnostics }}
       {...options.resolveText === undefined ? {} : { resolveText: options.resolveText }}
       renderSlot={() => null}
     />)
-    return { ctx, controller, modelCatalog, discoverModels, renderView }
+    return { ctx, controller, modelCatalog, discoverModels, openSection, renderView }
   }
 
   it('renders read-only models without add/edit/key/baseUrl/model-list controls or secrets (model-access-T28)', async () => {
@@ -2557,11 +2557,9 @@ describe('ModelsSection in enterprise mode', () => {
     expect(controller.store.getSnapshot().status).toBe('ready')
   })
 
-  it('shows tiered empty states and opens intranet diagnostics without rendering provider forms (model-access-T29)', async () => {
-    const openDiagnostics = vi.fn()
+  it('shows tiered empty states without intranet diagnostics actions or provider forms (model-access-T29)', async () => {
     let currentStatus: ModelCatalog['catalogStatus'] = 'never-fetched'
-    const { controller, discoverModels, renderView } = mountEnterprise({
-      openDiagnostics,
+    const { controller, discoverModels, openSection, renderView } = mountEnterprise({
       modelCatalog: async () => remoteOk({
         default: null,
         routableProviders: [],
@@ -2576,8 +2574,8 @@ describe('ModelsSection in enterprise mode', () => {
       expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy()
     })
     expect(view.container.querySelectorAll('input, select, textarea')).toHaveLength(0)
-    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
-    expect(openDiagnostics).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: en.retry })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open intranet diagnostics' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.retry }))
     await waitFor(() => {
       expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy()
@@ -2585,10 +2583,11 @@ describe('ModelsSection in enterprise mode', () => {
 
     currentStatus = 'invalid-client-config'
     await act(async () => { await controller.load() })
-    expect(screen.getByText(en.enterpriseEmptyInvalidConfig)).toBeTruthy()
+    const invalidText = screen.getByText(en.enterpriseEmptyInvalidConfig)
+    expect(invalidText).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.retry })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
-    expect(openDiagnostics).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: 'Open intranet diagnostics' })).toBeNull()
+    expect(invalidText.parentElement?.children).toHaveLength(1)
 
     currentStatus = 'signed-out'
     await act(async () => { await controller.load() })
@@ -2598,22 +2597,7 @@ describe('ModelsSection in enterprise mode', () => {
     await act(async () => { await controller.load() })
     expect(screen.getByText(en.enterpriseEmptyModels)).toBeTruthy()
     expect(discoverModels).not.toHaveBeenCalled()
-
-    cleanup()
-    const withoutHandler = mountEnterprise({
-      modelCatalog: async () => remoteOk({
-        default: null,
-        routableProviders: [],
-        groups: [],
-        failures: [],
-        catalogStatus: 'invalid-client-config',
-      }),
-    })
-    withoutHandler.renderView()
-    await waitFor(() => {
-      expect(screen.getByText(en.enterpriseEmptyInvalidConfig)).toBeTruthy()
-    })
-    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+    expect(openSection).not.toHaveBeenCalledWith('intranet')
   })
 
   it('retries the never-fetched enterprise catalog through intranetModels.refresh and shows the recovered list', async () => {
@@ -2622,7 +2606,7 @@ describe('ModelsSection in enterprise mode', () => {
       recovered = true
       return remoteOk({ modelCount: 1 })
     })
-    const { modelCatalog, discoverModels, renderView } = mountEnterprise({
+    const { modelCatalog, discoverModels, openSection, renderView } = mountEnterprise({
       intranetModels: { refresh },
       modelCatalog: async () => remoteOk(recovered
         ? {
@@ -2637,6 +2621,7 @@ describe('ModelsSection in enterprise mode', () => {
 
     renderView()
     await waitFor(() => { expect(screen.getByText(en.enterpriseEmptyUnreachable)).toBeTruthy() })
+    expect(screen.queryByRole('button', { name: 'Open intranet diagnostics' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: en.retry }))
 
@@ -2644,11 +2629,12 @@ describe('ModelsSection in enterprise mode', () => {
     await waitFor(() => { expect(screen.getByText('Model A')).toBeTruthy() })
     expect(modelCatalog).toHaveBeenCalledTimes(2)
     expect(discoverModels).not.toHaveBeenCalled()
+    expect(openSection).not.toHaveBeenCalledWith('intranet')
   })
 
-  it('renders error and partial-failure states with retry and diagnostics actions', async () => {
+  it('renders error and partial-failure states with retry and without diagnostics action', async () => {
     let fail = true
-    const { controller, discoverModels, renderView } = mountEnterprise({
+    const { controller, discoverModels, openSection, renderView } = mountEnterprise({
       modelCatalog: async () => fail
         ? remoteFail('gateway offline', 'gateway/internal')
         : remoteOk({
@@ -2664,8 +2650,8 @@ describe('ModelsSection in enterprise mode', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toBe(`${en.enterpriseLoadFailed}: gateway offline`)
     })
-    // Clicking diagnostics without an injected callback stays a safe no-op.
-    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
+    expect(screen.getByRole('button', { name: en.retry })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open intranet diagnostics' })).toBeNull()
 
     fail = false
     fireEvent.click(screen.getByRole('button', { name: en.retry }))
@@ -2674,19 +2660,7 @@ describe('ModelsSection in enterprise mode', () => {
     })
     expect(controller.store.getSnapshot().status).toBe('ready')
     expect(discoverModels).not.toHaveBeenCalled()
-
-    cleanup()
-    const openDiagnostics = vi.fn()
-    const withHandler = mountEnterprise({
-      openDiagnostics,
-      modelCatalog: async () => remoteFail('gateway offline', 'gateway/internal'),
-    })
-    withHandler.renderView()
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toBe(`${en.enterpriseLoadFailed}: gateway offline`)
-    })
-    fireEvent.click(screen.getByRole('button', { name: en.enterpriseOpenDiagnostics }))
-    expect(openDiagnostics).toHaveBeenCalledTimes(1)
+    expect(openSection).not.toHaveBeenCalledWith('intranet')
   })
 
   it('reuses the loaded catalog across three open/close cycles without calling discoverModels (model-access-T31)', async () => {

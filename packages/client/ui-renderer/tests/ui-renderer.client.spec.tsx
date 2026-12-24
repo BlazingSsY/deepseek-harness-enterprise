@@ -68,7 +68,10 @@ describe('UI renderer plugin', () => {
     const { ctx, slots } = await bench()
     slots.register({ name: 'root' }, () => <div data-testid="root-probe" />)
     const el = container()
-    el.innerHTML = '<div class="boot" data-dsh-boot=""><div><div class="spinner" data-dsh-boot-spinner="" style="--dsh-boot-arc: 180deg"></div><div>Loading plugins…</div></div></div>'
+    el.innerHTML = '<div class="boot" data-dsh-boot=""><div class="card">'
+      + '<div class="stage"><svg viewBox="0 0 160 160" aria-hidden="true" focusable="false"><g data-dsh-boot-emblem="" transform="translate(50 50)"><path d="M4 39 L30 10 L56 39 H46.4 L30 21.2 L13.6 39 Z"></path></g></svg>'
+      + '<div class="spinner" data-dsh-boot-spinner="" style="--dsh-boot-arc: 180deg"><svg viewBox="0 0 160 160" aria-hidden="true" focusable="false"><circle data-dsh-boot-arc="" cx="80" cy="80" r="62" stroke-dasharray="389.56" stroke-dashoffset="194.78"></circle></svg></div></div>'
+      + '<div>机载Harness办公助手</div><div>正在加载智能工作台组件…</div></div></div>'
     const boot = el.firstElementChild
     const observer = new MutationObserver(() => {})
     observer.observe(el, { childList: true, subtree: true })

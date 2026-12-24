@@ -446,11 +446,10 @@ describe('enterprise mode bootstrap and onboarding suppression', () => {
       }
       expect(rawInjected.hooks.snapshot.getSnapshot().enterpriseMode).toBe(true)
 
-      expect(() => { rawInjected.openDiagnostics?.() }).not.toThrow()
+      expect('openDiagnostics' in rawInjected).toBe(false)
       const openSection = vi.fn()
       ctx.provide('settingsNavigation', { openSection })
-      rawInjected.openDiagnostics?.()
-      expect(openSection).toHaveBeenCalledWith('intranet')
+      expect(openSection).not.toHaveBeenCalledWith('intranet')
       expect(rawInjected.resolveText?.({ en: 'Fast', zh: '快速' })).toBe('快速')
       expect(rawInjected.customModelRequests?.getSnapshot()).toEqual({ pending: false })
       rawInjected.customModelRequests?.update((state) => { state.pending = true })

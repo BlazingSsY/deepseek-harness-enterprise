@@ -225,7 +225,7 @@ export interface InstallState {
   readonly open: boolean
   /** The package spec as typed. */
   readonly spec: string
-  /** The spec form was reopened after switching away from a failed GitHub address. */
+  /** The spec form was reopened after switching away from a failed repository address. */
   readonly mirrorRecovery?: boolean
   /**
    * The spec came from a confirmed entry of another tab, with that entry's name and version: the dialog shows no spec
@@ -305,7 +305,9 @@ export function isInstallPending(phase: InstallState['phase']): boolean {
 }
 
 /**
- * Offer the configured mainland mirror after a confirmed GitHub connection failure.
+ * Offer the configured mainland mirror after a confirmed repository-host connection failure.
+ * Historical-compatibility whitelist: only `github.com` and its subdomains are recognized because older profiles
+ * and failure records may still carry those legacy git URLs; this is input compatibility, not a user-facing brand.
  * @param install - the installation and the Host's failure attribution.
  * @returns the offered entry that asks npmmirror, null when that entry is pnpm's own configuration, or undefined when
  * this recovery does not apply; test for undefined, because null is a valid entry.
@@ -315,6 +317,7 @@ export function githubRecoveryRegistry(install: InstallState): Registry | undefi
   if (install.confirmed !== undefined || install.phase !== 'failed' || install.failure?.failedAt !== 'spec-host'
     || (install.failure.kind !== 'network' && install.failure.kind !== 'timeout')) return undefined
   const host = install.subject?.host?.toLowerCase().split(':')[0]
+  // Historical git-URL compatibility whitelist (see the function contract above).
   if (host !== 'github.com' && !host?.endsWith('.github.com')) return undefined
   const resolved = install.registries?.resolved ?? null
   return offeredRegistries(install.registries).find(registry => registryKey(registry, resolved) === NPMMIRROR_REGISTRY)
@@ -452,7 +455,8 @@ export interface PluginManagerFace {
   chooseRegistry: (choice: RegistryChoice) => void
   /** From the failed screen: back to the spec with the registry options unfolded. */
   changeRegistry: () => void
-  /** Return from a GitHub connection failure to an empty spec asking the offered mainland mirror, keeping a choice that asks it. */
+  /** Return from a repository-host connection failure to an empty spec asking
+   * the offered mainland mirror, keeping a choice that asks it. */
   useGithubMirror: () => void
   /** Allow the install scripts the failed run left pending, saved for this profile, and run the same spec again. */
   approveBuildsAndRetry: () => void

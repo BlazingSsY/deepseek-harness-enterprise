@@ -22,7 +22,7 @@ function field(text: string, rest: Partial<SettingsFieldState> = {}): SettingsFi
 
 const endpoints = {
   messages: field(''),
-  api: field('https://api.deepseek.com/v1/tools'),
+  api: field('https://api.internal/v1/tools'),
 }
 
 function cardActions() {
@@ -109,7 +109,7 @@ describe('WebSearchCard', () => {
   })
   it.each([
     [false, en.baseUrl, ''],
-    [true, en.searchApiBaseUrl, 'https://api.deepseek.com/v1/tools'],
+    [true, en.searchApiBaseUrl, 'https://api.internal/v1/tools'],
   ])('shows the selected API endpoint with the Search API %s and offers no reset before an override', (searchApi, label, value) => {
     const actions = renderWebSearch({ useSearchApi: searchApi })
     const input = screen.getByLabelText(label)
@@ -140,8 +140,8 @@ describe('WebSearchCard', () => {
     expect(guide.getAttribute('target')).toBe('_blank')
     expect(guide.getAttribute('rel')).toBe('noopener noreferrer')
     expect(guide.parentElement?.textContent).toBe(`${en.useSearchApiHint}${en.searchGuide}`)
-    expect(`${zh.useSearchApiHint}${zh.searchGuide}`).toBe('默认关闭，搜索通过 DeepSeek Messages 完成。新版 Web 搜索 API 功能与计费详见网页搜索与抓取指南')
-    expect(zh.searchGuideUrl).toBe('https://api-docs.deepseek.com/zh-cn/guides/search')
+    expect(`${zh.useSearchApiHint}${zh.searchGuide}`).toBe('默认关闭，搜索通过 Messages API 完成。新版 Web 搜索 API 功能与计费详见网页搜索与抓取指南')
+    expect(zh.searchGuideUrl).toBe('https://docs.internal/guides/search')
   })
 
   it('omits the switch while the Host serves no Search and Fetch API section', () => {
@@ -171,7 +171,7 @@ describe('WebSearchCard', () => {
     expect(screen.getByText(en.countHint)).toBeTruthy()
     expect(screen.getByText(en.searchApiBaseUrlHint)).toBeTruthy()
     expect(screen.queryByText(en.baseUrlHint)).toBeNull()
-    expect(screen.getByLabelText(en.searchApiBaseUrl)).toHaveProperty('value', 'https://api.deepseek.com/v1/tools')
+    expect(screen.getByLabelText(en.searchApiBaseUrl)).toHaveProperty('value', 'https://api.internal/v1/tools')
     fireEvent.change(screen.getByLabelText(en.searchApiBaseUrl), { target: { value: 'https://other.test' } })
     fireEvent.change(screen.getByLabelText(en.count), { target: { value: '30' } })
     fireEvent.click(screen.getByRole('button', { name: en.reset }))

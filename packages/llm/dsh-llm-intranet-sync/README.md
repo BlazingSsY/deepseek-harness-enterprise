@@ -39,7 +39,7 @@ Add this list patch to the profile's `cordis.patch.yml` to mount the plugin.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `discoveryTimeoutMs` | `3000` | Deadline for the complete model-list request. |
+| `discoveryTimeoutMs` | `10000` | Deadline for the complete model-list request. |
 | `providerId` / `displayName` | `intranet` / `机载` | Unique route id and selector label. |
 | `refreshIntervalMs` | `180000` | Milliseconds from a successful refresh to the next scheduled fetch. |
 | `probeInitialBackoffMs` / `probeMaxBackoffMs` | `5000` / `1800000` | Initial and maximum retry delays in milliseconds. Each successive failure doubles the wait, capped by both the maximum and the normal refresh interval. A successful probe updates the catalog and restores normal scheduling. |

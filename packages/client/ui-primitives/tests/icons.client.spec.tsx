@@ -191,27 +191,33 @@ describe('product icon set', () => {
 })
 
 describe('FishLogo', () => {
-  it('renders the fish path in currentColor at the native ratio', () => {
+  it('renders the neutral geometric emblem path in currentColor at the native ratio', () => {
     const { container } = render(<primitives.FishLogo />)
     const svg = container.querySelector('svg')!
     expect(svg.getAttribute('width')).toBe('24')
     expect(Number(svg.getAttribute('height'))).toBeCloseTo(17.66, 1)
     expect(svg.getAttribute('viewBox')).toBe('0 0 23.16 17.04')
     expect(container.querySelectorAll('path')).toHaveLength(1)
+    expect(container.querySelector('path')?.getAttribute('d')).toBe(primitives.FISH_LOGO_PATH)
     expect(container.innerHTML).toContain('currentColor')
-    expect(container.innerHTML).not.toContain('M0 0L23.16')
+    expect(container.innerHTML).not.toContain('M22.9168')
   })
 })
 
 describe('BrandWordmark', () => {
-  it('can render the name artwork with or without its leading mark', () => {
+  it('can render the neutral geometric name artwork with or without its leading emblem', () => {
     const view = render(<primitives.BrandWordmark />)
     const svg = view.container.querySelector('svg')!
     expect(svg.getAttribute('width')).toBe('182')
     expect(svg.getAttribute('viewBox')).toBe('0 0 182 24')
+    expect(svg.getAttribute('aria-hidden')).toBe('true')
+    expect(svg.querySelectorAll('path')).toHaveLength(6)
+    expect(view.container.innerHTML).not.toContain('dsh-wordmark-whale-clip')
+    expect(view.container.innerHTML).not.toContain('M23.0584')
 
     view.rerender(<primitives.BrandWordmark includeMark={false} />)
     expect(svg.getAttribute('width')).toBe('156')
     expect(svg.getAttribute('viewBox')).toBe('26 0 156 24')
+    expect(svg.querySelectorAll('path')).toHaveLength(5)
   })
 })

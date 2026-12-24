@@ -1,0 +1,11 @@
+{
+  "id": "enterprise-style",
+  "name": "外观与界面",
+  "tagline": "机载办公助手内置视觉与交互定制",
+  "accent": "#0081cc",
+  "bodyAttr": "data-dsh-claude-style",
+  "package": "@deepseek-ai/enterprise-style",
+  "wiring": {
+    "id": "ui-enterprise-style"
+  }
+}

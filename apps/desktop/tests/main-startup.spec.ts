@@ -1809,20 +1809,256 @@ describe('desktop main startup', () => {
     await harness.quitCompleted.promise
   })
 
-  it('closes a Linux window through the standard quit flow without the removed close-choice dialog', async () => {
+  it.each([
+    { response: 0, action: 'minimize' as const },
+    { response: 1, action: 'quit' as const },
+  ])('shows the Linux close choice and runs the selected $action action', async ({ response, action }) => {
     vi.stubGlobal('process', { ...process, platform: 'linux' })
     const host = await readyWorkspace()
     const window = harness.windows[0]!
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response, checkboxChecked: false })
     window.close()
     expect(window.isDestroyed()).toBe(false)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    const showCall = harness.dialog.showMessageBox.mock.calls[0]!
+    expect(showCall[0]).toBe(window)
+    expect(showCall[1] as MessageBoxOptions).toEqual(expect.objectContaining({
+      type: 'question', title: en.aboutProduct, message: en.linuxCloseTitle,
+      detail: en.linuxCloseDetail, buttons: [en.linuxCloseMinimize, en.linuxCloseQuit], defaultId: 0, cancelId: -1,
+    }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(host.inspectQuit).toHaveBeenCalledOnce()
-    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    if (action === 'minimize') {
+      expect(window.minimize).toHaveBeenCalledOnce()
+      expect(harness.app.quit).not.toHaveBeenCalled()
+      expect(window.isDestroyed()).toBe(false)
+      return
+    }
     expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).toHaveBeenCalled()
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
     expect(window.hide).toHaveBeenCalledOnce()
     await host.stopping.promise
     host.exited.resolve()
     await harness.quitCompleted.promise
+  })
+
+  it('keeps the Linux window open after cancel and asks again on the next close', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: -1, checkboxChecked: false })
+    window.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.isDestroyed()).toBe(false)
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).not.toHaveBeenCalled()
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    window.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+    expect(window.minimize).toHaveBeenCalledOnce()
+  })
+
+  it.each(['win32', 'darwin'] as const)('keeps direct window close on %s without the Linux close choice', async (platform) => {
+    vi.stubGlobal('process', {
+      ...process, platform, arch: platform === 'darwin' ? 'arm64' : 'x64', resourcesPath: process.resourcesPath,
+    })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    window.close()
+    expect(harness.app.quit).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
+    expect(window.hide).toHaveBeenCalledOnce()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('reports a Linux close choice dialog failure and permits a retry', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    const failure = new Error('dialog unavailable')
+    harness.dialog.showMessageBox.mockRejectedValueOnce(failure)
+    window.close()
+    await vi.waitFor(() => {
+      expect(console.error).toHaveBeenCalledWith('desktop linux close choice: failed', failure)
+    })
+    expect(harness.dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(en.aboutProduct, en.linuxCloseFailed)
+    expect(window.isDestroyed()).toBe(false)
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).not.toHaveBeenCalled()
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    window.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+    expect(window.minimize).toHaveBeenCalledOnce()
+  })
+
+  it('focuses the pending Linux close choice instead of stacking another dialog', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    const choice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
+    window.close()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    window.show.mockClear()
+    window.focus.mockClear()
+    window.close()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    expect(window.show).toHaveBeenCalledOnce()
+    expect(window.focus).toHaveBeenCalledOnce()
+    choice.resolve({ response: 0, checkboxChecked: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.minimize).toHaveBeenCalledOnce()
+    expect(harness.app.quit).not.toHaveBeenCalled()
+  })
+
+  it('passes Linux window close straight through after powerMonitor shutdown sets sessionEnding', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    harness.powerMonitor.emit('shutdown')
+    window.close()
+    expect(window.isDestroyed()).toBe(true)
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).not.toHaveBeenCalled()
+    harness.app.quit()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).not.toHaveBeenCalled()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('passes Linux window close straight through once quitting has started', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    harness.app.quit()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
+    expect(window.hide).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    window.close()
+    expect(window.isDestroyed()).toBe(true)
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('passes Linux window close straight through after the installer owns quit', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    harness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    const preparing = harness.prepareUpdate()
+    await vi.waitFor(() => { expect(harness.platformCloseAndWait).toHaveBeenCalledOnce() })
+    await host.stopping.promise
+    host.exited.resolve()
+    await expect(preparing).resolves.toBe(true)
+    harness.dialog.showMessageBox.mockClear()
+    window.close()
+    expect(window.isDestroyed()).toBe(true)
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('blocks a Linux close choice while quit confirmation is pending', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    const inspection = Promise.withResolvers<{ activeTasks: boolean; scheduledTasks: boolean }>()
+    host.inspectQuit.mockReturnValue(inspection.promise)
+    harness.app.quit()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
+    window.close()
+    expect(window.isDestroyed()).toBe(false)
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    inspection.resolve({ activeTasks: false, scheduledTasks: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.hide).toHaveBeenCalledOnce()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
+  it('focuses an open update dialog instead of stacking a Linux close choice', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    harness.shellDialog.isOpen = true
+    window.close()
+    expect(harness.shellDialog.focus).toHaveBeenCalledOnce()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(window.isDestroyed()).toBe(false)
+  })
+
+  it('disposes the pending Linux close choice on finishQuit and ignores a late response', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    const choice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
+    window.close()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    harness.app.quit()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(host.inspectQuit).toHaveBeenCalledOnce()
+    expect(window.hide).toHaveBeenCalledOnce()
+    choice.resolve({ response: 0, checkboxChecked: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.minimize).not.toHaveBeenCalled()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+    window.close()
+    expect(window.isDestroyed()).toBe(true)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+  })
+
+  it.each([0, 1])('disposes the pending Linux close choice on installer before-quit and ignores late response %s', async (lateResponse) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    const choice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
+      .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    window.close()
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+    const preparing = harness.prepareUpdate()
+    await vi.waitFor(() => { expect(harness.platformCloseAndWait).toHaveBeenCalledOnce() })
+    await host.stopping.promise
+    host.exited.resolve()
+    await expect(preparing).resolves.toBe(true)
+    harness.app.quit()
+    expect(harness.app.quit).toHaveBeenCalledOnce()
+    choice.resolve({ response: lateResponse, checkboxChecked: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).toHaveBeenCalledOnce()
+    window.close()
+    expect(window.isDestroyed()).toBe(true)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not minimize a destroyed Linux window when a late close choice response arrives', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    await readyWorkspace()
+    const window = harness.windows[0]!
+    const choice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(choice.promise)
+    window.close()
+    window.destroy()
+    expect(window.isDestroyed()).toBe(true)
+    choice.resolve({ response: 0, checkboxChecked: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(window.minimize).not.toHaveBeenCalled()
+    expect(harness.app.quit).not.toHaveBeenCalled()
   })
 
   it('lets a cancelled window close stay open and retries on the next close', async () => {

@@ -67,6 +67,7 @@ import { DesktopBrowserGuests } from './browser-guests.ts'
 import { installDesktopShortcuts } from './keyboard.ts'
 import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
+import { DesktopLinuxCloseChoice } from './linux-close-choice.ts'
 import { DesktopTray } from './tray.ts'
 import { applicationIconPath } from './application-icon.ts'
 import { APPIMAGE_DESKTOP_ID } from './appimage-shortcut.ts'
@@ -1299,6 +1300,24 @@ async function main(): Promise<void> {
     // size directly, where the 1024 px PNG would be scaled down by GDI.
     ...(process.platform === 'win32' ? { icon: nativeImage.createFromPath(trayIconPath) } : {}),
   })
+  let linuxCloseChoiceDisposed = false
+  const linuxCloseChoice = process.platform === 'linux'
+    ? new DesktopLinuxCloseChoice({
+      locale: () => locale,
+      show: options => mainWindow !== undefined && !mainWindow.isDestroyed()
+        ? dialog.showMessageBox(mainWindow, options)
+        : dialog.showMessageBox(options),
+      focus: () => { focusPrimaryWindow() },
+      reportError: (error) => {
+        console.error('desktop linux close choice: failed', error)
+        dialog.showErrorBox(locale.messages.aboutProduct, locale.messages.linuxCloseFailed)
+      },
+    })
+    : undefined
+  const disposeLinuxCloseChoice = (): void => {
+    linuxCloseChoiceDisposed = true
+    linuxCloseChoice?.dispose()
+  }
 
   if (process.platform === 'win32' || process.platform === 'linux') {
     ipcMain.handle(DESKTOP_IPC.windowsMenu, (event, name: unknown, x: unknown, y: unknown) => {
@@ -1367,9 +1386,21 @@ async function main(): Promise<void> {
     shortcuts.attach(window)
     window.on('focus', automaticCheck)
     window.on('close', (event) => {
-      if (quitting || shellInstallerOwnsQuit || sessionEnding) return
+      if (quitting || shellInstallerOwnsQuit || sessionEnding || window.isDestroyed()) return
+      if (linuxCloseChoice !== undefined && linuxCloseChoiceDisposed) return
       event.preventDefault()
+      if (quitConfirmation.isPending) return
       if (updateDialog.isOpen) { updateDialog.focus(); return }
+      if (linuxCloseChoice !== undefined) {
+        const mayAct = (): boolean => !quitting && !shellInstallerOwnsQuit && !sessionEnding
+          && !linuxCloseChoiceDisposed && !quitConfirmation.isPending
+          && !updateDialog.isOpen && !window.isDestroyed()
+        linuxCloseChoice.close({
+          minimize: () => { if (mayAct()) window.minimize() },
+          quit: () => { if (mayAct()) app.quit() },
+        })
+        return
+      }
       app.quit()
     })
     if (process.platform === 'win32') {
@@ -1466,6 +1497,7 @@ async function main(): Promise<void> {
     shuttingDown = true
     updateJournal?.action('quit-requested')
     quitConfirmation.dispose()
+    disposeLinuxCloseChoice()
     tray?.dispose()
     if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.hide()
     updateSchedule.dispose()
@@ -1485,6 +1517,7 @@ async function main(): Promise<void> {
     if (shellInstallerOwnsQuit) {
       shuttingDown = true
       quitConfirmation.dispose()
+      disposeLinuxCloseChoice()
       updateJournal?.action('quit-requested')
       tray?.dispose()
       updateDialog.dispose()

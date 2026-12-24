@@ -39,7 +39,7 @@ kind: "package-reference"
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `discoveryTimeoutMs` | `3000` | 完整模型列表请求的截止时间。 |
+| `discoveryTimeoutMs` | `10000` | 完整模型列表请求的截止时间。 |
 | `providerId` / `displayName` | `intranet` / `机载` | 唯一路由 id 与选择器标签。 |
 | `refreshIntervalMs` | `180000` | 从刷新成功到下一次定时拉取的间隔，单位为毫秒。 |
 | `probeInitialBackoffMs` / `probeMaxBackoffMs` | `5000` / `1800000` | 首次重试的等待时间和最大等待时间，单位为毫秒。每次连续失败后等待时间翻倍，同时受最大等待时间和正常刷新间隔限制。探测成功即更新目录并恢复正常调度。 |

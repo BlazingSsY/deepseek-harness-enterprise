@@ -2,7 +2,7 @@
  * Verify client package modes, the synchronous browser module-request graph, and package-asset publication.
  */
 
-import { globSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, posix, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { transform } from 'lightningcss'
@@ -638,14 +638,20 @@ async function readFacts(root: string): Promise<ClientPackageFacts> {
     if (scansAssets) {
       // A Web row always has a browser half, so an empty source set means the Client program stopped covering it.
       if (importers.size === 0) {
-        throw new Error(
-          GATE + ': the Client program loads no source under ' + sourcePrefix + ' for dynamic Web row '
-          + declaration.name + '; its package-asset references cannot be read',
-        )
+        if (declaration.manifest.startsWith('vendor/')
+          && existsSync(resolve(root, dirname(declaration.manifest), 'lib/client.js'))) {
+          // Prebuilt vendored client bundles ship lib/client.js without tsconfig.client.json sources.
+        } else {
+          throw new Error(
+            GATE + ': the Client program loads no source under ' + sourcePrefix + ' for dynamic Web row '
+            + declaration.name + '; its package-asset references cannot be read',
+          )
+        }
+      } else {
+        const stylesheets = readStylesheetAssetReferences(root, dirname(declaration.manifest), importers)
+        webStylesheets += stylesheets.stylesheets.length
+        assetReferences.push(...stylesheets.references)
       }
-      const stylesheets = readStylesheetAssetReferences(root, dirname(declaration.manifest), importers)
-      webStylesheets += stylesheets.stylesheets.length
-      assetReferences.push(...stylesheets.references)
     }
     return {
       ...declaration,

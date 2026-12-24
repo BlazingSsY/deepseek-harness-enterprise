@@ -16,6 +16,26 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 
+type IntranetModelsRemote = Partial<Pick<ClientContext['remote'], 'intranetModels'>>['intranetModels']
+
+interface OptionalIntranetContext {
+  get?(name: 'remote.intranetModels'): IntranetModelsRemote
+  reflect?: Pick<ClientContext['reflect'], 'props'>
+  remote: Partial<Pick<ClientContext['remote'], 'intranetModels'>>
+}
+
+/**
+ * Resolve the optional intranet models remote without requiring it in inject.
+ * @param ctx - calling plugin context, which may provide the dotted service.
+ * @returns the intranet models remote when mounted or present on a legacy mock.
+ */
+function resolveIntranetModels(ctx: OptionalIntranetContext): IntranetModelsRemote {
+  const provided = ctx.get?.('remote.intranetModels')
+  if (provided !== undefined) return provided
+  if (ctx.reflect?.props['remote.intranetModels'] !== undefined) return undefined
+  return ctx.remote.intranetModels
+}
+
 /**
  * Any route key walks a dict schema to the same profile node, so the lookup
  * names one that cannot collide with a configured route.
@@ -261,8 +281,14 @@ export class ModelsSettingsStore {
    */
   async retryEnterpriseCatalog(): Promise<void> {
     if (this.enterpriseMode) {
-      const remote: Partial<Pick<typeof this.ctx.remote, 'intranetModels'>> = this.ctx.remote
-      if (remote.intranetModels !== undefined) await remote.intranetModels.refresh()
+      const intranetModels = resolveIntranetModels(this.ctx)
+      if (intranetModels !== undefined) {
+        try {
+          await intranetModels.refresh()
+        } catch {
+          /* 刷新失败仍继续重拉当前目录以呈现准确状态 */
+        }
+      }
     }
     await this.load()
   }

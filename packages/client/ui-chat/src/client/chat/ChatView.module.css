@@ -284,30 +284,51 @@
   overflow: hidden;
 }
 
-.runningWhaleAnimated {
-  display: none;
-  position: absolute;
-  inset: 0;
+.runningGlyph {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.runningWhaleStill {
-  display: initial;
+.runningArcs {
+  transform-box: view-box;
+  transform-origin: 8px 8px;
 }
 
-@supports (mask-mode: alpha) and (mask-image: url('')) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .runningWhaleAnimated {
-      display: block;
-      background: currentColor;
-      mask: url('../assets/running-whale@2x.png') center / 100% 100% no-repeat;
-      mask-mode: alpha;
-      /* Keep animated-mask repaints on an icon-sized composited layer. */
-      will-change: transform;
-    }
+.runningPulse {
+  transform-box: view-box;
+  transform-origin: 11.8px 12.1px;
+  opacity: 0.55;
+}
 
-    .runningWhaleStill {
-      display: none;
-    }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .runningArcs {
+    animation: running-arcs-turn 1.4s linear infinite;
+  }
+
+  .runningPulse {
+    animation: running-pulse-blip 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes running-arcs-turn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes running-pulse-blip {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.72);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 

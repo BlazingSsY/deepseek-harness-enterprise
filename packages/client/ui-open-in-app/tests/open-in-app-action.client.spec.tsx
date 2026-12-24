@@ -76,6 +76,17 @@ describe('OpenInAppAction visibility', () => {
     }
   })
 
+  it('silently filters the legacy github application id from the Host list', () => {
+    const single = render(<OpenInAppAction {...bench({ apps: ['github'], absolutePath: '/w' }).props} />)
+    expect(single.container.innerHTML).toBe('')
+    cleanup()
+
+    render(<OpenInAppAction {...bench({ apps: ['github', 'finder', 'cursor'], absolutePath: '/w' }).props} />)
+    fireEvent.click(screen.getByRole('button', { name: zh['path.more'] }))
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['访达（默认）', 'Cursor'])
+    expect(screen.queryByText(/GitHub/)).toBeNull()
+  })
+
   it('shows the remembered choice, falling back to the first available app when it is gone', () => {
     render(<OpenInAppAction {...bench({ apps: ['finder', 'cursor'], choice: 'cursor', absolutePath: '/w' }).props} />)
     expect(screen.getByRole('button', { name: t('open.title', { app: zh['app.cursor'] }) }).querySelector('img')?.getAttribute('src')).toBe('open-in-app/icon/cursor')

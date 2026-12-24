@@ -57,6 +57,16 @@ describe('OpenInAppController launching', () => {
     expect(controller.currentApp()).toBeUndefined()
   })
 
+  it('silently filters the legacy github application id returned by the Host', () => {
+    const controller = new OpenInAppController()
+    controller.apps.set(['github', 'finder'])
+    expect(controller.currentApp()).toBe('finder')
+    controller.choose('github')
+    expect(controller.currentApp()).toBe('finder')
+    controller.apps.set(['github'])
+    expect(controller.currentApp()).toBeUndefined()
+  })
+
   it('shares the busy operation across gestures and captures its app and directory', async () => {
     let finish!: (response: Response) => void
     const fetcher = vi.fn((_input: string | URL, _init?: RequestInit) => new Promise<Response>((resolve) => { finish = resolve }))

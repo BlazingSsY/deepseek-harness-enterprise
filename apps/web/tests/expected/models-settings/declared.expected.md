@@ -2,6 +2,9 @@
   - text: 设置
   - navigation:
     - button "通用设置"
+    - button "外观与色调"
+    - button "主窗口与侧栏"
+    - button "动效与渲染"
     - button "模型"
     - button "已归档会话"
   - button "关闭"

@@ -152,7 +152,7 @@ describe('web e2e: plugin configuration pages', () => {
     const save = panel.getByRole('button', { name: '保存', exact: true })
     expect(await toggle.getAttribute('aria-checked')).toBe('false')
     expect(await panel.getByRole('link', { name: '网页搜索与抓取指南', exact: true }).getAttribute('href'))
-      .toBe('https://api-docs.deepseek.com/zh-cn/guides/search')
+      .toBe('https://docs.internal/guides/search')
     expect(await panel.getByLabel('Messages API 基础地址', { exact: true }).count()).toBe(1)
     expect(await maxUses.inputValue()).toBe('5')
     expect(await endpoint.inputValue()).toBe('')

@@ -1,6 +1,6 @@
 /** Resolve direct third-party browser inputs through the shipping build configurations, without emitting files. */
 
-import { globSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -89,6 +89,12 @@ async function collectClientBundles(
   for (const [manifestPath, manifest] of manifests) {
     if (manifest.private === true || manifest.dsh?.client === undefined) continue
     const dir = dirname(manifestPath)
+    const tsdownConfigPath = resolve(dir, 'tsdown.config.ts')
+    const isVendoredDir = dir.replaceAll('\\', '/').startsWith(`${root.replaceAll('\\', '/')}/vendor/`)
+    if (!existsSync(tsdownConfigPath) && isVendoredDir && existsSync(resolve(dir, 'lib/client.js'))) {
+      // Prebuilt vendored client bundles ship lib/client.js and carry their own THIRD_PARTY_NOTICES.
+      continue
+    }
     const loaded = await import(pathToFileURL(resolve(dir, 'tsdown.config.ts')).href) as { default: UserConfigExport }
     const factory = await loaded.default
     const configured = typeof factory === 'function' ? await factory({ env: {} }, { ci: false }) : factory

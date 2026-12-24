@@ -1158,14 +1158,15 @@ class CaptureSocket extends Duplex {
 
 async function startMiniHostedServer(
   db: unknown,
-  manager: Record<string, unknown>,
+  manager: HostedWebManager | Record<string, unknown>,
   logger?: { warn: (...args: unknown[]) => void },
+  clock: () => number = () => START,
 ): Promise<{
   origin: string
   bundle: ReturnType<typeof hostedWebRoutes>
   close: () => Promise<void>
 }> {
-  const bundle = hostedWebRoutes(db as never, manager as never, 2048, () => START, logger)
+  const bundle = hostedWebRoutes(db as never, manager as never, 2048, clock, logger)
   const server = createServer((req, res) => {
     const pathname = new URL(req.url as string, 'http://x').pathname
     const route = pathname === '/app' ? bundle.httpRoutes[0] : bundle.httpRoutes[1]
@@ -2457,5 +2458,369 @@ describe('Hosted web manager lifecycle edge coverage', () => {
     await stopFailHarness.manager.ensureInstance(stopFailHarness.userId)
     await stopFailHarness.manager.terminateUser(stopFailHarness.userId)
     expect(stopLogs.some(args => args[0] === 'Failed to stop hosted web instance cleanly')).toBe(true)
+  }, 20_000)
+})
+
+describe('Hosted web lazy refresh-token re-seeding', () => {
+  it('resolves the seed callback only on cold start, reusing starting and running instances without reseeding', async () => {
+    const stub = createStubLauncher()
+    const gate = Promise.withResolvers<undefined>()
+    let gated = true
+    const launcher: HostedWebLauncher = async (context) => {
+      if (gated) {
+        gated = false
+        await gate.promise
+      }
+      return stub.launcher(context)
+    }
+    const harness = await createManagerHarness({ launcher, config: { idleTimeoutMs: 1_000 } })
+    onTestFinished(() => harness.cleanup())
+    const seed = {
+      profile: {
+        userId: harness.userId,
+        username: 'lazyseed',
+        displayName: 'Lazy Seed',
+        employeeNo: 'E100',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 4_102_000_000_000,
+    }
+    const resolveSeed = vi.fn(() => seed)
+
+    const first = harness.manager.ensureInstance(harness.userId, resolveSeed)
+    const concurrent = harness.manager.ensureInstance(harness.userId, resolveSeed)
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+    gate.resolve(undefined)
+    const firstHandle = await first
+    expect((await concurrent).port).toBe(firstHandle.port)
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+
+    const credentialsPath = firstHandle.workspace.credentialsPath
+    const firstToken = /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(credentialsPath, 'utf8'))?.[1]
+    expect(firstToken).toBeDefined()
+    const firstHash = createHash('sha256').update(firstToken ?? '').digest('hex')
+    const running = await harness.manager.ensureInstance(harness.userId, resolveSeed)
+    expect(running.port).toBe(firstHandle.port)
+    expect(stub.records).toHaveLength(1)
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+    expect(/refreshToken:\s*"([^"]+)"/u.exec(readFileSync(credentialsPath, 'utf8'))?.[1]).toBe(firstToken)
+
+    harness.advance(2_000)
+    expect(await harness.manager.reapIdleInstances()).toEqual([harness.userId])
+    const revoked = harness.db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(firstHash) as
+      { revoked_at: number | null } | undefined
+    expect(revoked?.revoked_at).not.toBeNull()
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+
+    await harness.manager.ensureInstance(harness.userId, resolveSeed)
+    expect(resolveSeed).toHaveBeenCalledTimes(2)
+    const secondToken = /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(credentialsPath, 'utf8'))?.[1]
+    expect(secondToken).toBeDefined()
+    expect(secondToken).not.toBe(firstToken)
+    const secondHash = createHash('sha256').update(secondToken ?? '').digest('hex')
+    const active = harness.db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(secondHash) as
+      { revoked_at: number | null } | undefined
+    expect(active).toBeDefined()
+    expect(active?.revoked_at).toBeNull()
+  }, 20_000)
+
+  async function directHostedHarness() {
+    const f = await hostedFixture({ idleTimeoutMs: 1_000 })
+    const db = new DatabaseSync(f.dbPath)
+    let now = START
+    const stub = createStubLauncher()
+    const manager = new HostedWebManager(
+      db,
+      {
+        dataDir: f.root,
+        idleTimeoutMs: 1_000,
+        gatewayBaseUrl: 'https://harness.jz',
+        launcher: stub.launcher,
+      },
+      f.root,
+      () => now,
+    )
+    const mini = await startMiniHostedServer(db, manager, undefined, () => now)
+    onTestFinished(async () => {
+      try { await mini.close() } finally {
+        try { await manager.close() } finally { db.close() }
+      }
+    })
+    return {
+      f,
+      db,
+      stub,
+      manager,
+      mini,
+      advance(ms: number) { now += ms },
+    }
+  }
+
+  async function createMiniSession(
+    f: Awaited<ReturnType<typeof hostedFixture>>,
+    mini: Awaited<ReturnType<typeof directHostedHarness>>['mini'],
+    user: { accessToken: string; userId: string },
+  ) {
+    const res = await fetch(mini.origin + '/app/session', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${user.accessToken}`,
+        'x-dsh-client-key': f.clientKey,
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+    expect(res.status).toBe(200)
+    return extractCookiePair(res.headers.get('set-cookie'))
+  }
+
+  function credentialsToken(root: string, userId: string): string | undefined {
+    const path = join(root, 'users', userId, 'home', '.credentials.yaml')
+    return /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(path, 'utf8'))?.[1]
+  }
+
+  function revokedAt(db: DatabaseSync, token: string): number | null | undefined {
+    const hash = createHash('sha256').update(token).digest('hex')
+    const row = db.prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ?').get(hash) as
+      { revoked_at: number | null } | undefined
+    return row?.revoked_at
+  }
+
+  it('rotates a fresh hosted refresh token after idle reaping for HTTP /app/* and WS upgrade with the same cookie', async () => {
+    const h = await directHostedHarness()
+    const u1 = await h.f.loginUser('u1')
+    const cookie = await createMiniSession(h.f, h.mini, u1)
+    expect(h.stub.records).toHaveLength(1)
+    const firstToken = credentialsToken(h.f.root, u1.userId)
+    expect(firstToken).toBeDefined()
+    expect(revokedAt(h.db, firstToken ?? '')).toBeNull()
+
+    const running = await fetch(h.mini.origin + '/app/api/ping', { headers: { cookie } })
+    expect(running.status).toBe(200)
+    expect(h.stub.records).toHaveLength(1)
+    expect(credentialsToken(h.f.root, u1.userId)).toBe(firstToken)
+
+    h.advance(5_000)
+    expect(await h.manager.reapIdleInstances()).toEqual([u1.userId])
+    expect(revokedAt(h.db, firstToken ?? '')).not.toBeNull()
+
+    const afterReapHttp = await fetch(h.mini.origin + '/app/api/ping', { headers: { cookie } })
+    expect(afterReapHttp.status).toBe(200)
+    expect(h.stub.records).toHaveLength(2)
+    const secondToken = credentialsToken(h.f.root, u1.userId)
+    expect(secondToken).toBeDefined()
+    expect(secondToken).not.toBe(firstToken)
+    expect(revokedAt(h.db, secondToken ?? '')).toBeNull()
+
+    h.advance(5_000)
+    expect(await h.manager.reapIdleInstances()).toEqual([u1.userId])
+    expect(revokedAt(h.db, secondToken ?? '')).not.toBeNull()
+
+    const wsClient = new CaptureSocket()
+    const wsReq = {
+      method: 'GET',
+      url: '/app/api/remote.mux',
+      headers: {
+        cookie,
+        host: '127.0.0.1',
+        origin: 'https://harness.jz',
+      },
+      rawHeaders: [
+        'Host', '127.0.0.1',
+        'Cookie', cookie,
+        'Origin', 'https://harness.jz',
+        'Upgrade', 'websocket',
+        'Connection', 'Upgrade',
+        'Sec-WebSocket-Key', 'dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version', '13',
+      ],
+      socket: wsClient,
+    }
+    await h.mini.bundle.upgradeRoute.handler(wsReq as never, wsClient, Buffer.alloc(0))
+    await waitUntil(() => h.stub.records[2]?.receivedWs.length === 1)
+    expect(wsClient.text()).toContain('101 Switching Protocols')
+    expect(h.stub.records).toHaveLength(3)
+    const thirdToken = credentialsToken(h.f.root, u1.userId)
+    expect(thirdToken).toBeDefined()
+    expect(thirdToken).not.toBe(secondToken)
+    expect(revokedAt(h.db, thirdToken ?? '')).toBeNull()
+    wsClient.destroy()
+  }, 20_000)
+
+  it('rejects disabled and logged-out cookies after reaping without launching or seeding credentials', async () => {
+    const h = await directHostedHarness()
+    const u1 = await h.f.loginUser('u1')
+    const cookie1 = await createMiniSession(h.f, h.mini, u1)
+    const firstToken = credentialsToken(h.f.root, u1.userId)
+    h.advance(5_000)
+    expect(await h.manager.reapIdleInstances()).toEqual([u1.userId])
+    h.f.execSql(`UPDATE users SET status = 'disabled' WHERE id = '${u1.userId}'`)
+    const tokenCount = h.db.prepare('SELECT count(*) AS count FROM refresh_tokens').get() as { count: number }
+    const launches = h.stub.records.length
+
+    const disabled = await fetch(h.mini.origin + '/app/api/ping', { headers: { cookie: cookie1 } })
+    expect(disabled.status).toBe(401)
+    expect(disabled.headers.get('x-dsh-hosted-auth')).toBe('required')
+    expect(h.stub.records).toHaveLength(launches)
+    expect(credentialsToken(h.f.root, u1.userId)).toBe(firstToken)
+    expect(h.db.prepare('SELECT count(*) AS count FROM refresh_tokens').get()).toEqual(tokenCount)
+
+    const u2 = await h.f.loginUser('u2')
+    const cookie2 = await createMiniSession(h.f, h.mini, u2)
+    const secondToken = credentialsToken(h.f.root, u2.userId)
+    const logout = await fetch(h.mini.origin + '/app/session/logout', {
+      method: 'POST',
+      headers: { cookie: cookie2 },
+    })
+    expect(logout.status).toBe(200)
+    const activeLaunches = h.stub.records.length
+    const activeTokenCount = h.db.prepare('SELECT count(*) AS count FROM refresh_tokens').get() as { count: number }
+
+    const loggedOut = await fetch(h.mini.origin + '/app/api/ping', { headers: { cookie: cookie2 } })
+    expect(loggedOut.status).toBe(401)
+    expect(loggedOut.headers.get('x-dsh-hosted-auth')).toBe('required')
+    expect(h.stub.records).toHaveLength(activeLaunches)
+    expect(credentialsToken(h.f.root, u2.userId)).toBe(secondToken)
+    expect(h.db.prepare('SELECT count(*) AS count FROM refresh_tokens').get()).toEqual(activeTokenCount)
+  }, 20_000)
+
+  it('deduplicates 10 concurrent cold starts at capacity without double eviction or reseeding', async () => {
+    const userOld = 'usr_' + '1'.repeat(16)
+    const userNew = 'usr_' + '2'.repeat(16)
+    const stub = createStubLauncher()
+    const stopGate = Promise.withResolvers<undefined>()
+    const spawnGate = Promise.withResolvers<undefined>()
+    let evictedCount = 0
+    let thirdSpawns = 0
+    const launcher: HostedWebLauncher = async (context) => {
+      if (context.userId !== userOld && context.userId !== userNew) {
+        thirdSpawns += 1
+        await spawnGate.promise
+      }
+      const launched = await stub.launcher(context)
+      if (context.userId === userOld) {
+        return {
+          ...launched,
+          async stop() {
+            evictedCount += 1
+            await stopGate.promise
+            await launched.stop()
+          },
+        }
+      }
+      return launched
+    }
+    const harness = await createManagerHarness({ launcher, config: { maxInstances: 2 } })
+    onTestFinished(() => harness.cleanup())
+    const userCold = harness.userId
+    const seed = {
+      profile: {
+        userId: userCold,
+        username: 'coldstart',
+        displayName: 'Cold Start',
+        employeeNo: 'E301',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 4_102_000_000_000,
+    }
+    const resolveSeed = vi.fn(() => seed)
+
+    await harness.manager.ensureInstance(userOld)
+    harness.advance(1_000)
+    await harness.manager.ensureInstance(userNew)
+    expect(harness.manager.activeInstanceCount).toBe(2)
+
+    const requests = Array.from({ length: 10 }, () => harness.manager.ensureInstance(userCold, resolveSeed))
+    await waitUntil(() => evictedCount === 1)
+    stopGate.resolve(undefined)
+    await waitUntil(() => thirdSpawns === 1)
+    spawnGate.resolve(undefined)
+
+    const handles = await Promise.all(requests)
+    expect(handles).toHaveLength(10)
+    const first = handles[0]
+    expect(first).toBeDefined()
+    if (first === undefined) throw new Error('expected handle')
+    for (const handle of handles) {
+      expect(handle).toBe(first)
+      expect(handle.port).toBe(first.port)
+      expect(handle.workspace.userRootDir).toBe(first.workspace.userRootDir)
+    }
+
+    expect(evictedCount).toBe(1)
+    expect(stub.records.find(record => record.userId === userOld)?.stopped).toBe(true)
+    expect(stub.records.find(record => record.userId === userNew)?.stopped).toBe(false)
+    expect(thirdSpawns).toBe(1)
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+    expect(harness.manager.activeInstanceCount).toBe(2)
+
+    const tokenRows = harness.db.prepare(
+      'SELECT token_hash, revoked_at FROM refresh_tokens WHERE user_id = ?',
+    ).all(userCold) as Array<{ token_hash: string; revoked_at: number | null }>
+    expect(tokenRows).toHaveLength(1)
+    expect(tokenRows[0]?.revoked_at).toBeNull()
+    const writtenToken = /refreshToken:\s*"([^"]+)"/u.exec(readFileSync(first.workspace.credentialsPath, 'utf8'))?.[1]
+    expect(writtenToken).toBeDefined()
+    expect(createHash('sha256').update(writtenToken ?? '').digest('hex')).toBe(tokenRows[0]?.token_hash)
+
+    const pendingMap = (harness.manager as unknown as { pendingEnsures: Map<string, Promise<unknown>> }).pendingEnsures
+    expect(pendingMap.size).toBe(0)
+  }, 20_000)
+
+  it('clears pendingEnsures on failed cold start at capacity so subsequent retries succeed', async () => {
+    const userOld = 'usr_' + '3'.repeat(16)
+    const userNew = 'usr_' + '4'.repeat(16)
+    const stub = createStubLauncher()
+    let failOnce = true
+    let coldSpawns = 0
+    const launcher: HostedWebLauncher = async (context) => {
+      if (context.userId !== userOld && context.userId !== userNew) {
+        coldSpawns += 1
+        await Promise.resolve()
+        if (failOnce) {
+          failOnce = false
+          throw new Error('simulated cold start failure at capacity')
+        }
+      }
+      return stub.launcher(context)
+    }
+    const harness = await createManagerHarness({ launcher, config: { maxInstances: 2 } })
+    onTestFinished(() => harness.cleanup())
+    const userCold = harness.userId
+    const seed = {
+      profile: {
+        userId: userCold,
+        username: 'retrycold',
+        displayName: 'Retry Cold',
+        employeeNo: 'E302',
+        company: '单位',
+        department: '部门',
+      },
+      refreshExpiresAt: 4_102_000_000_000,
+    }
+    const resolveSeed = vi.fn(() => seed)
+
+    await harness.manager.ensureInstance(userOld)
+    harness.advance(1_000)
+    await harness.manager.ensureInstance(userNew)
+
+    const failedResults = await Promise.allSettled(
+      Array.from({ length: 5 }, () => harness.manager.ensureInstance(userCold, resolveSeed)),
+    )
+    expect(failedResults.every(result => result.status === 'rejected')).toBe(true)
+    expect(coldSpawns).toBe(1)
+    expect(resolveSeed).toHaveBeenCalledTimes(1)
+    const pendingMap = (harness.manager as unknown as { pendingEnsures: Map<string, Promise<unknown>> }).pendingEnsures
+    expect(pendingMap.size).toBe(0)
+
+    const recovered = await harness.manager.ensureInstance(userCold, resolveSeed)
+    expect(recovered.userId).toBe(userCold)
+    expect(coldSpawns).toBe(2)
+    expect(resolveSeed).toHaveBeenCalledTimes(2)
+    expect(stub.records.find(record => record.userId === userOld)?.stopped).toBe(true)
+    expect(stub.records.find(record => record.userId === userNew)?.stopped).toBe(false)
+    expect(pendingMap.size).toBe(0)
   }, 20_000)
 })

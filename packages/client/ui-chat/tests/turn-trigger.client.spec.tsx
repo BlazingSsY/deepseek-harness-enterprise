@@ -32,7 +32,7 @@ describe('Turn trigger notices', () => {
     [{ kind: 'agent-message' }, 'agent', 'Task message received'],
     [{ kind: 'team-message' }, 'team', 'Team message received'],
     [{ kind: 'subagent-settled' }, 'subagent', 'Subtask status updated'],
-    [{ kind: 'webhook', provider: 'github' }, 'github', 'GitHub event received'],
+    [{ kind: 'webhook', provider: 'github' }, 'github', 'Repository event received'],
     [{ kind: 'webhook', provider: 'custom' }, 'webhook', 'External event received'],
     [{ kind: 'custom-extension' }, 'request', 'Execution requested'],
   ] as const)('presents the recorded %j source', (source, icon, title) => {

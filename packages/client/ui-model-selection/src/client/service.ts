@@ -51,7 +51,19 @@ export class ModelDirectoryResolver extends Service {
     this.catalog = new ModelCatalogDirectory(ctx)
     void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
     ctx.on('connection/reset', () => {
+      const previous = this.catalog.store.getSnapshot()
       this.catalog.resetGeneration()
+      if (
+        this.catalog.hasIntranetRemote()
+        && (
+          previous.status === 'error'
+          || previous.value === null
+          || previous.value.groups.length === 0
+          || (previous.value.catalogStatus !== undefined && previous.value.catalogStatus !== 'ok')
+        )
+      ) {
+        void this.catalog.refreshIntranet().catch(() => undefined)
+      }
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
     ctx.remote.$on('llm/adapters-updated', () => { void this.catalog.refresh().catch(() => undefined) })

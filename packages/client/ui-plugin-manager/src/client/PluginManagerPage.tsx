@@ -1097,9 +1097,9 @@ function InstallDialog({
       <Modal
         open={install.open}
         onClose={onClose}
-        title={t(install.failure?.kind === 'timeout' ? 'installGithubTimeoutTitle' : 'installGithubFailedTitle')}
+        title={t(install.failure?.kind === 'timeout' ? 'installRepositoryTimeoutTitle' : 'installRepositoryFailedTitle')}
         closeLabel={t('close')}
-        description={t('installGithubFailedDescription')}
+        description={t('installRepositoryFailedDescription')}
         footer={(
           <>
             <Button variant="outline" onClick={onClose}>{t('cancel')}</Button>
@@ -1112,7 +1112,7 @@ function InstallDialog({
                 onUseGithubMirror()
               }}
             >
-              {t(anotherWay ? 'installTryAnotherWay' : 'installUseGithubMirror')}
+              {t(anotherWay ? 'installTryAnotherWay' : 'installUseMirror')}
             </Button>
           </>
         )}

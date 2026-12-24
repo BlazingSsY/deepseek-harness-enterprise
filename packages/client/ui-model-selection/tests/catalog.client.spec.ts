@@ -1,4 +1,4 @@
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ModelCatalog, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
@@ -401,6 +401,37 @@ describe('ModelCatalogDirectory coalesced refresh and status propagation', () =>
     expect(modelCatalog).toHaveBeenCalledTimes(3)
   })
 
+  it('skips awaiting a catalog reload that finished before the manual intranet refresh resolves', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let currentCatalog = enterpriseCatalog(['A'], 'A', undefined, 'ok')
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: currentCatalog }))
+    const refreshDeferred = Promise.withResolvers<{ ok: true; value: { modelCount: number } }>()
+    const refreshIntranet = vi.fn(() => refreshDeferred.promise)
+    const remote = new TestRemote(ctx, {
+      session: { modelCatalog },
+      intranetModels: { refresh: refreshIntranet },
+    })
+    const catalogDir = new ModelCatalogDirectory(ctx)
+    ctx.remote.$on('llm/models-updated', () => { void catalogDir.refresh() })
+    await catalogDir.load()
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+
+    const pending = catalogDir.refreshIntranet()
+    expect(refreshIntranet).toHaveBeenCalledTimes(1)
+    currentCatalog = enterpriseCatalog(['A', 'B'], 'A', undefined, 'ok')
+    remote.emit('llm/models-updated', ['intranet'])
+    await vi.waitFor(() => {
+      expect(catalogDir.store.getSnapshot().status).toBe('ready')
+    })
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+
+    refreshDeferred.resolve({ ok: true, value: { modelCount: 2 } })
+    await pending
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+    expect(catalogDir.store.getSnapshot().value).toEqual(currentCatalog)
+  })
+
   it('handles manual refresh without intranetModels and propagates refresh errors while syncing catalogStatus', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
@@ -482,5 +513,207 @@ describe('ModelCatalogDirectory coalesced refresh and status propagation', () =>
     refreshRemote.resolve({ ok: true, value: { modelCount: 1 } })
     await expect(pending).resolves.toBeUndefined()
     expect(catalogDir.store.getSnapshot().status).toBe('error')
+  })
+})
+
+class TracedRemote extends Service {
+  private readonly listeners = new Map<string, Set<(...args: never[]) => void>>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'remote')
+  }
+
+  $on(event: string, listener: (...args: never[]) => void): () => void {
+    const listeners = this.listeners.get(event) ?? new Set()
+    this.listeners.set(event, listeners)
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+}
+
+async function tracedCatalog(options: {
+  modelCatalog: () => Promise<unknown>
+  intranetModels?: { refresh: () => Promise<unknown> }
+}) {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  new TracedRemote(ctx)
+  ctx.provide('remote.session', { modelCatalog: options.modelCatalog })
+  if (options.intranetModels !== undefined) ctx.provide('remote.intranetModels', options.intranetModels)
+  let catalogDir!: ModelCatalogDirectory
+  const fiber = ctx.plugin({
+    inject: ['remote', 'remote.session'],
+    apply(scope: Context) {
+      catalogDir = new ModelCatalogDirectory(scope)
+    },
+  })
+  await fiber.await()
+  return { ctx, catalogDir }
+}
+
+describe('ModelCatalogDirectory with a real Cordis dotted intranetModels service', () => {
+  it('refreshes through remote.intranetModels without injecting it', async () => {
+    let current = enterpriseCatalog(['A'], 'A', undefined, 'never-fetched')
+    const refresh = vi.fn(async () => {
+      current = enterpriseCatalog(['A', 'B'], 'A', undefined, 'ok')
+      return { ok: true as const, value: { modelCount: 2 } }
+    })
+    const { catalogDir } = await tracedCatalog({
+      modelCatalog: async () => ({ ok: true as const, value: current }),
+      intranetModels: { refresh },
+    })
+    await catalogDir.load()
+    expect(catalogDir.store.getSnapshot().value?.catalogStatus).toBe('never-fetched')
+
+    await catalogDir.refreshIntranet()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(catalogDir.store.getSnapshot().value?.groups[0]?.models.map(model => model.id)).toEqual(['A', 'B'])
+  })
+
+  it('retains the last catalog and rejects when the gateway refresh fails', async () => {
+    const current = enterpriseCatalog(['A'], 'A', undefined, 'ok')
+    const refresh = vi.fn(async () => ({
+      ok: false as const,
+      error: new RemoteError('intranet/refresh-failed', 'gateway unreachable', {}),
+    }))
+    const { catalogDir } = await tracedCatalog({
+      modelCatalog: async () => ({ ok: true as const, value: current }),
+      intranetModels: { refresh },
+    })
+    await catalogDir.load()
+    const previous = catalogDir.store.getSnapshot().value
+
+    await expect(catalogDir.refreshIntranet()).rejects.toThrow('intranet/refresh-failed')
+
+    expect(catalogDir.store.getSnapshot()).toMatchObject({ value: previous, status: 'ready' })
+    expect(catalogDir.store.getSnapshot().value?.groups[0]?.models.map(model => model.id)).toEqual(['A'])
+  })
+
+  it('does not read the remote property when Cordis declares the service but get returns undefined', async () => {
+    const modelCatalog = vi.fn(async () => ({
+      ok: true as const,
+      value: enterpriseCatalog(['A'], 'A', undefined, 'ok'),
+    }))
+    const ctx = {
+      get: () => undefined,
+      reflect: { props: { 'remote.intranetModels': { type: 'service' } } },
+      remote: {
+        session: { modelCatalog },
+        get intranetModels(): never { throw new Error('unsafe remote read') },
+      },
+    } as never
+    const subject = new ModelCatalogDirectory(ctx)
+
+    await subject.refreshIntranet()
+
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to a plain legacy mock remote when ctx.get and ctx.reflect are absent', async () => {
+    let current = enterpriseCatalog(['A'], 'A', undefined, 'ok')
+    const refresh = vi.fn(async () => {
+      current = enterpriseCatalog(['A', 'B'], 'A', undefined, 'ok')
+      return { ok: true as const, value: { modelCount: 2 } }
+    })
+    const modelCatalog = vi.fn(async () => ({ ok: true as const, value: current }))
+    const ctx = {
+      remote: {
+        session: { modelCatalog },
+        intranetModels: { refresh },
+      },
+    } as never
+    const subject = new ModelCatalogDirectory(ctx)
+    await subject.load()
+
+    await subject.refreshIntranet()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(subject.store.getSnapshot().value?.groups[0]?.models.map(model => model.id)).toEqual(['A', 'B'])
+  })
+})
+
+describe('ModelDirectoryResolver connection/reset self-healing', () => {
+  const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+
+  async function resolverHarness(response: () => Promise<unknown>, options: { intranet?: boolean } = {}) {
+    const modelCatalog = vi.fn(response)
+    const refresh = vi.fn(async () => ({ ok: true as const, value: { modelCount: 1 } }))
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    if (options.intranet === false) {
+      new TestRemote(ctx, { session: { modelCatalog } })
+    } else {
+      new TestRemote(ctx, { session: { modelCatalog }, intranetModels: { refresh } })
+    }
+    const resolver = new ModelDirectoryResolver(ctx)
+    await flush()
+    return { ctx, resolver, modelCatalog, refresh }
+  }
+
+  it.each([
+    ['empty ready catalog', () => Promise.resolve({ ok: true as const, value: enterpriseCatalog([], null, undefined, 'never-fetched') })],
+    ['failed catalog status', () => Promise.resolve({ ok: false as const, error: new RemoteError('gateway/internal', 'offline', {}) })],
+    ['non-ok status with groups', () => Promise.resolve({ ok: true as const, value: enterpriseCatalog(['A'], 'A', undefined, 'invalid-client-config') })],
+  ])('silently refreshes the intranet catalog after connection/reset for %s', async (_name, response) => {
+    const { ctx, refresh } = await resolverHarness(response)
+
+    ctx.emit('connection/reset')
+    await flush()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the silent intranet refresh when the last catalog is healthy and non-empty', async () => {
+    const { ctx, refresh } = await resolverHarness(() => Promise.resolve({
+      ok: true as const,
+      value: enterpriseCatalog(['A'], 'A', undefined, 'ok'),
+    }))
+
+    ctx.emit('connection/reset')
+    await flush()
+
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('skips the silent intranet refresh when a non-empty catalog has no catalogStatus', async () => {
+    const { ctx, refresh } = await resolverHarness(() => Promise.resolve({
+      ok: true as const,
+      value: catalog('legacy'),
+    }))
+
+    ctx.emit('connection/reset')
+    await flush()
+
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('does not issue an extra catalog RPC on connection/reset without an intranet remote', async () => {
+    const { ctx, modelCatalog } = await resolverHarness(() => Promise.resolve({
+      ok: true as const,
+      value: enterpriseCatalog(['A'], 'A', undefined, 'ok'),
+    }), { intranet: false })
+
+    expect(modelCatalog).toHaveBeenCalledTimes(1)
+    ctx.emit('connection/reset')
+    await flush()
+
+    expect(modelCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it('silently refreshes when connection/reset arrives before any catalog value was published', async () => {
+    const pending = Promise.withResolvers<{ ok: true; value: ModelCatalog }>()
+    const modelCatalog = vi.fn(() => pending.promise)
+    const refresh = vi.fn(async () => ({ ok: true as const, value: { modelCount: 1 } }))
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    new TestRemote(ctx, { session: { modelCatalog }, intranetModels: { refresh } })
+    new ModelDirectoryResolver(ctx)
+
+    ctx.emit('connection/reset')
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    pending.resolve({ ok: true, value: enterpriseCatalog(['A'], 'A', undefined, 'ok') })
+    await flush()
   })
 })

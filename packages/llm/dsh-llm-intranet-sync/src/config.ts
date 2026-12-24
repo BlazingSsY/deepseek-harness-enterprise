@@ -10,7 +10,7 @@ export interface IntranetSyncConfig {
   providerId?: string
   /** Selector label; defaults to 机载. */
   displayName?: string
-  /** Complete discovery deadline in milliseconds; defaults to 3000. */
+  /** Complete discovery deadline in milliseconds; defaults to 10000. */
   discoveryTimeoutMs?: number
   /** Interval between catalog refreshes in milliseconds; defaults to 180000 (3 minutes). */
   refreshIntervalMs?: number
@@ -29,7 +29,7 @@ export interface IntranetSyncConfig {
 const settings = {
   providerId: z.string().min(1).default(ENTERPRISE_LLM_PROVIDER_ID),
   displayName: z.string().min(1).default('机载'),
-  discoveryTimeoutMs: z.natural().min(1).max(2_147_483_647).default(3000),
+  discoveryTimeoutMs: z.natural().min(1).max(2_147_483_647).default(10_000),
   refreshIntervalMs: z.natural().min(1).max(2_147_483_647).default(180_000),
   probeInitialBackoffMs: z.natural().min(1).max(2_147_483_647).default(5_000),
   probeMaxBackoffMs: z.natural().min(1).max(2_147_483_647).default(1_800_000),

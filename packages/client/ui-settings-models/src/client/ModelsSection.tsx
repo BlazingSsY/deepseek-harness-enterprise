@@ -58,8 +58,6 @@ export interface ModelsSectionInjected {
   schema: SettingsSchemaOperations
   /** Section copy. */
   t: (key: keyof typeof en) => string
-  /** Open the Settings -> Intranet diagnostics section when available. */
-  openDiagnostics?: () => void
   /** Resolve a provider-authored localized badge label against the active locale. */
   resolveText?: (text: NonNullable<ModelCatalogModel['badge']>['text']) => string
   /** Cross-plugin request signal that opens the custom-model creation editor. */
@@ -252,7 +250,7 @@ export function providerCopy(template: string, target: ProviderIdentity): string
  */
 export function ModelsSection(props: ModelsSectionProps): ReactNode {
   const {
-    controller, useSnapshot, operations, schema, t, openDiagnostics, resolveText,
+    controller, useSnapshot, operations, schema, t, resolveText,
     customModelRequests, consumeCustomModelRequest, renderSlot,
   } = props
   if (
@@ -267,7 +265,6 @@ export function ModelsSection(props: ModelsSectionProps): ReactNode {
         operations,
         schema,
         t,
-        ...openDiagnostics === undefined ? {} : { openDiagnostics },
         ...resolveText === undefined ? {} : { resolveText },
         ...customModelRequests === undefined ? {} : { customModelRequests },
         ...consumeCustomModelRequest === undefined ? {} : { consumeCustomModelRequest },
@@ -317,12 +314,11 @@ function formatBadgeText(
 
 /** Render the read-only enterprise intranet model catalog view without write or credential controls. */
 function EnterpriseModelsView({
-  controller, state, t, openDiagnostics, resolveText,
+  controller, state, t, resolveText,
 }: {
   controller: ModelsSettingsStore
   state: ModelsSettingsState
   t: ModelsSectionFace['t']
-  openDiagnostics?: (() => void) | undefined
   resolveText?: ModelsSectionInjected['resolveText'] | undefined
 }): ReactNode {
   const providerName = state.enterpriseCatalog?.groups.find(group => group.id === 'intranet')?.name
@@ -345,9 +341,6 @@ function EnterpriseModelsView({
           <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
             {t('retry')}
           </Button>
-          <Button variant="primary" onClick={() => { openDiagnostics?.() }}>
-            {t('enterpriseOpenDiagnostics')}
-          </Button>
         </div>
       </div>
     )
@@ -364,7 +357,6 @@ function EnterpriseModelsView({
   }
 
   const status = catalog.catalogStatus
-  const showEmptyDiagnostics = status === 'never-fetched' || status === 'invalid-client-config'
   const emptyKey: keyof typeof en = status === 'never-fetched'
     ? 'enterpriseEmptyUnreachable'
     : status === 'invalid-client-config'
@@ -382,18 +374,11 @@ function EnterpriseModelsView({
         ? (
           <div className={styles['enterpriseEmptyCard']}>
             <p className={styles['enterpriseEmptyText']} role="status">{t(emptyKey)}</p>
-            {showEmptyDiagnostics
+            {status === 'never-fetched'
               ? (
                 <div className={styles['enterpriseEmptyActions']}>
-                  {status === 'never-fetched'
-                    ? (
-                      <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
-                        {t('retry')}
-                      </Button>
-                    )
-                    : null}
-                  <Button variant="primary" onClick={() => { openDiagnostics?.() }}>
-                    {t('enterpriseOpenDiagnostics')}
+                  <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
+                    {t('retry')}
                   </Button>
                 </div>
               )
@@ -660,7 +645,6 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
             controller={controller}
             state={state}
             t={t}
-            openDiagnostics={injected.openDiagnostics}
             resolveText={injected.resolveText}
           />
         )

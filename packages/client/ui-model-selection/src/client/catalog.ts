@@ -4,6 +4,26 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
+type IntranetModelsRemote = Partial<Pick<ClientContext['remote'], 'intranetModels'>>['intranetModels']
+
+interface OptionalIntranetContext {
+  get?(name: 'remote.intranetModels'): IntranetModelsRemote
+  reflect?: Pick<ClientContext['reflect'], 'props'>
+  remote: Partial<Pick<ClientContext['remote'], 'intranetModels'>>
+}
+
+/**
+ * Resolve the optional intranet models remote without requiring it in inject.
+ * @param ctx - calling plugin context, which may provide the dotted service.
+ * @returns the intranet models remote when mounted or present on a legacy mock.
+ */
+function resolveIntranetModels(ctx: OptionalIntranetContext): IntranetModelsRemote {
+  const provided = ctx.get?.('remote.intranetModels')
+  if (provided !== undefined) return provided
+  if (ctx.reflect?.props['remote.intranetModels'] !== undefined) return undefined
+  return ctx.remote.intranetModels
+}
+
 /** Observable lifecycle of the shared model catalog. */
 export interface ModelCatalogState {
   value: ModelCatalog | null
@@ -52,6 +72,14 @@ export class ModelCatalogDirectory {
    * namespace carries the Host-generation catalog.
    */
   constructor(private readonly ctx: ClientContext) {}
+
+  /**
+   * Return whether the optional intranet models remote is mounted.
+   * @returns true when the Host composition provides intranet model discovery.
+   */
+  hasIntranetRemote(): boolean {
+    return resolveIntranetModels(this.ctx) !== undefined
+  }
 
   /**
    * Return the current generation's catalog, sharing its one in-flight load.
@@ -141,8 +169,7 @@ export class ModelCatalogDirectory {
 
   private async executeManualRefresh(): Promise<void> {
     const startSeq = this.refreshSeq
-    const remote: Partial<Pick<typeof this.ctx.remote, 'intranetModels'>> = this.ctx.remote
-    const intranetModels = remote.intranetModels
+    const intranetModels = resolveIntranetModels(this.ctx)
     let failure: Error | undefined
     if (intranetModels !== undefined) {
       const result = await intranetModels.refresh()

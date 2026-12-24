@@ -797,7 +797,12 @@ The complete npm transitive closure, including the Landlock launcher workspace, 
 
 ## Vendored source (\`vendor/\`)
 
-The Cordis framework and its foundation libraries are source-vendored into this repository rather than consumed from npm, and republished under the \`@deepseek-ai\` scope. All are MIT-licensed; each directory preserves its upstream \`LICENSE\` file. Exact upstream commits and local modifications are recorded in [\`vendor/README.md\`](vendor/README.md).
+The Cordis framework and its foundation libraries are source-vendored into this repository rather than consumed from npm,
+and republished under the \`@deepseek-ai\` scope. Most vendored packages are MIT-licensed; \`@deepseek-ai/enterprise-style\`
+(derived from \`dsh-claude-style\`) is MIT-licensed as a whole, while its Sodium rendering optimization module is governed
+by the PolyForm Shield License 1.0.0 and its bundled fonts follow SIL OFL 1.1. Full terms are preserved in each package's
+\`LICENSE\` and \`docs/THIRD_PARTY_NOTICES.md\`. Exact upstream commits and local modifications are recorded in
+[\`vendor/README.md\`](vendor/README.md).
 
 | Package | Upstream name | Source | License |
 | --- | --- | --- | --- |

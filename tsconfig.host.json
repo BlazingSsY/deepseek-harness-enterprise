@@ -19,6 +19,7 @@
     "apps/web/tests/notice-wake-tail.e2e.ts",
     "apps/web/tests/enterprise-signout-notice.e2e.ts",
     "apps/web/tests/enterprise-login.e2e.ts",
+    "apps/web/tests/enterprise-model-picker.e2e.ts",
     "apps/web/tests/fold-blank-matrix.e2e.ts",
     "apps/web/tests/chat-fold-opened-group.e2e.ts",
     "apps/web/tests/chat-flow-layout.e2e.ts",

@@ -384,7 +384,7 @@ describe('PluginManagerPage', () => {
       },
     })
     expect(screen.getByText(en.installFailedTitle)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.installUseGithubMirror })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.installUseMirror })).toBeNull()
     // A Git spec checks without a name or version; the confirmed name and version head the card, above the spec.
     expect([...document.querySelectorAll('[data-install-subject] p')].map(line => line.textContent))
       .toEqual(['Alpha', en.installSubjectGit, en.installVersion.replace('{version}', '1.0.0'), 'git+https://github.com/o/r.git#abc'])
@@ -1334,17 +1334,17 @@ describe('PluginManagerPage', () => {
   })
 
   it.each([
-    { locale: en, placeholder: 'for example dsh-plugin-whale-pet' },
-    { locale: zh, placeholder: '例如 dsh-plugin-whale-pet' },
+    { locale: en, placeholder: 'for example dsh-plugin-example' },
+    { locale: zh, placeholder: '例如 dsh-plugin-example' },
   ])('uses the package example in $placeholder and the install guide', ({ locale, placeholder }) => {
     const { actions, setLanguage } = renderTab({ install: { ...IDLE_INSTALL, open: true } })
     setLanguage(locale)
     expect(screen.getByPlaceholderText(placeholder)).toBeTruthy()
     expect(screen.getByText(locale.installUpgradeNotice)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: locale.installGuideToggle }))
-    expect(screen.getByText('dsh-plugin-whale-pet')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: locale.installGuideFillAria.replace('{example}', 'dsh-plugin-whale-pet') }))
-    expect(actions.editInstallSpec).toHaveBeenCalledExactlyOnceWith('dsh-plugin-whale-pet')
+    expect(screen.getByText('dsh-plugin-example')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: locale.installGuideFillAria.replace('{example}', 'dsh-plugin-example') }))
+    expect(actions.editInstallSpec).toHaveBeenCalledExactlyOnceWith('dsh-plugin-example')
   })
 
   it.each([
@@ -1903,18 +1903,18 @@ describe('PluginManagerPage', () => {
       failure: { reason: 'GitHub connection failed', kind, failedAt: 'spec-host' },
     }
     const { actions, set, setLanguage } = renderTab({ install: { ...failed, phase: 'idle', failure: null } })
-    expect(screen.queryByText(en.installGithubFailedTitle)).toBeNull()
+    expect(screen.queryByText(en.installRepositoryFailedTitle)).toBeNull()
     set({ install: failed })
-    const dialog = screen.getByRole('dialog', { name: kind === 'timeout' ? en.installGithubTimeoutTitle : en.installGithubFailedTitle })
-    expect(within(dialog).getByText(en.installGithubFailedDescription)).toBeTruthy()
+    const dialog = screen.getByRole('dialog', { name: kind === 'timeout' ? en.installRepositoryTimeoutTitle : en.installRepositoryFailedTitle })
+    expect(within(dialog).getByText(en.installRepositoryFailedDescription)).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.installRetry })).toBeNull()
-    fireEvent.click(within(dialog).getByRole('button', { name: en.installUseGithubMirror }))
+    fireEvent.click(within(dialog).getByRole('button', { name: en.installUseMirror }))
     expect(actions.useGithubMirror).toHaveBeenCalledOnce()
     expect(actions.runInstall).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: en.cancel }))
     expect(actions.closeInstall).toHaveBeenCalledOnce()
     setLanguage(zh)
-    expect(screen.getByRole('dialog', { name: kind === 'timeout' ? '连接 GitHub 超时' : '无法访问 GitHub' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: kind === 'timeout' ? '连接代码仓库超时' : '无法访问代码仓库' })).toBeTruthy()
     expect(screen.getByText('请尝试其他安装来源。')).toBeTruthy()
     set({ install: { ...IDLE_INSTALL, open: true, mirrorRecovery: true, registries: REGISTRIES, registry: { kind: 'offered', registry: MIRROR } } })
     const form = within(screen.getByRole('dialog', { name: zh.installTitle }))
@@ -1948,8 +1948,8 @@ describe('PluginManagerPage', () => {
       { registries: { ...REGISTRIES, resolved: MIRROR }, registry: { kind: 'offered', registry: null } },
     ] as const) {
       set({ install: { ...failed, ...patch } })
-      const dialog = within(screen.getByRole('dialog', { name: en.installGithubTimeoutTitle }))
-      expect(dialog.getByText(en.installGithubFailedDescription)).toBeTruthy()
+      const dialog = within(screen.getByRole('dialog', { name: en.installRepositoryTimeoutTitle }))
+      expect(dialog.getByText(en.installRepositoryFailedDescription)).toBeTruthy()
       expect(dialog.getAllByRole('button')).toEqual([
         dialog.getByRole('button', { name: en.close }),
         dialog.getByRole('button', { name: en.cancel }),
@@ -1965,7 +1965,7 @@ describe('PluginManagerPage', () => {
     expect(screen.getByText(en.installGuideIdHint)).toBeTruthy()
     // A typed address other than the mirror can still switch to it.
     set({ install: { ...failed, registry: { kind: 'custom', url: 'npm.corp' } } })
-    expect(screen.getByRole('button', { name: en.installUseGithubMirror })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.installUseMirror })).toBeTruthy()
     setLanguage(zh)
     set({ install: failed })
     expect(screen.getByRole('button', { name: '试试其他方式' })).toBeTruthy()
@@ -1988,7 +1988,7 @@ describe('PluginManagerPage', () => {
       { failure: { reason: 'not found', kind: 'not-found' as const, failedAt: 'spec-host' as const } },
     ]) {
       set({ install: { ...failed, failure: { reason: 'failed', kind: 'network', failedAt: 'spec-host' }, ...patch } })
-      expect(screen.queryByRole('dialog', { name: en.installGithubFailedTitle })).toBeNull()
+      expect(screen.queryByRole('dialog', { name: en.installRepositoryFailedTitle })).toBeNull()
       expect(screen.getByRole('button', { name: en.installRetry })).toBeTruthy()
     }
   })

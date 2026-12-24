@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { credentialKey } from '@deepseek-ai/dsh-credentials'
+import { credentialKey, type GrantRecord } from '@deepseek-ai/dsh-credentials'
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import EnterpriseIdentity from '../src/index.ts'
 
@@ -68,6 +68,36 @@ async function boot(persistSession = true) {
   await ctx.enterpriseIdentity.startSignIn(INPUT)
   notifications.length = 0
   return { ctx, path, notifications }
+}
+
+async function bootWithStoredGrant() {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-expiry-stored-'))
+  cleanups.push(() => rm(home, { recursive: true, force: true }))
+  const path = join(home, '.credentials.yaml')
+  const ctx = new Context()
+  ctx.provide('enterpriseConfig', {
+    authBase: AUTH_BASE,
+    gatewayBase: 'https://gateway.intra.test/v1',
+    clientKey: 'k-fixture',
+    models: [],
+  })
+  const credentials = ctx.plugin(LocalCredentialProvider, { path, watch: false })
+  cleanups.push(() => credentials.dispose())
+  await credentials
+  await ctx.credentials.modifyRecord(KEY, () => Promise.resolve<GrantRecord>({
+    kind: 'grant',
+    payload: {
+      version: 1,
+      authBase: AUTH_BASE,
+      refreshToken: 'fixture-stored-refresh',
+      refreshExpiresAt: 4_102_000_000_000,
+      profile: PROFILE,
+    },
+  }))
+  const identity = ctx.plugin(EnterpriseIdentity, { persistSession: true })
+  cleanups.push(() => identity.dispose())
+  await identity
+  return { ctx, path }
 }
 
 async function readView(ctx: Context) {
@@ -264,4 +294,57 @@ it('account-T18 a password_change_required gateway reply expires an in-memory se
   await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'signed-out' })
   await expect(ctx.enterpriseIdentity.signOut()).resolves.toMatchObject({ status: 'signed-out' })
   expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('account-T19 accessToken joins an active refresh and resolves with the rotated token', async () => {
+  const response = Promise.withResolvers<Response>()
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(response.promise)
+  const { ctx } = await bootWithStoredGrant()
+  await vi.waitFor(() => { expect(fetcher).toHaveBeenCalledTimes(1) })
+  Reflect.set(ctx.enterpriseIdentity, 'session', {
+    status: 'signed-in',
+    profile: PROFILE,
+    accessToken: 'fixture-stale-access',
+    accessExpiresAt: Date.now() - 1,
+  })
+
+  let settled = false
+  const waiting = ctx.enterpriseIdentity.accessToken()
+  void waiting.then(() => { settled = true }, () => { settled = true })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  expect(fetcher).toHaveBeenCalledTimes(1)
+
+  response.resolve(Response.json(ROTATED))
+  await expect(waiting).resolves.toBe('fixture-rotated-access')
+  await expect(ctx.enterpriseIdentity.accessToken()).resolves.toBe('fixture-rotated-access')
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('account-T19 keeps rejecting during non-refresh attempts and an active refresh without an in-flight promise', async () => {
+  const started = Promise.withResolvers<undefined>()
+  const response = Promise.withResolvers<Response>()
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(companiesResponse())
+    .mockResolvedValueOnce(Response.json(FIRST))
+    .mockImplementationOnce(() => { started.resolve(undefined); return response.promise })
+  const { ctx } = await boot()
+  const stored = Reflect.get(ctx.enterpriseIdentity, 'session') as Record<string, unknown>
+  Reflect.set(ctx.enterpriseIdentity, 'session', { ...stored, accessExpiresAt: Date.now() - 1 })
+
+  Reflect.set(ctx.enterpriseIdentity, 'active', {
+    endpoint: 'refresh',
+    controller: new AbortController(),
+    view: { attemptId: 'manual', phase: 'initializing' },
+  })
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'expired' })
+  Reflect.set(ctx.enterpriseIdentity, 'active', undefined)
+
+  const pending = ctx.enterpriseIdentity.startSignIn(INPUT)
+  await started.promise
+  await expect(ctx.enterpriseIdentity.accessToken()).rejects.toMatchObject({ code: 'expired' })
+  response.resolve(Response.json(ROTATED))
+  await pending
+  expect(fetcher).toHaveBeenCalledTimes(3)
 })

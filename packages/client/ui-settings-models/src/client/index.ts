@@ -109,7 +109,6 @@ export function apply(ctx: ClientContext): void {
     operations,
     schema,
     t,
-    openDiagnostics: () => { ctx.get('settingsNavigation')?.openSection('intranet') },
     resolveText: text => ctx.locale.resolveText(text),
     customModelRequests,
     consumeCustomModelRequest: () => {

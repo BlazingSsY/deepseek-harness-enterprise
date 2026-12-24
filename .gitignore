@@ -8,6 +8,9 @@ apps/desktop/enterprise.local.json
 apps/desktop/*.p12
 node_modules/
 lib/
+# Prebuilt vendored enterprise-style package ships runtime code, assets, and fonts under lib/.
+!/vendor/enterprise-style/lib/
+!/vendor/enterprise-style/lib/**
 *.tsbuildinfo
 pnpm-debug.log
 .pnpm-store/

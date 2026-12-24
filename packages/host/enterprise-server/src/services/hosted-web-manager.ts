@@ -780,6 +780,7 @@ export class HostedWebManager {
 
   private readonly localLlmBridge: LocalLlmBridge
   private readonly instances = new Map<string, HostedInstanceEntry>()
+  private readonly pendingEnsures = new Map<string, Promise<HostedInstanceHandle>>()
   private readonly revokedSessions = new Map<string, number>()
   private readonly launcher: HostedWebLauncher
   private readonly clock: () => number
@@ -986,10 +987,14 @@ export class HostedWebManager {
    * Evicts the longest-idle instance when at capacity; throws `WorkspaceCapacityError` if still full.
    *
    * @param userId Enterprise user identifier.
-   * @param seed Optional user profile and TTL used to mint a fresh hosted refresh-token chain on launch.
+   * @param seed Optional user profile and TTL, or a resolver invoked only on a cold start, used to mint
+   * a fresh hosted refresh-token chain on launch.
    * @returns Active hosted instance handle with loopback port and internal auth cookie.
    */
-  async ensureInstance(userId: string, seed?: HostedUserSeed): Promise<HostedInstanceHandle> {
+  async ensureInstance(
+    userId: string,
+    seed?: HostedUserSeed | (() => HostedUserSeed | undefined),
+  ): Promise<HostedInstanceHandle> {
     if (this.closed) throw new Error('HostedWebManager is closed')
     const safeId = assertSafeHostedUserId(userId)
 
@@ -1003,23 +1008,41 @@ export class HostedWebManager {
       return existing.startPromise as Promise<HostedInstanceHandle>
     }
 
+    const inFlight = this.pendingEnsures.get(safeId)
+    if (inFlight !== undefined) return inFlight
+
+    const pending = this.startColdInstance(safeId, seed).finally(() => {
+      if (this.pendingEnsures.get(safeId) === pending) {
+        this.pendingEnsures.delete(safeId)
+      }
+    })
+    this.pendingEnsures.set(safeId, pending)
+    return pending
+  }
+
+  private async startColdInstance(
+    safeId: string,
+    seed?: HostedUserSeed | (() => HostedUserSeed | undefined),
+  ): Promise<HostedInstanceHandle> {
     if (this.instances.size >= this.maxInstances) {
       const evicted = await this.evictLongestIdleInstance()
       if (!evicted || this.instances.size >= this.maxInstances) {
         throw new WorkspaceCapacityError(this.maxInstances)
       }
     }
+    if (this.closed) throw new Error('HostedWebManager is closed')
 
     let hostedRefreshTokenHash: string | undefined
     let hostedRefreshToken: string | undefined
-    if (seed !== undefined) {
+    const resolvedSeed = typeof seed === 'function' ? seed() : seed
+    if (resolvedSeed !== undefined) {
       hostedRefreshToken = 'dsh_hrt_' + randomBytes(32).toString('base64url')
       hostedRefreshTokenHash = createHash('sha256').update(hostedRefreshToken).digest('hex')
     }
 
-    const workspace = this.prepareUserWorkspace(safeId, seed, hostedRefreshToken)
-    if (seed !== undefined) {
-      insertRefreshToken(this.db, seed.profile.userId, hostedRefreshTokenHash as string, this.clock())
+    const workspace = this.prepareUserWorkspace(safeId, resolvedSeed, hostedRefreshToken)
+    if (resolvedSeed !== undefined) {
+      insertRefreshToken(this.db, resolvedSeed.profile.userId, hostedRefreshTokenHash as string, this.clock())
     }
 
     const entry: HostedInstanceEntry = {

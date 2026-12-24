@@ -474,7 +474,12 @@ export default class LocalEnterpriseIdentity extends EnterpriseIdentity {
       return Promise.reject(new EnterpriseIdentityError('signed-out'))
     }
     if (this.session.accessExpiresAt - Date.now() > 60_000) return Promise.resolve(this.session.accessToken)
-    if (this.active !== undefined) return Promise.reject(new EnterpriseIdentityError('expired'))
+    if (this.active !== undefined) {
+      if (this.active.endpoint === 'refresh' && this.refreshInFlight !== undefined) {
+        return waitForAccessToken(this.refreshInFlight.promise, signal)
+      }
+      return Promise.reject(new EnterpriseIdentityError('expired'))
+    }
     return waitForAccessToken(this.refreshTokenSingleFlight(), signal)
   }
 

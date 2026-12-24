@@ -75,8 +75,8 @@ describe('LinkIcon', () => {
   })
 })
 
-/** One host per mapped site, plus aliases that must resolve to a mark already listed. */
-const SITE_URLS: string[] = [
+/** External destinations that previously resolved to third-party brand marks. */
+const EXTERNAL_URLS: string[] = [
   'https://github.com/org/repo',
   'https://gist.github.com/abc',
   'https://org.github.io/repo',
@@ -116,45 +116,32 @@ const SITE_URLS: string[] = [
   'https://www.apple.com/mac',
 ]
 
-/** The single path data of the mark a URL renders. */
-function glyphPath(href: string): string {
+function glyphMarkup(href: string): string {
   const { container } = render(<LinkIconMedium kind="url" href={href} />)
-  return container.querySelector('path')!.getAttribute('d')!
+  return container.querySelector('svg')!.outerHTML
 }
 
 describe('LinkIcon site marks', () => {
-  it('draws each mapped site its own mark, not the globe', () => {
-    const globe = render(<LinkIconMedium kind="url" />).container.querySelector('path')!.getAttribute('d')
-    const marks = SITE_URLS.map(glyphPath)
-    expect(marks).not.toContain(globe)
-    // Thirty-seven destinations, thirty-four mapped sites: the three extra
-    // GitHub hosts share the GitHub mark, and any other number means the site
-    // list grew without this expectation moving with it.
-    expect(new Set(marks).size).toBe(34)
+  it.each(EXTERNAL_URLS)('renders the built-in globe glyph for %s', (href) => {
+    const globe = render(<LinkIconMedium kind="url" />).container.querySelector('svg')!.outerHTML
+    expect(glyphMarkup(href)).toBe(globe)
   })
 
-  it('resolves the aliases of one site to the same mark', () => {
-    const github = glyphPath('https://github.com/org/repo')
-    expect(glyphPath('https://gist.github.com/abc')).toBe(github)
-    expect(glyphPath('https://org.github.io/repo')).toBe(github)
-    expect(glyphPath('https://raw.githubusercontent.com/org/repo/main/a.ts')).toBe(github)
-    expect(glyphPath('https://www.npmjs.com/package/x')).toBe(glyphPath('https://npmjs.com/package/x'))
-    expect(glyphPath('https://en.wikipedia.org/wiki/Harness')).toBe(glyphPath('https://www.wikipedia.org'))
-    expect(glyphPath('https://youtu.be/dQw4w9WgXcQ')).toBe(glyphPath('https://m.youtube.com/watch?v=1'))
-    expect(glyphPath('https://twitter.com/x')).toBe(glyphPath('https://x.com/x'))
-    expect(glyphPath('https://telegram.org/x')).toBe(glyphPath('https://t.me/x'))
-    expect(glyphPath('https://whatsapp.com/x')).toBe(glyphPath('https://wa.me/1'))
-  })
-
-  it('keeps the longer suffix mark for a subdomain of a mapped host', () => {
-    // weixin.qq.com ends in qq.com as well, so the longest match has to win.
-    expect(glyphPath('https://weixin.qq.com/x')).not.toBe(glyphPath('https://im.qq.com/x'))
+  it('renders no commercial brand glyph or simple-icons artwork for host names', () => {
+    const view = render(<LinkIconMedium kind="url" href="https://github.com/org/repo" />)
+    expect(view.container.querySelectorAll('svg')).toHaveLength(1)
+    expect(view.container.innerHTML).toContain('currentColor')
+    expect(view.container.innerHTML).not.toContain('simple-icons')
+    const globe = view.container.querySelector('svg')!.outerHTML
+    expect(glyphMarkup('https://gist.github.com/abc')).toBe(globe)
+    expect(glyphMarkup('https://raw.githubusercontent.com/org/repo/main/a.ts')).toBe(globe)
+    expect(glyphMarkup('https://www.npmjs.com/package/x')).toBe(glyphMarkup('https://npmjs.com/package/x'))
   })
 
   it.each([
     ['no destination', undefined],
     ['an unknown host', 'https://example.com/a'],
-    ['a host that only ends in a mapped name', 'https://notgithub.com/a'],
+    ['a host that only ends in github.com', 'https://notgithub.com/a'],
     ['a non-http scheme', 'mailto:owner@example.com'],
     ['a destination that is not a URL', 'src/index.ts'],
     ['a single-label host', 'https:///a'],
@@ -168,7 +155,7 @@ describe('LinkIcon site marks', () => {
     expect(render(<LinkIconMedium kind="code" href="https://github.com/a" />).container.querySelector('svg')!.outerHTML).toBe(plain)
   })
 
-  it('sizes the site mark through the shared seat', () => {
+  it('sizes the url glyph through the shared seat', () => {
     const { container } = render(<LinkIconMedium kind="url" href="https://github.com/a" size={20} className="x" />)
     const svg = container.querySelector('svg')!
     expect(svg.getAttribute('width')).toBe('20')
