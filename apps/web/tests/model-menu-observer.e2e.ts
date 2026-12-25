@@ -410,7 +410,7 @@ describe.skipIf(webSnapshotMode() === 'record').each([
         // The model declares Off, so Off leads the levels and is its default: the
         // first pass leaves the selection without an effort, the second replaces max.
         await menu.getByRole('menuitemradio').first().click()
-        await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection().reasoningEffort ?? 'off').toBe('off')
+        await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection()?.reasoningEffort ?? 'off').toBe('off')
         await page.getByRole('button', { name: /^选择模型/ }).click()
         await page.getByRole('menuitem', { name: /^推理等级/ }).click()
         const last = menu.getByRole('menuitemradio').last()

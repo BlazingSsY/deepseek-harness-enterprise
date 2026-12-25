@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { createCustomProviderFetch, KEYLESS_API_KEY_PLACEHOLDER } from '../src/custom-fetch.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { discoverModels, TLS_DISCOVERY_PROVIDER_MARKER } from '../src/discovery.ts'
@@ -1066,7 +1067,7 @@ describe('R1-F4 and R2-F6 security regressions', () => {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128000,
         maxTokens: 4096,
-      }, { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: Date.now() }] }, {
+      }, normalizeContext({ messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: Date.now() }] }), {
         apiKey: KEYLESS_API_KEY_PLACEHOLDER,
         fetch: geminiFetch,
       })

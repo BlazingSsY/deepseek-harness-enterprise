@@ -8,7 +8,9 @@ import { dirname, join, relative } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { prepareDesktopCli } from '../scripts/prepare-cli.ts'
 
-function fixture() {
+const platforms: ('darwin' | 'win32' | 'linux')[] = process.platform === 'win32' ? ['win32'] : ['darwin', 'linux']
+
+function fixture(platform: 'darwin' | 'win32' | 'linux') {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-cli-launcher-')))
   const children: ChildProcessWithoutNullStreams[] = []
   const exits: Promise<unknown>[] = []
@@ -20,23 +22,21 @@ function fixture() {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
   const application = join(root, 'Application 中文 with spaces.app')
-  const platform = process.platform
-  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') throw new Error(`unsupported test host ${platform}`)
   const resources = join(application, ...platform === 'darwin' ? ['Contents', 'Resources'] : ['resources'])
   const cli = join(resources, 'runtime', 'cli')
   prepareDesktopCli(cli, platform)
-  const executablePath = { darwin: ['Contents', 'MacOS', 'DeepSeek Harness'], linux: ['deepseek-harness'], win32: ['DeepSeek Harness.exe'] }[platform]
+  const executablePath = { darwin: ['Contents', 'MacOS', 'DeepSeek Harness'], linux: ['jz-harness'], win32: ['DeepSeek Harness.exe'] }[platform]
   const electron = join(application, ...executablePath)
   mkdirSync(dirname(electron), { recursive: true })
   if (platform === 'win32') copyFileSync(process.execPath, electron)
   else symlinkSync(process.execPath, electron)
-  const entry = join(resources, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+  const entry = join(resources, platform === 'linux' ? 'app' : 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
   mkdirSync(dirname(entry), { recursive: true })
   writeFileSync(join(dirname(entry), 'package.json'), '{"type":"module"}\n')
   writeFileSync(entry, [
     'const chunks = []',
     'for await (const chunk of process.stdin) chunks.push(chunk)',
-    "process.stdout.write(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), value: process.env.DSH_CLI_TEST_VALUE, nodeMode: process.env.ELECTRON_RUN_AS_NODE, input: Buffer.concat(chunks).toString('hex') }))",
+    "process.stdout.write(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), value: process.env.DSH_CLI_TEST_VALUE, nodeMode: process.env.ELECTRON_RUN_AS_NODE, systemCa: process.execArgv.includes('--use-system-ca'), input: Buffer.concat(chunks).toString('hex') }))",
     "process.stderr.write('separate stderr\\n')",
     'process.exitCode = 23',
     '',
@@ -64,19 +64,19 @@ function fixture() {
   return { root, command, start }
 }
 
-it('preserves common arguments, cwd, environment, binary input, stderr and exit status', async () => {
-  const f = fixture()
+it.each(platforms)('%s preserves common arguments, cwd, environment, binary input, stderr and exit status', async (platform) => {
+  const f = fixture(platform)
   const args = ['plugin', '--profile', 'desktop', 'hello world', '中文 🚀', '']
   const run = f.start(args)
   const input = Buffer.from([0, 1, 10, 255])
   run.child.stdin.end(input)
   expect(await run.closed, run.stderr()).toBe(23)
-  expect(JSON.parse(run.stdout())).toEqual({ args, cwd: f.root, value: 'kept', nodeMode: '1', input: input.toString('hex') })
+  expect(JSON.parse(run.stdout())).toEqual({ args, cwd: f.root, value: 'kept', nodeMode: '1', systemCa: true, input: input.toString('hex') })
   expect(run.stderr()).toBe('separate stderr\n')
 })
 
-it.skipIf(process.platform === 'win32')('resolves chained command symlinks without expanding argument contents', async () => {
-  const f = fixture()
+it.skipIf(process.platform === 'win32').each(platforms)('%s resolves chained command symlinks without expanding argument contents', async (platform) => {
+  const f = fixture(platform)
   const link = join(f.root, 'command-link')
   const command = join(f.root, 'dsh')
   symlinkSync(relative(f.root, f.command), link)

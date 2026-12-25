@@ -213,17 +213,17 @@ describe('desktop external plugin profile', () => {
     expect(existsSync(manager.paths.profile)).toBe(true)
   })
 
-  it('keeps plugin files and patches through a compatible release and application relocation', async () => {
+  it.each(['[]\n', '# User configuration\n[]\n'])('keeps plugin files and patch %j through a compatible release and application relocation', async (patch) => {
     const { root, manager } = setup()
     await manager.applyRelease()
     seedPlugin(manager)
-    writeFileSync(join(manager.paths.profile, 'cordis.patch.yml'), '[]\n')
+    writeFileSync(join(manager.paths.profile, 'cordis.patch.yml'), patch)
     const nextRoot = join(root, 'relocated', 'dsh')
     runtimeFixture(nextRoot, '1.1.0')
     const next = new DesktopProjectManager(manager.paths, { ...manager.runtime, dsh: nextRoot })
     await expect(next.applyRelease()).resolves.toBeUndefined()
     expect(plugins(next)).toEqual(plugins(manager))
-    expect(readFileSync(join(manager.paths.profile, 'cordis.patch.yml'), 'utf8')).toBe('[]\n')
+    expect(readFileSync(join(manager.paths.profile, 'cordis.patch.yml'), 'utf8')).toBe(patch)
     expect(readFileSync(join(manager.paths.profile, 'node_modules/plugin/bundle.yml'), 'utf8')).toBe('[]\n')
   })
 

@@ -43,7 +43,7 @@ describe('DesktopQuitConfirmation', () => {
     const f = setup('darwin', async () => ({ activeTasks: true, scheduledTasks: true }))
     expect(await f.confirmation.confirm()).toBe(true)
     expect(f.shown).toEqual([{
-      type: 'warning', title: 'DeepSeek Harness', message: '退出 DeepSeek Harness？',
+      type: 'warning', title: '机载Harness办公助手', message: '退出 机载Harness办公助手？',
       detail: '当前正在运行的任务将会中断，且应用关闭期间，定时任务不会运行',
       buttons: ['退出', '取消'], defaultId: 0, cancelId: 1, noLink: true,
     }])
@@ -54,7 +54,7 @@ describe('DesktopQuitConfirmation', () => {
     f.answer(1)
     expect(await f.confirmation.confirm()).toBe(false)
     expect(f.shown).toEqual([{
-      type: 'none', icon: f.icon, title: 'DeepSeek Harness', message: 'Quit DeepSeek Harness?',
+      type: 'none', icon: f.icon, title: 'JZ Harness', message: 'Quit JZ Harness?',
       detail: 'Scheduled tasks will not run while the app is closed.',
       buttons: ['Quit', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true,
     }])
@@ -73,13 +73,16 @@ describe('DesktopQuitConfirmation', () => {
     const inspected = Promise.withResolvers<DesktopQuitInspection>()
     const inspect = vi.fn(() => inspected.promise)
     const f = setup('darwin', inspect)
+    expect(f.confirmation.isPending).toBe(false)
     const first = f.confirmation.confirm()
+    expect(f.confirmation.isPending).toBe(true)
     const second = f.confirmation.confirm()
     expect(second).toBe(first)
     expect(f.focus).toHaveBeenCalledOnce()
     expect(inspect).toHaveBeenCalledOnce()
     inspected.resolve({ activeTasks: true, scheduledTasks: false })
     expect(await first).toBe(true)
+    expect(f.confirmation.isPending).toBe(false)
     expect(f.shown).toHaveLength(1)
     // The decision is closed: the next request starts a fresh inspection.
     expect(f.confirmation.confirm()).not.toBe(first)
@@ -106,8 +109,10 @@ describe('DesktopQuitConfirmation', () => {
     })
     const pending = confirmation.confirm()
     await Promise.resolve()
+    expect(confirmation.isPending).toBe(true)
     confirmation.dispose()
     answered.resolve({ response: 0, checkboxChecked: false })
     expect(await pending).toBe(false)
+    expect(confirmation.isPending).toBe(false)
   })
 })

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "authBase": "https://sso.intra.test",
+  "gatewayBase": "https://gw.intra.test/v1",
+  "clientKey": "k-ordinary-startup-fixture"
+}

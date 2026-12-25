@@ -1,8 +1,7 @@
 /** Mandatory-update policy, independent of local business traffic and updater artifacts. */
 
 import { valid } from 'semver'
-import type { AccountClientMetadata } from '@deepseek-ai/dsh-deepseek-account'
-import { platformClientHeaders } from '@deepseek-ai/dsh-deepseek-account/client-metadata'
+import { platformClientHeaders, type AccountClientMetadata } from './client-metadata.ts'
 
 /** Installed release identity; no field is supplied by a renderer. */
 export interface DesktopPolicyIdentity {

@@ -194,6 +194,13 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Serves reasoning translations, reuses saved results, and joins ordinary Session activation for uncached inactive Sessions.',
   },
   {
+    key: 'promptEnhanceController',
+    pkg: 'experimental-client-ui-prompt-enhance',
+    title: 'Composer prompt enhancement Remote',
+    mode: 'service',
+    note: 'Rewrites a composer draft through the default model route and records the auxiliary request and result in its Session.',
+  },
+  {
     key: 'translator',
     pkg: 'experimental-translator',
     title: 'Anonymous text translation',
@@ -216,6 +223,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     mode: 'core',
     consumers: ['client-ui-plugin-manager'],
     note: 'Races public registry responses on the Host; the Client owns the initial registry recommendation.',
+  },
+  {
+    key: 'intranetDiagnostics',
+    pkg: 'client-ui-settings-intranet',
+    title: 'Explicit intranet deployment diagnostics',
+    mode: 'service',
+    consumers: ['client-ui-settings-intranet'],
+    note: 'Collects redacted runtime facts and explicitly probes the configured model directory; the Client previews and exports reports.',
   },
   {
     key: 'pluginManager',
@@ -1211,6 +1226,37 @@ const SERVICE_ROLES: ServiceRole[] = [
     title: 'Owner share management Remote',
     mode: 'service',
     note: 'Publishes the owner share-management operations as one Typert Remote namespace that the owner client face calls; every method delegates to the same operations the same-origin routes used.',
+  },
+  {
+    key: 'enterpriseIdentity',
+    pkg: 'identity-enterprise',
+    title: 'Enterprise identity and access credentials',
+    mode: 'service',
+    consumers: ['api-account-controller', 'llm-intranet-sync'],
+    note: 'Signs in against the configured authentication server, maintains the token set and refresh grant, and exposes the account projection that Host consumers read.',
+  },
+  {
+    key: 'enterpriseServer',
+    pkg: 'enterprise-server',
+    title: 'Enterprise server host service',
+    mode: 'service',
+    consumers: ['enterprise-server-bundle'],
+    note: 'Owns one enterprise database, its admin, auth, and gateway HTTP routes, and the refresh-token cleanup timer; the enterprise server bundle composes it behind the shared web server.',
+  },
+  {
+    key: 'intranetModels',
+    pkg: 'llm-intranet-sync',
+    title: 'Intranet model catalog sync Remote',
+    mode: 'service',
+    consumers: ['api-session-controller'],
+    note: 'Discovers intranet model metadata for the signed-in account, serves catalog status to Host services, and publishes manual refresh over its Typert Remote namespace.',
+  },
+  {
+    key: 'sessionAuditJsonl',
+    pkg: 'session-audit-jsonl',
+    title: 'Local JSONL session audit log',
+    mode: 'service',
+    note: 'Captures credential-redacted identity, model call, shell, file write, approval, plugin, and policy events into append-only JSONL with fail-isolated writes and hot-reloadable configuration.',
   },
 ]
 

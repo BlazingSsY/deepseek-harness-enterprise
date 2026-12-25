@@ -1,10 +1,10 @@
-/** Windows caption menu labels and native popup anchors, isolated from the Web client. */
+/** Windows and Linux caption menu labels and native popup anchors, isolated from the Web client. */
 import { ipcRenderer } from 'electron'
 import { DESKTOP_IPC } from './ipc.ts'
 import { resolveDesktopLocale } from './locale.ts'
 
 /**
- * Mount the Windows caption menubar without moving focus out of the active editor.
+ * Mount the Windows and Linux caption menubar without moving focus out of the active editor.
  * @returns Language refresh and document teardown operations.
  */
 export function installWindowsMenu(): { update(): void; dispose(): void } {
@@ -96,6 +96,14 @@ export function installWindowsMenu(): { update(): void; dispose(): void } {
   const observer = new MutationObserver(mount)
   observer.observe(document.body, { childList: true, subtree: true })
   mount()
+  // Full-screen onboarding stages own the visual chrome; the caption menubar returns
+  // as soon as an exiting stage drops its active marker instead of after unmount.
+  const applyMenuVisibility = (): void => {
+    host.style.display = document.querySelector('[data-onboarding-overlay]') === null ? '' : 'none'
+  }
+  const visibility = new MutationObserver(applyMenuVisibility)
+  visibility.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-onboarding-overlay'] })
+  applyMenuVisibility()
   const update = (): void => {
     const { messages } = resolveDesktopLocale(document.documentElement.lang)
     bar.setAttribute('aria-label', messages.menuBar)
@@ -107,6 +115,7 @@ export function installWindowsMenu(): { update(): void; dispose(): void } {
     update,
     dispose: () => {
       observer.disconnect()
+      visibility.disconnect()
       document.removeEventListener('focusout', rememberEditor, true)
       host.remove()
     },

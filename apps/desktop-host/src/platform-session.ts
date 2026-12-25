@@ -1,15 +1,28 @@
 /** Keeps Electron's private Platform credentials bound to the active account provider. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
+
+/** Narrow Platform session shape decoupled from the disabled public deepseek-account package. */
+export interface DesktopPlatformSession {
+  readonly origin: string
+  readonly token: string
+  readonly userId: string | null
+  readonly embeddedPageDist?: string
+  readonly requestHeaders?: Record<string, string>
+}
+
+interface LegacyAccountProvider {
+  watch(signal: AbortSignal, includeIdentityChanges?: boolean): AsyncIterable<unknown>
+  getPlatformSession(): Promise<DesktopPlatformSession | null>
+}
 
 /**
  * Publish account sessions for each provider lifetime, clearing them on removal or stream termination.
  * @param ctx - Host context owning the account dependency subscription.
  * @param publish - Synchronous private IPC delivery; never forwards credentials to the renderer.
  */
-export function installPlatformSessionPublisher(ctx: Context, publish: (session: PlatformSession | null) => void): void {
+export function installPlatformSessionPublisher(ctx: Context, publish: (session: DesktopPlatformSession | null) => void): void {
   ctx.inject(['deepseekAccount'], (accountCtx) => {
-    const account = accountCtx.deepseekAccount
+    const account = (accountCtx as unknown as { deepseekAccount: LegacyAccountProvider }).deepseekAccount
     accountCtx.effect(() => {
       const lifetime = new AbortController()
       const updates = (async () => {

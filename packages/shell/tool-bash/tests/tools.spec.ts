@@ -10,7 +10,7 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { ShellExecutor } from '@deepseek-ai/dsh-shell'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellProcess, ShellRunResult } from '@deepseek-ai/dsh-shell'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { projectToolSchema, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -1814,7 +1814,7 @@ describe('restricted allowedModes escalation gate (T19)', () => {
   it('omits danger-full-access from schema and rejects repeated same-turn escalation without prompting (T19)', async () => {
     const { ctx, bash } = await setupRestricted(['read-only', 'workspace-write'])
     try {
-      const schema = ctx.tools.schemas().find(item => item.name === 'bash')!
+      const schema = ctx.tools.getAll().map(tool => projectToolSchema(tool, false)).find(item => item.name === 'bash')!
       const properties = schema.parameters.properties as Record<string, { enum?: string[]; description?: string }>
       expect(properties['sandbox_permissions']?.enum).toEqual(['workspace-write'])
       expect(properties['sandbox_permissions']?.description).toContain('workspace-write')
@@ -1894,7 +1894,7 @@ describe('restricted allowedModes escalation gate (T19)', () => {
   it('omits escalation fields when allowedModes has only read-only and omits hints when no wider mode is permitted', async () => {
     const { ctx } = await setupRestricted(['read-only'])
     try {
-      const schema = ctx.tools.schemas().find(item => item.name === 'bash')!
+      const schema = ctx.tools.getAll().map(tool => projectToolSchema(tool, false)).find(item => item.name === 'bash')!
       const properties = schema.parameters.properties as Record<string, unknown>
       expect(properties['sandbox_permissions']).toBeUndefined()
       expect(properties['justification']).toBeUndefined()
@@ -1923,20 +1923,12 @@ describe('restricted allowedModes escalation gate (T19)', () => {
       status: 'completed',
       exitCode: 1,
       signal: null,
-      done: Promise.resolve(),
-      readOutput: () => ({ delta: '', lossy: false }),
-      observed: { stdout: silentReader, stderr: silentReader },
-      kill: () => false,
       sandbox: { mode: 'workspace-write', denied: true },
     }, ['workspace-write']).detail).toBe(`exit code: 1; ${sandboxDenialMarker('workspace-write')}`)
     expect(processOutcome({
       status: 'completed',
       exitCode: 1,
       signal: null,
-      done: Promise.resolve(),
-      readOutput: () => ({ delta: '', lossy: false }),
-      observed: { stdout: silentReader, stderr: silentReader },
-      kill: () => false,
       sandbox: { mode: 'danger-full-access', denied: true },
     }, ['workspace-write']).detail).toBe(`exit code: 1; ${sandboxDenialMarker('danger-full-access')}`)
   })

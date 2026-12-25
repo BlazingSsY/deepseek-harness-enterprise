@@ -30,6 +30,7 @@ const DSH_PACKAGE = '@deepseek-ai/dsh'
 const CORE_BUILD_PACKAGE = '@deepseek-ai/dsh-subprocess-local'
 const WEB_PROFILE = PROFILE_TEMPLATES.web as ProfileTemplate
 const DESKTOP_BUNDLES = [...WEB_PROFILE.bundles, DESKTOP_HOST_PACKAGE]
+const IMAGE_PLUGIN_INITIALIZED = '.desktop-image-gen-initialized'
 const WORKSPACE_SETTINGS = 'nodeLinker: hoisted\nautoInstallPeers: false\n'
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, undefined, 2)}\n`, { mode: 0o600 })
@@ -57,6 +58,11 @@ function migrateProfileSettings(projectDir: string): void {
   }
 }
 
+function rememberImagePluginSelection(projectDir: string): void {
+  const marker = join(projectDir, IMAGE_PLUGIN_INITIALIZED)
+  if (!existsSync(marker)) writeFileSync(marker, '', { mode: 0o600, flag: 'wx' })
+}
+
 /** Initializes the Desktop profile and disables third-party bundles during recovery. */
 export class DesktopProjectManager {
   /**
@@ -74,7 +80,11 @@ export class DesktopProjectManager {
    * @returns Backup path after the locked profile write, or undefined if the patch was absent.
    */
   async disableAllPlugins(): Promise<string | undefined> {
-    return this.withLock(() => sanitizeProfile('dsh', this.paths.profile, DESKTOP_BUNDLES))
+    return this.withLock(() => {
+      const backup = sanitizeProfile('dsh', this.paths.profile, DESKTOP_BUNDLES)
+      if (existsSync(join(this.paths.profile, 'package.json'))) rememberImagePluginSelection(this.paths.profile)
+      return backup
+    })
   }
 
   /**
@@ -170,14 +180,19 @@ export function createDevelopmentProjectMetadata(projectDir: string, release: De
   writeFileSync(join(projectDir, 'pnpm-workspace.yaml'), workspaceFile(), { mode: 0o600 })
 }
 
-/** Initialize the desktop profile and retain its private bundle in existing compositions. */
+/**
+ * Initialize the desktop profile and retain its private bundle in existing compositions.
+ * Bundled image generation stays available on the Plugins page but is never enabled automatically.
+ */
 export function createPluginProfile(projectDir: string): void {
   initProfile(projectDir, DESKTOP_BUNDLES)
   const manifest = readProfileManifest('dsh', projectDir)
   const bundles = manifest.dsh?.profile?.bundles ?? []
-  if (bundles.includes(DESKTOP_HOST_PACKAGE)) return
-  const hostIndex = bundles.findLastIndex(name => WEB_PROFILE.bundles.includes(name)) + 1
-  writeProfileBundles(projectDir, manifest, [
-    ...bundles.slice(0, hostIndex), DESKTOP_HOST_PACKAGE, ...bundles.slice(hostIndex),
-  ])
+  if (!bundles.includes(DESKTOP_HOST_PACKAGE)) {
+    const hostIndex = bundles.findLastIndex(name => WEB_PROFILE.bundles.includes(name)) + 1
+    writeProfileBundles(projectDir, manifest, [
+      ...bundles.slice(0, hostIndex), DESKTOP_HOST_PACKAGE, ...bundles.slice(hostIndex),
+    ])
+  }
+  rememberImagePluginSelection(projectDir)
 }

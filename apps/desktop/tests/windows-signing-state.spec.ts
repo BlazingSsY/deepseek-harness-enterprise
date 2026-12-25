@@ -21,7 +21,7 @@ describe('persistent Windows signing interlock', () => {
       child.stdout.on('data', (data: Buffer) => { output += data.toString() })
       child.once('error', (value) => { error = value })
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => {
-        child.once('close', (code, signal) =>{  done({ code, signal }) })
+        child.once('close', (code, signal) => { done({ code, signal }) })
       })
       expect(error).toBeUndefined()
       expect(result.signal).toBeNull()

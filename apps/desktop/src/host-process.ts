@@ -1,12 +1,21 @@
 /** Electron Node-mode child lifecycle for the shared Web application. */
 
 import { spawn, type ChildProcess, type Serializable } from 'node:child_process'
-import { DesktopParentAuthentication } from './parent-authentication.ts'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
+import { DesktopParentAuthentication } from './parent-authentication.ts'
 import { desktopNodeEnvironment } from './node-environment.ts'
 import { parsePluginOperationRecord, type PluginOperationRecord, type PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
+
+/** Narrow Platform session shape decoupled from the disabled public deepseek-account package. */
+export interface DesktopPlatformSession {
+  readonly origin: string
+  readonly token: string
+  readonly userId: string | null
+  readonly embeddedPageDist?: string
+  readonly requestHeaders?: Record<string, string>
+}
 
 /** The parts of a spawned Host process a {@link DesktopHostChannel} uses; a `ChildProcess` satisfies it. */
 export interface DesktopHostChild {
@@ -40,11 +49,15 @@ interface FatalEvent {
   readonly message: string
   /** The Host's complete inspected error: stack, enumerable properties, cause chain. */
   readonly diagnostic?: string
+  readonly errorKind?: 'enterprise-config'
+  readonly code?: string
+  readonly path?: string
+  readonly field?: string
 }
 
 interface PlatformSessionEvent {
   readonly type: 'platform-session'
-  readonly session: PlatformSession | null
+  readonly session: DesktopPlatformSession | null
 }
 
 type DesktopHostEvent = ReadyEvent | FatalEvent | PlatformSessionEvent | {
@@ -81,6 +94,7 @@ export interface DesktopQuitInspection {
 export const QUIT_INSPECTION_DEADLINE_MS = 2_000
 
 const MAX_HOST_DIAGNOSTIC_CHARS = 64 * 1024
+const STRIPPED_ENTERPRISE_ENV_KEYS = new Set(['DSH_SYSTEM_POLICY_OVERRIDE', 'DSH_ENTERPRISE_DEPLOY_PATH'])
 const runIdSchema = z.uuid()
 
 function isOwnedHostUrl(value: unknown): value is string {
@@ -126,6 +140,10 @@ function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
     }
     case 'fatal':
       return typeof candidate.message === 'string' && (candidate.diagnostic === undefined || typeof candidate.diagnostic === 'string')
+        && (candidate.errorKind === undefined || candidate.errorKind === 'enterprise-config')
+        && (candidate.code === undefined || typeof candidate.code === 'string')
+        && (candidate.path === undefined || typeof candidate.path === 'string')
+        && (candidate.field === undefined || typeof candidate.field === 'string')
     case 'update-tasks':
       return Number.isSafeInteger(candidate.requestId) && typeof candidate.active === 'boolean'
         && (candidate.error === undefined || typeof candidate.error === 'string')
@@ -176,18 +194,31 @@ export class DesktopHostUncleanExitError extends Error {}
  */
 export class DesktopHostFatalError extends Error {
   readonly #diagnostic: string | undefined
+  readonly #metadata: Pick<FatalEvent, 'errorKind' | 'code' | 'path' | 'field'>
 
   /**
    * @param message - The Host's failure message.
    * @param diagnostic - The Host's inspected error, when the Host supplied one.
+   * @param metadata - Structured failure data from the Host's config check.
    */
-  constructor(message: string, diagnostic: string | undefined) {
+  constructor(message: string, diagnostic: string | undefined,
+    metadata: Pick<FatalEvent, 'errorKind' | 'code' | 'path' | 'field'> = {}) {
     super(message)
     this.#diagnostic = diagnostic
+    this.#metadata = metadata
   }
 
   /** The Host's inspected error; a getter so `util.inspect` of this error does not repeat it as an escaped property. */
   get diagnostic(): string | undefined { return this.#diagnostic }
+
+  /** Failure category reported by the Host's config check, when available. */
+  get errorKind(): FatalEvent['errorKind'] { return this.#metadata.errorKind }
+  /** Machine-readable reason for the configuration failure, when available. */
+  get code(): string | undefined { return this.#metadata.code }
+  /** Configuration file involved in the failure, when available. */
+  get path(): string | undefined { return this.#metadata.path }
+  /** Configuration field involved in the failure, when available. */
+  get field(): string | undefined { return this.#metadata.field }
 }
 
 /** Launch configuration and Main-process listeners for one Desktop Host. */
@@ -205,14 +236,20 @@ export interface DesktopHostProcessOptions {
   /** Receives the first unexpected child failure, including after readiness. */
   readonly onFailure?: ((error: Error) => void) | undefined
   /** Private credential updates for embedded Platform views. */
-  readonly onPlatformSession?: (session: PlatformSession | null) => void
+  readonly onPlatformSession?: (session: DesktopPlatformSession | null) => void
   /** Diagnostic sink; malformed records are ignored without failing the Host. */
   readonly onPluginOperation?: (record: PluginOperationRecord) => void
   /** Feature exchanges attached before the spawned Host sends its first message. */
   readonly channels?: readonly DesktopHostChannel[]
+  /** Absolute path checked by the shell. Overrides the inherited environment when supplied. */
+  readonly enterpriseConfig?: string
+  /** Embedded system policy path passed to the Host. Overrides the inherited environment when supplied. */
+  readonly systemPolicy?: string
+  /** When true, remove user override env vars so packaged hosts use only embedded config and system defaults. */
+  readonly stripEnterpriseEnvOverrides?: boolean
 }
 
-/** One Web backend running under the Electron executable in Node mode. */
+/** One Web backend in Electron Node mode; forwards stdio and retains a bounded stderr tail for exit diagnostics. */
 export class DesktopHostProcess {
   readonly #authentication = new DesktopParentAuthentication()
   private runId: PluginOperationRunId | undefined
@@ -247,15 +284,35 @@ export class DesktopHostProcess {
     private readonly options: DesktopHostProcessOptions = {},
   ) {}
 
+  private buildHostEnvironment(): NodeJS.ProcessEnv {
+    const environment = this.options.environment ?? process.env
+    const base = this.options.stripEnterpriseEnvOverrides
+      ? Object.fromEntries(Object.entries(environment).filter(([key]) =>
+        !STRIPPED_ENTERPRISE_ENV_KEYS.has(process.platform === 'win32' ? key.toUpperCase() : key),
+      ))
+      : { ...environment }
+    const embeddedCa = this.options.enterpriseConfig === undefined ? undefined : join(dirname(this.options.enterpriseConfig), 'ca.pem')
+    const caEnv = embeddedCa !== undefined && !base.NODE_EXTRA_CA_CERTS?.trim() && existsSync(embeddedCa)
+      ? { NODE_EXTRA_CA_CERTS: embeddedCa }
+      : {}
+    return {
+      ...base,
+      ...caEnv,
+      ...this.options.enterpriseConfig === undefined ? {} : { DSH_DESKTOP_ENTERPRISE_CONFIG: this.options.enterpriseConfig },
+      ...this.options.systemPolicy === undefined ? {} : { DSH_DESKTOP_SYSTEM_POLICY: this.options.systemPolicy },
+    }
+  }
+
   /**
-   * Start this child once and await its Web application URL.
+   * Start this child once with system CA trust and await its Web application URL.
    * @returns Ready facts supplied by the child after application startup.
    */
   async start(): Promise<DesktopHostReady> {
     if (this.child !== undefined) return this.readyPromise
     const entry = join(this.runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js')
-    const { inspectPort, primaryRuntime, packageManager, frameReceiverPath, environment = process.env, channels = [] } = this.options
+    const { inspectPort, primaryRuntime, packageManager, frameReceiverPath, channels = [] } = this.options
     const child = spawn(this.node, [
+      '--use-system-ca',
       '--expose-internals',
       ...(inspectPort === undefined ? [] : [`--inspect=127.0.0.1:${String(inspectPort)}`]),
       entry,
@@ -267,12 +324,13 @@ export class DesktopHostProcess {
       ...(frameReceiverPath === undefined ? [] : ['--frame-receiver-path', frameReceiverPath]),
     ], {
       cwd: this.projectDir,
-      env: desktopNodeEnvironment(this.node, undefined, environment),
+      env: desktopNodeEnvironment(this.node, undefined, this.buildHostEnvironment()),
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     this.child = child
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-MAX_HOST_DIAGNOSTIC_CHARS) })
+    child.stderr?.pipe(process.stderr)
     child.stdout?.pipe(process.stdout)
     const receivers = channels.map(channel => channel.attach(child, {
       fail: (error) => { this.fail(error) },
@@ -319,7 +377,7 @@ export class DesktopHostProcess {
         if (this.stopping) this.shutdownCompleted = true
         else this.fail(new Error('dsh desktop host acknowledged an unrequested shutdown'))
       }
-      else if (message.type === 'fatal') this.fail(new DesktopHostFatalError(message.message, message.diagnostic))
+      else if (message.type === 'fatal') this.fail(new DesktopHostFatalError(message.message, message.diagnostic, message))
       else {
         const request = this.controlRequests.get(message.requestId)
         if (message.error === undefined) request?.resolve(message)

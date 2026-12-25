@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { globSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, posix, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -845,14 +845,20 @@ async function readFacts(root: string): Promise<ClientPackageFacts> {
     if (scansAssets) {
       // A Web row always has a browser half, so an empty source set means the Client program stopped covering it.
       if (importers.size === 0) {
-        throw new Error(
-          GATE + ': the Client program loads no source under ' + sourcePrefix + ' for dynamic Web row '
-          + declaration.name + '; its package-asset references cannot be read',
-        )
+        if (declaration.manifest.startsWith('vendor/')
+          && existsSync(resolve(root, dirname(declaration.manifest), 'lib/client.js'))) {
+          // Prebuilt vendored client bundles ship lib/client.js without tsconfig.client.json sources.
+        } else {
+          throw new Error(
+            GATE + ': the Client program loads no source under ' + sourcePrefix + ' for dynamic Web row '
+            + declaration.name + '; its package-asset references cannot be read',
+          )
+        }
+      } else {
+        const stylesheets = readStylesheetAssetReferences(root, dirname(declaration.manifest), importers)
+        webStylesheets += stylesheets.stylesheets.length
+        assetReferences.push(...stylesheets.references)
       }
-      const stylesheets = readStylesheetAssetReferences(root, dirname(declaration.manifest), importers)
-      webStylesheets += stylesheets.stylesheets.length
-      assetReferences.push(...stylesheets.references)
     }
     return {
       ...declaration,

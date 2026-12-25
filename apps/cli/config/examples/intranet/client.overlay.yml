@@ -1,0 +1,18 @@
+# Apply to the Desktop/Web profile together with the organization's model and knowledge configuration.
+- id: tool-web
+  config:
+    search: false
+    fetch: true
+- id: web-search-deepseek
+  disabled: true
+- id: web-deepseek-api
+  disabled: true
+- id: ui-plugin-manager
+  config:
+    registryProbeEnabled: false
+- id: product-analytics
+  config:
+    enabled: false
+    appVersion: !!js process.env.DSH_CLIENT_VERSION
+- id: session-telemetry-otel
+  disabled: true

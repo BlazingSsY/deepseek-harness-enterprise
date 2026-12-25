@@ -3,14 +3,19 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { findPackageJSON } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopHostProcess } from '../src/host-process.ts'
 import { desktopClientMetadata } from '../src/client-metadata.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from '../src/welcome-backend.ts'
 import { builtHost, prepareDesktopHome } from './harness.ts'
 
+const desktopManifest = findPackageJSON('.', import.meta.url)
+if (desktopManifest === undefined) throw new Error('Desktop welcome-flow tests require the workspace Desktop package')
+const repository = fileURLToPath(new URL('../../', pathToFileURL(desktopManifest)))
 afterEach(() => { vi.unstubAllEnvs() })
 
 async function mockPlatform() {
@@ -79,6 +84,8 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
     const platform = await mockPlatform()
     try {
       const { home, project, paths } = await prepareDesktopHome(root)
+      vi.stubEnv('DSH_DESKTOP_ENTERPRISE_CONFIG', join(repository, 'packages/test-support/loader-smoke/tests/fixtures/enterprise-client.json'))
+      vi.stubEnv('DSH_ENTERPRISE_DEPLOY_PATH', join(home, 'deploy.yml'))
       const nodeBin = join(root, 'runtime/primary-runtime/dependencies/node/bin')
       mkdirSync(nodeBin, { recursive: true })
       cpSync(process.execPath, join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node'))

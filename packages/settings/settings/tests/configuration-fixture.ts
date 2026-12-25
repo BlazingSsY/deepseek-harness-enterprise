@@ -11,7 +11,7 @@ import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import Hmr from '@deepseek-ai/dsh-hmr'
 import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import type { SystemPolicy } from '@deepseek-ai/dsh-app-boot'
-import type { EntryOptions } from '@deepseek-ai/cordis-plugin-include'
+import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import Settings from '../src/index.ts'
 
 export async function configurationFixture(

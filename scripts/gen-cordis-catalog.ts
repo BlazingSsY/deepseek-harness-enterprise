@@ -46,6 +46,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   headlessStartup: 'boot.md',
   translator: 'translation.md',
   cotTranslation: 'translation.md',
+  promptEnhanceController: 'slots.md',
   speechToText: 'voice-input.md',
   speechController: 'voice-input.md',
   textToSpeech: 'read-aloud.md',
@@ -65,6 +66,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   cliAccounts: 'boot.md',
   connectors: 'boot.md',
   pluginRegistryProbe: 'boot.md',
+  intranetDiagnostics: 'boot.md',
   configEditor: 'boot.md',
   profileContext: 'boot.md',
   hmr: 'boot.md',
@@ -96,6 +98,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   cordisInspect: 'extensions.md',
   authorization: 'credentials.md',
   deepseekAccount: 'account.md',
+  enterpriseIdentity: 'account.md',
   deepseekAuth: 'account.md',
   credentials: 'credentials.md',
   credentialsController: 'credentials.md',
@@ -114,8 +117,10 @@ export const SERVICE_PAGE: Record<string, string> = {
   imConnectorController: 'im.md',
   inspector: 'extensions.md',
   webServer: 'web-server.md',
+  enterpriseServer: 'web-server.md',
   webApp: 'web-server.md',
   llm: 'llm-streaming.md',
+  intranetModels: 'llm-streaming.md',
   piAiProviders: 'llm-streaming.md',
   lsp: 'lsp.md',
   messageFeedback: 'feedback.md',
@@ -148,6 +153,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   sessionSkillCatalog: 'skills.md',
   sessions: 'session.md',
   sessionLogDeepSeek: 'session.md',
+  sessionAuditJsonl: 'session.md',
   settings: 'settings.md',
   sessionTitle: 'session-title.md',
   skills: 'skills.md',
@@ -223,6 +229,8 @@ export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   cmdlineArgs: 'not a service: launcher-provided immutable app argument accessor — packages/boot/cmdline/README.md owns the launcher contract',
   launcherSessionQueryPath: 'not a service: launcher-provided boot-context value (string | undefined) — packages/session-query/session-query-sqlite/README.md owns this launcher contract',
   dshHomePath: 'not a service: boot-provided root accessor function (typeof dshHomePath | undefined) for Loader !!js config expressions — packages/boot/app-boot/README.md owns the boot contract',
+  enterpriseConfig: 'frozen client configuration installed before enterprise profile plugins mount — packages/boot/app-boot/README.md owns this launcher contract',
+  systemPolicy: 'frozen system policy installed before enterprise profile plugins mount — packages/boot/app-boot/README.md owns this launcher contract',
   dshPath: 'not a service: boot-provided root accessor function (typeof dshPath | undefined) for Loader !!js config expressions — packages/boot/app-boot/README.md owns the boot contract',
   launchEnvironment: 'not a service: launcher-provided root accessor value (LaunchEnvironmentSnapshot | undefined) — packages/util/launch-environment/README.md owns this launcher contract',
   pluginPackages: 'profile-boot-owned package resolver service used by optional consumers — packages/boot/app-boot/README.md owns this internal API',
@@ -234,6 +242,7 @@ export const SERVICE_WALK_EXEMPTIONS: Record<string, string> = {
   uiWorkspace: 'client-side Workspace navigation adapter — packages/client/ui-workspace/README.md owns the API',
   settingsSchema: 'client-side schema introspection service — packages/client/ui-settings/README.md owns the API',
   configForms: 'client-side shared entry forms — packages/client/ui-settings/README.md owns the API',
+  settingsNavigation: 'client-side interface-typed settings navigation — packages/client/ui-settings/README.md owns the API',
   chatFileMentions: 'client-side slot-contract accessor (ChatFileMentions) — packages/client/ui-chat/README.md owns the API',
   shortcuts: 'client-side interface-typed keyboard service — packages/client/shortcuts/README.md owns the API',
   uiResponsive: 'client-side owner of the useMediaQuery and useMobile standard props — packages/client/ui-responsive/README.md owns the API',
@@ -290,6 +299,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
   'credentials': 'credentials.md',
   'cua': 'computer-use.md',
   'deepseek-account': 'account.md',
+  'enterprise-identity': 'account.md',
   'domain': 'storage.md',
   'exec-hosts': 'exec-host.md',
   'forge': 'forge.md',
@@ -340,6 +350,7 @@ export const EVENT_WALK_EXEMPTIONS: Record<string, string> = {
   'command/executed': 'client-face local command acknowledgment — packages/client/ui-commands/README.md owns the API',
   'connection/reset': 'client-face transport signal — packages/api/session-controller/README.md owns the API',
   'locale/change': 'client-face locale switch signal — packages/client/locale/README.md owns the API',
+  'settings/models-custom-request': 'client-face models-settings navigation signal — packages/client/ui-model-selection/README.md owns the API',
   'slash/input-begin-command': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
   'slash/input-consume-token': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
   'slash/input-insert-reference': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
@@ -1149,6 +1160,19 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   AccountUserId: 'account.md',
   PlatformSession: 'account.md',
   SignInAttemptId: 'account.md',
+  EnterpriseAccountStatus: 'account.md',
+  EnterpriseAccountView: 'account.md',
+  EnterpriseProfile: 'account.md',
+  EnterpriseSignInAttemptId: 'account.md',
+  EnterpriseSignInAttemptView: 'account.md',
+  EnterpriseSignInInput: 'account.md',
+  EnterpriseChangePasswordInput: 'account.md',
+  EnterpriseSignInErrorCode: 'account.md',
+  EnterpriseSignInPhase: 'account.md',
+  EnterpriseSignOutReason: 'account.md',
+  EnterpriseNotificationId: 'account.md',
+  EnterpriseNotificationItem: 'account.md',
+  EnterpriseUserId: 'account.md',
   DeepSeekApiKeyHeader: 'account.md',
   DeepSeekAuthBilling: 'account.md',
   DeepSeekAuthCandidate: 'account.md',
@@ -1298,6 +1322,7 @@ export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
 
 /** Project types deliberately documented outside the subsystems catalog. */
 export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
+  IntranetReport: 'redacted deployment diagnostic fields are owned by packages/client/ui-settings-intranet/README.md and src/types.ts',
   RemoteConfigSnapshot: 'packages/boot/remote-config/README.md',
   AnyConnectorAccountView: 'generic connector account view is owned by packages/client/ui-connector-account/README.md',
   ConnectorAccountRegistration: 'Plugins page account registration is owned by packages/client/ui-connector-account/README.md',
@@ -1439,6 +1464,8 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   KnobState: 'projection unit state fields are owned by packages/interaction/permission-presets/README.md',
   PromptAssembly: 'assembly result is owned by packages/core/system-prompt/README.md',
   PromptPresentation: 'presentation inputs are owned by packages/core/system-prompt/README.md',
+  EnhanceRequest: 'prompt enhancement input is owned by packages/experimental/client-ui-prompt-enhance/README.md',
+  EnhanceSnapshot: 'prompt enhancement limits are owned by packages/experimental/client-ui-prompt-enhance/README.md',
   RequestRunId: 'dynamic-package payload contract is owned by packages/extensions/cordis-host-runner/src/types.ts',
   RpcReceipt: 'carrier-layer receipt is owned by packages/client/connection/src/rpc.ts',
   SubagentRunEndInfo: 'event payload contract is owned by packages/subagent/subagent/src/types.ts',
@@ -1620,10 +1647,10 @@ export function localizePageRegion(region: string, pageRel: string, scanRoot: st
 export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkPartitionMaps): string[] {
   const problems: string[] = []
   for (const [key, source] of input.renderedKeys) {
-    if (!Object.hasOwn(maps.servicePage, key)) problems.push(`service ctx.${key} (${source}) has no SERVICE_PAGE entry; every service maps to exactly one subsystems page.`)
+    if (!Object.prototype.hasOwnProperty.call(maps.servicePage, key)) problems.push(`service ctx.${key} (${source}) has no SERVICE_PAGE entry; every service maps to exactly one subsystems page.`)
   }
   for (const scope of [...input.renderedScopes].sort()) {
-    if (!Object.hasOwn(maps.eventScopePage, scope)) problems.push(`event scope '${scope}/*' has no EVENT_SCOPE_PAGE entry; every event scope maps to exactly one subsystems page.`)
+    if (!Object.prototype.hasOwnProperty.call(maps.eventScopePage, scope)) problems.push(`event scope '${scope}/*' has no EVENT_SCOPE_PAGE entry; every event scope maps to exactly one subsystems page.`)
   }
   for (const key of Object.keys(maps.servicePage)) {
     if (!input.renderedKeys.has(key)) problems.push(`SERVICE_PAGE maps 'ctx.${key}' but the projection discovers no such service; remove the stale entry.`)
@@ -1637,7 +1664,7 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
   // carry a named SERVICE_WALK_EXEMPTIONS reason — never vanish silently.
   for (const [key, rel] of input.declaredKeys) {
     const rendered = input.renderedKeys.has(key)
-    const exempt = Object.hasOwn(maps.serviceWalkExemptions, key)
+    const exempt = Object.prototype.hasOwnProperty.call(maps.serviceWalkExemptions, key)
     if (!rendered && !exempt) {
       problems.push(`ctx.${key} (${rel}) is declared in a Context merge but invisible to the rendering projection; map it in SERVICE_PAGE (after making it renderable) or name it in SERVICE_WALK_EXEMPTIONS with its documentation owner.`)
     }
@@ -1651,7 +1678,7 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
   // Events merge would otherwise vanish without a trace.
   for (const [name, rel] of input.declaredEvents) {
     const rendered = input.renderedEventNames.has(name)
-    const exempt = Object.hasOwn(maps.eventWalkExemptions, name)
+    const exempt = Object.prototype.hasOwnProperty.call(maps.eventWalkExemptions, name)
     if (!rendered && !exempt) {
       problems.push(`event '${name}' (${rel}) is declared in an Events merge but invisible to the rendering projection; make it renderable (mapped via EVENT_SCOPE_PAGE) or name it in EVENT_WALK_EXEMPTIONS with its documentation owner.`)
     }

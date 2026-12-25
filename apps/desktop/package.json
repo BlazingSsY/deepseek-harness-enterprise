@@ -1,12 +1,13 @@
 {
   "name": "@deepseek-ai/dsh-desktop",
-  "description": "Electron desktop shell for a bundled dsh runtime and external plugins",
+  "description": "机载Harness办公助手 桌面客户端（Electron 桌面壳）",
   "version": "0.3.0-rc.5",
   "private": true,
   "license": "MIT",
   "author": {
-    "name": "Hangzhou DeepSeek Artificial Intelligence Co., Ltd."
+    "name": "机载Harness办公助手"
   },
+  "homepage": "https://intranet.invalid",
   "type": "module",
   "main": "lib/main.js",
   "scripts": {
@@ -20,6 +21,7 @@
     "test:updates:local": "pnpm run build && node scripts/test-local-updater.mjs",
     "prepare:runtime": "tsx scripts/prepare-runtime.ts",
     "render:tray-icon": "tsx scripts/render-tray-icon.ts",
+    "render:brand-icons": "tsx scripts/render-brand-icons.ts",
     "prepare:primary-runtime": "tsx scripts/prepare-primary-runtime.ts",
     "sign:primary-runtime": "tsx scripts/sign-primary-runtime.ts",
     "cache:windows-signatures": "node scripts/manage-windows-signature-cache.mjs",
@@ -48,6 +50,9 @@
     "upload:latest:mac:arm64": "tsx scripts/upload-target.ts mac-arm64 --latest",
     "upload:latest:mac:x64": "tsx scripts/upload-target.ts mac-x64 --latest",
     "upload:latest:win:x64": "tsx scripts/upload-target.ts win-x64 --latest",
+    "package:kylin:x64": "tsx scripts/package-kylin.ts x64",
+    "package:kylin:arm64": "tsx scripts/package-kylin.ts arm64",
+    "package:kylin:all": "tsx scripts/package-kylin.ts all",
     "purge:latest": "tsx scripts/upload-target.ts --latest --purge-only"
   },
   "dependencies": {
@@ -56,7 +61,8 @@
     "ws": "^8.21.3",
     "@deepseek-ai/dsh-api-gateway": "workspace:*",
     "@deepseek-ai/dsh-error": "workspace:*",
-    "@deepseek-ai/cordis": "workspace:~"
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-llm-intranet-sync": "workspace:*"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-shared-texture": "workspace:*",
@@ -86,7 +92,6 @@
     "pnpm": "11.28.5",
     "sharp": "0.35.5",
     "typescript": "^6.0.3",
-    "@deepseek-ai/dsh-deepseek-account": "workspace:*",
     "@types/ws": "^8.18.1",
     "@deepseek-ai/dsh-client-ui-primitives": "workspace:*",
     "react": "^19.3.1",

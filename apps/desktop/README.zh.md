@@ -2,7 +2,7 @@
 description: "Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用行为、开发与集成；打包、Windows 签名和发布指南分别维护构建与发布操作。"
 ---
 
-# DeepSeek Harness 桌面端
+# 机载Harness办公助手 桌面端
 
 [English](README.md) | 中文
 
@@ -17,6 +17,7 @@ Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用
 - [关闭窗口与退出](#closing-the-window-and-quitting)
 - [关键技术决策](#key-technical-decisions)
 - [内置命令运行时](#bundled-command-runtime)
+- [Linux 兼容模式](#linux-compatibility)
 - [安装归属](#installation-ownership)
 - [故障恢复与诊断](docs/diagnostics/README.zh.md)
 - [开发](#develop)
@@ -31,9 +32,15 @@ Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用
 
 ## 应用概览
 
-Desktop 在显示欢迎页或工作区窗口前，从 Host 启动设置响应读取有效的应用主题。可选主题设置缺失或无效时使用系统外观；无效值会记录日志。Windows 工作区底色保持不透明，并跟随有效的浅色／深色主题及运行中的变化；自定义配色使用内置浅色／深色底色近似。macOS 窗口使用透明背景和侧边栏毛玻璃效果；全屏时侧边栏改为绘制 Web 的不透明底色。点击未激活的 macOS 工作区窗口时，点击同时送达页面，因此一次点击既激活窗口又执行操作，例如从侧边栏切换会话。
+Host 的标准输出和标准错误会转发到 Desktop 的启动终端，包括可恢复的连接警告。收集重连记录时应同时重定向这两个流。Host 还保留有长度上限的标准错误尾部，用于退出诊断；可恢复的断连不会生成崩溃报告。
+
+主窗口还会将 warning 与 error 级 console 输出追加到同一日志目录下的 `renderer-console.log`，每条一行 `<ISO 时间> <level> <source>:<line> <message>`（消息截至 16 Ki 个 UTF-16 码元，续行缩进），因此连接重试等间歇性警告在应用退出后仍可查看。追加会使文件超过 1 MiB 时，先将其移为 `renderer-console.log.1`，替换上一份。平台支持时文件仅所有者可读。首次写入失败会在 Electron 控制台报告一次，并在本进程剩余时间内停用该日志。
+
+Chromium 在无 GPU 下合成时（硬件加速被禁用，包括 Linux 兼容策略，或 GPU 合成报告为 disabled 或 unavailable），主进程以 `--dsh-software-rendering` 启动每个窗口；主窗口 preload 随后设置 `<html data-rendering="software">`，主题移除所有 `backdrop-filter` 并为菜单使用接近不透明的底色，因为 CPU 渲染的模糊会在每一帧重绘。
 
 Electron 在 `userData/desktop/locale-cache` 缓存最近确认的界面语言，使启动恢复弹窗在 Host 设置尚不可用时也能使用该语言。缓存缺失、无效或不可读时回退到系统语言；缓存写入失败不阻断启动。Host 成功启动或界面语言变更时会刷新缓存；在此之前，变更后的系统语言可能与缓存语言不同。
+
+企业版 Desktop 会在启动 Host 前校验 `resources/runtime/enterprise/enterprise.json` 和部署覆盖配置。未打包启动使用 `DSH_DESKTOP_ENTERPRISE_CONFIG` 或 `apps/desktop/enterprise.local.json`。部署文件默认为 `/etc/dsh-kylin/deploy.yml`，可通过 `DSH_ENTERPRISE_DEPLOY_PATH` 指定。校验失败时，原生对话框提供**退出**、**重试**和**获取诊断报告**。重试会在同一个 Desktop 进程内重新读取两个文件。诊断会标明出错的文件和原因，并省略配置值。
 
 桌面埋点遵循[产品采集策略](../../packages/client/product-analytics/README.zh.md)及其动态应用配置，不包含 Web 使用情况。安装更新会等待该操作的本地埋点接收请求结束，再锁定 API 准入并停止 Host。接收请求的时限为一秒，失败不会阻止安装，也不等待收集端完成发送。
 
@@ -43,7 +50,7 @@ Electron 为每个自行启动的 Host 进程生成新的随机凭据。收到�
 
 Desktop 绑定 `127.0.0.1`，即 Electron 为就绪 URL 与 WebSocket 凭据过滤器拨号的地址。WebSocket 流按 Host 监听器使用 `ws:` 或 `wss:`；附加凭据要求 authority 与 scheme 均匹配。
 
-应用菜单第一项“**关于 DeepSeek Harness**”打开 Electron 原生关于面板，展示应用图标、产品名称和当前安装的发布版本。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 DeepSeek Harness 产品名称。这些条目保留原生动作和快捷键。macOS 从应用包读取图标，因此未打包的开发启动会显示 Electron 图标；Windows 使用随包分发的 PNG。
+应用菜单第一项“**关于 机载Harness办公助手**”在所有平台上打开壳自有的关于弹窗，展示产品名称、当前安装的发布版本以及产品说明。它不再打开系统原生关于面板，因此不会出现“鸣谢”入口，也不会展示随包的产品元数据。菜单文案跟随桌面壳的语言。macOS 的隐藏、隐藏其他、显示全部和退出条目使用本地化文案，隐藏和退出条目包含 机载Harness办公助手 产品名称。这些条目保留原生动作和快捷键。
 
 Desktop 的本地原生目录流程打开绑定应用窗口的 Electron 文件夹对话框，并先恢复、显示和聚焦该窗口。并发请求共用一个对话框；取消不返回路径，失败后可以重试。普通 Web 使用 Host 选择器。浏览模式列出 Host 目录。Linux 缺少 zenity 或 kdialog 时，自动选择使用浏览模式，不使用 Electron 对话框。
 
@@ -57,39 +64,41 @@ Desktop Host 的 Platform API 请求与更新策略请求用相同的 Platform �
 
 桌面麦克风访问仅允许主 `dsh-app://app` 页面发起的音频请求。macOS 使用系统麦克风授权、随包用途说明，以及主应用与 Helper 签名中的 `com.apple.security.device.audio-input` 权限。
 
-按 F12（多媒体功能键键盘上为 Fn+F12）、macOS 的 Command+Option+I 或 Windows 的 Ctrl+Shift+I，可切换当前获得焦点的应用页面的 DevTools，打包版本同样支持。应用菜单在隐藏和退出命令之前的独立分组中显示本地化的“开发者工具”命令。Windows 在标题栏的应用弹出菜单中显示开关，通过隐藏的原生应用菜单注册快捷键；macOS 和 Linux 的应用菜单保留隐藏的 F12 快捷键别名。更新遮罩和打包版本的内嵌浏览器禁用 DevTools。
+开发构建中，按 F12（多媒体功能键键盘上为 Fn+F12）、macOS 的 Command+Option+I 或 Windows 的 Ctrl+Shift+I，可切换当前获得焦点的应用页面的 DevTools。打包构建禁用 `devTools`，且不注册 F12 或 Ctrl+Shift+I 快捷键及隐藏的原生菜单条目。更新遮罩和打包版本的内嵌浏览器禁用 DevTools。
 
 <a id="terminal-command"></a>
 
 ## 终端命令
 
-应用菜单中的**管理 dsh 命令…**位于**检查更新…**下方，显示当前命令，并提供安装、修复和移除操作。命令复用 Desktop 已安装的运行时和普通 [dsh CLI](../cli/README.zh.md)，Desktop 应用关闭后也可以使用。安装后打开新终端，运行 `dsh --version`。
+应用菜单不再提供**管理 dsh 命令…**入口。随 Desktop 安装的 [dsh CLI](../cli/README.zh.md) 仍可从已安装运行时使用，包括 Desktop 应用关闭时。打开新终端即可运行 `dsh --version`。
 
-macOS 安装会创建 `/usr/local/bin/dsh`；目录权限需要时，系统会请求管理员认证，不会修改 shell 启动文件。Windows 管理对话框将命令注册到当前用户的 PATH。切换已有命令前会要求确认；修复当前已选中的 Desktop 命令不会重复要求切换确认。macOS 链接会保留并恢复被替换的启动器；Windows 会保留其他 PATH 条目，包括注册前就已存在的条目。若其他命令的 PATH 优先级更高，对话框会显示其位置。移动应用后，macOS 使用“修复”，Windows 从新位置使用“安装”。“移除”不会改动无关安装。
-
-命令注册是安装 Desktop 后的可选操作。Windows 手动卸载会移除属于该安装的 CLI 注册；macOS 卸载前请通过**管理 dsh 命令… → 移除**删除注册。更新或卸载 Desktop 前请结束 CLI 命令。CLI 运行时版本随已安装的 Desktop 版本变化。Desktop 插件命令与运行时限制见[内置命令运行时](#bundled-command-runtime)。
+此前安装的 `dsh` 启动器在 macOS 和 Windows 用户 PATH 中保持不变。Desktop 不再提供安装、修复或移除命令的对话框。更新或卸载 Desktop 前请结束 CLI 命令。CLI 运行时版本随已安装的 Desktop 版本变化。Desktop 插件命令与运行时限制见[内置命令运行时](#bundled-command-runtime)。
 
 <a id="closing-the-window-and-quitting"></a>
 
 ## 关闭窗口与退出
 
+在 Linux 上，通过主窗口的 ×、Alt+F4 或任务栏关闭命令关窗，会弹出跟随主题的**最小化 / 退出应用**选择。最小化后任务继续运行，并保留任务栏入口供恢复窗口；退出应用会走常规任务确认，并等待 Host 完成关闭。按 Esc、关闭选择弹窗或取消任务退出确认，都会保留主窗口。重复关窗共用当前弹窗；下次关窗仍会提供选择。
+
+切换 DEB 与 AppImage 或卸载前，请选择**退出应用**或**应用 → 退出**，并等待应用完成退出。同一用户再次启动会唤回仍在运行的实例；在它退出前删除安装文件，可能导致之后导入插件时出现文件缺失错误。请完全退出并重新打开所需版本，或重启系统，再次导入插件。
+
 关闭主窗口（macOS 的关闭按钮和 ⌘W；Windows 的 ×、Alt+F4 和任务栏"关闭窗口"）会隐藏窗口；Windows 首次隐藏前需要确认。页面和 Host 继续运行，任务不受影响，下次显示时仍是原来的文档，会话、草稿和滚动位置都保留；macOS 全屏窗口先退出全屏再隐藏。macOS 通过 Dock 图标、再次启动或 `dsh://open` 找回窗口，Windows 通过托盘找回。最小化行为不变。进入工作区前关闭欢迎窗口，Windows 上走退出流程，macOS 上应用留在 Dock 中且没有窗口。
 
-Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 DeepSeek Harness"和"退出 DeepSeek Harness"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.svg` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
+Windows 在整个运行期间常驻托盘图标。悬停提示为产品名，单击显示并聚焦窗口，右键菜单提供壳语言下的"打开 机载Harness办公助手"和"退出 机载Harness办公助手"。首次隐藏前复用更新弹窗，显示“正在运行的任务不会中断，可在系统托盘中重新打开窗口”和“确认”按钮。确认后隐藏窗口，并在 Electron userData 下写入 `background-close-confirmed`；Esc、关闭弹窗或加载失败均保持主窗口可见，不记录确认。重复关闭请求会聚焦已有壳弹窗。覆盖更新保留标记，卸载删除标记。旧的 `background-notice-shown` 标记不会跳过此确认。关闭窗口不发送系统通知。托盘位图是 `resources/tray-windows.ico`，由 `pnpm run render:tray-icon` 从 `resources/icon-windows.png` 按 16、20、24、32、40、48、64 像素分别渲染，打包为 `resources/tray.ico`。macOS 不提供菜单栏图标。
 
-所有普通退出入口——⌘Q、应用菜单、Dock 菜单、Windows 托盘和标题栏"应用程序"菜单，以及关闭欢迎窗口引起的退出——都先向 Host 查询退出会中断什么。Host 通过私有 IPC 通道回答两项事实：与更新重启检查同一口径的运行中任务（运行中的 agent，包括子代理和等待审批的回合、排队消息、运行中或停止中的后台任务），以及本次运行中已加载会话里由 `workspace/session-activity` 的 `schedule` family 报告的已挂定时器的提醒。两项都没有时直接退出，不弹框。否则弹出一个没有父窗口的原生消息框——隐藏的窗口保持隐藏——标题为**退出 DeepSeek Harness？**，正文为三种本地化说明之一：正在运行的任务将会中断、应用关闭期间定时任务不会运行，或两者兼有。"退出"是默认按钮，Esc 等同"取消"；macOS 上"取消"在"退出"左侧，Windows 上"退出"在"取消"左侧，Windows 任务对话框显示应用图标且不跟随应用主题、始终为浅色。Host 尚未就绪或已失败时不可能有任务在跑，直接退出。查询失败或 Host 超过两秒截止时间未答复，按运行中任务处理。弹框打开期间，再次请求退出只会并入同一弹框而不叠加新弹框（macOS 上还会把它提到前面；Electron 不暴露 Windows 任务对话框的句柄）；任务开始或结束不会改变文案；点"退出"不再重新查询即停止应用；点"取消"不发生任何变化。取消由关闭欢迎窗口引起的退出时，欢迎窗口会重新显示。
+所有普通退出入口——⌘Q、应用菜单、Dock 菜单、Windows 托盘和标题栏"应用程序"菜单，以及关闭欢迎窗口引起的退出——都先向 Host 查询退出会中断什么。Host 通过私有 IPC 通道回答两项事实：与更新重启检查同一口径的运行中任务（运行中的 agent，包括子代理和等待审批的回合、排队消息、运行中或停止中的后台任务），以及本次运行中已加载会话里由 `workspace/session-activity` 的 `schedule` family 报告的已挂定时器的提醒。两项都没有时直接退出，不弹框。否则弹出一个没有父窗口的原生消息框——隐藏的窗口保持隐藏——标题为**退出 机载Harness办公助手？**，正文为三种本地化说明之一：正在运行的任务将会中断、应用关闭期间定时任务不会运行，或两者兼有。"退出"是默认按钮，Esc 等同"取消"；macOS 上"取消"在"退出"左侧，Windows 上"退出"在"取消"左侧，Windows 任务对话框显示应用图标且不跟随应用主题、始终为浅色。Host 尚未就绪或已失败时不可能有任务在跑，直接退出。查询失败或 Host 超过两秒截止时间未答复，按运行中任务处理。弹框打开期间，再次请求退出只会并入同一弹框而不叠加新弹框（macOS 上还会把它提到前面；Electron 不暴露 Windows 任务对话框的句柄）；任务开始或结束不会改变文案；点"退出"不再重新查询即停止应用；点"取消"不发生任何变化。取消由关闭欢迎窗口引起的退出时，欢迎窗口会重新显示。
 
 强制更新的安装确认在 Windows 上额外显示等待提示，macOS 只显示简短的重启说明。
 
 以下情况跳过确认：安装更新的重启已确认过任务中断、致命错误恢复对话框中的退出或重启、开发版"重启应用与 Host"命令，以及操作系统关机、重启或注销：Windows 在确定性的会话结束消息上设置该状态；macOS 在关机通知上设置，而其他应用仍可能取消这次关机，因此主窗口下一次获得焦点或显示时会清除它。安装器接管退出时会取消尚未结束的普通退出决策；晚到的查询结果和弹框答复不会再次打开确认框或重复清理。窗口隐藏期间完成的用户主动发起的更新下载，把"安装并重启"确认推迟到窗口再次显示时；强制更新流程沿用其任务栏和 Dock 提醒。Windows 安装程序和卸载程序在应用仍在运行时提示用户先在系统托盘中退出。Desktop 默认未开启定时任务，定时任务的说明只在该功能开启后出现；提醒只在已加载的会话中触发，未加载的会话既不计入，也要等到打开后才会继续。
 
-托盘渲染器以底板中心为基准将鲸鱼放大 20%，保留背景和宽高比；应用和安装器图标保持原有比例。
+托盘渲染器使用 Lanczos3 重采样从正方形应用母版分别缩放出各尺寸托盘位图，在透明画布上按原宽高比居中（`contain`）；应用和安装器图标保持原有比例。
 
 <a id="key-technical-decisions"></a>
 
 ## 关键技术决策
 
-设计师原稿位于 `resources/icon.png` 和 `resources/icon.svg`；平台适配保留鲸鱼与渐变，分别位于 `resources/icon-windows.*` 和 `resources/icon-macos.*`。将各平台 SVG 导出为透明的 1024×1024 PNG。electron-builder 为 Windows 应用、安装程序和卸载程序生成多尺寸 ICO（[Windows 图标要求](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-construction)）。安装页面在两种主题下使用匹配的图案；卸载程序的欢迎和完成页共用 `installer/assets/uninstaller-sidebar.png`，准备阶段将其转换为 164×314 BMP。
+应用、安装程序、托盘、欢迎页和浏览器图标使用中航机载（AVIC Airborne）官方正方形透明底品牌图标，在透明画布上按原宽高比居中呈现。1024×1024 的 PNG 母版位于 `resources/icon.png`、`resources/icon-windows.png` 和 `resources/icon-macos.png`（由 `pnpm run render:brand-icons` 与 `resources/tray-windows.ico`、`scripts/portable/jz-harness.png` 同步生成）；主界面的文字标志和插图保留现有图案。electron-builder 生成 Windows 多尺寸 ICO。安装程序在两种主题下使用相同图标，准备阶段将 `installer/assets/uninstaller-sidebar.png` 转为 164×314 BMP。
 
 快捷键覆盖保存在 `app.getPath('userData')/keybindings.json`，与 `DSH_HOME` 分离。主进程校验并串行保存修改后才发布已接受键位。读取失败保留上次接受的键位并阻止编辑，包括全部恢复；不可读和未来版本的文件保持不变。开发时可通过 `DSH_DESKTOP_USER_DATA_DIR` 隔离这些偏好，启动器会输出解析后的路径。格式和冲突语义见[快捷键服务](../../packages/client/shortcuts/README.zh.md)。
 
@@ -143,9 +152,43 @@ Welcome 加载共享 Toast 的配色和阴影变量，挂载在 body 下的通�
 
 更新或卸载 Desktop 前请结束 CLI 命令；安装程序不与运行中的命令协调。CLI 不提供 Office 创作 skill 的资源路径。Desktop 现有 Office 设置与 Web 附件转换保留各自的资源配置。`prepare:runtime` 复制启动脚本，无需编译原生 CLI 启动器。
 
+<a id="linux-compatibility"></a>
+
+## Linux 兼容模式
+
+离线排查重连时，将[独立采集脚本](scripts/diagnose-kylin-connection.py)复制到故障机器，在 Desktop 运行期间执行 `python3 diagnose-kylin-connection.py --duration 180`。脚本需要 Python 3.6 或更新版本，不使用第三方模块，也不发起网络请求。它生成私有目录，包含 `SUMMARY.txt`、进程/TCP 采样、选定日志行及 `.tar.gz` 压缩包。可选的 `--trace-host` 使用已安装的 `strace` 观察 Host 标准错误，也适用于只在内存中保存该输出的版本；需要 ptrace 权限，且跟踪会影响时序。`--pid` 可选择一棵应用进程树。发送结果前应检查文本；常见凭据遮盖无法识别任意日志内容。在 Linux 上执行 `python3 apps/desktop/tests/test_diagnose_kylin_connection.py` 可运行脚本检查。
+
+打包的 Linux 客户端接受启动器环境中的 `DSH_LINUX_COMPATIBILITY=auto|off|on`。默认 `auto` 仅在 `/etc/os-release` 中 `ID=kylin` 且 `VERSION_ID` 为 `10`、`V10` 或带点号的 V10 版本时启用兼容模式；Ubuntu Kylin 和其他发行版不自动启用。`off` 关闭这些默认设置，`on` 可在其他打包的 Linux 系统上显式启用。其他值会产生配置错误并阻止启动。非 Linux 和开发态启动忽略此设置。无法读取系统版本时，自动兼容保持关闭，并报告警告。
+
+安装后的 `jz-harness` shell 入口在执行 `jz-harness.bin` 前选择图形参数，因为 Electron 会在应用 JavaScript 执行前创建 Ozone 后端。入口保留 Node 模式的 Host/CLI 启动方式和原始参数。兼容模式关闭硬件加速，并在 `DISPLAY` 非空时选择 X11。显式传入 `--enable-gpu`、`--disable-gpu`、`--use-gl`、`--use-angle` 或 `--ignore-gpu-blocklist` 时保留用户的 GPU 选择；显式启动参数 `--ozone-platform` 或 `--ozone-platform-hint` 保留显示后端选择。Electron 自动选择的 Ozone 后端不会覆盖兼容默认值。仅在 Desktop 自行选择 X11，且用户未设置 `GDK_GL` 或 `--gtk-version` 时，应用才设置 `GDK_GL=disable`，以避开 GTK3 独立的 GL 探测。已有设置优先；兼容模块不追加关闭 sandbox 的参数，也不屏蔽 stderr。
+
+AppImage 保留上游启动器的沙盒策略。包内 desktop 入口包含 `--no-sandbox`；直接通过 `AppRun` 启动时，若 `unshare -Ur true` 用户命名空间探测失败或命令不可用，启动器也会追加该参数。这些启动器行为独立于 Linux 兼容模式。渲染器的 `sandbox: true` 配置和原生渲染成功均不能证明操作系统沙盒已生效。
+
+启用兼容模式后，仅当指定的 `XDG_RUNTIME_DIR` 在写入权限检查中报告权限不足、文件系统只读或目录不存在，且用户未设置 `GSETTINGS_BACKEND` 时，应用才使用 `memory` 后端。其他 I/O 错误仍作为启动错误上报。应用保留 `XDG_RUNTIME_DIR`，避免丢失显示 socket。memory 后端仅在当前进程中保留系统 GSettings 偏好，不会修复缺失的 schema 键。即使登录 shell 配置不同，Desktop 仍向 Host 保留已选的 GTK/GSettings 值。评估这些默认设置时参见[Linux 兼容模式升级指南](https://github.com/BlazingSsY/deepseek-harness-kylin/blob/v0.2.2-rc.1-kylin.1/docs/upgrade-guide/v0.2.1-rc.3/linux-kylin-compatibility/guide.md)。
+
 <a id="installation-ownership"></a>
 
 ## 安装归属
+
+在兼容模式下，默认主目录、缓存或语音存储不可写时，AppImage 会在持久 AppImage 或 wrapper 旁，或已解包 AppImage 目录旁，使用属于当前账户的 `.jz-harness-data` 目录。合法且带归属标记的自动目录会在后续启动中持续复用，即使原主目录恢复可写也不会切回。Desktop 不会将当前工作目录或临时 AppImage 挂载点用作回退位置。需要回退存储时，DEB 启动或自动位置不可用的情况必须显式设置 `DSH_PORTABLE_HOME`。
+
+将 `DSH_PORTABLE_HOME` 设为固定的绝对路径，且其父目录已存在、可写并属于当前登录账户，即可在任意打包的 Linux 启动中选择便携存储，包括兼容模式为 `off` 时。Desktop 会创建尚不存在的根目录或接管空目录；它拒绝非空且没有归属标记的根目录、无效归属标记、根目录或父目录为符号链接，以及可被其他用户写入的目录。自动选择还拒绝临时或运行时目录。升级应用时请保留该目录；移动启动器时继续使用同一个显式路径。
+
+便携存储为缺省 `DSH_HOME` 选择 `<root>/harness`，为未设置的 `DSH_VOICE_HOME` 选择 `<root>/voice-home`，并准备私有的 Electron 数据、缓存、配置和临时目录。显式的 `DSH_HOME`、`DSH_VOICE_HOME`、XDG 路径、`TMPDIR` 和 `--user-data-dir` 仍优先；显式路径不可用时仍报告错误。`HOME` 和 `XDG_RUNTIME_DIR` 保持不变。打开 profile 前，首次提示会列出便携位置和原 Harness 位置；应用按该位置记住用户确认。原会话和设置不会复制、移动或删除。因此，新的便携 profile 可能显示为空，原数据仍留在原路径。
+
+打包的 Linux 客户端按 DEB 和 AppImage 分别保存语音模型及资源配置，默认位于操作系统账户的 `~/.local/share/jz-harness/voice/deb` 和 `~/.local/share/jz-harness/voice/appimage`，不随 `DSH_HOME` 改变。每种格式使用各自的模型；旧共享模型路径不再读取，文件仍保留。选择同一个 `DSH_HOME` 的客户端共享会话、其他插件和 Desktop 配置。
+
+若只需选择语音存储，请先创建属于当前登录账户的可写目录，并在启动 Desktop 前，在启动器环境中将 `DSH_VOICE_HOME` 设为该目录的绝对路径。此值是基准 home：最终语音目录为 `<DSH_VOICE_HOME>/.local/share/jz-harness/voice/<deb|appimage>`。基准目录必须已经存在，且自身不能是符号链接。空值、相对路径和含 NUL 的值会被拒绝；基准目录不可访问、归属不符或下级路径不安全时会阻止启动。即使登录 shell 配置改变环境，壳与 Host 仍使用同一个已选 home。仅选择 `DSH_VOICE_HOME` 不会改变 `DSH_HOME`，也不会迁移模型；便携存储则可按上文单独选择缺省 `DSH_HOME`。
+
+解压后的 AppImage 在真实可执行文件旁保留包内可执行的 `AppRun` 和 `jz-harness.desktop` 时，即使没有 `APPIMAGE`，仍使用 AppImage 语音目录。请保持解压文件在同一目录结构内，并保留执行权限。已有模型目录的处理方式见[语音存储升级指南](https://github.com/BlazingSsY/deepseek-harness-kylin/blob/v0.2.2-rc.1-kylin.1/docs/upgrade-guide/v0.2.1-rc.3/linux-voice-storage-home/guide.md)。
+
+应用已包含 SenseVoice 组合包及原生运行时。启用**插件 → 语音输入**；联网时可在详情页选择**下载并准备**。参见[语音输入说明](../../packages/experimental/voice-input-bundle/README.zh.md#use-this-package)。自定义离线插件 ZIP 安装器已不再提供。
+
+离线准备前，先正常启动所选格式的客户端并完全退出，让启动器创建 `.dsh-voice-owner.json`；非空语音目录缺少该标记时会阻止启动。在该格式的语音目录下，将默认 INT8 模型文件分别放到 `models/sensevoice-onnx/model.int8.onnx`、`models/sensevoice-onnx/tokens.txt` 和 `models/silero/silero_vad.onnx`，文件大小及 SHA-256 须与[模型清单](../../packages/experimental/speech-to-text-sensevoice/runtime/assets.json)一致。将模型许可证一并保留在 `licenses/` 下。重启并启用语音输入后即可使用通过校验的缓存。保留此前安装所使用的资源目录及配置。
+
+应用菜单不再提供语音模型清理命令；下文所述的 DEB 卸载与 purge 仍是清理方式。若要删除自定义 home 下的模型，请先完全退出所选格式的客户端，再自行删除所选 `DSH_VOICE_HOME` 下该格式带归属标记的语音目录。
+
+DEB 卸载先检查安装版是否仍在运行；卸载和 purge 仅以各目录所属的账户清理标准操作系统账户主目录下带标记的 DEB 语音目录。root 清理钩子不会读取 `DSH_VOICE_HOME` 或 `DSH_PORTABLE_HOME`，也不会搜索自定义位置。升级和同版本覆盖安装保留模型。直接删除 AppImage 文件不会执行清理。以上操作保留会话、其他插件、另一种客户端的模型、Web 模型和旧共享文件。语音目录要求所选 home 下各级路径为用户控制的真实目录；遇到归属标记不匹配或符号链接时保留文件。
 
 Electron 拥有 `$DSH_HOME/profiles/desktop`。其 `dependencies` 包含 pnpm 安装的包；`dsh.profile.bundles` 包含内置 bundle，后接已启用插件。签名应用从 `resources/app.asar/dsh` 提供 dsh、私有 Desktop Host 及其生产依赖。打包应用选择 runtime profile 解析，不创建包链接；开发 profile 使用文件系统链接。宿主与插件在同一个 Electron Node 模式进程中执行；Desktop 不启用 `--preserve-symlinks`。CLI 不能启动此 profile。Desktop 内置命令可在应用退出后管理其插件；npm 安装的 dsh 不能修改它。
 
@@ -157,17 +200,19 @@ Electron 拥有 `$DSH_HOME/profiles/desktop`。其 `dependencies` 包含 pnpm �
 
 `dsh-app://shell/` 无需联系 Host 即可提供打包的更新文档、脚本和样式。静态请求保留 GET/HEAD、路径范围和 MIME 处理；每个更新文档继续使用隔离 preload 和所属窗口的 IPC 校验。
 
-产品 UI 保留 Web 操作，包括通过共享认证 HTTP 路由执行的“打开方式…”。Desktop 使用 Web 的自动目录选择机制，并以共享 Web 模板的 bundle 列表初始化新 profile。
+产品 UI 保留 Web 操作，包括通过共享认证 HTTP 路由执行的“打开方式…”。Desktop 使用 Web 的自动目录选择机制，并以共享 Web 模板的 bundle 列表加上内置图像生成插件初始化新 profile。
 
 升级文案完整展示版本号（包括预发布后缀），不额外添加 v 或 V。无可用更新时，弹窗标题显示检查结果，正文显示当前版本。
 
-Electron 根据应用语言选择类型化的八种[内置 Client 语言](../../packages/client/locale/README.zh.md)的 shell 文案，并回退到英文。macOS 应用包通过 `CFBundleLocalizations` 声明支持全部八种语言，让 macOS 根据用户的首选语言匹配初始应用语言。主界面仍优先使用已保存的 Client UI 语言偏好。Windows NSIS 安装器在 `installer/locales/` 下按语言保存独立 JSON 资源；打包从这些文件生成 NSIS 文案和安装器语言清单。全部内置语言资源的键、格式占位符和命令示例必须一致，`pnpm run check:i18n` 负责检查。原生安装器测试逐个构建并验证配置中的语言。账户平台页面和引导插图对中文以外的语言使用英文。在 Windows 上，主文档的语言会更新桌面菜单、恢复与更新提示。仓库 Client UI i18n 检查覆盖桌面端源码。
+Electron 根据应用语言选择类型化的八种[内置 Client 语言](../../packages/client/locale/README.zh.md)的 shell 文案，并回退到英文。macOS 应用包通过 `CFBundleLocalizations` 声明支持全部八种语言，让 macOS 根据用户的首选语言匹配初始应用语言。主界面仍优先使用已保存的 Client UI 语言偏好。Windows NSIS 安装器在 `installer/locales/` 下按语言保存独立 JSON 资源；打包从这些文件生成 NSIS 文案和安装器语言清单。全部内置语言资源的键、格式占位符和命令示例必须一致，`pnpm run check:i18n` 负责检查。原生安装器测试逐个构建并验证配置中的语言。账户平台页面和引导插图对中文以外的语言使用英文。在 Windows 和 Linux 上，已确认的 Client 语言会更新桌面菜单、恢复与更新提示。仓库 Client UI i18n 检查覆盖桌面端源码。
 
-Windows 和 macOS 会在原生全屏切换及每次页面加载后向渲染器同步全屏状态，让浮层调整顶栏避让距离。Windows 的“应用”和“编辑”入口在全屏期间隐藏，退出全屏后恢复。文档只通过 Fullscreen API 进入全屏，帧转发把它提供给插件；Electron 随后让窗口全屏，同样的状态同步随之生效。
+Windows、Linux 和 macOS 会在原生全屏切换及每次页面加载后向渲染器同步全屏状态，让浮层调整顶栏避让距离。
 
-Windows 使用 40 DIP 顶栏，保留原生窗口按钮，颜色随应用调色板同步。侧栏开关旁的本地化“应用”和“编辑”入口打开原生弹出菜单。仅当应用框架发布 shell overlay 席位后才挂载菜单，启动加载期间不显示。“应用”提供关于、设置、检查更新、管理 dsh 命令、开发者工具和退出；“编辑”向当前编辑器发送对应按键，提供撤销、重做、剪切、复制、粘贴、删除和全选，不受自定义快捷键绑定影响。插件管理使用主应用的“插件”页面。按 Alt 不会出现额外的原生菜单行。其他平台保留原生菜单。可编辑区域保留快捷键和不带快捷键标注的右键菜单；命令可用状态由 Chromium 提供，选中的只读文本提供“复制”命令。
+Windows 和 Linux 使用 40 DIP 顶栏和可拖动背景。Windows 保留原生最小化、最大化、关闭按钮覆盖层，颜色随应用调色板同步，支持浅色、深色与跟随系统主题。Linux 使用无边框窗口，在右上角绘制透明的一体化最小化、最大化或还原、关闭按钮，提供本地化标签和随主题变化的图标，关闭按钮悬停时显示红色，在企业登录背景图上使用亮色图标，全屏时隐藏按钮。引导页或启动加载页取代应用框架期间，按钮左侧的 40 DIP 透明条带保持 Linux 窗口可拖动。侧栏开关旁的本地化“应用”和“编辑”入口打开原生弹出菜单。仅当应用框架发布 shell overlay 席位后才挂载菜单，启动加载期间不显示。“应用”提供检查更新和退出；“编辑”向当前编辑器发送对应按键，提供撤销、重做、剪切、复制、粘贴、删除和全选，不受自定义快捷键绑定影响。插件管理使用主应用的“插件”页面。按 Alt 不会出现额外的原生菜单行。macOS 保留原生菜单。共享 Client 布局在 Windows 和 Linux 上都使用 `data-windows-titlebar` 及对应的 CSS 变量。可编辑区域保留快捷键和不带快捷键标注的右键菜单；命令可用状态由 Chromium 提供，选中的只读文本提供“复制”命令。
 
 macOS 上自定义菜单保留 Electron 的标准 Window 菜单及应用隐藏命令，包括 Minimize（⌘M）和 Hide（⌘H）。其 Edit 菜单复制 Electron 的默认菜单，把 Paste and Match Style 绑定到 ⇧⌘V，并保留 Electron 默认的 ⌥⇧⌘V 作为隐藏别名；Substitutions 和 Speech 标题取自桌面端语言包，其余条目保留 Electron 的英文标签。Linux 保留应用菜单和 Edit 菜单。
+
+<a id="runtime-and-plugin-activation"></a>
 
 ### 运行时与插件激活
 
@@ -181,9 +226,15 @@ macOS 上自定义菜单保留 Electron 的标准 Window 菜单及应用隐藏�
 
 [Web 插件 UI](../../packages/client/ui-plugin-manager/README.zh.md)负责管理界面。Desktop profile 初始化和恢复保留已安装插件文件。
 
+新桌面 profile 的 `cordis.patch.yml` 为空；应用升级保留已有补丁，包括用户明确留空的补丁。内置的[内网模型同步插件](../../packages/llm/dsh-llm-intranet-sync/README.zh.md)需要配置实际服务后显式启用。用户 profile 不会写入示例地址或 API Key。
+
+Desktop 内置第三方 [`dsh-image-gen`](https://github.com/shanliuling/dsh-image-gen) 插件，固定版本为 `0.9.1`，包含 Host、客户端、skill 和 Apache-2.0 许可证。Desktop 不会自动启用它：新建和升级后的 profile 默认不含此插件，已声明此插件的 profile 保留原有启用或禁用选择。原生恢复会禁用它，重启不会再次自动启用。“插件”页面保留内置插件，无需下载包即可启用。打开**插件 → dsh-image-gen → 图像生成**，使用自己的凭据或本地服务配置 provider。安装包不包含个人 API Key、账号会话或设置；云端生图需要能够访问所选服务。CLI profile 模板不默认启用它。
+
 Desktop 的致命故障通过原生恢复对话框提供退出、重启、禁用第三方插件并备份 profile patch 后重启，以及获取诊断报告。触发范围、报告位置与内容、近期操作记录和退出限制见[故障恢复与诊断](docs/diagnostics/README.zh.md)。
 
 ### Host 环境
+
+Desktop Host 和 Desktop 安装的 CLI 也信任操作系统的 CA 库。请在启动 Desktop 或其 CLI 前将组织的根 CA 安装到操作系统中。TLS 会验证服务端证书链和主机名。
 
 macOS 和 Linux 从图形界面启动的程序只继承会话管理器提供的环境，不包含 shell 启动文件导出的变量。第一个 Host 启动之前，Desktop 以 `<shell> -ilc` 运行一次账户的登录 shell（取自用户数据库，不看 `$SHELL`），读取定界符之间的 `env -0` 输出，使 `~/.zprofile` 和 `~/.zshrc`（或该 shell 的对应文件）对 Host、agent shell、终端和 profile 配置生效。读取与 profile 准备并行进行。读取进程没有终端输入，并设置 `DISABLE_AUTO_UPDATE=true`、`ZSH_TMUX_AUTOSTARTED=true` 和 `ZSH_TMUX_AUTOSTART=false`，避免 oh-my-zsh 和 tmux 插件阻塞。shell 的值覆盖继承的值，但 `PWD`、`OLDPWD`、`SHLVL`、`_`、上述读取变量以及启动方自有的 `DSH_*` 和 `ELECTRON_*` 除外；Desktop 在读取之前已按 `DSH_HOME` 等变量解析路径，因此 Host 保持相同的值。读取在结束定界符出现时完成，因此启动文件启动的后台进程可以继续运行，其输出被丢弃。候选 shell 无法启动、以非零状态退出、没有输出定界内容或超过 `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS`（1000 到 2147483647 的整数毫秒，默认 `10000`；超时会结束其进程组）时，Desktop 记录一条警告，并依次尝试 `/bin/zsh`、`/bin/bash` 和 `/bin/sh`；全部失败时 Host 使用继承的环境。读取命令使用 POSIX 语法，因此 csh、tcsh 或 nushell 等账户 shell 会失败，Host 改为获得第一个系统 shell 的启动文件所设置的环境。读取期间退出 Desktop 会结束正在运行的读取进程组。每个应用进程只读取一次，因此修改 shell 启动文件后需要退出并重新打开 Desktop。Windows 从图形界面启动的程序已经从注册表继承用户和系统环境变量，因此 Windows 跳过这一步。
 
@@ -236,6 +287,28 @@ Desktop 在 Host 启动后、打开工作区前检查模型 API Key 引用是否
 ## 打包
 
 <a id="release-versions"></a>
+### 麒麟 Linux 本地软件包
+
+在架构匹配的 x86_64 Linux 环境中构建 x64 软件包，并采用 glibc 2.31 基线。[麒麟容器基础镜像](scripts/Dockerfile.kylin)固定使用 `node:22-bullseye` 和 pnpm，并安装所需系统库。本机构建需要包括 `cc` 和 `musl-gcc` 在内的 C/C++ 工具，以及 Electron 所需的 GTK 3、NSS 和 ALSA 库。
+
+仓库、依赖和构建暂存目录必须位于保留 POSIX 权限和符号链接的文件系统上。使用 Docker 时，选择容器文件系统或 Linux 数据卷；不要在 exFAT 上暂存构建文件。打包完成后再将软件包复制到外部存储。
+
+安装工作区依赖后，从仓库根目录运行：
+
+```sh
+pnpm --dir apps/desktop run package:kylin:x64
+```
+
+此本地流程准备完整运行时，并在 `apps/desktop/.desktop-build/targets/linux-x64/artifacts/` 下生成 DEB 和 AppImage 软件包，不签名或上传发布，也不配置自动更新。`package:kylin:arm64` 要求架构匹配的 arm64 Linux 构建环境；架构检查会拒绝不匹配的宿主。以普通桌面登录用户运行已安装的应用或 AppImage，不使用 `sudo`。
+
+Linux DEB 软件包将 `desktopName` 设为 `jz-harness.desktop` 并启用 `linux.syncDesktopName`，使桌面入口文件名、Electron 窗口标识和 `StartupWMClass` 保持一致。桌面入口使用安装的 `jz-harness` 图标。打包时将官方中航机载正方形品牌图标生成为 16、24、32、48、64、128、256 和 512 像素图标，供标准 hicolor 主题查找；原生窗口使用 256 像素图标。图标暂存目录使用 `0755` 权限，PNG 文件使用 `0644` 权限；图片解码或权限校验失败时停止打包。
+
+麒麟安装器在安装前可能显示通用图标，因为预览读取当前图标主题和软件中心缓存，不读取尚未安装的 DEB 内部图标。[离线修复工具](scripts/repair-kylin-installer-icon.sh) 将配套且通过 SHA-256 校验的机载图标 PNG 注册到 `~/.cache/uksc/icons/jz-harness.png`。完整解压修复 ZIP，在该目录以桌面用户运行 `sh repair-kylin-installer-icon.sh`，不要使用 `sudo`；随后关闭安装器，再打开原 DEB。工具适用于 AMD64 和 ARM64 安装包，无需联网，不安装应用，也不修改系统安装器自身的标志。
+
+修复工具通过临时文件和原子重命名，仅替换该用户的预览 PNG。它拒绝 root 运行、PNG 内容校验不符和符号链接缓存目录；替换前的校验或写入失败会保留原图标。可以重复执行；若软件中心清理了缓存，重新运行即可。图标查找已通过未修改的上游 Qt 预览组件验证，并与发行版安装器二进制交叉核对；完整安装器在麒麟真机上的效果仍需人工确认。
+
+Linux 将生产依赖包保存在普通目录 `resources/app/dsh` 中，使 Office 引擎查询使用原生文件系统语义。`resources/runtime/cli/bin/dsh` 启动器使用该依赖树，以及 `resources/runtime` 下共享的解释器和包管理器。
+
 <a id="upload-updates"></a>
 <a id="windows-ev-signing"></a>
 <a id="desktop-runtime-preparation"></a>
@@ -275,11 +348,13 @@ Windows 卸载程序会随应用一起删除 Electron 用户数据目录（`%APP
 
 ## 更新
 
+Linux 在存在有效内嵌企业配置与 CA 证书时，打包的 DEB 与 AppImage 客户端使用企业两段式更新器，以 `X-DSH-Client-Key` 鉴权、严格校验 TLS 证书，且不自动下载、不在退出时安装、不强制安装。检查请求会携带应用基础版本号与打包写入的 `dshKylinRevision`；下载流式写入 `<userData>/enterprise-updates/<targetKey>/<artifactId>-<filename>`（及 `.meta.json`），校验 SHA-256 通过后原子改名入缓存，命中已校验缓存时免重下，并清理同一 `targetKey` 的旧文件。DEB 更新在停止 Host 前先执行 `pkexec dpkg -i`：取消授权会保留就绪缓存且不影响当前会话；失败时保留安装包，给出 `sudo dpkg -i` 指引并可打开安装包目录。仅当 `dpkg` 返回 0 后才优雅停止 Host 并启动 `/opt/jz-harness/jz-harness`。AppImage 更新先在同目录写入隐藏的 `.<name>.update-<pid>.tmp`（绝不以 `.AppImage` 结尾），重新校验 SHA-256、fsync 并设为 0755；停止 Host 后将原文件改名为 `.bak`，再把临时文件改回原文件名（失败时自动回滚），剥离 FUSE 环境变量并以原路径启动。解包 `AppRun`、`/.mount_` 路径、非普通文件、缺少 `APPIMAGE` 或目录不可写时绝不覆盖，会显示原因并提供打开更新包目录。
+
 Windows 下载完成后的更新确认说明应用会在安装期间关闭、完成后自动打开，并提示期间不要重复启动。安装器携带 `--updated` 重启应用并直接打开工作区时，壳会将主窗口前置并聚焦一次，不启用永久置顶。启动进入欢迎页时会清除此请求，使后续登录保留正常的激活行为。普通启动和其他平台不执行此前置步骤。
 
 macOS 在安装准备阶段等待产品主窗口退出全屏，再显示重启确认。取消确认后窗口保持普通模式；原生切换期间销毁窗口会在任务停止前取消安装。如果 macOS 未在五秒内报告切换完成，安装准备会报错且不停止 Host；本地化错误提示要求退出全屏后重试。安装失败后的恢复使用普通窗口。
 
-普通更新弹窗使用产品窗口内、隔离的壳静态源 WebContentsView，检查结果加载不会抬升独立的原生窗口。工作区 Host 尚未就绪时，该文档仍可使用。视图挂载期间拦截产品键盘输入，关闭时释放监听和视图。Windows 顶栏位于视图覆盖范围外，其中的原生及产品 Web 控件仍可操作。点击顶栏可切换侧栏、创建或复用空 Session，并改变底层页面。“关于”或 CLI 命令管理等应用菜单操作可替换并取消当前普通提示，但不代表批准安装，也不会清除强更策略。视图挂载期间仍阻断产品键盘快捷键和编辑按键转发。
+普通更新弹窗使用产品窗口内、隔离的壳静态源 WebContentsView，检查结果加载不会抬升独立的原生窗口。工作区 Host 尚未就绪时，该文档仍可使用。视图挂载期间拦截产品键盘输入，关闭时释放监听和视图。Windows 顶栏位于视图覆盖范围外，其中的原生及产品 Web 控件仍可操作。点击顶栏可切换侧栏、创建或复用空 Session，并改变底层页面。“关于”或“检查更新…”等应用菜单操作可替换并取消当前普通提示，但不代表批准安装，也不会清除强更策略。视图挂载期间仍阻断产品键盘快捷键和编辑按键转发。
 
 普通更新弹窗、Windows 首次关闭提示和强更文档共用随壳打包的 UI design token。各文档在显示卡片前通过 `prefers-color-scheme` 解析 Electron 的应用主题，配色变化时同步暗色主题属性。欢迎页与更新文档复用同一初始化脚本。明确选择浅色／暗色及跟随系统共用此路径，隔离文档保持透明背景，仅暗色模式以基于 token 的 1 CSS px 内描边区分卡片，不改变尺寸；浅色模式不描边。
 
@@ -388,8 +463,9 @@ node apps/desktop/node_modules/pnpm/bin/pnpm.mjs --dir apps/desktop run test:upd
 - 账号登录尚未接入；登录按钮禁用。Windows 材质效果仍需平台验证。
 
 - 发布签名、公证、更新托管和跨上一版本的已安装产物验证需要生产发布环境。
+- 尚未在海思 GPU 真机上验证原生渲染；Linux 兼容策略测试不能证明厂商驱动崩溃已修复。
 - 依赖的生命周期脚本遵循 pnpm 的构建权限；Desktop 不提供单独的审批对话框。
-- 桌面壳与 CLI dsh 共享 `$DSH_HOME` 下的会话、设置、凭据、工作区和存储，但可执行包、插件激活和锁文件彼此隔离。
+- 配置相同 `$DSH_HOME` 时，桌面壳与 CLI dsh 共享会话、设置、凭据、工作区和存储，但可执行包、插件激活和锁文件彼此隔离。
 - 在 Electron win32-arm64 宿主上，未打包启动现在可以成功，但载荷仍为 x64：`packages/skill/tool-workspace-dependencies/src/index.ts` 的架构校验会把载荷记录的架构与宿主 `process.arch` 比较，因此 `load_workspace_dependencies` 工具仍可能拒绝 primary runtime。
 
 仅向应用提供的 `dshOnboarding.hasApiKey()` preload 方法返回欢迎后端当前的 API Key 存在状态布尔值；原生登录与引导共用凭证发现逻辑，且只有受管理的应用主 frame 可以调用。

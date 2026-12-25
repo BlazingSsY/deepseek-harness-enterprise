@@ -10,13 +10,19 @@
  * @module @deepseek-ai/dsh/profile-boot
  */
 
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import {
+  applySystemPolicyToEnterpriseConfig,
   boot,
+  DEFAULT_SYSTEM_POLICY_OVERRIDE_PATH,
+  readEnterpriseConfig,
   readProfilePatches,
+  readSystemPolicy,
+  resolveDefaultEmbeddedPolicyPath,
   createRuntimeResolution,
   initProfile,
   installFailLoud,
@@ -26,9 +32,11 @@ import {
   PluginPackages,
   PROFILE_PATCH_FILENAME,
   resolveProfileDir,
+  type EnterpriseConfig,
   type ProfileContext,
   type Profile,
   type RuntimeResolution,
+  type SystemPolicy,
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -242,10 +250,79 @@ export interface ResolvedProfileRuntime {
   installAnchor: string
 }
 
+let trustedEmbeddedCaPath: string | undefined
+
+function trustEmbeddedEnterpriseCa(embeddedConfigPath: string): void {
+  const caPath = join(dirname(resolve(embeddedConfigPath)), 'ca.pem')
+  if (trustedEmbeddedCaPath === caPath || !existsSync(caPath)) return
+  const blocks = readFileSync(caPath, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+  if (!blocks || blocks.length === 0) return
+  const merged = new Set<string>([
+    ...tls.getCACertificates('default'),
+    ...tls.getCACertificates('system'),
+    ...tls.getCACertificates('extra'),
+    ...blocks,
+  ])
+  tls.setDefaultCACertificates([...merged])
+  trustedEmbeddedCaPath = caPath
+}
+
+/**
+ * Resolve the enterprise client's installation file and deployment address overrides.
+ * @param installationPath - Embedded file in a packaged runtime, defaulting to the source checkout's local file.
+ * @returns The validated, frozen configuration for this launch.
+ */
+export function readClientEnterpriseConfig(
+  installationPath = fileURLToPath(new URL('../../desktop/enterprise.local.json', import.meta.url)),
+): EnterpriseConfig {
+  const embeddedPath = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG ?? installationPath
+  const config = readEnterpriseConfig({
+    embeddedPath,
+    deployPath: process.env.DSH_ENTERPRISE_DEPLOY_PATH ?? '/etc/dsh-kylin/deploy.yml',
+  })
+  trustEmbeddedEnterpriseCa(embeddedPath)
+  return config
+}
+
+const NON_POLICY_PROFILES = new Set(['enterprise-server', 'sdk', 'sdk-minimal', 'acp'])
+const POLICY_GOVERNED_PROFILES = new Set(['web', 'desktop', 'headless'])
+
+/**
+ * Determine whether a profile loads and enforces system policy in this process.
+ * Release client profiles (`web`, `desktop`, `headless`) always enforce policy;
+ * custom profiles opt in when an explicit policy override path is configured.
+ * @param profile - The profile name being booted or dumped.
+ * @returns `true` when system policy applies to `profile`.
+ */
+export function isSystemPolicyProfile(profile: string): boolean {
+  if (NON_POLICY_PROFILES.has(profile)) return false
+  if (POLICY_GOVERNED_PROFILES.has(profile)) return true
+  return process.env.DSH_DESKTOP_SYSTEM_POLICY !== undefined
+    || process.env.DSH_SYSTEM_POLICY_OVERRIDE !== undefined
+}
+
+/**
+ * Resolve the client runtime's embedded system policy and administrator override file.
+ * @param installationPath - Embedded policy path in a packaged runtime, defaulting to app-boot's bundled policy.
+ * @returns The validated, frozen system policy for this launch.
+ */
+export function readClientSystemPolicy(
+  installationPath = resolveDefaultEmbeddedPolicyPath(),
+): SystemPolicy {
+  return readSystemPolicy({
+    embeddedPath: process.env.DSH_DESKTOP_SYSTEM_POLICY ?? installationPath,
+    overridePath: process.env.DSH_SYSTEM_POLICY_OVERRIDE ?? DEFAULT_SYSTEM_POLICY_OVERRIDE_PATH,
+  })
+}
+
 /** Options for {@link runProfile}. */
 export interface RunProfileOptions {
   /** This run's frozen environment snapshot, provided before any entry mounts. */
   environment: LaunchEnvironmentSnapshot
+  /** Already resolved by the installation when it owns the embedded file. */
+  enterprise?: EnterpriseConfig
+  /** Already resolved by the installation when an application launcher owns the policy file. */
+  systemPolicy?: SystemPolicy
   /** The profile name to boot. */
   profile: string
   /** Loaded application profile; bypasses named profile initialization when supplied. */
@@ -258,6 +335,8 @@ export interface RunProfileOptions {
   args: readonly string[]
   /** Application-owned package runtime, scoped to plugin package operations. */
   packageManager?: ProfileContext['packageManager']
+  /** Bundle resource stores supplied by an application launcher. */
+  resourceStores?: ProfileContext['resourceStores']
 }
 
 /**
@@ -279,6 +358,16 @@ export function userAgentProfile(name: string): string {
  * @throws after disposing startup resources; cleanup failures retain the original error.
  */
 export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Context; shutdown: ProcessShutdown }> {
+  const explicitClient = process.env.DSH_DESKTOP_ENTERPRISE_CONFIG !== undefined
+    && !NON_POLICY_PROFILES.has(options.profile)
+  const clientProfile = options.profile === 'web' || options.profile === 'desktop' || explicitClient
+  const helpFlag = options.args.find(arg => arg === '--help' || arg === '-h' || arg === '--')
+  const help = helpFlag === '--help' || helpFlag === '-h'
+  const systemPolicy = options.systemPolicy ?? (isSystemPolicyProfile(options.profile) ? readClientSystemPolicy() : undefined)
+  const rawEnterprise = options.enterprise ?? (clientProfile && !help ? readClientEnterpriseConfig() : undefined)
+  const enterprise = rawEnterprise === undefined
+    ? undefined
+    : applySystemPolicyToEnterpriseConfig(rawEnterprise, systemPolicy)
   // Model providers see which profile sent a request.
   process.env.DSH_USER_AGENT_SUFFIX = `dsh-profile/${userAgentProfile(options.profile)}`
   // Before the first plugin mounts and before anything can issue a request: Node's fetch ignores the
@@ -326,15 +415,19 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     const profileContext: ProfileContext = {
       name: options.profile,
       ...(options.packageManager === undefined ? {} : { packageManager: options.packageManager }),
+      ...(options.resourceStores === undefined ? {} : { resourceStores: options.resourceStores }),
       dir: composed.profile.dir, patchPath: composed.profile.patchPath,
       installAnchor: options.resolvedProfile?.installAnchor ?? INSTALL_ANCHOR,
       startedBundles: composed.profile.layers.map(layer => layer.packageName),
       cwd: process.cwd(), home: resolveDshHome(),
       overlayPaths: composed.overlayPaths, telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
+      ...(systemPolicy === undefined ? {} : { systemPolicy }),
     }
     const ctx = await boot(NAME, rootConfig, readProfilePatches(NAME, profileContext, composed.profile), async (hostCtx) => {
       app.current = hostCtx
       hostCtx.provide('profileContext', profileContext)
+      if (enterprise !== undefined) hostCtx.provide('enterpriseConfig', enterprise)
+      if (systemPolicy !== undefined) hostCtx.provide('systemPolicy', systemPolicy)
       // Before any config-tree entry mounts, so plugins resolve all launch-time
       // environment values from the same immutable launch snapshot.
       hostCtx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.environment)

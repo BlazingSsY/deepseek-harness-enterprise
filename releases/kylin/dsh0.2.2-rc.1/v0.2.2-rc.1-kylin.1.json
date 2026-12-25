@@ -1,0 +1,369 @@
+{
+  "schemaVersion": 1,
+  "tag": "v0.2.2-rc.1-kylin.1",
+  "applicationVersion": "0.2.2-rc.1",
+  "distributionRevision": 1,
+  "distributionVersion": "0.2.2-rc.1-kylin.1",
+  "debianVersion": "0.2.2~rc.1-kylin.1",
+  "releaseChannel": "prerelease",
+  "platform": "linux",
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "releaseDate": "2026-11-08",
+  "upstream": {
+    "repository": "deepseek-ai/deepseek-harness",
+    "tag": "dsh-v0.2.2-rc.1",
+    "commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db"
+  },
+  "buildSource": {
+    "commit": "17ca60720058467cb585eb35f0475fab361a4901",
+    "dirty": false,
+    "lockfileSha256": "fba37f864702304813f609bfe7933f2d7cb4a311da125f2c9507cecd3e65aab3",
+    "runId": 42429715018,
+    "runUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/actions/runs/42429715018",
+    "builderNode": "24.21.0",
+    "builderGlibc": "2.31"
+  },
+  "tagSourceCommit": "17ca60720058467cb585eb35f0475fab361a4901",
+  "tagObject": "54ec81dfb15f47d1ef8e3adf23932cbe016a9923",
+  "releaseId": 437951658,
+  "releaseUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/tag/v0.2.2-rc.1-kylin.1",
+  "assets": [
+    {
+      "name": "deepseek-harness-0.2.2-rc.1-kylin.1-x86_64.AppImage",
+      "bytes": 389017376,
+      "sha256": "074a95975f52e0003964490b97a44491b891917633fab76881a92bfa60b3d2fc",
+      "architecture": "x64",
+      "githubAssetId": 722460856,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.2-rc.1-kylin.1/deepseek-harness-0.2.2-rc.1-kylin.1-x86_64.AppImage",
+      "productKind": "AppImage"
+    },
+    {
+      "name": "deepseek-harness_0.2.2-rc.1-kylin.1_amd64.deb",
+      "bytes": 314438344,
+      "sha256": "4f2150aeca3868b2096711c01b6fb48e59020a5cc96b8d107a4d00e3302f2c9d",
+      "architecture": "x64",
+      "githubAssetId": 722464267,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.2-rc.1-kylin.1/deepseek-harness_0.2.2-rc.1-kylin.1_amd64.deb",
+      "productKind": "DEB"
+    },
+    {
+      "name": "deepseek-harness-0.2.2-rc.1-kylin.1-arm64.AppImage",
+      "bytes": 383968683,
+      "sha256": "3dc0ac43270838c3265ba90fc8e13335d722df9954495bc6994580e8f2beb35c",
+      "architecture": "arm64",
+      "githubAssetId": 722467834,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.2-rc.1-kylin.1/deepseek-harness-0.2.2-rc.1-kylin.1-arm64.AppImage",
+      "productKind": "AppImage"
+    },
+    {
+      "name": "deepseek-harness_0.2.2-rc.1-kylin.1_arm64.deb",
+      "bytes": 299384628,
+      "sha256": "7f2098d192fa96b3928c1b627493ab1c9764c44a88f7b854f80f631b3f9bdc5c",
+      "architecture": "arm64",
+      "githubAssetId": 722471082,
+      "downloadUrl": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/download/v0.2.2-rc.1-kylin.1/deepseek-harness_0.2.2-rc.1-kylin.1_arm64.deb",
+      "productKind": "DEB"
+    }
+  ],
+  "verification": {
+    "architectures": {
+      "x64": {
+        "ciChecks": [
+          "focused-tests",
+          "acp-stdout-expected",
+          "official-artifacts-build",
+          "packaged-runtime-smoke",
+          "build:check",
+          "doc-sync",
+          "appimage-diagnostics-and-local-plugin-gui",
+          "built-source-connection-heartbeat-and-recovery-gui",
+          "built-source-reasoning-preview-gui",
+          "built-source-bundled-image-plugin-gui",
+          "deb-diagnostics-and-local-plugin-gui"
+        ],
+        "staticAudit": {
+          "status": "passed",
+          "elfExceptions": {},
+          "debVersion": {
+            "actual": "0.2.2~rc.1-kylin.1",
+            "upgradesFrom": "0.2.1~rc.5-kylin.1",
+            "ordering": "gt",
+            "depends": "libnotify4, libnss3, libatk-bridge2.0-0, libgtk-3-0, libxss1, libasound2, libgbm1, libxkbcommon0, xdg-user-dirs, python3"
+          },
+          "pairResources": {
+            "sharedResourcesIdentical": true,
+            "sharedResourceEntries": 37987,
+            "verifiedFormatDifferences": [
+              {
+                "path": "apparmor-profile",
+                "DEB": {
+                  "present": true,
+                  "bytes": 261,
+                  "sha256": "eb0e2be73da2b8e6c773ef45ffb9a6c3c04291677e2c44208eb3464bf8a4ef99",
+                  "executable": false
+                },
+                "AppImage": {
+                  "present": false,
+                  "sha256": null
+                },
+                "expectedDifference": "The FpmTarget installs its exact /opt AppArmor template; the AppImage target does not generate it.",
+                "generator": {
+                  "package": "app-builder-lib",
+                  "version": "26.17.0",
+                  "templateSha256": "602d133ff00bea2636778e10eb7981b51e96038d1fe398ac9a51790071f79699",
+                  "fpmGeneratorSha256": "e2dd925448d63f255bcd1d96da3a301cd73104fff4c54af8f29065e089f3076a"
+                }
+              }
+            ]
+          },
+          "gateway": {
+            "gatewaySha256": "586661eeb2c85271823dfb1ee13a36899181e5698dd65b265054141aab9676ac",
+            "defaultTimeoutMs": 30000,
+            "independentDeadlinePresent": true
+          },
+          "bundledPluginVersions": {
+            "dsh-image-gen": "0.9.1",
+            "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.2.2-rc.1",
+            "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice": "0.2.2-rc.1",
+            "sherpa-onnx-node": "1.13.8",
+            "sherpa-onnx-linux-x64": "1.13.8"
+          }
+        },
+        "nativeDesktop": {
+          "AppImage": {
+            "status": "passed",
+            "artifactSha256": "074a95975f52e0003964490b97a44491b891917633fab76881a92bfa60b3d2fc",
+            "phases": [
+              "launched-with-stock-appimage-policy",
+              "workspace-conversation-and-new-session-ready",
+              "visible-renderer-resized-and-gpu-compositing-disabled",
+              "normal-close-and-host-exit-confirmed"
+            ],
+            "softwareRendering": "disabled_software",
+            "hostExited": true,
+            "sandbox": {
+              "automationRequestedSandbox": true,
+              "userNamespacesAvailable": false,
+              "namespaceProbeExitCode": 1,
+              "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+              "enforcementVerified": false,
+              "launcherSha256": "aac888f53b5a36fd156f304fd50bbb2a8258fd91c201090cd5aa319e10817244",
+              "processSandboxDisabled": true,
+              "rendererSandboxPreference": true
+            }
+          },
+          "DEB": {
+            "status": "passed",
+            "artifactSha256": "4f2150aeca3868b2096711c01b6fb48e59020a5cc96b8d107a4d00e3302f2c9d",
+            "phases": [
+              "launched-installed-deb",
+              "workspace-conversation-and-new-session-ready",
+              "visible-renderer-resized-and-gpu-compositing-disabled",
+              "normal-close-and-host-exit-confirmed"
+            ],
+            "softwareRendering": "disabled_software",
+            "hostExited": true,
+            "sandbox": {
+              "automationRequestedSandbox": true,
+              "userNamespacesAvailable": false,
+              "namespaceProbeExitCode": 1,
+              "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+              "enforcementVerified": false,
+              "processSandboxDisabled": false,
+              "rendererSandboxPreference": true
+            },
+            "installedVersion": "0.2.2~rc.1-kylin.1"
+          }
+        }
+      },
+      "arm64": {
+        "ciChecks": [
+          "focused-tests",
+          "acp-stdout-expected",
+          "official-artifacts-build",
+          "packaged-runtime-smoke",
+          "build:check",
+          "appimage-diagnostics-and-local-plugin-gui",
+          "built-source-connection-heartbeat-and-recovery-gui",
+          "built-source-reasoning-preview-gui",
+          "built-source-bundled-image-plugin-gui",
+          "deb-diagnostics-and-local-plugin-gui"
+        ],
+        "staticAudit": {
+          "status": "passed",
+          "elfExceptions": {},
+          "debVersion": {
+            "actual": "0.2.2~rc.1-kylin.1",
+            "upgradesFrom": "0.2.1~rc.5-kylin.1",
+            "ordering": "gt",
+            "depends": "libnotify4, libnss3, libatk-bridge2.0-0, libgtk-3-0, libxss1, libasound2, libgbm1, libxkbcommon0, xdg-user-dirs, python3"
+          },
+          "pairResources": {
+            "sharedResourcesIdentical": true,
+            "sharedResourceEntries": 37980,
+            "verifiedFormatDifferences": [
+              {
+                "path": "apparmor-profile",
+                "DEB": {
+                  "present": true,
+                  "bytes": 261,
+                  "sha256": "eb0e2be73da2b8e6c773ef45ffb9a6c3c04291677e2c44208eb3464bf8a4ef99",
+                  "executable": false
+                },
+                "AppImage": {
+                  "present": false,
+                  "sha256": null
+                },
+                "expectedDifference": "The FpmTarget installs its exact /opt AppArmor template; the AppImage target does not generate it.",
+                "generator": {
+                  "package": "app-builder-lib",
+                  "version": "26.17.0",
+                  "templateSha256": "602d133ff00bea2636778e10eb7981b51e96038d1fe398ac9a51790071f79699",
+                  "fpmGeneratorSha256": "e2dd925448d63f255bcd1d96da3a301cd73104fff4c54af8f29065e089f3076a"
+                }
+              }
+            ]
+          },
+          "gateway": {
+            "gatewaySha256": "586661eeb2c85271823dfb1ee13a36899181e5698dd65b265054141aab9676ac",
+            "defaultTimeoutMs": 30000,
+            "independentDeadlinePresent": true
+          },
+          "bundledPluginVersions": {
+            "dsh-image-gen": "0.9.1",
+            "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.2.2-rc.1",
+            "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice": "0.2.2-rc.1",
+            "sherpa-onnx-node": "1.13.8",
+            "sherpa-onnx-linux-arm64": "1.13.8"
+          }
+        },
+        "nativeDesktop": {
+          "AppImage": {
+            "status": "passed",
+            "artifactSha256": "3dc0ac43270838c3265ba90fc8e13335d722df9954495bc6994580e8f2beb35c",
+            "phases": [
+              "launched-with-stock-appimage-policy",
+              "workspace-conversation-and-new-session-ready",
+              "visible-renderer-resized-and-gpu-compositing-disabled",
+              "normal-close-and-host-exit-confirmed"
+            ],
+            "softwareRendering": "disabled_software",
+            "hostExited": true,
+            "sandbox": {
+              "automationRequestedSandbox": true,
+              "userNamespacesAvailable": false,
+              "namespaceProbeExitCode": 1,
+              "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+              "enforcementVerified": false,
+              "launcherSha256": "aac888f53b5a36fd156f304fd50bbb2a8258fd91c201090cd5aa319e10817244",
+              "processSandboxDisabled": true,
+              "rendererSandboxPreference": true
+            }
+          },
+          "DEB": {
+            "status": "passed",
+            "artifactSha256": "7f2098d192fa96b3928c1b627493ab1c9764c44a88f7b854f80f631b3f9bdc5c",
+            "phases": [
+              "launched-installed-deb",
+              "workspace-conversation-and-new-session-ready",
+              "visible-renderer-resized-and-gpu-compositing-disabled",
+              "normal-close-and-host-exit-confirmed"
+            ],
+            "softwareRendering": "disabled_software",
+            "hostExited": true,
+            "sandbox": {
+              "automationRequestedSandbox": true,
+              "userNamespacesAvailable": false,
+              "namespaceProbeExitCode": 1,
+              "namespaceProbeStderr": "unshare: write failed /proc/self/uid_map: Operation not permitted\n",
+              "enforcementVerified": false,
+              "processSandboxDisabled": false,
+              "rendererSandboxPreference": true
+            },
+            "installedVersion": "0.2.2~rc.1-kylin.1"
+          }
+        }
+      }
+    },
+    "localEvidence": {
+      "local": [
+        "build-final.log",
+        "deb-maintainer-typecheck-round2.log",
+        "lint-round2.log",
+        "deb-maintainer-doc-sync.log",
+        "linux-voice-tests.log",
+        "composition-regressions.log",
+        "migration-regressions.log",
+        "pi-ai-integration.log",
+        "publication-gates-tests.log",
+        "deb-maintainer-regression-round2.log",
+        "browser-integration.log",
+        "browser-settings-round3.log",
+        "browser-plugins-recovery.log",
+        "claude-compat.log"
+      ],
+      "repairedHygieneChecks": [
+        "constraints-final.log",
+        "entrypoints-final.log",
+        "locale-metadata-final.log",
+        "rescope-final.log"
+      ],
+      "auditSelfCheck": "audit-selfcheck-round2.log",
+      "limitations": [
+        "No physical intranet Kylin/HiSilicon hardware.",
+        "No real microphone, voice model inference, image service, FUSE or operating system sandbox certification.",
+        "Claude Style 0.19.1 only basic Host/Client load and management page on built macOS arm64 source."
+      ],
+      "finalCI": {
+        "runId": 42429715018,
+        "eachArchitecture": {
+          "focusedPassed": 826,
+          "focusedSkipped": 2,
+          "acpPassed": 2,
+          "browserPassed": 8,
+          "appimageNative": "passed",
+          "installedDebNative": "passed"
+        },
+        "staticAudits": "all four passed"
+      }
+    },
+    "serverAssets": {
+      "sizeAndSha256Match": true,
+      "count": 4,
+      "releaseBodyMatches": true
+    },
+    "historicalReleasesUnchanged": 8,
+    "userFilesPreserved": 25,
+    "privateRepositoryAndInheritedWorkflowsChecked": true,
+    "limitations": [
+      "No physical intranet Kylin or HiSilicon hardware test.",
+      "Native AppImage extraction and installed DEB checks use Ubuntu/Xvfb; no FUSE certification.",
+      "No real microphone, speech model inference or image-generation service validation.",
+      "Claude Style 0.19.1 basic Host/Client load and management page tested on macOS arm64 built source; full final-Linux theme interactions not tested.",
+      "No operating system sandbox enforcement certification; see recorded sandbox observations.",
+      "Self-contained local plugin fixture installation/restart does not establish arbitrary third-party offline installation."
+    ]
+  },
+  "publication": {
+    "repository": "BlazingSsY/deepseek-harness-kylin",
+    "private": true,
+    "releaseId": 437951658,
+    "url": "https://github.com/BlazingSsY/deepseek-harness-kylin/releases/tag/v0.2.2-rc.1-kylin.1",
+    "publishedAt": "2026-11-08T01:09:15Z",
+    "prerelease": true
+  },
+  "evidenceDirectory": "dist/upstream-watch/20261108",
+  "pluginDelivery": "Official installer; built-in SenseVoice 0.2.2-rc.1 with sherpa-onnx-node 1.13.8 and original image-gen 0.9.1. External Claude Style 0.19.1 links to author npm package. No new Web/plugin assets or registry.",
+  "upgradeRequirements": [
+    "Back up the actual application/profile/voice data before upgrading; preserve existing offline resource references.",
+    "Schedule reads v1 and writes v2; rollback after v2 writes requires the upgrade-before backup.",
+    "Profiles selecting both standalone worktree and Forge bundles need the official duplicate-entry migration."
+  ],
+  "deferredUpstream": {
+    "commit": "fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159",
+    "reason": "Unreleased master changes after selected rc.1 are not included."
+  }
+}

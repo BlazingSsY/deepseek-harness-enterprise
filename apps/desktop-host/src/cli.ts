@@ -13,12 +13,26 @@ export function runtimeArchivePath(runtimeDir: string): string | undefined {
   return basename(parent) === 'app.asar' ? parent : undefined
 }
 
+/** Environment keys a local user must not use to steer the packaged CLI's enterprise policy. */
+const STRIPPED_ENTERPRISE_ENV_KEYS = ['DSH_SYSTEM_POLICY_OVERRIDE', 'DSH_ENTERPRISE_DEPLOY_PATH'] as const
+
+/** Remove mutable enterprise override variables, case-insensitively on Windows. */
+function stripEnterpriseEnvOverrides(): void {
+  for (const key of STRIPPED_ENTERPRISE_ENV_KEYS) {
+    Reflect.deleteProperty(process.env, key)
+    if (process.platform === 'win32') Reflect.deleteProperty(process.env, key.toUpperCase())
+  }
+}
+
 /**
  * Run the ordinary CLI with Desktop's bundled package manager and reserved-profile plugin access.
  * @param supportDir - Physical Desktop runtime directory containing the primary-runtime payload and Node launchers.
  * @returns Completion of the selected CLI command; profile plugins own their process lifetime.
  */
 export async function runDesktopCli(supportDir: string): Promise<void> {
+  stripEnterpriseEnvOverrides()
+  process.env.DSH_DESKTOP_ENTERPRISE_CONFIG = join(supportDir, 'enterprise', 'enterprise.json')
+  process.env.DSH_DESKTOP_SYSTEM_POLICY = join(supportDir, 'enterprise', 'policy.yml')
   await runCli({
     manageDesktopProfile: true,
     packageManager: {

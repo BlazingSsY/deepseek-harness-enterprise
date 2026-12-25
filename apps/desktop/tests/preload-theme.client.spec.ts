@@ -27,7 +27,7 @@ afterEach(() => {
   send.mockClear()
 })
 
-it.each(['darwin', 'win32'] as const)('mirrors the application theme source on %s', async (platform) => {
+it.each(['darwin', 'win32', 'linux'] as const)('mirrors the application theme source on %s', async (platform) => {
   vi.stubGlobal('MutationObserver', TrackedMutationObserver)
   vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
   document.documentElement.setAttribute('data-ds-theme-source', 'dark')

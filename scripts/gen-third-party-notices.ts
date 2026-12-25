@@ -46,6 +46,8 @@ const HOST_BUNDLED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   '@deepseek-ai/dsh-experimental-subagent-oar': ['@botiverse/oar'],
   // read-aloud/tsdown.config.ts embeds the Markdown parser so that no module resolver picks its DOM build.
   '@deepseek-ai/dsh-read-aloud': ['mdast-util-from-markdown', 'mdast-util-gfm', 'micromark-extension-gfm'],
+  // enterprise-server/admin-ui/vite.config.ts bundles the administration UI into static/.
+  '@deepseek-ai/dsh-enterprise-server': ['@ant-design/icons', 'antd', 'react', 'react-dom'],
 }
 
 /** First-party public native packages: reachable at runtime but not third-party. */
@@ -839,7 +841,7 @@ The complete npm transitive closure, including the Landlock launcher workspace, 
 
 ## Vendored source (\`vendor/\`, \`vendor/im/\`)
 
-The Cordis framework and its foundation libraries are source-vendored into this repository rather than consumed from npm, and republished under the \`@deepseek-ai\` scope. All are MIT-licensed; each directory preserves its upstream \`LICENSE\` file. Exact upstream commits and local modifications are recorded in [\`vendor/README.md\`](vendor/README.md) and, for the IM packages derived from Satori, [\`vendor/im/README.md\`](vendor/im/README.md).
+The Cordis framework and its foundation libraries are source-vendored into this repository rather than consumed from npm, and republished under the \`@deepseek-ai\` scope. Most vendored packages are MIT-licensed; \`@deepseek-ai/enterprise-style\` (derived from \`dsh-claude-style\`) is MIT-licensed as a whole, while its Sodium rendering optimization module is governed by the PolyForm Shield License 1.0.0 and its bundled fonts follow SIL OFL 1.1. Full terms are preserved in each package's \`LICENSE\` and \`docs/THIRD_PARTY_NOTICES.md\`. Exact upstream commits and local modifications are recorded in [\`vendor/README.md\`](vendor/README.md) and, for the IM packages derived from Satori, [\`vendor/im/README.md\`](vendor/im/README.md).
 
 | Package | Upstream name | Source | License |
 | --- | --- | --- | --- |

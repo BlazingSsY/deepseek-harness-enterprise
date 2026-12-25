@@ -1,7 +1,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { DeepSeekAccount, AccountView, AccountUpdate, PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
 import { expect, it } from 'vitest'
-import { installPlatformSessionPublisher } from '../src/platform-session.ts'
+import { installPlatformSessionPublisher, type DesktopPlatformSession } from '../src/platform-session.ts'
 
 const state: AccountView = {
   status: 'credential-stored', attempt: null,
@@ -34,7 +34,7 @@ class Account extends Service implements Pick<DeepSeekAccount, 'getPlatformSessi
 
 it('clears removed credentials and publishes the replacement provider session', async () => {
   const ctx = new Context()
-  const sessions: (PlatformSession | null)[] = []
+  const sessions: (DesktopPlatformSession | null)[] = []
   let delivered = Promise.withResolvers<undefined>()
   installPlatformSessionPublisher(ctx, (session) => { sessions.push(session); delivered.resolve(undefined) })
   try {
@@ -81,7 +81,7 @@ it('suppresses a credential read that completes during provider disposal', async
   const ctx = new Context()
   const pending = Promise.withResolvers<PlatformSession | null>()
   const cleared = Promise.withResolvers<undefined>()
-  const sessions: (PlatformSession | null)[] = []
+  const sessions: (DesktopPlatformSession | null)[] = []
   installPlatformSessionPublisher(ctx, (session) => { sessions.push(session); if (session === null) cleared.resolve(undefined) })
   try {
     const provider = await ctx.plugin((scope) => {

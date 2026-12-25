@@ -1,0 +1,5 @@
+{
+  "serverUrl": "https://harness.jz",
+  "clientKey": "REPLACE_WITH_ENTERPRISE_CLIENT_KEY",
+  "caCertPath": "ca.pem"
+}

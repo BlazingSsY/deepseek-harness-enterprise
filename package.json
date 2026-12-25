@@ -162,6 +162,7 @@
     "verify-client-package-consumer-types": "tsx scripts/verify-client-package-consumer-types.ts",
     "verify-node-next-types": "tsx scripts/verify-node-next-types.ts",
     "verify-optional-dependency-imports": "tsx scripts/verify-optional-dependency-imports.ts",
+    "verify-enterprise-embed": "tsx scripts/verify-enterprise-embed.ts",
     "verify-runtime-closure": "tsx scripts/verify-runtime-closure.ts",
     "verify-default-product-isolation": "tsx scripts/verify-default-product-isolation.ts",
     "verify-application-entrypoints": "tsx scripts/verify-application-entrypoints.ts",
@@ -245,7 +246,10 @@
     "verify-official-bundle-catalog": "tsx scripts/gen-official-bundle-catalog.ts --check",
     "gen-provider-data": "tsx packages/llm/llm-pi-ai/scripts/gen-provider-data.ts",
     "verify-provider-data": "tsx packages/llm/llm-pi-ai/scripts/gen-provider-data.ts --check",
-    "verify-product-use": "tsx scripts/verify-product-use.ts"
+    "verify-product-use": "tsx scripts/verify-product-use.ts",
+    "package:kylin:x64": "pnpm --filter @deepseek-ai/dsh-desktop run package:kylin:x64",
+    "package:kylin:arm64": "pnpm --filter @deepseek-ai/dsh-desktop run package:kylin:arm64",
+    "package:kylin:all": "pnpm --filter @deepseek-ai/dsh-desktop run package:kylin:all"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-hooks-claude-code": "workspace:*",

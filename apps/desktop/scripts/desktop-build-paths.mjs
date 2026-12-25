@@ -4,14 +4,14 @@ import { isAbsolute, join, resolve } from 'node:path'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
 const BUILD_ROOT = join(APP_ROOT, '.desktop-build')
-const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])
+const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])
 
 /**
  * Resolve the fixed build target selected by a packaging environment.
  * @param {NodeJS.ProcessEnv} env - Packaging environment.
  * @param {NodeJS.Platform} hostPlatform - Build-host platform used when no target override exists.
  * @param {string} hostArch - Build-host architecture used when no target override exists.
- * @returns {'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'} Supported Desktop target name.
+ * @returns {import('./desktop-build-paths.mjs').DesktopBuildTarget} Supported Desktop target name.
  */
 export function resolveDesktopBuildTarget(
   env = process.env,
@@ -26,7 +26,7 @@ export function resolveDesktopBuildTarget(
   if (!SUPPORTED_TARGETS.has(target)) {
     throw new Error(`desktop build paths: unsupported target ${target}`)
   }
-  return /** @type {'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'} */ (target)
+  return /** @type {import('./desktop-build-paths.mjs').DesktopBuildTarget} */ (target)
 }
 
 function assertSupportedTarget(target) {
@@ -37,7 +37,7 @@ function assertSupportedTarget(target) {
 
 /**
  * Return the mutable preparation and artifact directories owned by one release target.
- * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'} target - Supported Desktop target name.
+ * @param {import('./desktop-build-paths.mjs').DesktopBuildTarget} target - Supported Desktop target name.
  * @param {NodeJS.ProcessEnv} environment - Packaging environment with an optional absolute cache directory.
  * @returns {{ root: string, artifacts: string, unsignedArtifacts: string, unnotarizedArtifacts: string, runtime: string, packageSet: string, dsh: string, dshPnpm: string, electron: string, packedDsh: string, packedVendor: string, packedLandlock: string, downloads: string, pnpmStore: string }} Target paths plus shared download and package caches.
  */
@@ -70,15 +70,16 @@ export function desktopTargetBuildPaths(target, environment = process.env) {
 /**
  * Return the platform and architecture of the payload one release target prepares.
  * Windows is prepared as x64 only, so this differs from the build host on an arm64 Windows machine.
- * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'} target - Supported Desktop target name.
+ * @param {import('./desktop-build-paths.mjs').DesktopBuildTarget} target - Supported Desktop target name.
  * @returns {{ platform: 'darwin' | 'win32' | 'linux', arch: 'arm64' | 'x64' }} Platform and architecture of the prepared payload.
  */
 export function desktopTargetPlatform(target) {
   assertSupportedTarget(target)
   const targets = /** @type {const} */ ({
-    'linux-x64': { platform: 'linux', arch: 'x64' },
     'mac-arm64': { platform: 'darwin', arch: 'arm64' },
     'mac-x64': { platform: 'darwin', arch: 'x64' },
+    'linux-x64': { platform: 'linux', arch: 'x64' },
+    'linux-arm64': { platform: 'linux', arch: 'arm64' },
     'win-x64': { platform: 'win32', arch: 'x64' },
   })
   return targets[target]
@@ -99,6 +100,16 @@ export function preparedElectronExecutable(directory, platform) {
 }
 
 /**
+ * Locate the executable in an extracted Electron distribution.
+ * @param {string} root - Directory containing the extracted distribution.
+ * @param {'darwin' | 'win32' | 'linux'} platform - Target operating system.
+ * @returns {string} Executable used for runtime preparation and smoke checks.
+ */
+export function desktopElectronExecutable(root, platform) {
+  return preparedElectronExecutable(root, platform)
+}
+
+/**
  * Locate the executable and resources installed by electron-builder's directory target.
  * @param {string} artifacts Target artifact output directory.
  * @param {import('./desktop-build-paths.mjs').DesktopBuildTarget} target Desktop build target.
@@ -106,9 +117,9 @@ export function preparedElectronExecutable(directory, platform) {
  */
 export function unpackedDesktopPaths(artifacts, target) {
   assertSupportedTarget(target)
-  if (target === 'win-x64' || target === 'linux-x64') {
+  if (target === 'win-x64' || target === 'linux-x64' || target === 'linux-arm64') {
     const windows = target === 'win-x64'
-    const root = join(artifacts, windows ? 'win-unpacked' : 'linux-unpacked')
+    const root = join(artifacts, windows ? 'win-unpacked' : target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')
     return { executable: join(root, windows ? 'DeepSeek Harness.exe' : 'deepseek-harness'), resources: join(root, 'resources') }
   }
   const root = join(artifacts, target === 'mac-arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app', 'Contents')

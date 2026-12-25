@@ -1,5 +1,4 @@
 /** Retain completed CI packages for later manual publication. */
-import { validateDesktopUploadFiles } from './desktop-upload-plan.ts'
 import { appendFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { desktopTargetPlatform, desktopTargetBuildPaths, resolveDesktopBuildTarget } from './desktop-build-paths.mjs'
@@ -26,6 +25,9 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
  */
 export function resolveDesktopRetentionRunner(env: NodeJS.ProcessEnv): string {
   const target = resolveDesktopBuildTarget(env)
+  if (target === 'linux-x64' || target === 'linux-arm64') {
+    throw new Error('desktop retention: Linux packages use the Kylin release workflow')
+  }
   const routes = desktopPublishRunnersSchema.parse(JSON.parse(required(env, 'DESKTOP_PUBLISH_RUNNERS')))
   const route = routes[required(env, 'RUNNER_NAME')]
   if (!route || !route.target.includes(target)
@@ -36,16 +38,19 @@ export function resolveDesktopRetentionRunner(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Save the complete installer inventory for a successful package job, without reading signing secrets.
+ * Save the macOS or Windows installer inventory for a successful CI job, without reading signing secrets.
  * @param env Actions identity, resolved package version and machine preset selection.
  * @param appRoot Desktop checkout directory; defaults to this script's owning app.
  * @returns Retained directory, including explicitly qualified debugging packages.
  */
 export async function retainDesktopCi(env: NodeJS.ProcessEnv, appRoot = resolve(import.meta.dirname, '..')): Promise<string> {
   const target = resolveDesktopBuildTarget(env)
+  if (target === 'linux-x64' || target === 'linux-arm64') {
+    throw new Error('desktop retention: Linux packages use the Kylin release workflow')
+  }
   const runnerLabel = resolveDesktopRetentionRunner(env)
   const windows = target === 'win-x64'
-  const linux = target === 'linux-x64'
+  const linux = false
   const { platform } = desktopTargetPlatform(target)
   const settings = loadDesktopPackageEnvironment(platform, env, appRoot, { unsigned: true })
   const preset = settings.DSH_PACKAGING_PRESET
@@ -53,8 +58,7 @@ export async function retainDesktopCi(env: NodeJS.ProcessEnv, appRoot = resolve(
   if (windows && !['signed', 'unsigned'].includes(env.PACKAGE_SIGNING ?? '')) throw new Error('desktop retention: invalid signing selection')
   if (!windows && !linux && !['true', 'false'].includes(env.PACKAGE_SKIP_NOTARIZATION ?? '')) throw new Error('desktop retention: invalid notarization selection')
   let qualification: DesktopRetainedSource['qualification']
-  if (linux) qualification = 'appimage'
-  else if (windows) qualification = env.PACKAGE_SIGNING === 'signed' ? 'signed' : 'unsigned'
+  if (windows) qualification = env.PACKAGE_SIGNING === 'signed' ? 'signed' : 'unsigned'
   else qualification = env.PACKAGE_SKIP_NOTARIZATION === 'true' ? 'unnotarized' : 'notarized'
   const product: { version: string } = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'))
   const version = validateDesktopBuildVersion(required(env, 'PACKAGE_VERSION'), product.version)
@@ -76,22 +80,9 @@ export async function retainDesktopCi(env: NodeJS.ProcessEnv, appRoot = resolve(
   const debugSuffix = qualification === 'unnotarized' ? '-unnotarized' : qualification === 'unsigned' ? '-unsigned' : ''
   let names: string[]
   let verifyCopies: ((directory: string) => Promise<void>) | undefined
-  if (linux) {
-    const validate = async (directory: string) => {
-      const release = await validateDesktopUploadFiles(target, {
-        environment: settings, artifactsRoot: directory, packagedProductVersion: product.version,
-      })
-      if (release.version !== version || release.commit !== source.commit) throw new Error('desktop retention: completion record differs from package identity')
-      return release
-    }
-    const release = await validate(artifacts)
-    names = [...release.artifacts.map(file => file.filename), desktopBuildRecordFilename(target)]
-    verifyCopies = async (directory) => { await validate(directory) }
-  } else {
-    names = windows ? [`${base}${debugSuffix}.exe`] : [`${base}${debugSuffix}.dmg`, `${base}${debugSuffix}.zip`]
-    if (qualification === 'signed' || qualification === 'notarized') {
-      names.push(`${base}.${windows ? 'exe' : 'zip'}.blockmap`, desktopBuildRecordFilename(target), desktopUpdateMetadataFilename(version, platform, source.channel))
-    }
+  names = windows ? [`${base}${debugSuffix}.exe`] : [`${base}${debugSuffix}.dmg`, `${base}${debugSuffix}.zip`]
+  if (qualification === 'signed' || qualification === 'notarized') {
+    names.push(`${base}.${windows ? 'exe' : 'zip'}.blockmap`, desktopBuildRecordFilename(target), desktopUpdateMetadataFilename(version, platform, source.channel))
   }
   const retained = await retainDesktopRelease(desktopReleasesRoot(env), source, names.map(name => join(artifacts, name)), verifyCopies)
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `directory=${retained}\nrunner=${runnerLabel}\nrunner-name=${source.runnerName}\nattempt=${source.attempt}\n`)

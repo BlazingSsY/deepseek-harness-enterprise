@@ -1,21 +1,51 @@
 /** Operations available to the isolated native welcome renderer. */
 
-import type { AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { ProductEventMap } from '@deepseek-ai/dsh-client-product-analytics/types'
 import type { DesktopLocale } from './locale.ts'
 
-/** Private native welcome channels, installed only while its window exists. */
-export const WELCOME_IPC = {
-  saveApiKey: 'dsh-welcome:save-api-key',
-  analytics: 'dsh-welcome:analytics',
-  analyticsEnabled: 'dsh-welcome:analytics-enabled',
-  skip: 'dsh-welcome:skip',
-  start: 'dsh-welcome:start',
-  cancel: 'dsh-welcome:cancel',
-  copyLink: 'dsh-welcome:copy-link',
-  state: 'dsh-welcome:state',
-  takeNotice: 'dsh-welcome:take-notice',
-} as const
+/** Opaque login attempt identifier accepted by account commands. */
+export type DesktopSignInAttemptId = string
+
+/** UI-safe login attempt projection without credentials. */
+export interface DesktopAccountAttempt {
+  readonly id: DesktopSignInAttemptId
+  readonly phase:
+    | 'initializing'
+    | 'waiting-browser'
+    | 'exchanging'
+    | 'committing'
+    | 'succeeded'
+    | 'cancelled'
+    | 'expired'
+    | 'failed'
+  readonly authorizeUrl?: string
+  readonly expiresAt?: number
+  readonly errorCode?:
+    | 'no-response'
+    | 'network'
+    | 'protocol'
+    | 'expired'
+    | 'storage'
+    | 'invalid-credentials'
+    | 'account-locked'
+    | 'account-disabled'
+    | 'company-required'
+    | 'company-mismatch'
+    | 'password-unchanged'
+    | 'session-revoked'
+    | 'session-expired'
+    | 'insecure-auth-url'
+    | 'tls-cert-error'
+    | 'auth-unreachable'
+}
+
+/** UI-safe account projection without public platform links or credentials. */
+export interface DesktopAccountView {
+  readonly status: 'signed-out' | 'credential-stored' | 'password-change-required' | 'signed-in'
+  readonly attempt: DesktopAccountAttempt | null
+  /** Why the account must change its password, present only when the server supplied a reason. */
+  readonly passwordChangeReason?: 'initial' | 'expired'
+}
 
 /** Credential writes return a safe outcome without exposing Host diagnostics. */
 export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false }
@@ -34,11 +64,11 @@ export interface WelcomeOperations {
   /** @returns the pending notification, clearing it before another renderer can receive it. */
   takeNotice(): Promise<WelcomeNotice | undefined>
   /** @returns account state after starting a login attempt. */
-  startSignIn(): Promise<AccountView>
+  startSignIn(): Promise<DesktopAccountView>
   /** @param id - attempt to cancel. @returns the settled state. */
-  cancelSignIn(id: SignInAttemptId): Promise<AccountView>
+  cancelSignIn(id: DesktopSignInAttemptId): Promise<DesktopAccountView>
   /** @param id - current waiting attempt whose authorization URL is copied to the system clipboard. */
-  copySignInLink(id: SignInAttemptId): Promise<void>
+  copySignInLink(id: DesktopSignInAttemptId): Promise<void>
 
   /**
    * Store the official provider's key before entering the workspace.
@@ -56,7 +86,7 @@ export interface WelcomeOperations {
 /** The renderer receives localized copy, login operations, and safe account snapshots. */
 export type WelcomeApi = DesktopLocale & WelcomeOperations & {
   /** @param listener - safe account snapshot recipient. @returns subscription disposer. */
-  onAccountState(listener: (state: AccountView) => void): () => void
+  onAccountState(listener: (state: DesktopAccountView) => void): () => void
 }
 
 /** Authentication facts supplied at cold start or after a completed sign-out. */
@@ -70,6 +100,7 @@ export interface WelcomeAuthentication {
  * @param authentication - current account and independently stored API-key facts.
  * @returns true only when neither authentication route is configured.
  */
-export function needsWelcome(authentication: WelcomeAuthentication): boolean {
-  return !authentication.loggedIn && !authentication.hasApiKey
+export function needsWelcome(_authentication: WelcomeAuthentication): boolean {
+  // 内网定制版始终无需外网引导与登录，直接打开桌面工作区主窗口。
+  return false
 }

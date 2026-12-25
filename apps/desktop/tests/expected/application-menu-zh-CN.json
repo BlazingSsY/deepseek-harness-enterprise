@@ -1,7 +1,6 @@
 [
   {
-    "label": "关于 DeepSeek Harness",
-    "role": "about"
+    "label": "关于 机载Harness办公助手"
   },
   {
     "type": "separator"
@@ -18,21 +17,11 @@
     "label": "检查更新…"
   },
   {
-    "label": "管理 dsh 命令…"
-  },
-  {
-    "type": "separator"
-  },
-  {
-    "role": "toggleDevTools",
-    "label": "开发者工具"
-  },
-  {
     "type": "separator"
   },
   {
     "role": "hide",
-    "label": "隐藏 DeepSeek Harness"
+    "label": "隐藏 机载Harness办公助手"
   },
   {
     "role": "hideOthers",
@@ -47,6 +36,6 @@
   },
   {
     "role": "quit",
-    "label": "退出 DeepSeek Harness"
+    "label": "退出 机载Harness办公助手"
   }
 ]

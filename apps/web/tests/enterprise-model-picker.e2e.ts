@@ -130,7 +130,7 @@ describe('web e2e: unstubbed enterprise-style model picker', () => {
       enterpriseConfig: {
         authBase: `${stub.origin}/auth`,
         gatewayBase: `${stub.origin}/v1`,
-        clientKey: 'test-client-key',
+        clientKey: 'k-test-client-key',
         models: [],
       },
     })

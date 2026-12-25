@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-16",
+  "scope": "Current offline plugin distribution; historical complete release archives retained locally without repacking.",
+  "delivery": "Installer archives, model files and warehouse payloads are local delivery artifacts, not stored in Git.",
+  "usageStatistics": {
+    "name": "dsh-usage-statistics-panel",
+    "version": "0.3.4-intranet.1",
+    "sha256": "ae58c926257971979dce515fbcf4553dcb7f0420c6060df4a98d2ffddfda1895",
+    "dependency": {
+      "name": "zod",
+      "version": "4.6.7",
+      "sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698"
+    }
+  },
+  "removedPlugins": [
+    "dsh-armory"
+  ],
+  "filteredPackages": [
+    {
+      "name": "dsh-ecc-skills",
+      "previousVersion": "0.6.1",
+      "version": "0.6.1-intranet.1",
+      "retainedSkills": 248,
+      "removedSkills": [
+        "skills/agent-payment-x402",
+        "skills/connections-optimizer",
+        "skills/council-multi-model",
+        "skills/data-scraper-agent",
+        "skills/deep-research",
+        "skills/documentation-lookup",
+        "skills/exa-search",
+        "skills/fal-ai-media",
+        "skills/google-workspace-ops",
+        "skills/ito-baskets",
+        "skills/ito-compute",
+        "skills/ito-inference",
+        "skills/ito-training",
+        "skills/lead-intelligence",
+        "skills/mailtrap-email-integration",
+        "skills/nutrient-document-processing",
+        "skills/project-flow-ops",
+        "skills/research-ops",
+        "skills/scientific-db-pubmed-database",
+        "skills/scientific-db-uspto-database",
+        "skills/scientific-pkg-gget",
+        "skills/skill-stocktake",
+        "skills/social-publisher",
+        "skills/ui-to-vue",
+        "skills/videodb",
+        "skills/x-api"
+      ],
+      "sha256": "7f8df762d871518ea0d4314c1e01f9882a8cfb24725903fab5aa0d091e5d2faa"
+    },
+    {
+      "name": "dotnet-skills",
+      "previousVersion": "0.2.5",
+      "version": "0.2.5-intranet.1",
+      "retainedSkills": 103,
+      "removedSkills": [
+        "plugins/dotnet-advanced/skills/nuget-trusted-publishing",
+        "plugins/dotnet/skills/setup-local-sdk",
+        "plugins/dotnet-maui/skills/dotnet-maui-doctor"
+      ],
+      "sha256": "259cdf4b9f905828766fb7a43c420cee43346fde7ee6bfa1a4ae0c6e36447e6b"
+    }
+  ],
+  "verification": {
+    "status": "passed",
+    "plugins": 237,
+    "npmVersions": 245,
+    "dependencyEdges": 35,
+    "standaloneSkills": 220,
+    "standaloneSkillFiles": 880,
+    "filteredPackages": 2,
+    "removedEmbeddedSkills": 29,
+    "regressionRejections": 4,
+    "seedSha256": "3222af550bdcf550fd34cd758b30f06d6f5df34c6105ef74943d71246419d549",
+    "scope": "Catalog, archive integrity, excluded paths, dependency closure; provider discovery/read evidence is in changes.json. No complete Linux/ARM64 GUI or LLM workflow certification."
+  },
+  "existingInstallations": "Remove previously installed unfiltered versions and install the exact intranet version. Historical release archives are not certified by this verification."
+}

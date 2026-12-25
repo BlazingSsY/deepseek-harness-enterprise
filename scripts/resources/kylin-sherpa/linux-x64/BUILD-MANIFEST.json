@@ -1,0 +1,59 @@
+{
+  "name": "sherpa-onnx-linux-x64",
+  "version": "1.13.8",
+  "build": "kylin-glibc2.31-binding-rebuild",
+  "sourceRepository": "https://github.com/k2-fsa/sherpa-onnx",
+  "sourceCommit": "11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf",
+  "sourceGitBlobHashesVerified": true,
+  "npmIntegrityVerified": true,
+  "compiler": "g++ 10.2.1 Debian 10.2.1-6",
+  "nodeHeaders": "24.20.0",
+  "nodeAddonApi": "8.3.1",
+  "target": "linux-x64",
+  "glibcBuildEnvironment": "2.31",
+  "bindingRequiredGlibc": "2.14",
+  "bindingRequiredGlibcxx": "3.4.26",
+  "runtimeUnmodified": [
+    "libonnxruntime.so",
+    "libsherpa-onnx-c-api.so",
+    "libsherpa-onnx-cxx-api.so",
+    "index.js",
+    "package.json",
+    "README.md"
+  ],
+  "modified": [
+    "sherpa-onnx.node"
+  ],
+  "bindingRpath": "$ORIGIN",
+  "realInference": "Passed offline Chinese speech transcription through the Web and Desktop Host on Debian Bullseye glibc 2.31; desktop fake-microphone UI also passed.",
+  "files": {
+    "README.md": {
+      "bytes": 94,
+      "sha256": "7404cc01ddc4bd97dd9722686b44944a5ca88c619cc263988da273e7e67e16d2"
+    },
+    "index.js": {
+      "bytes": 48,
+      "sha256": "3f0b863d77823f79278c60fae2473c62f7009b2f73ad4541ead097b1c2ade995"
+    },
+    "libonnxruntime.so": {
+      "bytes": 27026609,
+      "sha256": "4b3607aebd1784b26b6f9b20e4bd974c7ab8287043e4d095cb7d2cb40b5e566e"
+    },
+    "libsherpa-onnx-c-api.so": {
+      "bytes": 5116576,
+      "sha256": "b1019f8c9583e3e576c2ba6032b580677fcf6e2230c241a8b423c65aceded021"
+    },
+    "libsherpa-onnx-cxx-api.so": {
+      "bytes": 261840,
+      "sha256": "795b88737a57f63404c8d17ddd08b5f0c28b5679ee9517cd6766ae95ee6fdb0d"
+    },
+    "package.json": {
+      "bytes": 1454,
+      "sha256": "1f968d74c36a44be07872cf5d3a8d9f6e9589928e3763632aed81a03127ac096"
+    },
+    "sherpa-onnx.node": {
+      "bytes": 664080,
+      "sha256": "899b18daf4603d818067f347e06e82bfb3190b4235b5b2adee78888c98c1239d"
+    }
+  }
+}

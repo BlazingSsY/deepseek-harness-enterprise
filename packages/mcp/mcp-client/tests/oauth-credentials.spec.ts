@@ -36,7 +36,7 @@ it('rejects incompatible durable grants and changed endpoint, client, or scope w
   const { store, signal, grant, replace, config } = world
   const records: CredentialRecord[] = [
     { kind: 'api-key', key: 'private' }, { kind: 'grant', payload: {} },
-    oauthRecord({ ...grant, clientKey: 'invalid-key' }),
+    oauthRecord({ ...grant, clientKey: 'k-invalid-key' }),
     oauthRecord({ ...grant, serverUrl: world.origin + '/another' }),
     oauthRecord({ ...grant, configuredClientId: 'different' }),
     oauthRecord({ ...grant, configuredScope: 'different' }),

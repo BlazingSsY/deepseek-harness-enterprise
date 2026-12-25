@@ -3,8 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.tsx'
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
-import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { WelcomeApi } from '../welcome-api.ts'
+import type { DesktopAccountView, WelcomeApi } from '../welcome-api.ts'
 
 type Page = 'entry' | 'key' | 'account'
 
@@ -20,8 +19,8 @@ export function Welcome({ api }: { api: WelcomeApi }) {
   const [page, setPage] = useState<Page>('entry')
   const pageRef = useRef<Page>('entry')
   const visiblePage = useRef<Page>('entry')
-  const [attempt, setAttempt] = useState<AccountView['attempt']>(null)
-  const attemptRef = useRef<AccountView['attempt']>(null)
+  const [attempt, setAttempt] = useState<DesktopAccountView['attempt']>(null)
+  const attemptRef = useRef<DesktopAccountView['attempt']>(null)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [copyFeedback, setCopyFeedback] = useState<{ status: 'idle' | 'busy' | 'copied' | 'failed' }>({ status: 'idle' })
@@ -40,7 +39,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     pageRef.current = next
     setPage(next)
   }
-  function showAccount(state: AccountView) {
+  function showAccount(state: DesktopAccountView) {
     if (pageRef.current === 'key' || (state.attempt === null && pageRef.current === 'entry')) return
     attemptRef.current = state.attempt
     setAttempt(state.attempt)
@@ -142,7 +141,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     if (cancelling || attemptRef.current === null) return
     setCancelling(true)
     const current = ++revision.current
-    let state: AccountView | undefined
+    let state: DesktopAccountView | undefined
     try {
       state = await api.cancelSignIn(attemptRef.current.id)
     } catch (_cancelFailed) {
@@ -177,7 +176,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiry} />}
     <div className="titlebar" aria-hidden="true" />
     <main className="welcome" aria-labelledby={heading}>
-      <img className="brand" src="assets/welcome-brand.svg" alt={m.welcomeBrand} width="472" height="40" />
+      <img className="brand" src="assets/welcome-brand.svg" alt={m.welcomeBrand} width="80" height="80" />
       <div id="tagline" className="tagline" hidden={page !== 'entry'}>
         <h1 id="welcome-heading"><span>{m.welcomeTaglineBefore}</span><em>{m.welcomeTaglineBrand}</em><span>{m.welcomeTaglineAfter}</span></h1>
         <p id="welcome-description">{m.welcomeDescription}</p>

@@ -3,7 +3,7 @@ import type { FileSaveResult } from '@deepseek-ai/dsh-client-ui-file-actions/typ
 
 import type { DesktopChannelState, DesktopChannelChangeResult } from '@deepseek-ai/dsh-client-ui-settings-general/types'
 import type { DesktopShortcutInput, ShortcutConfigSnapshot, ShortcutSaveResult } from '@deepseek-ai/dsh-client-shortcuts/protocol'
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { DESKTOP_IPC, SCHEME, type DshDesktopProductApi, type DesktopUpdatePresentation } from './ipc.ts'
 import { PLATFORM_IPC } from './platform-ipc.ts'
 import { markDocumentPlatform, syncWindowFullscreen } from './preload-platform.ts'
@@ -91,9 +91,11 @@ function createProductApi(): DshDesktopProductApi {
 
 if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
   // Chromium commits about:blank without Electron's cancellable navigation events.
-  navigation.addEventListener('navigate', (event) => {
-    if (new URL(event.destination.url).protocol === 'about:') event.preventDefault()
-  })
+  if (typeof navigation !== 'undefined') {
+    navigation.addEventListener('navigate', (event) => {
+      if (new URL(event.destination.url).protocol === 'about:') event.preventDefault()
+    })
+  }
   contextBridge.exposeInMainWorld('dshOnboarding', {
     hasApiKey: () => ipcRenderer.invoke(DESKTOP_IPC.onboardingApiKey) as Promise<boolean>,
     setActive: (active: boolean) => { ipcRenderer.send(DESKTOP_IPC.onboardingActive, active) },
@@ -133,6 +135,17 @@ syncWindowFullscreen()
 syncNativeTheme()
 // Main-process IPC also verifies the owning window and top frame.
 contextBridge.exposeInMainWorld('dshDesktop', location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame ? createProductApi() : { protocolVersion: 1 })
+// Unprivileged zoom bridge: only the top application frame may adjust its own zoom.
+if (location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame) {
+  contextBridge.exposeInMainWorld('dshDesktopZoom', {
+    getZoomFactor: () => webFrame.getZoomFactor(),
+    setZoomFactor: (factor: unknown): number => {
+      const n = typeof factor === 'number' && Number.isFinite(factor) ? Math.min(1.5, Math.max(0.8, factor)) : 1
+      webFrame.setZoomFactor(n)
+      return n
+    },
+  })
+}
 
 if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
   contextBridge.exposeInMainWorld('__DSH_LOCALE__', {

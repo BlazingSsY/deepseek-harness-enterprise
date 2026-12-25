@@ -1,0 +1,26 @@
+[
+  {
+    "label": "关于 机载Harness办公助手"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "id": "dsh-settings-open",
+    "label": "设置…",
+    "enabled": false
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "label": "检查更新…"
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "role": "quit",
+    "label": "退出"
+  }
+]

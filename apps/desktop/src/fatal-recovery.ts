@@ -9,7 +9,8 @@ interface RecoveryOperations {
   messages(): DesktopMessages
   show(options: MessageBoxOptions): Promise<MessageBoxReturnValue>
   stop(): Promise<void>
-  disablePlugins(): Promise<void>
+  /** Omit before profile ownership; absent means recovery offers only exit and restart. */
+  disablePlugins?: () => Promise<void>
   exit(): void
   restart(): void
   /** Reveal an existing report in the system file manager; reject if it is no longer available. */
@@ -76,7 +77,7 @@ export class DesktopFatalRecovery {
     let message = messages.fatalSummary
     for (;;) {
       const addressInUse = /\blisten EADDRINUSE\b/u.test(detail)
-      const buttons = addressInUse
+      const buttons = addressInUse || this.operations.disablePlugins === undefined
         ? [messages.exitApplication, messages.restartApplication]
         : [messages.exitApplication, messages.restartApplication, messages.disableThirdPartyPlugins]
       const reportButton = this.reportState.kind === 'failed' ? undefined : buttons.length
@@ -113,7 +114,10 @@ export class DesktopFatalRecovery {
       }
       try {
         await this.operations.stop()
-        if (response === 2) await this.operations.disablePlugins()
+        if (response === 2) {
+          if (this.operations.disablePlugins === undefined) throw new Error('Plugin recovery is unavailable before profile ownership')
+          await this.operations.disablePlugins()
+        }
         this.operations.restart()
         return
       } catch (failure) {

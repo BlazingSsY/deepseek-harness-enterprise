@@ -10,11 +10,12 @@ import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
 
 const installAnchor = fileURLToPath(new URL('../package.json', import.meta.url))
 const resourcePackage = '@deepseek-ai/dsh-mcp-resources'
-/** The profile that serves MCP to an external harness: it runs no model turn, so it mounts no MCP consumer. */
+/** Profiles that serve external callers without running a model turn, so they mount no MCP consumer. */
 const SERVER_PROFILE = 'cua-mcp'
+const NON_CONSUMER_PROFILES = new Set([SERVER_PROFILE, 'enterprise-server'])
 
 describe('shipped MCP resource composition', () => {
-  it.each(Object.keys(PROFILE_TEMPLATES).filter(name => name !== SERVER_PROFILE))('%s carries one shared resource consumer without a server', (name) => {
+  it.each(Object.keys(PROFILE_TEMPLATES).filter(name => !NON_CONSUMER_PROFILES.has(name)))('%s carries one shared resource consumer without a server', (name) => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-profile-mcp-'))
     try {
       const profile = loadProfile('dsh', name, installAnchor, home)

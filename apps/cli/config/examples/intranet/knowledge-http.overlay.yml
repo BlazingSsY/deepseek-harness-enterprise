@@ -1,0 +1,18 @@
+# Replace this example origin with an administrator-approved site.
+- id: web
+  config:
+    fetchProvider: intranet
+- id: tool-web
+  config:
+    search: false
+    fetch: true
+- insert:
+    - id: web-fetch-intranet
+      name: '@deepseek-ai/dsh-web-fetch-http/intranet'
+      config:
+        origins:
+          - origin: 'https://knowledge.example.internal'
+            apiKeyEnv: KNOWLEDGE_API_KEY
+        timeoutMs: 30000
+        maxResponseBytes: 5000000
+        maxBodyChars: 100000

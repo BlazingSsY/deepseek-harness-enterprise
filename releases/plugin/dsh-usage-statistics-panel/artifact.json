@@ -1,0 +1,33 @@
+{
+  "name": "dsh-usage-statistics-panel",
+  "version": "0.3.4-intranet.1",
+  "file": "dsh-usage-statistics-panel-0.3.4-intranet.1.tgz",
+  "sha256": "ae58c926257971979dce515fbcf4553dcb7f0420c6060df4a98d2ffddfda1895",
+  "bytes": 713699,
+  "upstream": {
+    "version": "0.3.4",
+    "sha256": "832a4f4ad3e81b6128022701047ce27b028b00d1a9fe5392969f897b1abb9b25"
+  },
+  "executableFilesUnchanged": [
+    {
+      "file": "lib/index.js",
+      "sha256": "f2a8568225a9cea3edd76e52c4288a5f917ff0ed129646a5d7ee63177c15e884"
+    },
+    {
+      "file": "lib/client.js",
+      "sha256": "924a14a6cf3453bec94380a2e94df2fa1ce20b7f8699f49290618cafc8b093d4"
+    },
+    {
+      "file": "lib/client-registry.js",
+      "sha256": "37c42555a18472b44d1fd1515d075f7fcca1c93d3e119adfbf830a15d668d63b"
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "zod",
+      "version": "4.6.7",
+      "file": "zod-4.6.7.tgz",
+      "sha256": "84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698"
+    }
+  ]
+}

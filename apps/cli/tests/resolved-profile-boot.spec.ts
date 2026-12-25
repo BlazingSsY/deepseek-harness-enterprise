@@ -1,4 +1,5 @@
 /** Application-owned profiles share the named profile launch lifecycle. */
+import { enterpriseClientEnv } from './fixtures/enterprise-client.ts'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -44,6 +45,11 @@ describe('runProfile with an application-owned profile', () => {
     writeFileSync(join(home, 'runtime/package.json'), '{"name":"test-runtime","version":"1.0.0"}')
     writeFileSync(join(home, 'package.json'), '{"name":"test-bundle","version":"1.0.0"}')
     vi.stubEnv('DSH_HOME', home)
+    const emptyPolicy = join(home, 'empty-policy.yml')
+    writeFileSync(emptyPolicy, '[]\n')
+    vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', emptyPolicy)
+    vi.stubEnv('DSH_SYSTEM_POLICY_OVERRIDE', join(home, 'absent-override.yml'))
+    for (const [name, value] of Object.entries(enterpriseClientEnv)) vi.stubEnv(name, value)
     vi.spyOn(process, 'on').mockReturnValue(process)
     const ctx = new Context()
     ctx.provide('loader', { create: vi.fn() })
@@ -64,7 +70,11 @@ describe('runProfile with an application-owned profile', () => {
     if (stage === 'composition') vi.mocked(createRuntimeResolution).mockRejectedValueOnce(failure)
     const profile: Profile = { skippedBundles: [],
       name: 'desktop', dir: home, patchPath: join(home, 'cordis.patch.yml'),
-      patches: [], layers: [],
+      // B1: the required prompt-registry row, staged like dsh-base's real layout.
+      patches: [{ insert: [{
+        id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt',
+        disabled: false, config: { includeHarnessIdentity: true },
+      }] }], layers: [],
     }
     try {
       const application = runProfile({
@@ -101,6 +111,11 @@ describe('runProfile with an application-owned profile', () => {
     writeFileSync(join(localPackageDir, 'package.json'), localManifest)
     writeFileSync(join(localPackageDir, 'index.cjs'), 'module.exports = "profile"\n')
     vi.stubEnv('DSH_HOME', home)
+    const emptyPolicy = join(home, 'empty-policy.yml')
+    writeFileSync(emptyPolicy, '[]\n')
+    vi.stubEnv('DSH_DESKTOP_SYSTEM_POLICY', emptyPolicy)
+    vi.stubEnv('DSH_SYSTEM_POLICY_OVERRIDE', join(home, 'absent-override.yml'))
+    for (const [name, value] of Object.entries(enterpriseClientEnv)) vi.stubEnv(name, value)
     vi.stubEnv('DSH_TELEMETRY_DISABLED', '1')
     vi.spyOn(process, 'on').mockReturnValue(process)
     const oldExitCode = process.exitCode
@@ -129,6 +144,7 @@ describe('runProfile with an application-owned profile', () => {
       layers: [{
         packageName: 'test-bundle', packageDir: home, patchPaths: [join(home, 'bundle.yml')],
         patches: [{ insert: [
+          { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt', disabled: false, config: { includeHarnessIdentity: true } },
           { id: 'target', name: 'target', config: { bundle: true, priority: 'bundle' } },
           { id: 'session-telemetry-otel', name: 'telemetry' },
         ] }],

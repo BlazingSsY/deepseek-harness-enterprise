@@ -58,7 +58,7 @@ async function harness() {
         id: create.sessionId,
         ...(create.meta === undefined ? {} : { meta: create.meta }),
       })
-      const agent = { id: session.id, session, status: 'idle', ctx } as Agent
+      const agent = { id: session.id, session, status: 'idle', ctx } as unknown as Agent
       const detach = ctx.effect(() => ctx.sessions.enter(session))
       try {
         ctx.sessions.announce(session)
@@ -73,6 +73,9 @@ async function harness() {
     },
     async resume() {
       throw new Error('resume is not used in hosted-fence tests')
+    },
+    async createFromData() {
+      throw new Error('createFromData is not used in hosted-fence tests')
     },
   }
   ctx.agents.setFactory(factory)

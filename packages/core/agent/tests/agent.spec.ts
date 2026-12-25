@@ -464,6 +464,7 @@ describe('AgentRegistry factory seam', () => {
         }
       },
       resume: () => Promise.reject(new Error('unexpected resume')),
+      createFromData: () => Promise.reject(new Error('unexpected createFromData')),
     })
     const id = brandString<SessionId>('dispose-factory')
     await ctx.agents.create({ sessionId: id })

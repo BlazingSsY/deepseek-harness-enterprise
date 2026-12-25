@@ -59,7 +59,7 @@ async function boot(): Promise<Context> {
   ctx.provide('enterpriseConfig', {
     authBase: AUTH_BASE,
     gatewayBase: 'https://gateway.intra.test/v1',
-    clientKey: 'fixture-client-key',
+    clientKey: 'k-fixture-client-key',
     models: [],
   })
   const credentials = ctx.plugin(LocalCredentialProvider, { path: join(home, '.credentials.yaml'), watch: false })
@@ -90,16 +90,16 @@ describe('fetchEnterpriseNotifications', () => {
     const fetcher = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(notificationResponse())
       .mockResolvedValueOnce(notificationResponse([ITEM]))
-    await expect(fetchEnterpriseNotifications(AUTH_BASE, 'fixture-client-key', 'fixture-access')).resolves.toEqual([ITEM])
+    await expect(fetchEnterpriseNotifications(AUTH_BASE, 'k-fixture-client-key', 'fixture-access')).resolves.toEqual([ITEM])
     const [url, init] = fetcher.mock.calls[0]!
     expect(url).toBe(AUTH_BASE + '/notifications')
     expect(init).toMatchObject({ method: 'GET', redirect: 'error' })
     const headers = new Headers(init?.headers)
-    expect(headers.get('x-dsh-client-key')).toBe('fixture-client-key')
+    expect(headers.get('x-dsh-client-key')).toBe('k-fixture-client-key')
     expect(headers.get('authorization')).toBe('Bearer fixture-access')
     expect(init?.signal).toBeInstanceOf(AbortSignal)
     const lifetime = new AbortController()
-    await expect(fetchEnterpriseNotifications(AUTH_BASE, 'fixture-client-key', 'fixture-access', lifetime.signal))
+    await expect(fetchEnterpriseNotifications(AUTH_BASE, 'k-fixture-client-key', 'fixture-access', lifetime.signal))
       .resolves.toEqual([ITEM])
     expect(fetcher.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal)
   })
@@ -169,7 +169,7 @@ describe('EnterpriseIdentity.listNotifications', () => {
     await expect(ctx.enterpriseIdentity.listNotifications(signal)).resolves.toEqual([ITEM])
     expect(fetcher.mock.calls[0]?.[0]).toBe(AUTH_BASE + '/notifications')
     const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers)
-    expect(headers.get('x-dsh-client-key')).toBe('fixture-client-key')
+    expect(headers.get('x-dsh-client-key')).toBe('k-fixture-client-key')
     expect(headers.get('authorization')).toBe('Bearer fixture-access')
     expect(fetcher.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
   })
