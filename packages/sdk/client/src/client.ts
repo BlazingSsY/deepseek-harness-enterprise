@@ -1,5 +1,5 @@
 /**
- * Low-level JSON-RPC client for a JZ Harness SDK runtime subprocess.
+ * Low-level JSON-RPC client for a DeepSeek Harness SDK runtime subprocess.
  * {@link HarnessClient} owns the child process: it spawns the runtime, speaks
  * the `@deepseek-ai/dsh-sdk-protocol` wire over the child's stdio, fans
  * server notifications out to subscriptions, and tears the child down to
@@ -20,12 +20,15 @@ import {
   type InitializeParams,
   type InitializeResult,
   type SessionPromptParams,
+  type SessionResumeParams,
   type SessionQueryParams,
   type SessionQueryResult,
   type SdkPromptContentBlock,
   type SdkUserQuestionRequest,
 } from '@deepseek-ai/dsh-sdk-protocol'
-import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+import { errorMessage } from '@deepseek-ai/dsh-error'
 import { disposeRuntimeProcess } from './dispose.ts'
 import { resolveDshLaunch, type RuntimeProcessOptions } from './launch.ts'
 import type { HarnessClientOptions, HarnessNotification, NotificationFilter } from './types.ts'
@@ -179,7 +182,7 @@ class NotificationSubscriptionImpl implements NotificationSubscription {
 }
 
 /**
- * JSON-RPC client for the JZ Harness SDK runtime over subprocess stdio.
+ * JSON-RPC client for the DeepSeek Harness SDK runtime over subprocess stdio.
  *
  * The subprocess starts lazily on {@link start} and is owned by this instance
  * until {@link close}, which requests protocol `shutdown` and then walks the
@@ -217,7 +220,7 @@ export class HarnessClient {
    * the process is live; rejects reuse after {@link close}.
    */
   start(): void {
-    if (this.closeTask !== undefined) throw new TransportClosedError('JZ Harness runtime client is closed')
+    if (this.closeTask !== undefined) throw new TransportClosedError('DeepSeek Harness runtime client is closed')
     if (this.child !== undefined) return
     this.userQuestionHandler = this.options.onUserQuestion
     const child = spawn(this.runtime.command, this.runtime.args, {
@@ -231,7 +234,7 @@ export class HarnessClient {
       // A spawn failure destroys the pipes without an input 'end' edge, so the
       // transport's pending requests must be failed here.
       this.transport?.close()
-      this.failSubscriptions(this.closedError('JZ Harness runtime failed to start'))
+      this.failSubscriptions(this.closedError('DeepSeek Harness runtime failed to start'))
     })
     // Writes racing the runtime's death EPIPE on stdin; the exit edge below is
     // the real signal, so the stream-level error only needs to be non-fatal.
@@ -263,7 +266,7 @@ export class HarnessClient {
       this.exitCode = code
       settled.exited = true
       maybeSettle()
-      this.failSubscriptions(this.closedError('JZ Harness runtime exited'))
+      this.failSubscriptions(this.closedError('DeepSeek Harness runtime exited'))
     })
     child.once('close', () => {
       // All stdio has settled: stdout 'end' already drained every tail frame,
@@ -319,7 +322,7 @@ export class HarnessClient {
    */
   onRequest(handler: (method: string, params: Record<string, unknown>) => Promise<unknown>): void {
     if (this.closeTask !== undefined) {
-      throw new TransportClosedError('JZ Harness runtime client is closed; create a new client to install a request handler')
+      throw new TransportClosedError('DeepSeek Harness runtime client is closed; create a new client to install a request handler')
     }
     if (this.transport === undefined) {
       throw new TransportClosedError('start the SDK client before installing a request handler')
@@ -349,10 +352,13 @@ export class HarnessClient {
    * Queue one prompt without native command routing and return its durable inbox identity.
    * @param sessionId - target session; an unknown id creates it.
    * @param contentBlocks - the user message, sent verbatim.
+   * @param options - optional user time zone (UTC or IANA Area/Location); omitted, the runtime samples its process zone.
    * @returns the queued message id.
    */
-  async prompt(sessionId: string, contentBlocks: SdkPromptContentBlock[]): Promise<string> {
-    const params: SessionPromptParams = { sessionId, contentBlocks }
+  async prompt(sessionId: string, contentBlocks: SdkPromptContentBlock[], options?: { timeZone?: string }): Promise<string> {
+    const params: SessionPromptParams = {
+      sessionId, contentBlocks, ...options?.timeZone === undefined ? {} : { timeZone: options.timeZone },
+    }
     const result = await this.request('session/prompt', { ...params })
     if (!isRecord(result) || typeof result.messageId !== 'string') {
       throw new SdkProtocolError(`session/prompt returned no message id: ${JSON.stringify(result)}`)
@@ -363,10 +369,11 @@ export class HarnessClient {
   /**
    * Restore persisted history without sending a prompt; failures propagate without creating a session.
    * @param sessionId - persisted identity in this runtime's configured persistence store.
+   * @param options - explicit permission preset to persist before execution; omission retains saved permissions.
    * @returns after the session is ready for prompts.
    */
-  async resumeSession(sessionId: string): Promise<void> {
-    await this.request('session/resume', { sessionId })
+  async resumeSession(sessionId: string, options: Omit<SessionResumeParams, 'sessionId'> = {}): Promise<void> {
+    await this.request('session/resume', { ...options, sessionId })
   }
 
   /**
@@ -379,7 +386,7 @@ export class HarnessClient {
   }
 
   /**
-   * Change a Session's effective directory without changing origin or permissions.
+   * Change a Session's effective directory without changing its origin; the workspace-write boundary follows it.
    * @param sessionId - target Session; an unknown id creates it.
    * @param path - absolute or Session-current-directory-relative path.
    * @returns the validated absolute directory.
@@ -411,11 +418,11 @@ export class HarnessClient {
     // writing into a destroyed pipe and hanging until the timeout.
     if (this.exitCode !== undefined || this.spawnError !== undefined) {
       await this.settleStreams()
-      throw this.closedError('JZ Harness runtime is not running')
+      throw this.closedError('DeepSeek Harness runtime is not running')
     }
     const transport = this.transport
     /* v8 ignore next -- start() either sets the transport or throws */
-    if (transport === undefined) throw new TransportClosedError('JZ Harness runtime is not running')
+    if (transport === undefined) throw new TransportClosedError('DeepSeek Harness runtime is not running')
     const timeout = timeoutMs ?? this.runtime.requestTimeoutMs
     try {
       if (timeout === undefined) return await transport.request(method, params ?? {})
@@ -452,7 +459,7 @@ export class HarnessClient {
     const state: SubscriptionState = { queue: [], waiters: [], filter, failure: undefined }
     const subscription = new NotificationSubscriptionImpl(state, () => { this.subscriptions.delete(id) })
     if (this.closeTask !== undefined || this.exitCode !== undefined || this.spawnError !== undefined) {
-      subscription.fail(this.closedError('JZ Harness runtime closed'))
+      subscription.fail(this.closedError('DeepSeek Harness runtime closed'))
       return subscription
     }
     this.subscriptions.set(id, subscription)
@@ -506,7 +513,7 @@ export class HarnessClient {
       disposeGraceMs: this.runtime.disposeGraceMs ?? 3_000,
     })
     this.transport?.close()
-    this.failSubscriptions(this.closedError('JZ Harness runtime closed'))
+    this.failSubscriptions(this.closedError('DeepSeek Harness runtime closed'))
   }
 
   private dispatchNotification(notification: HarnessNotification): void {
@@ -585,15 +592,18 @@ export function createProcessHarnessClient(options: RuntimeProcessOptions): Harn
  * @param client - client owning the initialized runtime connection.
  * @param sessionId - target Session; an unknown id creates it.
  * @param input - text or content blocks, without client-side command interpretation.
+ * @param timeZone - optional user time zone for a prompt; omitted, the runtime samples its process zone.
  * @returns the validated prompt receipt or native command execution.
  */
 export async function queryInput(
   client: HarnessClient,
   sessionId: string,
   input: string | SdkPromptContentBlock[],
+  timeZone?: string,
 ): Promise<SessionQueryResult> {
   const params: SessionQueryParams = {
-    sessionId: SessionId(sessionId), contentBlocks: normalizeInput(input),
+    sessionId: brandString<SessionId>(sessionId), contentBlocks: normalizeInput(input),
+    ...timeZone === undefined ? {} : { timeZone },
   }
   const value = await client.request('session/query', params)
   if (isRecord(value)) {
@@ -644,12 +654,6 @@ function commandExecution(value: unknown): CommandExecution {
     }
   }
   throw new SdkProtocolError(`session/query returned an invalid command result: ${JSON.stringify(value)}`)
-}
-
-/** The message of a thrown value (the transport only throws `Error`s; `String` covers the rest). */
-function errorMessage(error: unknown): string {
-  /* v8 ignore next -- the transport and dispose ladder reject only with Errors */
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** Check the question envelope before handing runtime input to application code. */

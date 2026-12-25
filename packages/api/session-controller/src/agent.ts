@@ -1,5 +1,6 @@
 /** Agent activation, composition, and initial model route owned by API Session. */
 
+import type {} from '@deepseek-ai/dsh-fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,46 +11,8 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder } from '@deepseek-ai/dsh-sandbox'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
-
-/**
- * Reject a Session working directory that escapes the hosted workspace root
- * before any filesystem mutation occurs, and return the canonical spelling to
- * consume for subsequent filesystem calls in hosted mode.
- * @param cwd - candidate Session working directory.
- * @returns the canonical path inside the hosted fence, or the input outside hosted mode.
- */
-export async function assertHostedSessionCwd(cwd: string): Promise<string> {
-  const hostedRoot = hostedWorkspaceRoot()
-  if (hostedRoot === undefined) return cwd
-  let canonicalCandidate = cwd
-  let allowed = false
-  try {
-    const [canonicalRoot, canonicalCwd] = await Promise.all([
-      canonicalizePathForFence(hostedRoot),
-      canonicalizePathForFence(cwd),
-    ])
-    canonicalCandidate = canonicalCwd
-    allowed = await isPathUnder(canonicalCwd, canonicalRoot)
-  } catch (error: unknown) {
-    throw new RemoteError(
-      'workspace/invalid-path',
-      `cannot use "${cwd}": path could not be verified against the allowed workspace root`,
-      { path: cwd },
-      { cause: error },
-    )
-  }
-  if (!allowed) {
-    throw new RemoteError(
-      'workspace/invalid-path',
-      `cannot use "${cwd}": path is outside the allowed workspace root`,
-      { path: cwd },
-    )
-  }
-  return canonicalCandidate
-}
 
 /** Cold Session identity absent from persistence. */
 export class ApiSessionNotFound extends Error {}
@@ -130,21 +93,11 @@ export type ApiSessionAgentResult =
 
 /**
  * Test whether generic Session routing must leave an identity to subagent routing.
- * @param ctx - Host context carrying the Agent ownership registry.
- * @param session - attached or live Session whose ownership is tested.
- * @param agent - live Agent when one exists for the Session.
+ * @param session - Attached or live Session whose origin is tested.
  * @returns whether subagent routing owns the Session identity.
  */
-export function hasApiSessionSubagentOwner(
-  ctx: Context,
-  session: Pick<Session, 'header'>,
-  agent: Agent | undefined,
-): boolean {
-  if (session.header.origin === 'subagent') return true
-  const parentId = session.header.parentSession
-  if (parentId === undefined || agent === undefined) return false
-  const parent = ctx.agents.get(parentId)
-  return parent !== undefined && ctx.agents.isOwnedBy(agent.id, parent)
+export function hasApiSessionSubagentOwner(session: Pick<Session, 'header'>): boolean {
+  return session.header.origin === 'subagent'
 }
 
 /**
@@ -209,24 +162,6 @@ export class ApiSessionAgentController {
     return this.resolve(observation.header.id, observation)
   }
 
-  /**
-   * Await any in-flight resolve for one Session identity, then dispose its live
-   * Agent and detach any remaining live Session. Used when the durable log is
-   * about to be permanently deleted so no resident instance can run a step.
-   * @param sessionId - Session identity to evict.
-   * @returns resolution after the Agent and Session are no longer live.
-   */
-  async evictSession(sessionId: SessionId): Promise<void> {
-    const pending: Promise<unknown>[] = []
-    const resume = this.resumes.get(sessionId)
-    if (resume !== undefined) pending.push(resume.then(() => undefined, () => undefined))
-    const claim = this.claims.get(sessionId)
-    if (claim !== undefined) pending.push(claim)
-    await Promise.all(pending)
-    if (this.ctx.agents.get(sessionId) !== undefined) await this.ctx.agents.dispose(sessionId)
-    if (this.ctx.sessions.get(sessionId) !== undefined) this.ctx.sessions.remove(sessionId)
-  }
-
   private async resolve(
     sessionId: SessionId,
     observation?: SessionObservation,
@@ -234,7 +169,7 @@ export class ApiSessionAgentController {
     const live = this.liveAgent(sessionId)
     if (live !== undefined) return live
     const attached = this.ctx.sessions.get(sessionId)
-    if (attached !== undefined && hasApiSessionSubagentOwner(this.ctx, attached, undefined)) {
+    if (attached !== undefined && hasApiSessionSubagentOwner(attached)) {
       return { error: apiSessionSubagentOwnershipError(sessionId) }
     }
 
@@ -259,7 +194,7 @@ export class ApiSessionAgentController {
       const raced = this.liveAgent(sessionId)
       if (raced !== undefined) return raced
       const racedSession = this.ctx.sessions.get(sessionId)
-      if (racedSession !== undefined && hasApiSessionSubagentOwner(this.ctx, racedSession, undefined)) {
+      if (racedSession !== undefined && hasApiSessionSubagentOwner(racedSession)) {
         return { error: apiSessionSubagentOwnershipError(sessionId) }
       }
       if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
@@ -289,7 +224,8 @@ export class ApiSessionAgentController {
    * @returns the reused or created Session and the preset it ran when this request finished.
    * @throws ApiSessionCwdConflict when the named Session belongs to another directory.
    * @throws ApiSessionSubagentOwnership when subagent routing owns the named Session.
-   * @throws RemoteError `agent-preset/not-found` or `agent-preset/invalid` for the requested or default preset.
+   * @throws RemoteError `agent-preset/no-default` when a preset is required but none was selected or configured,
+   * or `agent-preset/not-found` or `agent-preset/invalid` for an unavailable preset.
    * @throws ApiSessionPresetConflict when no roster is composed and the request names a preset for a reused Session.
    */
   async createSession(request: ApiSessionCreateRequest): Promise<ApiSessionCreated> {
@@ -342,7 +278,7 @@ export class ApiSessionAgentController {
   private liveAgent(sessionId: SessionId): ApiSessionAgentResult | undefined {
     const agent = this.ctx.agents.get(sessionId)
     if (agent === undefined) return undefined
-    return hasApiSessionSubagentOwner(this.ctx, agent.session, agent)
+    return hasApiSessionSubagentOwner(agent.session)
       ? { error: apiSessionSubagentOwnershipError(sessionId) }
       : { agent }
   }
@@ -368,13 +304,12 @@ export class ApiSessionAgentController {
     if (observation.header.id !== sessionId || observation.header.cwd === undefined) {
       throw new ApiSessionNotFound(`session "${sessionId}" not found`)
     }
-    if (hasApiSessionSubagentOwner(this.ctx, { header: observation.header }, undefined)) {
+    if (hasApiSessionSubagentOwner({ header: observation.header })) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
     const composition = await this.composeAgent(this.presetForObservation(observation))
     const published = this.ctx.sessions.get(sessionId)
-    const live = this.ctx.agents.get(sessionId)
-    if (published !== undefined && hasApiSessionSubagentOwner(this.ctx, published, live)) {
+    if (published !== undefined && hasApiSessionSubagentOwner(published)) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
     return (await this.ctx.agents.resume({
@@ -399,11 +334,11 @@ export class ApiSessionAgentController {
   private async claim(sessionId: SessionId, request: ApiSessionCreateRequest): Promise<Agent> {
     const attached = this.ctx.sessions.get(sessionId)
     const live = this.ctx.agents.get(sessionId)
-    if (attached !== undefined && hasApiSessionSubagentOwner(this.ctx, attached, live)) {
+    if (attached !== undefined && hasApiSessionSubagentOwner(attached)) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
     if (live !== undefined) {
-      if (live.session.header.cwd !== request.cwd) {
+      if (!await this.namesDirectory(live.session.header.cwd, request.cwd)) {
         throw new ApiSessionCwdConflict(live.id, request.cwd, live.session.header.cwd)
       }
       const composition = await this.composeAgent(request.agentPreset)
@@ -419,12 +354,13 @@ export class ApiSessionAgentController {
     let reusable: boolean
     {
       using observed = observation
-      if (hasApiSessionSubagentOwner(this.ctx, { header: observed.header }, undefined)) {
+      if (hasApiSessionSubagentOwner({ header: observed.header })) {
         throw new ApiSessionSubagentOwnership(sessionId)
       }
-      if (observed.header.cwd !== request.cwd) {
+      if (!await this.namesDirectory(observed.header.cwd, request.cwd)) {
         throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd)
       }
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
     }
     const composition = await this.composeAgent(request.agentPreset)
@@ -480,7 +416,7 @@ export class ApiSessionAgentController {
     }
   }
 
-  /** Whether no turn has started, by the predicate the preset registry's `select` enforces. */
+  /** Whether no turn has started or is running. */
   private isBlank(session: Session): boolean {
     const boundary = this.ctx.agents.turnBoundaryOf(session)
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
@@ -501,33 +437,44 @@ export class ApiSessionAgentController {
   }
 
   private async createAgent(sessionId: SessionId, cwd: string, composition: ApiSessionComposition): Promise<Agent> {
-    const effectiveCwd = await assertHostedSessionCwd(cwd)
     try {
-      await mkdir(effectiveCwd, { recursive: true })
+      await mkdir(cwd, { recursive: true })
     } catch (error: unknown) {
-      throw new Error(`failed to ensure project directory "${effectiveCwd}": ${String(error)}`, { cause: error })
+      throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
     }
     return (await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
       meta: {
-        cwd: effectiveCwd,
+        cwd: await this.canonical(cwd),
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
       },
       setup: composition.setup,
     })).agent
   }
 
+  /** The canonical spelling of a project directory, which new headers record; see SessionHeader.cwd. */
+  private async canonical(cwd: string): Promise<string> {
+    const fs = this.ctx.get('fs')
+    return fs === undefined ? cwd : fs.processPath(await fs.resolve(cwd))
+  }
+
+  /**
+   * Whether a request names the directory a Session header records: by the recorded spelling, or by a
+   * spelling such as a symlink whose canonical form the header records.
+   */
+  private async namesDirectory(recorded: string | undefined, requested: string): Promise<boolean> {
+    return recorded === requested || (recorded !== undefined && recorded === await this.canonical(requested))
+  }
+
   private agentOptions(): AgentOptions {
     const defaults = this.ctx.agentDefaultModel
     // A Session that records no selection or request follows default changes.
-    const options: AgentOptions = {}
-    Object.defineProperties(options, {
-      provider: { enumerable: true, get: () => defaults.currentSelection()?.provider },
-      model: { enumerable: true, get: () => defaults.currentSelection()?.model },
-      reasoningEffort: { enumerable: true, get: () => defaults.currentSelection()?.reasoningEffort },
-    })
-    return options
+    return {
+      get provider() { return defaults.currentSelection().provider },
+      get model() { return defaults.currentSelection().model },
+      get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+    }
   }
 
   /**

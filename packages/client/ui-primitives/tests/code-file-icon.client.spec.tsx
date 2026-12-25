@@ -5,9 +5,9 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   classifyFileType, FileTypeIcon, type CodeFileType, type FileTypeProjectContext,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from '../src/code-file-icon-artwork.ts'
-import { CODE_FILE_TYPES } from '../src/code-file-types.ts'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from '../src/client/code-file-icon-artwork.ts'
+import { CODE_FILE_TYPES } from '../src/client/code-file-types.ts'
 
 afterEach(cleanup)
 
@@ -119,13 +119,13 @@ describe('full-color code-file artwork', () => {
   })
 
   it('records the design exports that supply the closed artwork set', () => {
-    const path = resolve('packages/client/ui-primitives/src/code-file-icon-artwork.manifest.json')
+    const path = resolve('packages/client/ui-primitives/src/client/code-file-icon-artwork.manifest.json')
     const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
       owner: string
       sources: Array<{ kind: string; sha256: string; icons: string[] }>
       excluded: string[]
     }
-    expect(manifest.owner).toBe('Harness product design')
+    expect(manifest.owner).toBe('DeepSeek Harness product design')
     expect(manifest.sources.every(source => source.kind === 'internal-design-export')).toBe(true)
     expect(manifest.sources.every(source => /^[0-9a-f]{64}$/u.test(source.sha256))).toBe(true)
     expect(manifest.sources.flatMap(source => source.icons).sort()).toEqual([...CODE_FILE_TYPES].sort())

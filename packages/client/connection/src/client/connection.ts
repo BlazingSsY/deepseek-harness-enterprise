@@ -71,9 +71,7 @@ export type ConnectionGenerationSource = (
 
 /**
  * Opens the registered generation source, reconnecting with exponential backoff on loss.
- * A generation lost within `backoffMaxMs` of readiness counts as a failed attempt, so a
- * connection that repeatedly becomes ready and drops backs off instead of retrying at the
- * base delay. State (generation/attempt) is instance-private, never in the store.
+ * State (generation/attempt) is instance-private, never in the store.
  * Sink exceptions do not kill the generation loop.
  */
 export class ConnectionController {
@@ -93,6 +91,11 @@ export class ConnectionController {
     config: ConnectionRecoveryConfig = {},
   ) {
     this.config = resolveConnectionConfig(config)
+  }
+
+  /** Whether browser network reports drive {@link ConnectionController.setNetworkAvailable} under the resolved recovery policy. */
+  get followsBrowserNetwork(): boolean {
+    return this.config.followBrowserNetwork
   }
 
   /** Idempotent: begin the connect/pump/reconnect loop. */
@@ -165,7 +168,6 @@ export class ConnectionController {
 
   private async loop(): Promise<void> {
     let retry = false
-    let lossReason: unknown
     while (this.running) {
       if (!this.networkAvailable && !this.immediateRetry) {
         const retryDelay = new AbortController()
@@ -196,7 +198,7 @@ export class ConnectionController {
           if (!this.isRunning()) return
           if (retryDelay.signal.aborted) continue
         }
-        console.warn(`[connection] connection lost, retry #${String(attempt)}`, lossReason)
+        console.warn(`[connection] connection lost, retry #${String(attempt)}`)
         this.callSink(() => { this.sinks.onReconnectRequested?.() })
         if (!this.isRunning()) return
       }
@@ -223,8 +225,8 @@ export class ConnectionController {
       }
 
       const failed = new Promise<void>((resolve) => {
-        const settle = (reason: Error): void => {
-          if (gen === this.generation && !ac.signal.aborted) ac.abort(reason)
+        const settle = (): void => {
+          if (gen === this.generation && !ac.signal.aborted) ac.abort()
           resolve()
         }
         void Promise.resolve()
@@ -234,7 +236,7 @@ export class ConnectionController {
               const error = new Error('connection generation ended')
               if (!sourceReady) rejectReady(error)
               rejectSourceLost(error)
-              settle(error)
+              settle()
             },
             (error: unknown) => {
               const failure = error instanceof Error
@@ -242,19 +244,18 @@ export class ConnectionController {
                 : new Error('connection generation failed', { cause: error })
               if (!sourceReady) rejectReady(failure)
               rejectSourceLost(failure)
-              settle(failure)
+              settle()
             },
           )
       })
 
-      let readyAt: number | undefined
       try {
         const host = await Promise.race([
           waitForReady(ready, this.config, ac.signal),
           sourceLost,
         ])
         if (ac.signal.aborted) throw new Error('generation aborted during readiness handshake')
-        readyAt = Date.now()
+        this.attempt = 0
         this.emitState('connected')
         // A state sink may synchronously stop this controller.
         if (this.isGenerationActive(ac)) {
@@ -266,10 +267,7 @@ export class ConnectionController {
 
       await failed
       if (!this.isRunning()) return
-      lossReason = ac.signal.reason
-      if (manualAttempt || (readyAt !== undefined && Date.now() - readyAt >= this.config.backoffMaxMs)) {
-        this.attempt = 0
-      }
+      if (manualAttempt) this.attempt = 0
       retry = true
     }
   }
@@ -291,12 +289,7 @@ export class ConnectionController {
   }
 }
 
-/**
- * Report a slow handshake before the hard deadline ends its generation.
- * The deadline elapses in segments of at most `generationReadyWarnMs`; a segment whose timer
- * fires late (a blocked or suspended page) charges only its scheduled length, so an event-loop
- * stall consumes at most one segment of the readiness allowance.
- */
+/** Report a slow handshake before the hard deadline ends its generation. */
 function waitForReady<T>(
   ready: Promise<T>,
   config: Required<ConnectionRecoveryConfig>,
@@ -307,22 +300,11 @@ function waitForReady<T>(
     const warning = setTimeout(() => {
       console.warn(`[connection] generation is still not ready after ${String(config.generationReadyWarnMs)}ms`)
     }, config.generationReadyWarnMs)
-    let remaining = config.generationReadyTimeoutMs
-    let timeout: ReturnType<typeof setTimeout>
-    const schedule = (): void => {
-      const segment = Math.min(remaining, config.generationReadyWarnMs)
-      timeout = setTimeout(() => {
-        remaining -= segment
-        if (remaining > 0) {
-          schedule()
-          return
-        }
-        const error = new Error(`connection generation was not ready within ${String(config.generationReadyTimeoutMs)}ms`)
-        console.warn(`[connection] ${error.message}; cancelling generation`)
-        finish({ error })
-      }, segment)
-    }
-    schedule()
+    const timeout = setTimeout(() => {
+      const error = new Error(`connection generation was not ready within ${String(config.generationReadyTimeoutMs)}ms`)
+      console.warn(`[connection] ${error.message}; cancelling generation`)
+      finish({ error })
+    }, config.generationReadyTimeoutMs)
     const aborted = (): void => {
       finish({ error: new Error('connection generation aborted', { cause: signal.reason }) })
     }

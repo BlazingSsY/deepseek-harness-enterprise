@@ -5,81 +5,75 @@
 /:
   en: 0d36989eb614345d
   zh: a0a1a18c07621393
-/jz-harness-desktop:
-  en: 6363e84a6d32f1fa
-  zh: 39bf8036771a104c
-/jz-harness-desktop/summary:
+/deepseek-harness-desktop:
+  en: 69a6e0c6712e463b
+  zh: 84e1d0b09c803704
+/deepseek-harness-desktop/summary:
   en: 7bc8bf30de693222
   zh: e85993d8852b6cab
-/jz-harness-desktop/table-of-contents:
-  en: 520b1de35a75c63b
-  zh: c9e70259a9c5625f
-/jz-harness-desktop/application-overview:
-  en: d43a04637c01fdae
-  zh: b36290e1ef1df9bc
-/jz-harness-desktop/terminal-command:
-  en: 062452b79d2f981a
-  zh: d1408c3e4c3ec8c1
-/jz-harness-desktop/closing-the-window-and-quitting:
-  en: afe0788bd5467e78
-  zh: b0eda8d90ab6e07a
-/jz-harness-desktop/key-technical-decisions:
-  en: 3ffc9e4c9d037198
-  zh: 341cedc26b5ca257
-/jz-harness-desktop/key-technical-decisions/bundled-workspace-dependencies:
-  en: 3368ff9b955ada69
-  zh: e9209ef6ad4fd305
-/jz-harness-desktop/bundled-command-runtime:
-  en: d22abd917b3b36c6
-  zh: d9cc8358db170101
-/jz-harness-desktop/linux-compatibility:
-  en: cb0a8c1983105e3e
-  zh: c4eedc9b22606c5f
-/jz-harness-desktop/installation-ownership:
-  en: 0f970c39dfd3b7b4
-  zh: 94592f1fbdc8405e
-/jz-harness-desktop/installation-ownership/runtime-and-plugin-activation:
-  en: 23c2779fd4ee0951
-  zh: 76750e393cd7a182
-/jz-harness-desktop/installation-ownership/host-environment:
-  en: 10359b48df0e7617
-  zh: 1a73dda17d777997
-/jz-harness-desktop/develop:
-  en: faf7676ba18bbf2f
-  zh: f1d7b75ad348c548
-/jz-harness-desktop/develop/startup-onboarding:
+/deepseek-harness-desktop/table-of-contents:
+  en: 127ea90553cb6af7
+  zh: 7b1c5aec8558c684
+/deepseek-harness-desktop/application-overview:
+  en: 74773b0bb2257cb1
+  zh: c96a0024bf6e17c1
+/deepseek-harness-desktop/terminal-command:
+  en: 988bf8bb84cf7c9a
+  zh: 28cefc949c7f52ce
+/deepseek-harness-desktop/closing-the-window-and-quitting:
+  en: bb35a022c37955c9
+  zh: ab2ef22d398d83a0
+/deepseek-harness-desktop/key-technical-decisions:
+  en: c4352414bfb711ae
+  zh: 7ecdc0cf2a308505
+/deepseek-harness-desktop/key-technical-decisions/bundled-workspace-dependencies:
+  en: 8d3bd80438842e9b
+  zh: f3449ac8742aec5a
+/deepseek-harness-desktop/bundled-command-runtime:
+  en: 372297005b57a08b
+  zh: 074a635ac17e4362
+/deepseek-harness-desktop/installation-ownership:
+  en: b9eff63ca25bb96d
+  zh: 50feb6af9cb8c54d
+/deepseek-harness-desktop/installation-ownership/runtime-and-plugin-activation:
+  en: dbf798f33f42d263
+  zh: 97d728554b256f5c
+/deepseek-harness-desktop/installation-ownership/host-environment:
+  en: 98cf848762482d48
+  zh: 74f9100a39ec8c2f
+/deepseek-harness-desktop/develop:
+  en: 3918667164e0f93e
+  zh: 2e5c2f8de9e715ee
+/deepseek-harness-desktop/develop/startup-onboarding:
   en: 67dc7ef3e293236a
   zh: 1b224db684a2d1d7
-/jz-harness-desktop/develop/welcome-window-appearance:
-  en: 617a89aeb28131b9
-  zh: 4d84bd5d86501c86
-/jz-harness-desktop/package:
-  en: 4cd8a8da6977928d
-  zh: 9f624855a2edac37
-/jz-harness-desktop/package/local-kylin-linux-packages:
-  en: 05128baccedea0c0
-  zh: 41aeb3f00dd64c9e
-/jz-harness-desktop/windows-installer-interface:
-  en: 9b90a2651a6d2b52
-  zh: 86d4d9c4358aad80
-/jz-harness-desktop/updates:
-  en: 48e7cd753f156ff5
-  zh: d757cc5437064c6a
-/jz-harness-desktop/updates/local-desktop-settings:
-  en: 2e57457c44c85b5f
-  zh: 5b8510a3dc4c6c9d
-/jz-harness-desktop/updates/mandatory-update-policy:
-  en: 182a9c6705213e13
-  zh: 681762f83490f4c6
-/jz-harness-desktop/updates/local-updater-qualification:
-  en: db5e898140a73d53
-  zh: 80a9d58c74b4bb24
-/jz-harness-desktop/low-level-development-overrides:
+/deepseek-harness-desktop/develop/welcome-window-appearance:
+  en: 33f9a804c5b58f5b
+  zh: e07ad738d58b53d3
+/deepseek-harness-desktop/package:
+  en: 7200a35dbed997c3
+  zh: 511d6961530757f1
+/deepseek-harness-desktop/windows-installer-interface:
+  en: 80f8f18b571864b6
+  zh: 45af1d593b7e1b64
+/deepseek-harness-desktop/updates:
+  en: 67f615edb169c8c9
+  zh: a03f706c65005486
+/deepseek-harness-desktop/updates/local-desktop-settings:
+  en: 4309fec655fed1a7
+  zh: 776a10e90a9ce5da
+/deepseek-harness-desktop/updates/mandatory-update-policy:
+  en: 27992faa0c2fc30b
+  zh: d0fcf60a3c776553
+/deepseek-harness-desktop/updates/local-updater-qualification:
+  en: b577fbf5819f94b2
+  zh: 62c42fb057258bad
+/deepseek-harness-desktop/low-level-development-overrides:
   en: 8264b135871e8978
   zh: 0939aafb1b2961fc
-/jz-harness-desktop/known-limitations:
-  en: 1fe0101fc0580ce4
-  zh: ddded4919278fb76
-/jz-harness-desktop/dev-note:
+/deepseek-harness-desktop/known-limitations:
+  en: b1eeadfefb338056
+  zh: 28683fbdf1e98685
+/deepseek-harness-desktop/dev-note:
   en: 8e26b460ba31f21b
   zh: fbcd0307b3867125

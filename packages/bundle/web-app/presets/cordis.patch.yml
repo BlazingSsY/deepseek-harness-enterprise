@@ -6,17 +6,15 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: cordis
-        order: 4
+        order: 5
         plugins:
-          # Same persona as `standard`: tool descriptions and the skill catalog carry
-          # the operating detail, and the skills own the preset-authoring rules.
-          # Enterprise office-assistant persona (IDN-02): aligns with the
-          # locked harness:identity contract; never names a model vendor.
+          # The dsh-doc skill owns plugin implementation and authorization guidance.
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: >-
-                你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。
+                You are a coding agent powered by the {{model}} model.
+                You help the user customize DeepSeek Harness itself.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -31,9 +29,6 @@
             disabled: !!js process.platform !== 'win32'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              # Set true to add the apply_patch tool beside edit.
-              applyPatch: false
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
@@ -92,6 +87,8 @@
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
@@ -120,7 +117,6 @@
             name: '@deepseek-ai/dsh-tool-web'
             config:
               fetch: true
-              search: false
               searchTimeoutMs: 60000
           - id: tool-cordis
             name: '@deepseek-ai/dsh-tool-cordis'
@@ -131,6 +127,8 @@
                 - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+            config:
+              excludedSkills: [official-plugins, personalized-pages]
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-plugin-manager

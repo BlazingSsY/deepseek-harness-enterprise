@@ -19,7 +19,7 @@ export const CLIENT_BUILD_PROFILE_SELECTOR = 'DSH_BUILD_CLIENT_PROFILE'
 /** Public client environment required by official DSH artifacts. */
 const OFFICIAL_CLIENT_BUILD_ENVIRONMENT = {
   DSH_CLIENT_BUILD_PROFILE: 'official',
-  DSH_CLIENT_TITLE: 'JZ Harness',
+  DSH_CLIENT_TITLE: 'DeepSeek Harness',
 } as const
 
 /** Public variable carrying the source commit embedded in client artifacts. */
@@ -99,7 +99,6 @@ export function repositoryGitDirty(root: string): boolean | undefined {
 
   const status = spawnSync('git', ['status', '--porcelain=v1', '--untracked-files=normal'], {
     cwd: root,
-    maxBuffer: 64 * 1024 * 1024,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   })

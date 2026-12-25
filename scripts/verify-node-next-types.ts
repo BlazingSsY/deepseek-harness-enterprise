@@ -9,6 +9,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { implementationArgs } from './typescript-compiler.ts'
 
 const root = resolve(import.meta.dirname, '..')
 
@@ -37,6 +38,7 @@ function readPackage(path: string): WorkspacePackage | null {
 function workspacePackages(): WorkspacePackage[] {
   return [
     ...globSync('vendor/*/package.json', { cwd: root }),
+    ...globSync('vendor/im/*/package.json', { cwd: root }),
     ...globSync('packages/*/*/package.json', { cwd: root }),
   ]
     .map(path => readPackage(resolve(root, path)))
@@ -51,6 +53,7 @@ function relativeSpecifiersMissingExtensions(): string[] {
   const errors: string[] = []
   const files = [
     ...globSync('vendor/*/lib/types/**/*.d.ts', { cwd: root }),
+    ...globSync('vendor/im/*/lib/types/**/*.d.ts', { cwd: root }),
     ...globSync('packages/*/*/lib/types/**/*.d.ts', { cwd: root }),
   ].sort()
 
@@ -84,7 +87,7 @@ function linkPackage(pkg: WorkspacePackage, nodeModules: string): void {
   const parts = pkg.name.split('/')
   const link = resolve(nodeModules, ...parts)
   mkdirSync(dirname(link), { recursive: true })
-  symlinkSync(pkg.dir, link, process.platform === 'win32' ? 'junction' : 'dir')
+  symlinkSync(pkg.dir, link, 'dir')
 }
 
 const packages = workspacePackages()
@@ -117,7 +120,7 @@ try {
   if (existsSync(rootTypes)) {
     const typesDir = resolve(nodeModules, '@types')
     mkdirSync(typesDir, { recursive: true })
-    symlinkSync(rootTypes, resolve(typesDir, 'node'), process.platform === 'win32' ? 'junction' : 'dir')
+    symlinkSync(rootTypes, resolve(typesDir, 'node'), 'dir')
   }
 
   writeFileSync(resolve(tmp, 'package.json'), `${JSON.stringify({ type: 'module', private: true }, null, 2)}\n`)
@@ -143,11 +146,12 @@ try {
     .join('\n')
   writeFileSync(resolve(tmp, 'index.ts'), `${imports}\n`)
 
-  // tsc's JS entry via the current node, not the .bin shim: the extensionless
-  // shim isn't spawnable on Windows (CVE-2024-27980) and the .cmd variant needs
-  // shell:true, which space-joins args UNESCAPED (DEP0190) — a hazard for the
-  // temp tsconfig path. The JS entry behaves identically on every platform.
-  execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', resolve(tmp, 'tsconfig.json'), '--pretty', 'false'], {
+  // Named, not selected: this gate checks a temporary project that shares no incremental state with the
+  // repository. With `preserveSymlinks` over the project's linked `node_modules`, the TypeScript 7 compilers
+  // load each package once per link path and need 47 to 63 GB where TypeScript 6 needs under 1 GB. The
+  // consumer contract checked here is NodeNext resolution of the emitted declarations, which both majors
+  // implement.
+  execFileSync(process.execPath, implementationArgs('typescript6', ['-p', resolve(tmp, 'tsconfig.json'), '--pretty', 'false']), {
     cwd: root,
     stdio: 'pipe',
   })

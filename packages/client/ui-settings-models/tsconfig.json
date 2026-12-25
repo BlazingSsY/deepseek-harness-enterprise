@@ -9,10 +9,10 @@
   ],
   "references": [
     {
-      "path": "../../boot/app-boot"
+      "path": "../../util/text-search"
     },
     {
-      "path": "../../host/webserver"
+      "path": "../config"
     },
     {
       "path": "../../../vendor/schemastery"

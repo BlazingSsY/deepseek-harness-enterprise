@@ -1,3 +1,5 @@
+/* oxlint-disable typescript/no-unsafe-assignment -- Vitest asymmetric matchers are typed as any. */
+
 import { Context } from '@deepseek-ai/cordis'
 import type { Fiber } from '@deepseek-ai/cordis'
 import type {
@@ -7,7 +9,7 @@ import type {
 } from '@deepseek-ai/dsh-api-gateway'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { describe, expect, it } from 'vitest'
-import { API_REMOTE_FORWARDED_EVENTS, apply, inject } from '../src/index.ts'
+import { apply, inject } from '../src/index.ts'
 
 interface GatewayProbe {
   source: TypertRemoteEventSource | undefined
@@ -133,6 +135,16 @@ describe('Remote event Host source', () => {
       value: { event: 'schedule/changed', args: [] },
     })
 
+    emitRaw(ctx, 'web/providers-changed', [])
+    await expect(first.next()).resolves.toEqual({
+      done: false,
+      value: { event: 'web/providers-changed', args: [] },
+    })
+    await expect(second.next()).resolves.toEqual({
+      done: false,
+      value: { event: 'web/providers-changed', args: [] },
+    })
+
     const firstDone = first.next()
     firstAbort.abort(new Error('first Client disconnected'))
     emitRaw(ctx, 'commands/change', [])
@@ -150,34 +162,6 @@ describe('Remote event Host source', () => {
     expect(gateway.source).toBeUndefined()
     expect(gateway.removals).toBe(1)
     await ctx.fiber.dispose()
-  })
-
-  it.each([
-    { event: 'deepseek-account/session-expired', args: [] },
-    { event: 'deepseek-account/model-sign-in-required', args: [] },
-    { event: 'enterprise-identity/signed-out', args: ['user', 'u1'] },
-    { event: 'enterprise-identity/session-expired', args: [] },
-    { event: 'llm/models-updated', args: ['intranet'] },
-  ])('forwards $event once to the Client stream', async ({ event, args }) => {
-    const { ctx, gateway } = await setup()
-    const abort = new AbortController()
-    const stream = sourceOf(gateway)(abort.signal)[Symbol.asyncIterator]()
-
-    try {
-      emitRaw(ctx, event, args)
-      // A known notification makes missing or duplicate deliveries fail without a timeout.
-      emitRaw(ctx, 'commands/change', [])
-      await expect(stream.next()).resolves.toEqual({ done: false, value: { event, args } })
-      await expect(stream.next()).resolves.toEqual({
-        done: false,
-        value: { event: 'commands/change', args: [] },
-      })
-      expect(API_REMOTE_FORWARDED_EVENTS).toContainEqual({ event, mode: 'emit' })
-    } finally {
-      abort.abort()
-      await stream.return?.()
-      await ctx.fiber.dispose()
-    }
   })
 
   it('attaches each declared resource reader to its forwarded notification', async () => {
@@ -215,7 +199,9 @@ describe('Remote event Host source', () => {
 
     expect(() => {
       emitRaw(ctx, 'settings/document-updated', ['ui-theme', 1n])
-    }).toThrow('argument 1 is not lossless JSON data')
+    }).toThrow(expect.objectContaining({
+      errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('argument 1 is not lossless JSON data') })]),
+    }))
     emitRaw(ctx, 'settings/document-updated', ['ui-theme', 2])
     await expect(pending).resolves.toEqual({
       done: false,
@@ -320,33 +306,5 @@ describe('Remote event Host source', () => {
     await expect(delivery).resolves.toEqual({ done: true, value: undefined })
     await fiber.dispose()
     await ctx.fiber.dispose()
-  })
-
-  it('delivers llm/models-updated concurrently to independent Client streams connected to the same Host', async () => {
-    const { ctx, gateway, fiber } = await setup()
-    const firstAbort = new AbortController()
-    const secondAbort = new AbortController()
-    const first = sourceOf(gateway)(firstAbort.signal)[Symbol.asyncIterator]()
-    const second = sourceOf(gateway)(secondAbort.signal)[Symbol.asyncIterator]()
-
-    try {
-      emitRaw(ctx, 'llm/models-updated', ['intranet'])
-      await expect(first.next()).resolves.toEqual({
-        done: false,
-        value: { event: 'llm/models-updated', args: ['intranet'] },
-      })
-      await expect(second.next()).resolves.toEqual({
-        done: false,
-        value: { event: 'llm/models-updated', args: ['intranet'] },
-      })
-      expect(API_REMOTE_FORWARDED_EVENTS).toContainEqual({ event: 'llm/models-updated', mode: 'emit' })
-    } finally {
-      firstAbort.abort()
-      secondAbort.abort()
-      await first.return?.()
-      await second.return?.()
-      await fiber.dispose()
-      await ctx.fiber.dispose()
-    }
   })
 })

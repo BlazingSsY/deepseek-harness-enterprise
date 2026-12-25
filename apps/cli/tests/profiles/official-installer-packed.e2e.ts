@@ -1,13 +1,12 @@
 /** Install actual packed Official providers through the ordinary manager in a source-independent Web process. */
-import { enterpriseClientEnv } from '../fixtures/enterprise-client.ts'
 import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { execa } from 'execa'
-import yaml from 'js-yaml'
 import { expect, it, onTestFinished } from 'vitest'
+import { stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import type { BundleInfo, ChangeResult } from '@deepseek-ai/dsh-plugin-manager'
 import { getDshRuntimeVersion } from '../../../../packages/boot/app-boot/src/plugin-compatibility.ts'
 import { generateOfficialBundleCatalog } from '../../../../scripts/gen-official-bundle-catalog.ts'
@@ -119,7 +118,7 @@ it.skipIf(!built)('installs the exported registry\'s local closure and switches 
   const observer = join(temporary, 'official-installer-observer.mjs')
   await writeFile(observer, await readFile(new URL('./fixtures/official-installer-observer.mjs', import.meta.url), 'utf8'))
   const patch = join(temporary, 'official-installer.patch.yml')
-  await writeFile(patch, yaml.dump([{ insert: [{ id: 'official-installer-observer', name: observer,
+  await writeFile(patch, stringifyEntryYaml([{ insert: [{ id: 'official-installer-observer', name: observer,
     config: {
       registry: registry.url,
       profile,
@@ -134,7 +133,7 @@ it.skipIf(!built)('installs the exported registry\'s local closure and switches 
   }] }]))
   const child = execa(process.execPath, [join(installation, 'node_modules/@deepseek-ai/dsh/lib/bin.js'),
     'web', '--patch', patch, '--no-open', '--port', '0'], {
-    cwd: temporary, env: { ...environment, ...enterpriseClientEnv }, extendEnv: false, reject: false, timeout: 240_000,
+    cwd: temporary, env: environment, extendEnv: false, reject: false, timeout: 240_000,
   })
   if (child.stdout === null) throw new Error('installed Web process has no stdout')
   const lines = createInterface({ input: child.stdout })

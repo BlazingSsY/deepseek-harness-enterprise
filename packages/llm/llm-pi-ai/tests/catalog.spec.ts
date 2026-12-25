@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import LlmRuntime, { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import LlmRuntime, { createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 const configurations = new WeakMap<Context, Awaited<ReturnType<typeof liveConfig>>>()
@@ -372,11 +373,14 @@ describe('hand-declared providers', () => {
     expect(streamSimple).toHaveBeenCalledOnce()
   })
 
-  it('sends keyless unauthenticated requests to a declared route without placeholder auth headers', async () => {
+  it('leaves an unauthenticated route to its protocol rather than inventing a credential', async () => {
     const server = await mockServer([{ events: textEvents }])
-    // A declared custom route may target a keyless intranet service. The SDK
-    // receives a placeholder key so it can construct a client, and the custom
-    // fetch strips that placeholder Authorization header before dispatch.
+    // Naming no credential is the deliberately unauthenticated posture — a
+    // named reference that resolved to nothing would have failed with
+    // MISSING_CREDENTIAL long before this point. The route resolves as
+    // configured and the protocol decides: pi-ai's OpenAI-compatible
+    // implementation wants a key or an Authorization header of its own, and
+    // says so instead of the harness guessing a placeholder.
     const ctx = await harness({
       providers: {
         'local-llm': {
@@ -388,10 +392,11 @@ describe('hand-declared providers', () => {
     })
 
     const result = await assemble(ctx, { provider: 'local-llm', model: 'qwen3', messages: [] })
-    expect(result.finish).toEqual({ kind: 'stop' })
-    expect(server.requests).toHaveLength(1)
-    expect(server.headers[0]?.authorization).toBeUndefined()
-    expect(server.headers[0]?.['x-api-key']).toBeUndefined()
+    expect(result.finish).toMatchObject({
+      kind: 'error',
+      failure: { message: 'No API key for provider: local-llm' },
+    })
+    expect(server.requests).toHaveLength(0)
   })
 
   it('authenticates an unauthenticated route through a configured header', async () => {
@@ -449,9 +454,11 @@ describe('catalog routes with per-model configuration', () => {
     expect(catalogProvider('azure-openai-responses')).toBeUndefined()
   })
 
-  it('requires a protocol for an uncataloged model on the mixed Azure route', () => {
+  it('refuses an uncataloged model on the mixed Azure route and names a custom model API', () => {
     expect(() => resolveProfiles({ azure: { models: [{ id: 'private-deployment' }] } }))
-      .toThrow(/needs an api/)
+      .toThrow('llm-pi-ai: provider "azure" cannot serve model "private-deployment"; the installed catalog does not '
+        + 'list it, and this provider\'s models use more than one API protocol, so its protocol cannot be inferred; '
+        + 'add the model through a custom model API instead')
   })
 
   it.each(['azure-openai-responses', 'openai-completions'])(
@@ -690,7 +697,7 @@ describe('per-model reasoning efforts', () => {
     // defaulting, which is asymmetric: an absent key means "supported" for the
     // five base levels but "unsupported" for xhigh/max. A profile author
     // should not need to know that. Declared `off` with no value stays absent
-    // from the map — supported, send nothing.
+    // from the map — supported, dispatched the protocol's own way.
     expect(model.thinkingLevelMap).toEqual({
       minimal: null,
       medium: null,
@@ -894,7 +901,7 @@ describe('compat switches', () => {
   it('rejects a model-level switch on a protocol that has no such field, naming what it offers', () => {
     expect(() => resolveProfiles({
       anthropic: {
-        models: [{ id: 'claude-sonnet-4-5', compat: { thinkingFormat: 'openai' } }],
+        models: [{ id: 'claude-sonnet-4-6', compat: { thinkingFormat: 'openai' } }],
       },
     })).toThrow(/its api is "anthropic-messages", which does not take it.*exists on openai-completions/s)
   })
@@ -1071,7 +1078,7 @@ describe('compat switches', () => {
     await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('high'),
+      reasoningEffort: brandString<ReasoningEffortId>('high'),
       system: 'you are a harness',
       messages: [],
     })

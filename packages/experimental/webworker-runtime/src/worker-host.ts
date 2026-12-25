@@ -25,8 +25,8 @@
  */
 import { setActiveModuleLoader, WorkerModuleLoader, type StaticModuleFactory } from './module-system/module-loader.ts'
 import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
-import type {} from '@deepseek-ai/dsh-api-gateway'
-import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
+import type { TypertGateway } from '@deepseek-ai/dsh-api-gateway'
+import type { HostConnectionHandle, PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type { AlsCausality } from './polyfill/async-context/als-runtime.ts'
 import { join } from './module-system/posix-path.ts'
 import { installProcessGlobal } from './node/globals/process.ts'
@@ -181,7 +181,7 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
 
   let vfs: MemoryVfs | undefined
   let modules: WorkerModuleLoader | undefined
-  let context: Pick<HostContext, 'fiber'> | undefined
+  let context: HostContext | undefined
 
   const start = async (): Promise<void> => {
     try {
@@ -259,9 +259,9 @@ export function createWorkerHost(options: WorkerHostOptions): WorkerHost {
       })
       context = ctx
 
-      const connection = ctx.get('connection')
+      const connection = ctx.get('connection') as HostConnectionHandle | undefined
       if (connection === undefined) throw new Error('webworker host: the tree activated without a Connection service')
-      const typertGateway = ctx.get('typertGateway')
+      const typertGateway = ctx.get('typertGateway') as TypertGateway | undefined
       if (typertGateway === undefined) {
         throw new Error('webworker host: the tree activated without a typertGateway service')
       }
@@ -322,7 +322,7 @@ export interface LogRenderer {
  * @param ctx - Host context, before any entry mounts.
  * @param require - Image resolver, for cordis's own message renderer.
  */
-export function installLogSink(ctx: Pick<HostContext, 'logger'>, require: (specifier: string) => unknown): void {
+export function installLogSink(ctx: HostContext, require: (specifier: string) => unknown): void {
   const { Logger } = require('@deepseek-ai/cordis') as { Logger: LogRenderer }
   const exporter: LogExporter = {
     colors: false,
@@ -346,11 +346,28 @@ export function installLogSink(ctx: Pick<HostContext, 'logger'>, require: (speci
 /** Diagnostic prefix the launcher passes to app-boot; the Worker boots the same profile code. */
 const BIN_NAME = 'dsh'
 
-/** The app-boot exports the Worker loads from the image. */
-type AppBootFace = Pick<
-  typeof import('@deepseek-ai/dsh-app-boot'),
-  'boot' | 'loadProfile' | 'reportSkippedBundles' | 'readProfilePatches' | 'loadLayeredEnv' | 'PluginPackages'
->
+/** The app-boot members the Worker boots the tree with, as the image's own app-boot exports them. */
+interface AppBootFace {
+  boot(
+    binName: string,
+    configPath: string,
+    patches: unknown[],
+    prepare: (ctx: HostContext) => Promise<void>,
+  ): Promise<HostContext>
+  loadProfile(binName: string, name: string, installAnchor: string, home: string): LoadedProfile
+  reportSkippedBundles(binName: string, profile: LoadedProfile): void
+  readProfilePatches(binName: string, context: ProfileContext, initialProfile: LoadedProfile): unknown[]
+  loadLayeredEnv(binName: string, cwd: string): unknown
+  PluginPackages: unknown
+}
+
+/** The loaded-profile fields the Worker reads; app-boot's `Profile`. */
+interface LoadedProfile {
+  readonly name: string
+  readonly dir: string
+  readonly patchPath: string
+  readonly layers: readonly { readonly packageName: string }[]
+}
 
 /**
  * Read and validate the mounted image's manifest.
@@ -412,11 +429,7 @@ function prepareProfile(
   manifest: ImageManifest,
   root: string,
   env: Readonly<Record<string, string>>,
-): {
-  patches: ReturnType<AppBootFace['readProfilePatches']>
-  profile: ProfileContext
-  environment: ReturnType<AppBootFace['loadLayeredEnv']>
-} {
+): { patches: unknown[]; profile: ProfileContext; environment: unknown } {
   if (manifest.installation === undefined) {
     throw new Error('webworker host: the image names no installation manifest, so no profile bundle can resolve; rebuild the image')
   }
@@ -430,7 +443,7 @@ function prepareProfile(
   const profile: ProfileContext = {
     name: loaded.name, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor, cwd: root, home,
     startedBundles: loaded.layers.map(layer => layer.packageName),
-    overlays: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
+    overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
   }
   return { patches: appBoot.readProfilePatches(BIN_NAME, profile, loaded), profile, environment }
 }
@@ -444,7 +457,7 @@ function prepareProfile(
  * @param peer - the browser Peer the page speaks for.
  * @returns Boot payload for `GET /__boot__`.
  */
-function readBootPayload(ctx: Pick<HostContext, 'get'>, peer: PeerScope): { injections: unknown } {
+function readBootPayload(ctx: HostContext, peer: PeerScope): { injections: unknown } {
   const webServer = ctx.get('webServer') as { collectIndexInjections(peer: PeerScope): unknown } | undefined
   if (webServer === undefined) {
     throw new Error('webworker host: no webServer service, so the page cannot receive its boot injections')

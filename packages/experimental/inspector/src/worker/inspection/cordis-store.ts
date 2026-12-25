@@ -224,7 +224,7 @@ export class CordisTreeStore implements InspectorRecordConsumer {
     for (const listener of [...this.listeners]) {
       try {
         listener(event)
-      } catch {
+      } catch (_listenerFailed) {
         // One query adapter cannot prevent later repository observers from updating.
       }
     }
@@ -242,7 +242,7 @@ function treeNodes(root: CordisTreeNode): CordisTreeNode[] {
     const node = pending.pop()
     if (node === undefined) break
     nodes.push(node)
-    pending.push(...[...node.children].reverse())
+    pending.push(...node.children.toReversed())
   }
   return nodes
 }

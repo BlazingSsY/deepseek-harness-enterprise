@@ -6,7 +6,6 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-app-boot'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
@@ -48,6 +47,7 @@ function projectCredentialInfo(info: CredentialInfo): CredentialInfo {
     configured: info.configured,
     ...info.source === undefined ? {} : { source: info.source },
     writable: info.writable,
+    ...info.masked === undefined ? {} : { masked: info.masked },
   }
 }
 
@@ -62,7 +62,7 @@ declare module '@deepseek-ai/cordis' {
  * Host service backing the generated `ctx.remote.credentials` namespace. It
  * carries every wire obligation the credential seam itself does not: the batch
  * fan-out bound, the field-by-field view projection, the reference-grammar
- * guard, and the refusal mapping. Secret values cross in one direction only —
+ * guard, and the refusal mapping. Full secret values cross in one direction only —
  * no method here returns one.
  */
 export class CredentialsController extends TypertRemoteService {
@@ -100,7 +100,6 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async set(ref: string, value: string): Promise<void> {
     const request = parseRequest('credentials.set', setRequestSchema, { ref, value })
-    this.guardEnterpriseWrite('set', request.ref)
     const branded = credentialRef(request.ref)
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.set(branded, request.value))
@@ -114,22 +113,9 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async unset(ref: string): Promise<void> {
     const request = parseRequest('credentials.unset', unsetRequestSchema, { ref })
-    this.guardEnterpriseWrite('unset', request.ref)
     const branded = credentialRef(request.ref)
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.unset(branded))
-  }
-
-  /** Reject remote credential mutations for reserved enterprise references; custom model keys stay writable. */
-  private guardEnterpriseWrite(op: 'set' | 'unset', ref: string): void {
-    if (this.ctx.get('enterpriseConfig') === undefined) return
-    if (ref !== 'INTRANET_API_KEY') return
-    this.ctx.logger.warn(`model.config.write_rejected op=credentials.${op} ref=${ref}`)
-    throw new RemoteError(
-      'credential/rejected',
-      'Credential reference is reserved by the enterprise deployment',
-      { ref },
-    )
   }
 
   /** Resolve the optional provider or report how to supply it. */

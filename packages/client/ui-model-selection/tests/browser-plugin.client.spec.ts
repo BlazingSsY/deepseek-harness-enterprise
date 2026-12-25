@@ -11,18 +11,20 @@
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { createScope } from '@deepseek-ai/dsh-api-session-controller/client'
+import { ProjectionValueStore } from '@deepseek-ai/dsh-api-session-controller/src/client/sessions/projection-store.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent/types'
+import type { SessionSelectModelRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { CommandContribution, PopupSelectSpec, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
-import type { ModelCatalog, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { SubagentAddress, SubagentSelectModelRequest } from '@deepseek-ai/dsh-subagent/client'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
 import { apply, inject } from '../src/client/index.ts'
-import { orderModelProviders } from '../src/client/provider-order.ts'
 import { zh } from '../src/client/locales.ts'
 
 const sid = (k: string): SessionId => k as SessionId
@@ -69,62 +71,69 @@ const GROUPS = [{
 }]
 
 /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
-async function bench(locale: 'zh' | 'en' = 'zh', options: {
-  initialDefault?: ModelSelection | null
-  initialGroups?: ModelProviderGroup[]
-  catalogStatus?: ModelCatalog['catalogStatus']
-} = {}) {
+async function bench(locale: 'zh' | 'en' = 'zh') {
   const ctx = new Context()
-  let defaultSelection: ModelSelection | null = options.initialDefault === undefined
-    ? { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
-    : options.initialDefault
-  let selected: ModelSelection | null = defaultSelection
-  const calls = { models: 0, select: 0 }
-  let intranetRefreshCalls = 0
-  const projections = new Map<SessionId, SnapshotStore<ModelSelectionProjection | undefined>>()
+  let defaultSelection: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+  let selected = defaultSelection
+  const calls = { models: 0, select: 0, childSelect: 0 }
+  let lastSelection: SessionSelectModelRequest | SubagentSelectModelRequest | undefined
+  const projections = new Map<SessionId, ProjectionValueStore>()
+  let seq = 0
   // Whether the Host advertises available models for the current route.
   let routable = true
   let catalogFailure = false
-  let groups: ModelProviderGroup[] = options.initialGroups ?? GROUPS
-  let catalogStatus: ModelCatalog['catalogStatus'] = options.catalogStatus
+  let groups = GROUPS
   let selectionFailure: RemoteError<'session/writer-held'> | undefined
-  const sessionRemote = {
-    modelCatalog: () => {
+  const acceptSelection = async (payload: Pick<SessionSelectModelRequest, 'provider' | 'model' | 'reasoningEffort'>) => {
+    if (selectionFailure !== undefined) return Promise.resolve({ ok: false as const, error: selectionFailure })
+    selected = {
+      provider: payload.provider,
+      model: payload.model,
+      ...payload.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: brandString<ReasoningEffortId>(payload.reasoningEffort) },
+    }
+    ++seq
+    return Promise.resolve({ ok: true as const, value: { selected } })
+  }
+  const modelsRemote = {
+    catalog: () => {
       calls.models += 1
       if (catalogFailure) return Promise.reject(new Error('catalog offline'))
       return Promise.resolve({
         ok: true as const,
         value: {
           default: defaultSelection,
-          routableProviders: routable ? groups.map(group => group.id) : [],
+          routableProviders: routable ? ['deepseek-official'] : [],
           groups: routable ? groups : [],
           failures: [],
-          ...catalogStatus === undefined ? {} : { catalogStatus },
         },
       })
     },
-    selectModel: (payload: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: string }) => {
+  }
+  const sessionRemote = {
+    selectModel: async (payload: SessionSelectModelRequest) => {
       calls.select += 1
-      if (selectionFailure !== undefined) return Promise.resolve({ ok: false as const, error: selectionFailure })
-      selected = {
-        provider: payload.provider,
-        model: payload.model,
-        ...payload.reasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: ReasoningEffortId(payload.reasoningEffort) },
-      }
-      projections.get(payload.sessionId)?.set({ lastUsed: null, next: selected })
-      return Promise.resolve({ ok: true as const, value: { selected } })
+      lastSelection = payload
+      const result = await acceptSelection(payload)
+      if (!result.ok) return result
+      projections.get(payload.sessionId)!.apply('modelSelection', { lastUsed: null, next: selected }, SessionSeq(seq))
+      return { ok: true as const, value: { selected: result.value.selected } }
     },
   }
-  const intranetRemote = {
-    refresh: () => {
-      intranetRefreshCalls += 1
-      return Promise.resolve({ ok: true as const, value: { modelCount: groups.flatMap(g => g.models).length } })
+  const subagentRemote = {
+    selectModelByUser: async (payload: SubagentSelectModelRequest) => {
+      calls.childSelect += 1
+      lastSelection = payload
+      const result = await acceptSelection(payload)
+      if (result.ok) projections.get(payload.childSessionId)!.apply('modelSelection', { lastUsed: null, next: selected }, SessionSeq(seq))
+      return result
     },
   }
-  const remote = Object.assign(new TestRemote(ctx), { session: sessionRemote, intranetModels: intranetRemote })
+  const remote = Object.assign(new TestRemote(ctx), { session: sessionRemote, subagents: subagentRemote, models: modelsRemote })
+  ctx.reflect.provide('remote.models', modelsRemote)
   ctx.reflect.provide('remote.session', sessionRemote)
+  ctx.reflect.provide('remote.subagents', subagentRemote)
   const blocks = new Map<SessionId, { reason: string } | undefined>()
   ctx.provide('conversation', {
     blocks: {
@@ -160,20 +169,21 @@ async function bench(locale: 'zh' | 'en' = 'zh', options: {
     session: {
       sessionId: SessionId
       getSnapshot: () => { blank: boolean }
-      projections: { faceOf: () => SnapshotStore<ModelSelectionProjection | undefined> }
+      projections: {
+        faceOf: ProjectionValueStore['faceOf']
+      }
     }
     ctx: Context
   }>()
-  const addressed = new Set<SessionId>()
+  const addressed = new Map<SessionId, SubagentAddress>()
   ctx.provide('sessions', {
     scope: (id: SessionId) => scopes.get(id),
     binding: (id: SessionId) => bindings.get(id),
-    subagentAddress: (id: SessionId) => addressed.has(id)
-      ? { parentSessionId: sid('parent'), childSessionId: id, mode: 'continuable' as const }
-      : undefined,
+    subagentAddress: (id: SessionId) => addressed.get(id),
   })
   const track = vi.fn()
   ctx.provide('productAnalytics', { enabled: true, track } as never)
+  ctx.provide('uiResponsive', {} as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
   await ctx.plugin(function probe() {}).await()
@@ -181,14 +191,14 @@ async function bench(locale: 'zh' | 'en' = 'zh', options: {
     const id = sid(key)
     const handle = createScope(ctx, id)
     scopes.set(id, handle.ctx)
-    const projection = createSnapshotStore<ModelSelectionProjection | undefined>({
-      lastUsed: null,
-      next: null,
-    })
+    const projection = new ProjectionValueStore()
+    projection.apply('modelSelection', { lastUsed: null, next: null }, SessionSeq(0))
     projections.set(id, projection)
     const binding = {
       sessionId: id,
-      session: { sessionId: id, getSnapshot: () => ({ blank }), projections: { faceOf: () => projection } },
+      session: { sessionId: id, getSnapshot: () => ({ blank }), projections: {
+        faceOf: (key: string) => projection.faceOf(key),
+      } },
       ctx: handle.ctx,
     }
     bindings.set(id, binding)
@@ -210,13 +220,16 @@ async function bench(locale: 'zh' | 'en' = 'zh', options: {
     rejectSelection: () => {
       selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
     },
-    setHostCurrent: (selection: ModelSelection | null) => { defaultSelection = selection },
-    setProjected: (id: SessionId, value: ModelSelectionProjection) => { projections.get(id)?.set(value) },
-    address: (id: SessionId) => { addressed.add(id) },
-    setGroups: (next: ModelProviderGroup[]) => { groups = next },
-    setCatalogStatus: (next: ModelCatalog['catalogStatus']) => { catalogStatus = next },
+    setHostCurrent: (selection: ModelSelection) => { defaultSelection = selection },
+    setProjected: (id: SessionId, value: ModelSelectionProjection) => {
+      projections.get(id)!.apply('modelSelection', value, SessionSeq(++seq))
+    },
+    address: (id: SessionId, mode: SubagentAddress['mode'] = 'continuable') => {
+      addressed.set(id, { parentSessionId: sid('parent'), childSessionId: id, mode })
+    },
+    lastSelection: () => lastSelection,
+    setGroups: (next: typeof GROUPS) => { groups = next },
     setCatalogFailure: (next: boolean) => { catalogFailure = next },
-    intranetRefreshCalls: () => intranetRefreshCalls,
     setRoutable: (next: boolean) => { routable = next },
     blockOf: (key: string) => blocks.get(sid(key)),
   }
@@ -254,7 +267,7 @@ describe('ui-model-selection dual entry', () => {
     expect(face.resolveText('1017')).toBe('1017')
   })
 
-  it.each(['zh', 'en'] as const)('shows modality badges and catalog descriptions (%s)', async (locale) => {
+  it.each(['zh', 'en'] as const)('shows names and providers without catalog descriptions (%s)', async (locale) => {
     const b = await bench(locale)
     b.mint('s1')
     const options = await b.popup().options(projection('s1'), new AbortController().signal)
@@ -262,71 +275,12 @@ describe('ui-model-selection dual entry', () => {
       'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'External Flash',
     ])
     expect(options.map(option => option.group?.label)).toEqual(['DeepSeek', 'DeepSeek', 'External Provider'])
-    expect(options.map(option => option.badge)).toEqual(locale === 'zh'
-      ? ['文本', '文本', '文本']
-      : ['Text', 'Text', 'Text'])
-    expect(options.map(option => option.detail)).toEqual([
-      GROUPS[0]!.models[0]!.description,
-      GROUPS[0]!.models[1]!.description,
-      GROUPS[1]!.models[0]!.description,
-    ])
-    expect(b.popup().searchMode).toBe('fuzzy-label')
+    expect(options.every(option => option.detail === undefined)).toBe(true)
     expect(options[0]?.active).toBe(true)
     expect(options[1]?.active).toBeUndefined()
     expect(b.popup().searchLabels?.()).toEqual(locale === 'zh'
       ? { placeholder: '搜索模型…', empty: '暂无可用模型', noResults: '没有匹配的模型。' }
       : { placeholder: 'Search models…', empty: 'No models available.', noResults: 'No matching models.' })
-  })
-
-  it('shows multimodal and text-only badges, omits blank descriptions, and refreshes on catalog updates', async () => {
-    const b = await bench('zh')
-    try {
-      b.mint('s1')
-      const first = [
-        {
-          id: 'deepseek-official',
-          name: 'DeepSeek',
-          models: [
-            { id: 'plain', name: 'Plain', description: 'Plain model description', inputModalities: ['text'] as const },
-            { id: 'vision', name: 'Vision', description: 'Vision model description', inputModalities: ['text', 'image'] as const },
-            { id: 'blank', name: 'Blank', description: '   ' },
-          ],
-        },
-      ]
-      b.setGroups(first)
-      b.remote.emit('llm/models-updated', ['deepseek-official'])
-      await vi.waitFor(() => {
-        expect(b.ctx.modelDirectories.directoryFor(sid('s1')).store.getSnapshot().groups).toEqual(first)
-      })
-      const options = await b.popup().options(projection('s1'), new AbortController().signal)
-      expect(options.map(option => [option.label, option.badge, option.detail])).toEqual([
-        ['Plain', '文本', 'Plain model description'],
-        ['Vision', '文本、图片', 'Vision model description'],
-        ['Blank', '文本', undefined],
-      ])
-
-      const updated = [
-        {
-          ...first[0]!,
-          models: [
-            { id: 'plain', name: 'Plain', description: 'Plain model description', inputModalities: ['text'] as const },
-            { id: 'vision', name: 'Vision', description: 'Updated vision description', inputModalities: ['text'] as const },
-          ],
-        },
-      ]
-      b.setGroups(updated)
-      b.remote.emit('llm/models-updated', ['deepseek-official'])
-      await vi.waitFor(() => {
-        expect(b.ctx.modelDirectories.directoryFor(sid('s1')).store.getSnapshot().groups).toEqual(updated)
-      })
-      const refreshed = await b.popup().options(projection('s1'), new AbortController().signal)
-      expect(refreshed.map(option => [option.label, option.badge, option.detail])).toEqual([
-        ['Plain', '文本', 'Plain model description'],
-        ['Vision', '文本', 'Updated vision description'],
-      ])
-    } finally {
-      await b.ctx.fiber.dispose()
-    }
   })
 
   it('orders popup provider groups account-first while retaining third-party catalog order', async () => {
@@ -392,7 +346,7 @@ describe('ui-model-selection dual entry', () => {
       b.remote.emit('llm/adapters-updated', [])
       b.mint('s1')
       const options = await b.popup().options(projection('s1'), new AbortController().signal)
-      expect(options[0]?.group?.label).toBe(locale === 'zh' ? '企业账号' : 'Enterprise account')
+      expect(options[0]?.group?.label).toBe(locale === 'zh' ? 'DeepSeek 账号' : 'DeepSeek Account')
     } finally {
       await b.ctx.fiber.dispose()
     }
@@ -405,14 +359,14 @@ describe('ui-model-selection dual entry', () => {
       b.remote.emit('llm/adapters-updated', [])
       b.mint('s1')
       const before = await b.popup().options(projection('s1'), new AbortController().signal)
-      expect(before.some(option => option.group?.label === 'Enterprise account')).toBe(true)
+      expect(before.some(option => option.group?.label === 'DeepSeek Account')).toBe(true)
       b.setGroups(GROUPS)
       b.remote.emit('credentials/record-updated', ['deepseek-account-platform'])
       await vi.waitFor(() => {
         expect(b.ctx.modelDirectories.directoryFor(sid('s1')).store.getSnapshot().groups).toEqual(GROUPS)
       })
       const after = await b.popup().options(projection('s1'), new AbortController().signal)
-      expect(after.some(option => option.group?.label === 'Enterprise account')).toBe(false)
+      expect(after.some(option => option.group?.label === 'DeepSeek Account')).toBe(false)
       expect(after.length).toBeGreaterThan(0)
     } finally {
       await b.ctx.fiber.dispose()
@@ -554,12 +508,12 @@ describe('ui-model-selection dual entry', () => {
   it('retains saved effort for existing and new sessions after credentials disappear', async () => {
     const b = await bench()
     try {
-      b.setHostCurrent({ provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: ReasoningEffortId('max') })
+      b.setHostCurrent({ provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: brandString<ReasoningEffortId>('max') })
       b.mint('existing')
       const existing = b.ctx.modelDirectories.directoryFor(sid('existing'))
       await existing.load()
       b.setProjected(sid('existing'), { lastUsed: null,
-        next: { provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: ReasoningEffortId('high') } })
+        next: { provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: brandString<ReasoningEffortId>('high') } })
       b.setRoutable(false)
       b.remote.emit('settings/document-updated', ['llm-deepseek', 1])
       expect(existing.store.getSnapshot().retainedEffort).toBe('High')
@@ -619,10 +573,97 @@ describe('ui-model-selection dual entry', () => {
     expect(() => b.seat().inject!(sid('ghost'))).toThrow(/resolved no scope/)
   })
 
-  it('withholds both model entries from addressed subagent sessions without Agent-bound RPCs', async () => {
+  it('shares pushed continuable child choices between both entries', async () => {
+    const b = await bench()
+    const scope = b.mint('child')
+    b.address(sid('child'))
+    try {
+      expect(b.contribution().available(projection('child'))).toBe(true)
+      const face = b.seat().inject!(sid('child'))
+      await b.ctx.modelDirectories.directoryFor(sid('child')).load()
+      expect(face.directory.getSnapshot().current).toBeNull()
+      b.setProjected(sid('child'), {
+        lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: brandString<ReasoningEffortId>('max') },
+      })
+      const rows = await b.popup().options(projection('child'), new AbortController().signal)
+      expect(face.available).toBe(true)
+      expect(face.directory.getSnapshot().current?.reasoningEffort).toBe('max')
+      expect(rows.find(row => row.active)?.id).toBe('deepseek-official/deepseek-v4-pro')
+      await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'off' })
+      expect(b.lastSelection()).toEqual({
+        childSessionId: 'child', provider: 'deepseek-official',
+        model: 'deepseek-v4-flash', reasoningEffort: 'off',
+      })
+      expect(b.calls.childSelect).toBe(1)
+      expect(b.calls.select).toBe(0)
+      expect(face.directory.getSnapshot().current?.model).toBe('deepseek-v4-flash')
+      const updated = await b.popup().options(projection('child'), new AbortController().signal)
+      expect(updated.find(row => row.active)?.id).toBe('deepseek-official/deepseek-v4-flash')
+      expect(face.directory.getSnapshot().current?.reasoningEffort).toBe('off')
+    } finally { await scope.fiber.dispose(); await b.ctx.fiber.dispose() }
+  })
+
+  it.each(['newer projection', 'reset', 'dispose'] as const)('preserves newer state when a child save settles after %s', async (action) => {
+    const b = await bench()
+    const scope = b.mint('child')
+    b.address(sid('child'))
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const select = b.remote.subagents.selectModelByUser.bind(b.remote.subagents)
+    vi.spyOn(b.remote.subagents, 'selectModelByUser').mockImplementation(async (request) => {
+      const receipt = await select(request)
+      entered.resolve(undefined)
+      await release.promise
+      return receipt
+    })
+    let pending: Promise<unknown> | undefined
+    try {
+      const face = b.seat().inject!(sid('child'))
+      await b.ctx.modelDirectories.directoryFor(sid('child')).load()
+      pending = face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+      await entered.promise
+      const newer = { provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: brandString<ReasoningEffortId>('max') }
+      if (action === 'newer projection') b.setProjected(sid('child'), { lastUsed: newer, next: newer })
+      else if (action === 'reset') b.ctx.emit('connection/reset')
+      else await scope.fiber.dispose()
+      release.resolve(undefined)
+      await pending
+      expect(scope.projection.get('modelSelection')).toEqual(action === 'newer projection'
+        ? { lastUsed: newer, next: newer } : { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      if (action === 'newer projection') expect(face.directory.getSnapshot().current).toEqual(newer)
+      else expect(b.track).not.toHaveBeenCalled()
+    } finally {
+      release.resolve(undefined)
+      await pending
+      await scope.fiber.dispose()
+      await b.ctx.fiber.dispose()
+    }
+  })
+
+  it('ignores an older child projection after a newer selection reaches both entries', async () => {
+    const b = await bench()
+    const scope = b.mint('child')
+    b.address(sid('child'))
+    try {
+      const face = b.seat().inject!(sid('child'))
+      await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+      await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'max' })
+      scope.projection.apply('modelSelection', {
+        lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+      }, SessionSeq(1))
+      expect(face.directory.getSnapshot().current).toEqual({
+        provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'max',
+      })
+      const rows = await b.popup().options(projection('child'), new AbortController().signal)
+      expect(rows.find(row => row.active)?.id).toBe('deepseek-official/deepseek-v4-flash')
+      expect(b.calls).toEqual({ models: 1, select: 0, childSelect: 2 })
+    } finally { await scope.fiber.dispose(); await b.ctx.fiber.dispose() }
+  })
+
+  it.each(['one-shot', 'unknown'] as const)('withholds model entries from %s children', async (mode) => {
     const b = await bench()
     b.mint('child')
-    b.address(sid('child'))
+    b.address(sid('child'), mode)
 
     expect(b.contribution().available(projection('child'))).toBe(false)
     await expect(b.popup().options(
@@ -633,7 +674,6 @@ describe('ui-model-selection dual entry', () => {
     const face = b.seat().inject!(sid('child'))
     expect(face.available).toBe(false)
     face.load()
-    await expect(face.refresh?.()).resolves.toBeUndefined()
     await expect(face.select({ provider: 'deepseek', model: 'deepseek-v4-pro' })).resolves.toBeUndefined()
     await expect(b.ctx.modelDirectories.directoryFor(sid('child')).load())
       .rejects.toThrow(/unavailable for addressed subagent/)
@@ -643,104 +683,7 @@ describe('ui-model-selection dual entry', () => {
     })).rejects.toThrow(/unavailable for addressed subagent/)
     b.ctx.emit('connection/reset')
     await Promise.resolve()
-    expect(b.calls).toEqual({ models: 2, select: 0 })
-  })
-
-  it('becomes ready with null current and routable=false when catalog default and session selection are empty', async () => {
-    const b = await bench()
-    b.setHostCurrent(null)
-    b.remote.emit('llm/adapters-updated', [])
-    b.mint('empty')
-    const face = b.seat().inject!(sid('empty'))
-    await vi.waitFor(() => {
-      expect(face.directory.getSnapshot()).toMatchObject({
-        current: null,
-        routable: false,
-        status: 'ready',
-        error: null,
-      })
-    })
-  })
-
-  it('model-access-T27: prioritizes intranet provider first and hides DeepSeek account or key sign-in prompts in enterprise composition', async () => {
-    const intranetGroup: ModelProviderGroup = {
-      id: 'intranet',
-      name: '机载',
-      models: [{ id: 'model-a', name: 'Model A' }],
-    }
-    expect(orderModelProviders([GROUPS[1]!, GROUPS[0]!, { ...GROUPS[0]!, id: 'deepseek-account', name: 'DeepSeek Account' }, intranetGroup])
-      .map(group => group.id)).toEqual(['intranet', 'deepseek-account', 'deepseek-official', 'external'])
-
-    const b = await bench('zh', {
-      initialDefault: null,
-      initialGroups: [intranetGroup],
-      catalogStatus: 'ok',
-    })
-    try {
-      b.mint('ent')
-      const options = await b.popup().options(projection('ent'), new AbortController().signal)
-      expect(options).toEqual([{
-        id: 'intranet/model-a',
-        label: 'Model A',
-        badge: '文本',
-        group: { name: 'intranet', label: '机载' },
-      }])
-      expect(options.some(option => option.group?.name === 'deepseek-account' || option.group?.name === 'deepseek-official')).toBe(false)
-      expect(JSON.stringify(options)).not.toMatch(/企业账号|DeepSeek 账号|API key|登录/)
-
-      b.setGroups([{ ...intranetGroup, name: '机载研发大模型' }])
-      b.remote.emit('llm/models-updated', ['intranet'])
-      await vi.waitFor(async () => {
-        const renamed = await b.popup().options(projection('ent'), new AbortController().signal)
-        expect(renamed[0]?.group).toEqual({ name: 'intranet', label: '机载研发大模型' })
-      })
-      b.setGroups([intranetGroup])
-      b.remote.emit('llm/models-updated', ['intranet'])
-      await vi.waitFor(async () => {
-        const restored = await b.popup().options(projection('ent'), new AbortController().signal)
-        expect(restored[0]?.group).toEqual({ name: 'intranet', label: '机载' })
-      })
-
-      const face = b.seat().inject!(sid('ent'))
-      await face.refresh?.()
-      expect(b.intranetRefreshCalls()).toBe(1)
-      expect('openDiagnostics' in face).toBe(false)
-
-      const requested = vi.fn()
-      b.ctx.on('settings/models-custom-request', requested)
-      face.openCustomModels?.()
-      expect(requested).not.toHaveBeenCalled()
-      const openSection = vi.fn()
-      b.ctx.provide('settingsNavigation', { openSection })
-      face.openCustomModels?.()
-      expect(requested).toHaveBeenCalledTimes(1)
-      expect(openSection).toHaveBeenCalledWith('models')
-
-      b.setGroups([])
-      b.setCatalogStatus('never-fetched')
-      b.remote.emit('llm/models-updated', ['intranet'])
-      await vi.waitFor(() => {
-        expect(face.directory.getSnapshot().catalogStatus).toBe('never-fetched')
-      })
-      expect(b.popup().searchLabels?.()).toEqual({
-        placeholder: zh['search.placeholder'],
-        empty: zh['empty.unreachable'],
-        noResults: zh['search.empty'],
-      })
-
-      b.setCatalogStatus('invalid-client-config')
-      b.remote.emit('llm/models-updated', ['intranet'])
-      await vi.waitFor(() => {
-        expect(face.directory.getSnapshot().catalogStatus).toBe('invalid-client-config')
-      })
-      expect(b.popup().searchLabels?.()).toEqual({
-        placeholder: zh['search.placeholder'],
-        empty: zh['empty.invalidClientConfig'],
-        noResults: zh['search.empty'],
-      })
-    } finally {
-      await b.ctx.fiber.dispose()
-    }
+    expect(b.calls).toEqual({ models: 2, select: 0, childSelect: 0 })
   })
 })
 
@@ -750,7 +693,7 @@ it.each([false, true])('reports accepted switches with blank=%s and no refused s
   const scope = b.mint('analytics', blank)
   try {
     const face = b.seat().inject!(sid('analytics'))
-    await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: ReasoningEffortId('max') })
+    await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: brandString<ReasoningEffortId>('max') })
     expect(b.track).toHaveBeenCalledWith('model_switch', { ...blank ? {} : { session_id: 'analytics' }, switch_from: 'deepseek-official/deepseek-v4-flash', switch_to: 'deepseek-official/deepseek-v4-pro' })
     b.track.mockClear()
     await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro', reasoningEffort: 'high' })

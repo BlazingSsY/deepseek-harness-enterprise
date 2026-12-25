@@ -1,6 +1,5 @@
 /** Failure policy through the built Web process and native configuration watcher. */
 
-import { enterpriseClientEnv } from '../../../fixtures/enterprise-client.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -65,13 +64,15 @@ function fixture() {
     // A recovery URL is a readiness signal; sibling HMR work must settle first.
     '    void scope.get("loader").await().then(() => {',
     '      if (disposed || !scope.get("webServer") || !scope.get("connection")) return',
-    '      writeFileSync(config.url, scope.connection.authenticatedUrl(`http://127.0.0.1:${scope.webServer.port}`))',
+    '      writeFileSync(config.url, `http://127.0.0.1:${scope.webServer.port}`)',
     '    })',
     '  })',
     '}',
     '',
   ].join('\n'))
-  const observer = { id: 'matrix-log-observer', name: pathToFileURL(observerPath).href, config: { path: diagnostics, url: serverUrl, states } }
+  const observer = { id: 'matrix-log-observer', name: pathToFileURL(observerPath).href, config: {
+    path: diagnostics, url: serverUrl, states,
+  } }
   const plugin = join(root, 'probe.mjs')
   writeFileSync(plugin, [
     "import { appendFileSync, existsSync } from 'node:fs'",
@@ -116,7 +117,7 @@ function fixture() {
 function start(f: ReturnType<typeof fixture>, extra: string[] = [], nodeArgs: string[] = []) {
   const child = execa(process.execPath, [...nodeArgs, bin, '--profile', 'web', '--patch', f.watcher, ...extra, '--no-open', '--port', '0'], {
     cwd: f.root,
-    env: { ...process.env, ...enterpriseClientEnv, DSH_HOME: f.home, DSH_AGENTS_HOME: join(f.root, '.agents'), DSH_TELEMETRY_DISABLED: '1', DEEPSEEK_API_KEY: 'keyless-matrix-no-call', NODE_NO_WARNINGS: '1' },
+    env: { ...process.env, DSH_HOME: f.home, DSH_AGENTS_HOME: join(f.root, '.agents'), DSH_TELEMETRY_DISABLED: '1', DEEPSEEK_API_KEY: 'keyless-matrix-no-call', NODE_NO_WARNINGS: '1' },
     input: '', reject: false, timeout: 110_000, killSignal: 'SIGKILL',
   })
   let stdout = ''
@@ -135,8 +136,11 @@ function start(f: ReturnType<typeof fixture>, extra: string[] = [], nodeArgs: st
   }
   async function serves(currentServer = false) {
     await wait(() => /dsh web: http:\/\//u.test(stdout))
-    const url = currentServer ? readFileSync(f.serverUrl, 'utf8') : /dsh web: (http:\/\/[^\s]+)/u.exec(stdout)?.[1]
-    if (!url) throw new Error('Missing Web URL')
+    const publishedUrl = /dsh web: (http:\/\/[^\s]+)/u.exec(stdout)?.[1]
+    if (!publishedUrl) throw new Error('Missing Web URL')
+    const url = new URL(currentServer ? readFileSync(f.serverUrl, 'utf8') : publishedUrl)
+    // The real token plugin publishes once per process; HMR can replace the listener.
+    url.search = new URL(publishedUrl).search
     const auth = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
     const cookie = auth.headers.get('set-cookie')?.split(';', 1)[0]
     if (!cookie) throw new Error('Missing Web authentication cookie')

@@ -67,15 +67,9 @@ A malformed comma- or whitespace-joined charset declaration containing a UTF-8 l
 
 ### Failures and recovery
 
-Failures throw `WebError` with a machine-routable code: `WEB_INVALID_URL`, `WEB_BLOCKED_URL`, `WEB_FETCH_TOO_LARGE`, `WEB_FETCH_TIMEOUT`, `WEB_REDIRECT_BLOCKED`, `WEB_UNSUPPORTED_CONTENT_TYPE`, `WEB_ABORTED`, or `WEB_PROVIDER_ERROR`. `WEB_UNSUPPORTED_CONTENT_TYPE` covers unsupported media types, unsupported charset declarations, and invalid UTF-8 during malformed-declaration recovery. Direct callers can route on the code; the model-facing `web_fetch` tool surfaces the failure text to the model under its own error wrapper.
+Failures throw `WebError` with a machine-routable code: `WEB_INVALID_URL`, `WEB_BLOCKED_URL`, `WEB_FETCH_TOO_LARGE`, `WEB_FETCH_TIMEOUT`, `WEB_REDIRECT_BLOCKED`, `WEB_UNSUPPORTED_CONTENT_TYPE`, `WEB_ABORTED`, a transport failure code, or `WEB_PROVIDER_ERROR`. `WEB_UNSUPPORTED_CONTENT_TYPE` covers unsupported media types, unsupported charset declarations, and invalid UTF-8 during malformed-declaration recovery. A network failure before or during the response is classified by its system error code as `WEB_FETCH_DNS_FAILED`, `WEB_FETCH_CONNECTION_REFUSED`, `WEB_FETCH_CONNECTION_TIMEOUT`, `WEB_FETCH_CERTIFICATE_INVALID`, `WEB_FETCH_CONNECTION_INTERRUPTED`, or `WEB_FETCH_NETWORK_UNREACHABLE`; a missing, unrecognized, or mixed code yields `WEB_FETCH_NETWORK_ERROR`. Its message states the class, the system code when known, and the underlying error, for example `web fetch failed: could not resolve the host name (ENOTFOUND): getaddrinfo ENOTFOUND host`. The detail lists at most four connection attempts, counts the rest, and keeps at most 500 characters. Direct callers can route on the code; the model-facing `web_fetch` tool surfaces the failure text to the model under its own error wrapper.
 
 -----
-
-### Approved intranet sites
-
-The opt-in `@deepseek-ai/dsh-web-fetch-http/intranet` plugin registers a separate `intranet` provider. Set `web.fetchProvider: intranet` and configure `origins` as exact HTTP(S) origins, including ports; paths, queries, fragments, wildcards, embedded credentials, and duplicates are rejected at activation. An empty list leaves the provider unavailable. Every requested origin must match before DNS resolution or credential access. Private, loopback, and public unicast addresses are accepted only for approved origins; link-local, multicast, unspecified, and invalid DNS answers are rejected. Connections are pinned to one validated answer set and go directly to the site, without using an HTTP proxy.
-
-Each origin can name `apiKeyEnv`, a credential reference resolved through `ctx.credentials` for every request. A missing configured credential fails with `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`. All redirects are rejected before the target is contacted, including same-origin redirects. `maxResponseBytes`, `maxBodyChars`, and `timeoutMs` use the defaults above; the intranet provider always allows zero redirects. Unloading it cancels outstanding requests and waits for their transports to close. It retrieves existing textual pages; it does not index documents or perform semantic search. See the [intranet deployment guide](../../../docs/intranet-use.md) for HTTP and MCP examples.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
@@ -84,8 +78,6 @@ Each origin can name `apiKeyEnv`, a credential reference resolved through `ctx.c
 <summary>Implementation internals — click to expand</summary>
 
 This section explains the design decisions behind the provider; the observable behavior is fully covered in [Use this package](#use-this-package).
-
-The package root and `/intranet` ship as independent bundles containing their local helpers; neither needs another generated chunk from the checkout.
 
 ### Design philosophy
 
@@ -100,6 +92,7 @@ The package is built on one separation and one layered timeout:
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: config schema, limit validation, provider registration |
 | [`src/provider.ts`](src/provider.ts) | The `HttpFetchProvider`: transport, redirect following, capped reads, charset decoding |
+| [`src/transport-failure.ts`](src/transport-failure.ts) | Transport failure classes: system error code to `WEB_FETCH_*` code, summary, and bounded detail |
 | [`src/policy.ts`](src/policy.ts) | URL validation, same-origin checks, content-type classification, charset parsing |
 
 ### Read path
@@ -113,21 +106,20 @@ A fetch validates the URL and sends the request. It repeats URL validation for e
 <a id="further-exploration"></a>
 ## Further Exploration
 
-Read these pages when the package-level contract is not enough. They move from the shared vocabulary to the service, the model-facing tools, and the design rationale.
+Read these pages when the package-level contract is not enough. They move from the shared vocabulary to the service, the model-facing tools, and the configuration catalog.
 
 - [Web subsystem](../../../docs/subsystems/web.md) — the exhaustive fetch request/result vocabulary and error codes.
 - [Web package map](../README.md) — the six-package family and each role.
 - [dsh-web](../web/README.md) — the web service this provider registers into.
 - [dsh-tool-web](../tool-web/README.md) — the model-facing `web_fetch` tool that renders this provider's bodies.
 - [Generated configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-web-fetch-http) — every accepted config field and its source declaration.
-- [Web capability seam decision](../../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.md) — why search and fetch share one provider-selection service.
 
 -----
 
 <a id="model-experience"></a>
 ## Model Experience
 
-Indirectly, through `dsh-tool-web`, which renders this provider's `maxBodyChars`-bounded decoded text or markdown-shaped HTML under its fetch-result wrapper while redirects, headers, and transport limits remain hidden.
+Indirectly, through `dsh-tool-web`, which renders this provider's `maxBodyChars`-bounded decoded text or markdown-shaped HTML under its fetch-result wrapper while redirects, headers, and transport limits remain hidden. A network failure reaches the model as its classified message.
 
 #### KV Cache effect
 

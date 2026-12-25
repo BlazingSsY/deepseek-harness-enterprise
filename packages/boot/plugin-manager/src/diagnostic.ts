@@ -46,7 +46,6 @@ const operation: z.ZodType<PluginOperation> = z.discriminatedUnion('phase', [
     errorCode: z.enum({
       'management-required': 'management-required',
       'unaddressable': 'unaddressable',
-      'policy-locked': 'policy-locked',
       'unknown-plugin': 'unknown-plugin',
       'invalid-spec': 'invalid-spec',
       'already-installed': 'already-installed',
@@ -58,6 +57,7 @@ const operation: z.ZodType<PluginOperation> = z.discriminatedUnion('phase', [
       'stale-approval': 'stale-approval',
       'incompatible-version': 'incompatible-version',
       'unsupported-platform': 'unsupported-platform',
+      'unexpected-package': 'unexpected-package',
       'operation-error': 'operation-error',
     } satisfies { [K in ManagementError['code']]: K }).optional(),
     restartReason: z.enum({

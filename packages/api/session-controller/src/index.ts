@@ -1,18 +1,13 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
-import { hostname } from 'node:os'
-import { resolve } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-fs'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
-import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { Remote, RemoteError, TypertRemoteService, principalOf, type TypertResourceResolveInput } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
@@ -21,20 +16,16 @@ import {
   type ApiSessionAgentResult,
 } from './agent.ts'
 import { SessionCommandController, hasPromptContent } from './commands.ts'
+import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
 import { HistoryController } from './history/controller.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
-import { SessionFileReferences } from './file-references.ts'
 import { ApiSessionList } from './list.ts'
-import { buildModelCatalog, modelAvailable } from './catalog.ts'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import type {
-  ModelCatalog,
-  SessionWorkspacePathApplication,
-  SessionAddress,
   SessionAttachmentRequest,
   SessionAttachmentValue,
   SessionCancelRequest,
@@ -48,8 +39,6 @@ import type {
   SessionForkValue,
   SessionListRequest,
   SessionListValue,
-  SessionOpenWorkspacePathRequest,
-  SessionOpenWorkspacePathValue,
   SessionEventsPage, SessionPageRequest, SessionEventFrame, SessionObserveEventRequest,
   SessionProjectionFrame, SessionStateRequest, SessionState, SessionWaitRequest, SessionWaitValue,
   SessionPromptRequest,
@@ -68,7 +57,6 @@ import type {
 
 export type * from './types.ts'
 export { ApiSessionNotFound } from './agent.ts'
-export { SessionFileReferences } from './file-references.ts'
 export { SessionSkillCatalog } from './skill-catalog.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -78,58 +66,16 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/**
- * Extract the Session resource from an ID or a history address.
- *
- * Registers as the `session` kind default, so it applies to every Remote method of
- * every namespace: a top-level `sessionId` parameter, otherwise the first object
- * parameter carrying `sessionId` or an `address`. A new request type whose first
- * object parameter has an unrelated `address` field would be read as an address.
- * @param input - validated wire arguments and their ordered parameter descriptions.
- * @returns the named Session identity, otherwise the first object's Session identity or history address.
- * @throws Error when the request object supplies both sessionId and address.
- */
-function resolveSessionResource({ args, parameters }: TypertResourceResolveInput): SessionId | undefined {
-  const sessionParameter = parameters.find(parameter => parameter.name === 'sessionId' || parameter.wire === 'sessionId')
-  if (sessionParameter !== undefined) return args[sessionParameter.wire] as SessionId | undefined
-  for (const parameter of parameters) {
-    const value = args[parameter.wire]
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
-    const request = value as { readonly sessionId?: SessionId; readonly address?: SessionAddress }
-    const address = request.address
-    if (request.sessionId !== undefined && address !== undefined) {
-      throw new Error('Session resource request must not contain both sessionId and address')
-    }
-    return request.sessionId ?? (address === undefined ? undefined
-      : address.kind === 'session' ? address.sessionId : address.childSessionId)
-  }
-  return undefined
-}
-
 /** Session Controller deployment policy. */
 export interface Config {
-  /** Override platform desktop-opener detection. */
-  readonly nativeOpen?: boolean
+  /** Moved to the `workspace-files` plugin; a value here fails configuration loading. */
+  readonly nativeOpen?: never
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
 }
 
 /** Deployment policy after schema defaults have been applied. */
 type ResolvedConfig = Config & { readonly listWorkSliceMs: number }
-
-/** Host integrations replaceable by direct unit tests. */
-export interface SessionControllerInternals {
-  /** Native default-application handoff. */
-  readonly openPath?: (path: string, signal: AbortSignal) => Promise<void>
-  /** Native file-association query. */
-  readonly fileApplications?: typeof nativeFileApplications
-  /** Explicit registered-application handoff. */
-  readonly openFileApplication?: typeof openNativeFileApplication
-  /** Native file-manager handoff. */
-  readonly revealPath?: (path: string, signal: AbortSignal) => Promise<void>
-  /** Native handoff availability probe. */
-  readonly canOpenPath?: () => boolean
-}
 
 /** Host service backing the generated `ctx.remote.session` namespace. */
 export class SessionController extends TypertRemoteService {
@@ -138,7 +84,6 @@ export class SessionController extends TypertRemoteService {
     'agents',
     'attachments',
     'fileUploads',
-    'fs',
     'llm',
     'remoteAccess',
     'sessions',
@@ -150,7 +95,7 @@ export class SessionController extends TypertRemoteService {
   ]
 
   static Config: z<Config, ResolvedConfig> = z.object({
-    nativeOpen: z.boolean(),
+    nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
     listWorkSliceMs: z.natural().min(1).default(16),
   })
 
@@ -162,37 +107,16 @@ export class SessionController extends TypertRemoteService {
   private commands!: SessionCommandController
   private controlState!: SessionControlController
   private listState!: ApiSessionList
-  private readonly openPath: (path: string, signal: AbortSignal) => Promise<void>
-  private readonly fileApplications: typeof nativeFileApplications
-  private readonly openFileApplication: typeof openNativeFileApplication
-  private readonly revealPath: (path: string, signal: AbortSignal) => Promise<void>
-  private readonly canOpenPath: () => boolean
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
-  private clearSeq = 0
-  private clearedSelection: ModelCatalog['clearedSelection'] | undefined
-  private readonly offlineClearedSessionModels = new Map<SessionId, { readonly provider: string; readonly model: string }>()
-  private readonly evictingSessions = new Set<SessionId>()
-  private readonly pendingDefaultSaves = new Set<Promise<void>>()
-  private activeEnterpriseUserId: string | undefined
-  private authEpoch = 0
-  private selectionEpoch = 0
-  private offlineChecks: Promise<void> = Promise.resolve()
 
   /**
    * @param ctx - Host context containing the Session capability assembly.
-   * @param config - native-opener and list-scheduling deployment policy.
-   * @param internals - host integrations replaceable by direct unit tests.
+   * @param config - list-scheduling deployment policy.
    */
-  constructor(ctx: Context, config: Config, internals: SessionControllerInternals = {}) {
+  constructor(ctx: Context, config: Config) {
     super(ctx, 'sessionController', { namespace: 'session' })
     this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs
-    this.fileApplications = internals.fileApplications ?? nativeFileApplications
-    this.openFileApplication = internals.openFileApplication ?? openNativeFileApplication
-    this.openPath = internals.openPath ?? openNativeAssociatedPath
-    this.revealPath = internals.revealPath ?? revealNativePath
-    this.canOpenPath = internals.canOpenPath
-      ?? (() => config.nativeOpen ?? (internals.openPath !== undefined || canOpenNativePath()))
   }
 
   protected async [Service.init](): Promise<void> {
@@ -200,37 +124,7 @@ export class SessionController extends TypertRemoteService {
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
     this.agents = new ApiSessionAgentController(ctx)
     this.agents.initialize()
-    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), {
-      isOfflineCleared: sessionId => this.offlineClearedSessionModels.has(sessionId),
-      onModelSelected: (sessionId) => {
-        this.selectionEpoch += 1
-        this.offlineClearedSessionModels.delete(sessionId)
-        this.clearedSelection = undefined
-      },
-      trackDefaultSave: (task) => {
-        this.pendingDefaultSaves.add(task)
-        void task.finally(() => {
-          this.pendingDefaultSaves.delete(task)
-        })
-      },
-      markOfflineCleared: (sessionId, selection) => {
-        this.offlineClearedSessionModels.set(sessionId, {
-          provider: selection.provider,
-          model: selection.model,
-        })
-      },
-      onUnavailableModelDetected: (sessionId) => {
-        if (this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
-        const current = this.ctx.agents.get(sessionId)?.model.current()
-        if (current !== undefined) {
-          this.offlineClearedSessionModels.set(sessionId, {
-            provider: current.provider,
-            model: current.model,
-          })
-        }
-        this.scheduleOfflineModelCheck()
-      },
-    })
+    this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error
@@ -248,8 +142,10 @@ export class SessionController extends TypertRemoteService {
     this.stateController = new StateController(ctx, this.historyController)
     this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
+    await this.commands.initialize()
+    ctx.fiber.assertActive()
     await this.listState.initialize()
-    ctx.plugin(SessionFileReferences)
+    ctx.fiber.assertActive()
     ctx.plugin(SessionMediaReferences)
     ctx.plugin(SessionSkillCatalog)
     // An archived Session, or a subagent descendant of one, runs no model step
@@ -261,49 +157,8 @@ export class SessionController extends TypertRemoteService {
       ctx.emit('api-session/added', this.listState.summaryFor(session))
     })
     ctx.on('session/disposed', (session) => {
-      this.offlineClearedSessionModels.delete(session.id)
-      if (this.evictingSessions.has(session.id)) return
       ctx.emit('api-session/removed', session.id)
     })
-    ctx.on('workspace/session-evict', async ({ sessionId }) => {
-      await this.evictSession(sessionId)
-    })
-    ctx.on('agent/created', ({ agent }) => {
-      if (ctx.get('intranetModels')?.catalogStatus() === 'ok' && agent.model.current() !== undefined) {
-        this.scheduleOfflineModelCheck()
-      }
-    })
-    ctx.on('llm/models-updated', () => {
-      this.scheduleOfflineModelCheck()
-    })
-    ctx.on('enterprise-identity/signed-out', () => {
-      this.authEpoch += 1
-      this.selectionEpoch += 1
-      this.activeEnterpriseUserId = undefined
-      this.clearedSelection = undefined
-      this.offlineClearedSessionModels.clear()
-      this.pendingDefaultSaves.clear()
-    })
-    ctx.on('enterprise-identity/signed-in', (profile) => {
-      if (this.activeEnterpriseUserId !== profile.userId) {
-        this.authEpoch += 1
-        this.selectionEpoch += 1
-        this.activeEnterpriseUserId = profile.userId
-        this.clearedSelection = undefined
-        this.offlineClearedSessionModels.clear()
-        this.pendingDefaultSaves.clear()
-      }
-    })
-    ctx.effect(() => () => {
-      this.authEpoch += 1
-      this.selectionEpoch += 1
-      this.clearedSelection = undefined
-      this.offlineClearedSessionModels.clear()
-      this.pendingDefaultSaves.clear()
-    }, 'session-controller: offline model state reset')
-    if (ctx.get('intranetModels')?.catalogStatus() === 'ok') {
-      this.scheduleOfflineModelCheck()
-    }
     const publishAgentAvailability = ({ agent }: { agent: Agent }): undefined => {
       if (ctx.sessions.get(agent.id) === agent.session) {
         ctx.emit('api-session/added', this.listState.summaryFor(agent.session))
@@ -321,62 +176,6 @@ export class SessionController extends TypertRemoteService {
       if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
       ctx.emit('api-session/activity', session.id, event.time)
     })
-  }
-
-  /**
-   * Release every resident Agent, Session, and derived cache for one Session
-   * and its live subagent descendants, then broadcast one `api-session/removed`
-   * event per released identity so connected Clients drop the rows instead of
-   * reclassifying them as Ungrouped. A live Agent is disposed through its
-   * factory handle; a stale Session without an Agent is detached directly.
-   * @param sessionId - Session identity being permanently deleted.
-   * @returns resolution after all resident state is released and announced.
-   */
-  async evictSession(sessionId: SessionId): Promise<void> {
-    const ids = new Set<SessionId>([sessionId])
-    let added = true
-    while (added) {
-      added = false
-      for (const session of this.ctx.sessions.list()) {
-        if (ids.has(session.id)) continue
-        const parent = session.header.parentSession
-        if (parent !== undefined && ids.has(parent)) {
-          ids.add(session.id)
-          added = true
-        }
-      }
-      for (const agent of this.ctx.agents.list()) {
-        if (ids.has(agent.id)) continue
-        const parent = agent.session.header.parentSession
-        if (parent !== undefined && ids.has(parent)) {
-          ids.add(agent.id)
-          added = true
-        }
-      }
-    }
-    for (const id of ids) this.evictingSessions.add(id)
-    const failures: unknown[] = []
-    try {
-      for (const id of ids) {
-        try {
-          await this.agents.evictSession(id)
-        } catch (error: unknown) {
-          failures.push(error)
-        }
-      }
-      for (const id of ids) {
-        if (this.ctx.sessions.get(id) === undefined && this.ctx.agents.get(id) === undefined) {
-          this.offlineClearedSessionModels.delete(id)
-          this.ctx.emit('api-session/removed', id)
-        }
-      }
-    } finally {
-      for (const id of ids) this.evictingSessions.delete(id)
-    }
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) {
-      throw new AggregateError(failures, `session-controller: evicting session "${sessionId}" failed`)
-    }
   }
 
   /**
@@ -452,166 +251,6 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Deprecated post-login initializer retained for Remote compatibility; default selection stays empty until selected.
-   * @returns fulfilled immediately without storing a fallback model.
-   */
-  @Remote
-  async initializeDefaultModel(): Promise<void> {}
-
-  /**
-   * Describe every currently routable model for Host-generation selectors.
-   * @returns provider-grouped models, the deployment default, and isolated provider failures.
-   */
-  @Remote('modelCatalog')
-  async modelCatalog(): Promise<ModelCatalog> {
-    await this.offlineChecks
-    return buildModelCatalog(this.ctx, undefined, this.clearedSelection)
-  }
-
-  private scheduleOfflineModelCheck(): void {
-    const task = this.offlineChecks.then(
-      () => this.reconcileOfflineModels(),
-      () => this.reconcileOfflineModels(),
-    )
-    this.offlineChecks = task.catch((error: unknown) => {
-      this.ctx.logger.warn(`session-controller: offline model check failed: ${String(error)}`)
-    })
-  }
-
-  private async reconcileOfflineModels(): Promise<void> {
-    if (this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
-    const epoch = this.authEpoch
-    const selEpoch = this.selectionEpoch
-
-    const inFlight = [...this.pendingDefaultSaves]
-    if (inFlight.length > 0) {
-      await Promise.allSettled(inFlight)
-      if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
-    }
-
-    const saved = this.ctx.agentDefaultModel.currentSelection()
-    if (saved !== undefined && !await modelAvailable(this.ctx, saved)) {
-      if (
-        epoch !== this.authEpoch
-        || selEpoch !== this.selectionEpoch
-        || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok'
-      ) return
-      const currentSaved = this.ctx.agentDefaultModel.currentSelection()
-      if (currentSaved !== undefined
-        && currentSaved.provider === saved.provider
-        && currentSaved.model === saved.model) {
-        await this.ctx.agentDefaultModel.clearSelection()
-        if (epoch !== this.authEpoch || selEpoch !== this.selectionEpoch) return
-        this.clearedSelection = {
-          provider: saved.provider,
-          model: saved.model,
-          seq: ++this.clearSeq,
-        }
-        this.ctx.logger.info(
-          `model.selection.cleared_offline provider=${saved.provider} model=${saved.model} reason=offline`,
-        )
-      }
-    }
-
-    for (const agent of this.ctx.agents.list()) {
-      if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
-      if (this.offlineClearedSessionModels.has(agent.id)) continue
-      const current = agent.model.current()
-      if (current === undefined) continue
-      if (!await modelAvailable(this.ctx, current)) {
-        if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
-        this.offlineClearedSessionModels.set(agent.id, {
-          provider: current.provider,
-          model: current.model,
-        })
-      }
-    }
-  }
-
-  /**
-   * Report whether this deployment can hand a Session workspace path to a native desktop.
-   * @returns true when the matching open operation is available.
-   */
-  @Remote
-  canOpenWorkspacePath(): boolean {
-    return this.canOpenPath()
-  }
-
-  /**
-   * Describe the serving desktop for authenticated file-action routes.
-   * @returns Host name, configured availability, and platform-specific file-manager behavior.
-   */
-  workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 'explorer' | 'directory' | null } {
-    const fileManager = nativeFileManager()
-    return { name: hostname(), available: fileManager !== null && this.canOpenPath(), fileManager }
-  }
-
-  /**
-   * Verify one path through the composed filesystem and open it on the Host desktop.
-   * @param request - path after best-effort Session workspace resolution.
-   * @param signal - caller lifetime; abort terminates the native command.
-   * @returns confirmation after the native opener accepts the path.
-   * @throws RemoteError when the request is invalid, has no verified Host mapping, is cancelled, or the opener fails.
-   */
-  @Remote('openWorkspacePath')
-  async openWorkspacePath(
-    request: SessionOpenWorkspacePathRequest,
-    signal: AbortSignal,
-  ): Promise<SessionOpenWorkspacePathValue> {
-    try {
-      const path = await this.verifyDesktopPath(request.path, signal)
-      if (request.action === 'reveal') await this.revealPath(path, signal)
-      else if (request.application !== undefined) await this.openFileApplication(path, request.application, signal)
-      else await this.openPath(path, signal)
-      return { opened: true }
-    } catch (error: unknown) {
-      if (signal.aborted) throw new RemoteError('gateway/cancelled', 'path open was aborted', {})
-      if (error instanceof RemoteError) throw error
-      throw new RemoteError(
-        'gateway/internal',
-        'path open failed',
-        {},
-        { cause: error },
-      )
-    }
-  }
-
-  /**
-   * Query current file handlers on the serving desktop without activating an Agent.
-   * @param request - file path in Host filesystem syntax.
-   * @param signal - caller lifetime, propagated to filesystem and desktop queries.
-   * @returns OS application names, icons, and default selection; empty when desktop opening is unavailable.
-   * @throws RemoteError when the path is invalid, the query is cancelled, or native discovery fails.
-   */
-  @Remote('workspacePathApplications')
-  async workspacePathApplications(
-    request: { readonly path: string }, signal: AbortSignal,
-  ): Promise<readonly SessionWorkspacePathApplication[]> {
-    if (!this.canOpenPath()) return []
-    try {
-      const path = await this.verifyDesktopPath(request.path, signal)
-      return await this.fileApplications(path, signal)
-    } catch (error: unknown) {
-      if (signal.aborted) throw new RemoteError('gateway/cancelled', 'application query was aborted', {})
-      if (error instanceof RemoteError) throw error
-      throw new RemoteError('gateway/internal', 'file application query failed', {}, { cause: error })
-    }
-  }
-
-  private async verifyDesktopPath(path: string, signal: AbortSignal): Promise<string> {
-    if (path.length === 0) throw new RemoteError('gateway/bad-request', 'A non-empty file path is required', {})
-    signal.throwIfAborted()
-    const hostPath = resolve(path)
-    const { fs } = this.ctx
-    const mapped = fs.processPathFromHostPath(hostPath)
-    if (mapped === undefined || fs.processPath(await fs.resolve(mapped, { signal })) !== hostPath) {
-      throw new RemoteError('gateway/bad-request', 'Path has no verified Host path', {})
-    }
-    signal.throwIfAborted()
-    return hostPath
-  }
-
-  /**
    * Rename one Session after explicitly resuming it.
    * @param request - Session identity and proposed title.
    * @returns the accepted title and durable event sequence.
@@ -625,19 +264,11 @@ export class SessionController extends TypertRemoteService {
    * Fork one cold-readable exact event prefix into a new Session. An omitted
    * boundary selects the latest completed-turn prefix; an open cut receives
    * synthetic fork closers.
-   * @param request - source Session, optional exact inclusive event boundary, and migration preflight choice.
+   * @param request - source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.
    * @returns the new Session identity.
    */
   @Remote('fork')
-  async fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
-      const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
-      if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
-        throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
-          sessionId: request.sessionId,
-        })
-      }
-    }
+  fork(request: SessionForkRequest): Promise<SessionForkValue> {
     return this.commands.fork(request)
   }
 
@@ -650,7 +281,7 @@ export class SessionController extends TypertRemoteService {
   @Remote('prompt')
   async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
-    if (!hasPromptContent(request.content)) {
+    if (request.content.length > 0 && !hasPromptContent(request.content)) {
       throw new RemoteError('gateway/bad-request', 'prompt content must include non-whitespace text or an attachment', {})
     }
     const clientTimeZone = request.clientTimeZone === undefined
@@ -666,7 +297,7 @@ export class SessionController extends TypertRemoteService {
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     const source: MessageSource = {
-      kind: 'user',
+      kind: request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
@@ -742,7 +373,7 @@ export class SessionController extends TypertRemoteService {
    * Subscribe to Session projection changes.
    * @param request - target Session.
    * @param signal - subscription cancellation.
-   * @returns readiness followed by one projection change frame per committed event.
+   * @returns readiness followed by one projection change frame per driven event.
    */
   @Remote({ mode: 'stream' })
   observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {

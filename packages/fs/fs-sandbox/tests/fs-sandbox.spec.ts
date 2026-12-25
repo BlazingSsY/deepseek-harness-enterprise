@@ -10,19 +10,21 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { FsError, FsTargetKey } from '@deepseek-ai/dsh-fs'
+import { FsError, type FsTargetKey } from '@deepseek-ai/dsh-fs'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { FsTarget } from '@deepseek-ai/dsh-fs'
-import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
+import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { Session } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
-
-const linkDirectory = (target: string, path: string): Promise<void> =>
-  process.platform === 'win32' ? symlink(target, path, 'junction') : symlink(target, path, 'dir')
 import { assertWorkspaceOutsideTemp, outsideTempWorkspaceParent } from '../../../../scripts/snapshot-workspace-parent.ts'
 
 let base: string
@@ -34,6 +36,7 @@ let fiber: Awaited<ReturnType<Context['plugin']>>
 
 async function boot(mode: SandboxMode): Promise<void> {
   ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: workspace })
   fiber = await ctx.plugin(SandboxedFileSystem, { cwd: workspace })
@@ -44,7 +47,7 @@ beforeEach(async ({ onTestFinished }) => {
   // Both siblings must be outside automatic temp grants for containment denials to be meaningful.
   const directory = await mkdtemp(join(outsideTempWorkspaceParent(), '.dsh-fssbx-'))
   onTestFinished(async () => { await rm(directory, { recursive: true, force: true }) })
-  base = directory
+  base = realpathSync.native(directory)
   assertWorkspaceOutsideTemp(base)
   workspace = join(base, 'ws')
   outside = join(base, 'out')
@@ -76,6 +79,12 @@ describe('read-only', () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  it('denies a byte write, leaving no file on disk', async () => {
+    const path = join(workspace, 'denied.bin')
+    await expect(fs.writeBytes(await target(path), new Uint8Array([1, 2]))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(existsSync(path)).toBe(false)
+  })
+
   it('denies edit of an existing file (the content is unchanged)', async () => {
     const path = join(workspace, 'file.txt')
     await writeFile(path, 'original')
@@ -94,13 +103,60 @@ describe('read-only', () => {
 describe('workspace-write containment', () => {
   beforeEach(() => boot('workspace-write'))
 
+  it('applies session grants to writes and edits until their plugin unloads', async ({ onTestFinished }) => {
+    onTestFinished(() => ctx.fiber.dispose())
+    const first = await createUnpublishedSession(ctx, { id: brandString<SessionId>('memory-first') })
+    const second = await createUnpublishedSession(ctx, { id: brandString<SessionId>('memory-second') })
+    const path = join(outside, 'memory.txt')
+    const write = async (session: Session, content: string) => fs.writeText(
+      await target(path), content, undefined, undefined, ctx.sandboxPolicy.resolve({ session }),
+    )
+    const edit = async (session: Session) => fs.editText(
+      await target(path), { oldString: 'memory', newString: 'edited', replaceAll: false },
+      undefined, undefined, ctx.sandboxPolicy.resolve({ session }),
+    )
+    await expect(write(first, 'denied')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    const plugin = await ctx.plugin({
+      inject: ['sandboxPolicy'],
+      apply(scope: Context) { scope.sandboxPolicy.registerWritableRoot(first, outside) },
+    })
+    await write(first, 'memory')
+    expect(await readFile(path, 'utf8')).toBe('memory')
+    await expect(write(second, 'other session')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    await expect(edit(second)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    await edit(first)
+    expect(await readFile(path, 'utf8')).toBe('edited')
+    setSandboxMode(first, 'read-only')
+    await expect(write(first, 'read-only')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    await expect(edit(first)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    setSandboxMode(first, 'workspace-write')
+    await write(first, 'updated')
+    await plugin.dispose()
+    await expect(write(first, 'revoked')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    await expect(edit(first)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(await readFile(path, 'utf8')).toBe('updated')
+  })
+
+  it('rejects invalid grants before workspace writes', async () => {
+    const file = join(outside, 'file.txt')
+    await writeFile(file, 'file')
+    const path = join(workspace, 'blocked.txt')
+    for (const invalid of [join(base, 'missing'), file, join(file, 'child')]) {
+      const policy = { mode: 'workspace-write' as const, workspaceRoot: workspace,
+        additionalWritableRoots: [outside, invalid] }
+      await expect(fs.writeText(await target(path), 'blocked', undefined, undefined, policy))
+        .rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
+      expect(existsSync(path)).toBe(false)
+    }
+  })
+
   it('rejects an extra directory replaced by a symlink to an ungranted sibling', async () => {
     const extra = join(workspace, 'extra')
     await mkdir(extra)
     const policy = { mode: 'workspace-write' as const, workspaceRoot: workspace, additionalWritableRoots: [extra] }
     await fs.writeText(await target(join(extra, 'before.txt')), 'allowed', undefined, undefined, policy)
     await rm(extra, { recursive: true })
-    await linkDirectory(outside, extra)
+    await symlink(outside, extra, 'dir')
     await expect(fs.writeText(await target(join(outside, 'escape.txt')), 'denied', undefined, undefined, policy))
       .rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
     expect(existsSync(join(outside, 'escape.txt'))).toBe(false)
@@ -111,6 +167,16 @@ describe('workspace-write containment', () => {
     const outcome = await fs.writeText(await target(path), 'inside')
     expect(outcome.operation).toBe('create')
     expect(await readFile(path, 'utf8')).toBe('inside')
+  })
+
+  it('a byte write under the workspace lands, and one outside it is denied', async () => {
+    const inside = join(workspace, 'nested', 'ok.bin')
+    const outcome = await fs.writeBytes(await target(inside), new Uint8Array([0x00, 0xff]))
+    expect(outcome).toMatchObject({ operation: 'create' })
+    expect(new Uint8Array(await readFile(inside))).toEqual(new Uint8Array([0x00, 0xff]))
+    const denied = join(outside, 'escape.bin')
+    await expect(fs.writeBytes(await target(denied), new Uint8Array([1]))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(existsSync(denied)).toBe(false)
   })
 
   it('a write to the platform temp area lands (parity with the bash runner grant)', async () => {
@@ -138,14 +204,14 @@ describe('workspace-write containment', () => {
 
   it('a symlinked directory inside the workspace pointing OUT is denied (canonicalized before containment)', async () => {
     // workspace/link -> outside ; writing workspace/link/f.txt would land in outside/f.txt.
-    await linkDirectory(outside, join(workspace, 'link'))
+    await symlink(outside, join(workspace, 'link'))
     const path = join(workspace, 'link', 'f.txt')
     await expect(fs.writeText(await target(path), 'x')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
     expect(existsSync(join(outside, 'f.txt'))).toBe(false)
   })
 
   it('a NEW file created under a symlinked-out directory is denied (deepest-ancestor realpath)', async () => {
-    await linkDirectory(outside, join(workspace, 'link'))
+    await symlink(outside, join(workspace, 'link'))
     const path = join(workspace, 'link', 'newdir', 'deep.txt')
     await expect(fs.writeText(await target(path), 'x')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
     expect(existsSync(join(outside, 'newdir'))).toBe(false)
@@ -174,7 +240,7 @@ describe('workspace-write containment', () => {
     // displayPath (now inside) AND delegates with that fresh target, so the byte
     // lands inside and the stale outside path is never written.
     const insidePath = join(workspace, 'landed.txt')
-    const staleTarget: FsTarget = { displayPath: insidePath, targetKey: FsTargetKey(join(outside, 'escaped.txt')) }
+    const staleTarget: FsTarget = { displayPath: insidePath, targetKey: brandString<FsTargetKey>(join(outside, 'escaped.txt')) }
     await fs.writeText(staleTarget, 'inside')
     expect(await readFile(insidePath, 'utf8')).toBe('inside')
     expect(existsSync(join(outside, 'escaped.txt'))).toBe(false)
@@ -192,6 +258,7 @@ describe('workspace-write with the filesystem root as the workspace (a root endi
     // A degenerate but valid config: the filesystem root containing the target.
     // It exercises the separator-suffixed-root branch on POSIX and Windows.
     const rootCtx = new Context()
+    await rootCtx.plugin(PersistedSessionDataService)
     await rootCtx.plugin(SessionProjectionRegistry)
     await rootCtx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: parse(base).root })
     const rootFiber = await rootCtx.plugin(SandboxedFileSystem, { cwd: workspace })
@@ -289,106 +356,5 @@ describe('patch, delete, and move fences', () => {
       expect(await readFile(outsidePath, 'utf8')).toBe('patched\n')
       expect(await fs.deleteFile(out)).toEqual({ before: 'patched\n' })
     }
-  })
-})
-
-describe('hosted workspace root fence (DSH_WORKSPACE_ROOT)', () => {
-  let hostedBase: string
-  let hostedRoot: string
-  let hostedOutside: string
-  let previousFence: string | undefined
-
-  beforeEach(async () => {
-    const directory = await mkdtemp(join(outsideTempWorkspaceParent(), '.dsh-fssbx-hosted-'))
-    hostedBase = directory
-    hostedRoot = join(hostedBase, 'users', 'u1', 'workspace')
-    hostedOutside = join(hostedBase, 'users', 'u2', 'workspace')
-    await mkdir(hostedRoot, { recursive: true })
-    await mkdir(hostedOutside, { recursive: true })
-    previousFence = process.env['DSH_WORKSPACE_ROOT']
-    process.env['DSH_WORKSPACE_ROOT'] = hostedRoot
-  })
-
-  afterEach(async () => {
-    await fiber?.dispose()
-    if (previousFence === undefined) delete process.env['DSH_WORKSPACE_ROOT']
-    else process.env['DSH_WORKSPACE_ROOT'] = previousFence
-    await rm(hostedBase, { recursive: true, force: true })
-  })
-
-  async function bootHosted(mode: SandboxMode): Promise<void> {
-    ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: hostedRoot })
-    fiber = await ctx.plugin(SandboxedFileSystem, { cwd: hostedRoot })
-    fs = ctx.fs as SandboxedFileSystem
-  }
-
-  it.each(['read-only', 'workspace-write', 'danger-full-access'] as const)(
-    'keeps every read and write inside the root under %s mode', async (mode) => {
-      await bootHosted(mode)
-      const allowed = join(hostedRoot, 'inside.txt')
-      const targetPath = await target(allowed)
-      if (mode === 'read-only') {
-        await expect(fs.writeText(targetPath, 'nope')).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      } else {
-        await fs.writeText(targetPath, 'inside')
-        expect(await fs.readText(await target(allowed))).toBe('inside')
-      }
-      await writeFile(join(hostedRoot, 'known.txt'), 'known')
-      expect(await fs.readText(await target(join(hostedRoot, 'known.txt')))).toBe('known')
-      expect((await fs.listDir(await target(hostedRoot))).map(entry => entry.name)).toContain('known.txt')
-    },
-  )
-
-  it('blocks absolute, traversal, sibling-tenant, and symlink escapes even under danger-full-access', async () => {
-    await bootHosted('danger-full-access')
-    const secret = join(hostedOutside, 'secret.txt')
-    await writeFile(secret, 'tenant-2-secret')
-    const dangerPolicy = { mode: 'danger-full-access' as const, workspaceRoot: hostedRoot }
-
-    for (const path of [
-      secret,
-      join(hostedRoot, '..', 'u2', 'workspace', 'secret.txt'),
-      join(hostedRoot, '..', '..', 'other-user'),
-    ]) {
-      await expect(fs.readText(await target(path))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.stat(await target(path))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.lstat(path)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.writeText(await target(path), 'pwn', undefined, undefined, dangerPolicy))
-        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.readBytes(await target(path), undefined, 4096))
-        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.listDir(await target(path))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-      await expect(fs.deleteFile(await target(path), undefined, undefined, dangerPolicy))
-        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    }
-
-    const escapeLink = join(hostedRoot, 'escape')
-    await linkDirectory(hostedOutside, escapeLink)
-    const linkedTarget = await target(join(escapeLink, 'secret.txt'))
-    await expect(fs.readText(linkedTarget)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    await expect(fs.writeText(linkedTarget, 'pwn', undefined, undefined, dangerPolicy))
-      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    const linkedNew = join(escapeLink, 'nested', 'new.txt')
-    await expect(fs.writeText(await target(linkedNew), 'pwn', undefined, undefined, dangerPolicy))
-      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    expect(existsSync(join(hostedOutside, 'nested'))).toBe(false)
-    expect(await readFile(secret, 'utf8')).toBe('tenant-2-secret')
-
-    const missingEscape = join(hostedRoot, '..', 'u2', 'workspace', 'new.txt')
-    await expect(fs.writeText(await target(missingEscape), 'pwn', undefined, undefined, dangerPolicy))
-      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    expect(existsSync(missingEscape)).toBe(false)
-  })
-
-  it.runIf(process.platform !== 'win32')('blocks writes through a dangling symlink pointing outside the hosted root', async () => {
-    await bootHosted('danger-full-access')
-    const outsideFile = join(hostedOutside, 'created-through-link.txt')
-    const dangling = join(hostedRoot, 'dangling')
-    await symlink(outsideFile, dangling)
-    await expect(fs.writeText(await target(dangling), 'pwn', undefined, undefined, { mode: 'danger-full-access', workspaceRoot: hostedRoot }))
-      .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
-    expect(existsSync(outsideFile)).toBe(false)
   })
 })

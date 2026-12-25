@@ -58,7 +58,7 @@ function modelsApi(options: {
       ? { ok: true as const, value: { groups: options.groups ?? [], failures: options.failures ?? [] } }
       : { ok: false as const, error: new RemoteError('gateway/internal', options.error, {}) }),
   }))
-  return { ctx: ctxWith({ session: { modelCatalog: models } }), models }
+  return { ctx: ctxWith({ models: { catalog: models } }), models }
 }
 
 function deferred<T>() {
@@ -124,6 +124,95 @@ describe('SubagentModelSelectionCardController', () => {
       saving: false,
       failed: false,
     })
+  })
+
+  it('loads the catalog while disabled and saves or clears the default route', async () => {
+    const host = stubConfigForm<SubagentModelSelectionSettings>()
+    acceptWrites(host)
+    const models = modelsApi({
+      groups: [{ id: 'alpha', name: 'Alpha API', models: [{ id: 'fast', name: 'Fast' }] }],
+    })
+    const controller = new SubagentModelSelectionCardController(host.scope, models.ctx)
+    host.publish({
+      status: 'ready', writable: true, revision: 2,
+      value: { enabled: false, allowedModels: [] }, user: {},
+    })
+    const face = controller.inject()
+    const state = () => face.hooks.subagentModelSelectionCard.getSnapshot()
+    await vi.waitFor(() => { expect(state().defaultCandidates).toHaveLength(1) })
+    expect(state()).toMatchObject({ enabled: false, defaultKey: undefined })
+
+    face.selectDefault('missing')
+    expect(state().dirty).toBe(false)
+    face.selectDefault('alpha\0fast')
+    expect(state()).toMatchObject({ dirty: true, invalid: false, defaultKey: 'alpha\0fast' })
+    face.save()
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
+    expect(host.mutate).toHaveBeenLastCalledWith([
+      { op: 'set', path: ['enabled'], value: false },
+      { op: 'set', path: ['allowedModels'], value: [] },
+      { op: 'set', path: ['defaultModel'], value: { provider: 'alpha', model: 'fast' } },
+    ], 2)
+    expect(state().defaultKey).toBe('alpha\0fast')
+
+    face.selectDefault(undefined)
+    expect(state()).toMatchObject({ dirty: true, defaultKey: undefined })
+    face.save()
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
+    expect(host.mutate.mock.lastCall?.[0]).toContainEqual({ op: 'unset', path: ['defaultModel'] })
+    expect(state().defaultKey).toBeUndefined()
+  })
+
+  it('settles or conflicts a default-route draft when another client changes the default', () => {
+    const host = stubConfigForm<SubagentModelSelectionSettings>()
+    const controller = new SubagentModelSelectionCardController(host.scope, modelsApi({
+      groups: [{ id: 'alpha', name: 'Alpha', models: [{ id: 'fast', name: 'Fast' }, { id: 'deep', name: 'Deep' }] }],
+    }).ctx)
+    host.publish({ status: 'ready', writable: true, revision: 1, value: { enabled: false, allowedModels: [] }, user: {} })
+    const face = controller.inject()
+    const state = () => face.hooks.subagentModelSelectionCard.getSnapshot()
+    face.selectDefault(undefined)
+    host.publish({ revision: 1, value: { enabled: false, allowedModels: [] } })
+    expect(state().dirty).toBe(false)
+
+    return vi.waitFor(() => { expect(state().defaultCandidates).toHaveLength(2) }).then(() => {
+      face.selectDefault('alpha\0fast')
+      host.publish({ revision: 2, value: { enabled: false, allowedModels: [], defaultModel: { provider: 'alpha', model: 'fast' } } })
+      expect(state()).toMatchObject({ dirty: false, conflicted: false })
+
+      face.selectDefault('alpha\0deep')
+      host.publish({ revision: 3, value: { enabled: false, allowedModels: [], defaultModel: { provider: 'alpha', model: 'fast' } } })
+      expect(state()).toMatchObject({ dirty: true, conflicted: true })
+    })
+  })
+
+  it('keeps a stored default route that no adapter advertises selectable', async () => {
+    const host = stubConfigForm<SubagentModelSelectionSettings>()
+    const models = modelsApi({
+      groups: [{ id: 'alpha', name: 'Alpha API', models: [{ id: 'fast', name: 'Fast' }] }],
+    })
+    const controller = new SubagentModelSelectionCardController(host.scope, models.ctx)
+    host.publish({
+      status: 'ready', writable: true, revision: 1,
+      value: { enabled: false, allowedModels: [], defaultModel: { provider: 'legacy', model: 'old' } }, user: {},
+    })
+    const face = controller.inject()
+    const state = () => face.hooks.subagentModelSelectionCard.getSnapshot()
+    await vi.waitFor(() => { expect(state().catalogStatus).toBe('ready') })
+    expect(state().defaultKey).toBe('legacy\0old')
+    expect(state().defaultCandidates.map(({ key, available, selected }) => ({ key, available, selected }))).toEqual([
+      { key: 'alpha\0fast', available: true, selected: false },
+      { key: 'legacy\0old', available: false, selected: true },
+    ])
+
+    face.selectDefault('alpha\0fast')
+    expect(state().defaultCandidates.map(candidate => candidate.key)).toEqual(['alpha\0fast', 'legacy\0old'])
+    face.discard()
+    expect(state()).toMatchObject({ dirty: false, defaultKey: 'legacy\0old' })
+
+    host.publish({ writable: false })
+    face.selectDefault('alpha\0fast')
+    expect(state().dirty).toBe(false)
   })
 
   it('starts an empty draft when a ready test scope has no decoded value', () => {
@@ -311,7 +400,7 @@ describe('SubagentModelSelectionCardController', () => {
       })
       .mockImplementationOnce(() => refreshed.promise)
     const controller = new SubagentModelSelectionCardController(
-      host.scope, ctxWith({ session: { modelCatalog: models } }),
+      host.scope, ctxWith({ models: { catalog: models } }),
     )
     const face = controller.inject()
     const state = () => face.hooks.subagentModelSelectionCard.getSnapshot()
@@ -390,7 +479,7 @@ describe('SubagentModelSelectionCardController', () => {
         },
       })
     const controller = new SubagentModelSelectionCardController(
-      host.scope, ctxWith({ session: { modelCatalog: models } }),
+      host.scope, ctxWith({ models: { catalog: models } }),
     )
     const state = () => controller.inject().hooks.subagentModelSelectionCard.getSnapshot()
     await vi.waitFor(() => { expect(state().candidates[0]?.provider).toBe('alpha') })
@@ -446,7 +535,7 @@ describe('SubagentModelSelectionCardController', () => {
 
     const pending = deferred<never>()
     const models = vi.fn(() => pending.promise)
-    const controller = new SubagentModelSelectionCardController(host.scope, ctxWith({ session: { modelCatalog: models } }))
+    const controller = new SubagentModelSelectionCardController(host.scope, ctxWith({ models: { catalog: models } }))
     const face = controller.inject()
     face.toggleEnabled()
     face.retryCatalog()
@@ -458,7 +547,7 @@ describe('SubagentModelSelectionCardController', () => {
     const pendingResolve = deferred<never>()
     const resolving = new SubagentModelSelectionCardController(
       host.scope,
-      ctxWith({ session: { modelCatalog: () => pendingResolve.promise } }),
+      ctxWith({ models: { catalog: () => pendingResolve.promise } }),
     )
     const resolvingFace = resolving.inject()
     resolvingFace.toggleEnabled()
@@ -622,132 +711,5 @@ describe('shared Subagent card actions', () => {
     await vi.waitFor(() => { expect(state()).toMatchObject({ saving: false, dirty: false, failed: false }) })
     expect(limits.mutate).toHaveBeenCalledOnce()
     expect(models.mutate).toHaveBeenCalledTimes(2)
-  })
-
-  it('enforces per-field locks, retains unlocked drafts across updates, saves only unlocked changes, and reverts on policyLockedError', async () => {
-    const { limits, models, face, state } = card()
-
-    // Lock only `enabled` (while enabled is true) first: toggleEnabled is blocked while toggleModel works and saves only `allowedModels`.
-    models.publish({
-      value: {
-        enabled: true,
-        allowedModels: [{ provider: 'alpha', model: 'fast' }, { provider: 'alpha', model: 'slow' }],
-      },
-      lockedFields: { enabled: { value: true, source: 'embedded' } },
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
-      enabledLocked: true,
-      allLocked: false,
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().allowedModelsLocked).toBeUndefined()
-
-    face.toggleEnabled()
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(false)
-
-    face.toggleModel('alpha\0fast')
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(true)
-    face.save()
-    await vi.waitFor(() => { expect(models.mutate).toHaveBeenCalledTimes(1) })
-    expect(models.mutate).toHaveBeenLastCalledWith([{
-      op: 'set',
-      path: ['allowedModels'],
-      value: [{ provider: 'alpha', model: 'slow' }],
-    }], 5)
-
-    // Lock only `allowedModels`: toggleModel is blocked while toggleEnabled works and saves only `enabled`.
-    models.publish({
-      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
-      lockedFields: { allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'embedded' } },
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().allowedModelsLocked).toBe(true)
-    face.toggleModel('alpha\0fast')
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().dirty).toBe(false)
-
-    face.toggleEnabled()
-    face.save()
-    await vi.waitFor(() => { expect(models.mutate).toHaveBeenCalledTimes(2) })
-    expect(models.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['enabled'], value: true }], 5)
-
-    // Concurrent lock refresh drops only the newly locked staged field and keeps the unlocked draft.
-    models.publish({
-      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
-      lockedFields: {},
-    })
-    face.toggleEnabled()
-    face.toggleModel('alpha\0fast')
-    models.publish({
-      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
-      lockedFields: { enabled: { value: false, source: 'embedded' } },
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
-      enabled: false,
-      enabledLocked: true,
-      dirty: true,
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot().candidates.some(c => c.selected)).toBe(false)
-
-    // Same selective retention when `allowedModels` becomes locked instead.
-    models.publish({
-      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
-      lockedFields: {},
-    })
-    face.toggleEnabled()
-    face.toggleModel('alpha\0fast')
-    models.publish({
-      value: { enabled: false, allowedModels: [{ provider: 'alpha', model: 'fast' }] },
-      lockedFields: { allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'override' } },
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
-      enabled: true,
-      allowedModelsLocked: true,
-      dirty: true,
-    })
-
-    // Save rejection with `policyLockedError` clears staged model drafts and surfaces the lock message on the shell.
-    models.mutate.mockImplementationOnce(async () => {
-      models.publish({
-        policyLockedError: 'Modified by admin policy',
-        lockedFields: { enabled: { value: false, source: 'embedded' } },
-      })
-      return false
-    })
-    face.save()
-    await vi.waitFor(() => { expect(state()).toMatchObject({ failed: true, policyLocked: true }) })
-    expect(state()).toMatchObject({
-      policyLocked: true,
-      policyLockedMessage: 'Modified by admin policy',
-    })
-    expect(face.hooks.subagentModelSelectionCard.getSnapshot()).toMatchObject({
-      dirty: false,
-      enabled: false,
-      policyLocked: true,
-      policyLockedMessage: 'Modified by admin policy',
-    })
-    models.publish({ policyLockedError: null })
-    expect(state().policyLocked).toBeUndefined()
-
-    // Locking both limits and both model selection fields marks the unified shell `allLocked` and skips `save()`.
-    limits.publish({
-      lockedFields: {
-        maxDepth: { value: 3, source: 'embedded' },
-        maxActiveSubagents: { value: 8, source: 'embedded' },
-      },
-    })
-    expect(state().allLocked).toBe(false)
-    models.publish({
-      lockedFields: {
-        enabled: { value: false, source: 'embedded' },
-        allowedModels: { value: [{ provider: 'alpha', model: 'fast' }], source: 'embedded' },
-      },
-    })
-    expect(state().allLocked).toBe(true)
-
-    const mutateCalls = models.mutate.mock.calls.length
-    face.save()
-    expect(models.mutate).toHaveBeenCalledTimes(mutateCalls)
-
-    // When limits are unavailable, model-only allLocked drives the unified shell `allLocked`.
-    limits.publish({ status: 'unavailable' })
-    expect(state().allLocked).toBe(true)
   })
 })

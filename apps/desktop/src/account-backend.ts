@@ -2,121 +2,45 @@
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { parseRemoteStreamServerMessage, REMOTE_STREAM_MUX_PATH } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
-import type { AccountClientMetadata, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
-
-/** UI-safe login attempt projection without credentials. */
-export interface DesktopAccountAttempt {
-  readonly id: SignInAttemptId
-  readonly phase:
-    | 'initializing'
-    | 'waiting-browser'
-    | 'exchanging'
-    | 'committing'
-    | 'succeeded'
-    | 'cancelled'
-    | 'expired'
-    | 'failed'
-  readonly authorizeUrl?: string
-  readonly expiresAt?: number
-  readonly errorCode?:
-    | 'no-response'
-    | 'network'
-    | 'protocol'
-    | 'expired'
-    | 'storage'
-    | 'invalid-credentials'
-    | 'account-locked'
-    | 'account-disabled'
-    | 'password-unchanged'
-    | 'session-revoked'
-    | 'session-expired'
-    | 'insecure-auth-url'
-    | 'tls-cert-error'
-    | 'auth-unreachable'
-}
-
-/** UI-safe account projection without DeepSeek platform links or credentials. */
-export interface DesktopAccountView {
-  readonly status: 'signed-out' | 'credential-stored' | 'password-change-required' | 'signed-in'
-  readonly attempt: DesktopAccountAttempt | null
-  /** Why the account must change its password, present only when the server supplied a reason. */
-  readonly passwordChangeReason?: 'initial' | 'expired'
-}
-
-const ACCOUNT_STATUSES: readonly DesktopAccountView['status'][] = [
-  'signed-out', 'credential-stored', 'password-change-required', 'signed-in',
-]
-const ATTEMPT_PHASES: readonly DesktopAccountAttempt['phase'][] = [
-  'initializing', 'waiting-browser', 'exchanging', 'committing',
-  'succeeded', 'cancelled', 'expired', 'failed',
-]
-const ATTEMPT_ERROR_CODES: readonly NonNullable<DesktopAccountAttempt['errorCode']>[] = [
-  'no-response', 'network', 'protocol', 'expired', 'storage',
-  'invalid-credentials', 'account-locked', 'account-disabled', 'password-unchanged',
-  'session-revoked', 'session-expired', 'insecure-auth-url', 'tls-cert-error', 'auth-unreachable',
-]
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+import type { AccountClientMetadata, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
 
 /** Authenticated unary caller shared with native onboarding. */
 export type AccountInvoke = (request: { namespace: string; method: string; args: Record<string, unknown> }) => Promise<unknown>
 
-/**
- * Decode the UI-safe state received across HTTP or WebSocket without DeepSeek platform links.
- * @param value - wire value.
- * @returns account projection.
- */
-export function accountView(value: unknown): DesktopAccountView {
-  if (!isRecord(value) || !('status' in value) || !('attempt' in value)) {
+/** Decode the UI-safe state received across HTTP or WebSocket. @param value - wire value. @returns account projection. */
+export function accountView(value: unknown): AccountView {
+  if (typeof value !== 'object' || value === null || !('status' in value)
+    || !['signed-out', 'credential-stored'].includes(String(value.status)) || !('attempt' in value)) {
     throw new Error('desktop account: invalid state')
   }
-  const status = ACCOUNT_STATUSES.find(candidate => candidate === value.status)
-  if (status === undefined) throw new Error('desktop account: invalid state')
-  let passwordChangeReason: DesktopAccountView['passwordChangeReason']
-  if ('passwordChangeReason' in value && value.passwordChangeReason !== undefined) {
-    if (value.passwordChangeReason !== 'initial' && value.passwordChangeReason !== 'expired') {
-      throw new Error('desktop account: invalid state')
-    }
-    passwordChangeReason = value.passwordChangeReason
+  if (!('links' in value) || typeof value.links !== 'object' || value.links === null
+    || !('usageUrl' in value.links) || typeof value.links.usageUrl !== 'string'
+    || !('topUpUrl' in value.links) || typeof value.links.topUpUrl !== 'string') {
+    throw new Error('desktop account: invalid platform links')
   }
-  const changeReason = passwordChangeReason === undefined ? {} : { passwordChangeReason }
-  const rawAttempt = value.attempt
-  if (rawAttempt === null) return { status, attempt: null, ...changeReason }
-  if (!isRecord(rawAttempt) || typeof rawAttempt.id !== 'string') {
+  validateBrowserDestination(value.links.usageUrl)
+  validateBrowserDestination(value.links.topUpUrl)
+  const attempt = value.attempt
+  if (attempt !== null && (typeof attempt !== 'object' || !('id' in attempt) || typeof attempt.id !== 'string'
+    || !('phase' in attempt) || !['initializing', 'waiting-browser', 'exchanging', 'committing', 'succeeded', 'cancelled', 'expired', 'failed'].includes(String(attempt.phase))
+    || ('authorizeUrl' in attempt && typeof attempt.authorizeUrl !== 'string')
+    || ('expiresAt' in attempt && (typeof attempt.expiresAt !== 'number' || !Number.isFinite(attempt.expiresAt)))
+    || ('errorCode' in attempt && !['no-response', 'network', 'protocol', 'expired', 'storage'].includes(String(attempt.errorCode))))) {
     throw new Error('desktop account: invalid attempt')
   }
-  const phase = ATTEMPT_PHASES.find(candidate => candidate === rawAttempt.phase)
-  if (phase === undefined) throw new Error('desktop account: invalid attempt')
-  let authorizeUrl: string | undefined
-  if ('authorizeUrl' in rawAttempt && rawAttempt.authorizeUrl !== undefined) {
-    if (typeof rawAttempt.authorizeUrl !== 'string') throw new Error('desktop account: invalid attempt')
-    validateBrowserDestination(rawAttempt.authorizeUrl)
-    authorizeUrl = rawAttempt.authorizeUrl
+  if (attempt !== null && 'authorizeUrl' in attempt) {
+    validateBrowserDestination(String(attempt.authorizeUrl))
   }
-  let expiresAt: number | undefined
-  if ('expiresAt' in rawAttempt && rawAttempt.expiresAt !== undefined) {
-    if (typeof rawAttempt.expiresAt !== 'number' || !Number.isFinite(rawAttempt.expiresAt)) {
-      throw new Error('desktop account: invalid attempt')
-    }
-    expiresAt = rawAttempt.expiresAt
-  }
-  let errorCode: DesktopAccountAttempt['errorCode']
-  if ('errorCode' in rawAttempt && rawAttempt.errorCode !== undefined) {
-    errorCode = ATTEMPT_ERROR_CODES.find(candidate => candidate === rawAttempt.errorCode)
-    if (errorCode === undefined) throw new Error('desktop account: invalid attempt')
-  }
+  const parsed = value as AccountView
   return {
-    status,
-    attempt: {
-      id: rawAttempt.id as SignInAttemptId,
-      phase,
-      ...authorizeUrl === undefined ? {} : { authorizeUrl },
-      ...expiresAt === undefined ? {} : { expiresAt },
-      ...errorCode === undefined ? {} : { errorCode },
+    status: parsed.status,
+    links: { usageUrl: parsed.links.usageUrl, topUpUrl: parsed.links.topUpUrl },
+    attempt: parsed.attempt === null ? null : {
+      id: parsed.attempt.id, phase: parsed.attempt.phase,
+      ...parsed.attempt.authorizeUrl === undefined ? {} : { authorizeUrl: parsed.attempt.authorizeUrl },
+      ...parsed.attempt.expiresAt === undefined ? {} : { expiresAt: parsed.attempt.expiresAt },
+      ...parsed.attempt.errorCode === undefined ? {} : { errorCode: parsed.attempt.errorCode },
     },
-    ...changeReason,
   }
 }
 
@@ -132,13 +56,13 @@ function validateBrowserDestination(value: string): void {
 /** Native account operations and explicitly owned stream lifetime. */
 export interface DesktopAccountBackend {
   /** @returns current account snapshot. */
-  state(): Promise<DesktopAccountView>
+  state(): Promise<AccountView>
   /** @param client - this window's identity and current language. @returns new or already-running login attempt. */
-  start(client: AccountClientMetadata): Promise<DesktopAccountView>
+  start(client: AccountClientMetadata): Promise<AccountView>
   /** @param id - attempt to cancel. @returns cancellation or completed commit state. */
-  cancel(id: SignInAttemptId): Promise<DesktopAccountView>
+  cancel(id: SignInAttemptId): Promise<AccountView>
   /** @param client - this window's identity. @returns state after local sign-out. */
-  signOut(client: AccountClientMetadata): Promise<DesktopAccountView>
+  signOut(client: AccountClientMetadata): Promise<AccountView>
   /**
    * @param listener - state recipient.
    * @param failed - stream failure recipient.
@@ -147,7 +71,7 @@ export interface DesktopAccountBackend {
    * @returns stream disposer.
    */
   watch(
-    listener: (state: DesktopAccountView) => void, failed: () => void, expired: () => void,
+    listener: (state: AccountView) => void, failed: () => void, expired: () => void,
     onAnalyticsEnabledChanged?: (enabled: boolean) => void,
   ): () => void
 }
@@ -156,11 +80,11 @@ export interface DesktopAccountBackend {
  * Connect native account operations to the standard authenticated Web backend.
  * @param origin - Host Web origin.
  * @param invoke - validated unary RPC caller.
- * @param cookies - Electron session cookie reader.
+ * @param cookie - Host authentication Cookie header for the account WebSocket.
  * @returns account operations; watch callers own their subscriptions.
  */
-export function desktopAccountBackend(origin: string, invoke: AccountInvoke, cookies: () => Promise<string>): DesktopAccountBackend {
-  const call = async (method: string, args: Record<string, unknown> = {}): Promise<DesktopAccountView> =>
+export function desktopAccountBackend(origin: string, invoke: AccountInvoke, cookie: string): DesktopAccountBackend {
+  const call = async (method: string, args: Record<string, unknown> = {}): Promise<AccountView> =>
     accountView(await invoke({ namespace: 'account', method, args }))
   return {
     state: () => call('getState'),
@@ -174,34 +98,38 @@ export function desktopAccountBackend(origin: string, invoke: AccountInvoke, coo
         const streamId = randomUUID()
         const expiryStreamId = randomUUID()
         const analyticsPolicyStreamId = randomUUID()
-        void cookies().then((cookie) => {
-          if (closed) return
-          const url = new URL(REMOTE_STREAM_MUX_PATH, origin)
-          url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-          socket = new WebSocket(url, { headers: { cookie, origin }, maxPayload: 65_536 })
-          socket.on('open', () => {
-            if (onAnalyticsEnabledChanged !== undefined) socket?.send(JSON.stringify({ type: 'open', streamId: analyticsPolicyStreamId, endpoint: 'productAnalytics/watchPolicy', payload: { args: {} } }))
-            socket?.send(JSON.stringify({ type: 'open', streamId: expiryStreamId, endpoint: 'account/watchExpiry', payload: { args: {} } }))
-            socket?.send(JSON.stringify({ type: 'open', streamId, endpoint: 'account/watch', payload: { args: {} } }))
-          })
-          socket.on('message', (data) => {
-            try {
-              const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)
-              const frame = parseRemoteStreamServerMessage(bytes.toString('utf8'))
-              if (frame.streamId === analyticsPolicyStreamId) {
-                if (frame.type === 'item' && typeof frame.value === 'boolean') onAnalyticsEnabledChanged?.(frame.value)
-                else onAnalyticsEnabledChanged?.(false)
-                return
+        const url = new URL(REMOTE_STREAM_MUX_PATH, origin)
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        socket = new WebSocket(url, { headers: { cookie, origin }, maxPayload: 65_536 })
+        socket.on('open', () => {
+          if (onAnalyticsEnabledChanged !== undefined) socket?.send(JSON.stringify({ type: 'open', streamId: analyticsPolicyStreamId, endpoint: 'productAnalytics/watchPolicy', payload: { args: {} } }))
+          socket?.send(JSON.stringify({ type: 'open', streamId: expiryStreamId, endpoint: 'account/watchExpiry', payload: { args: {} } }))
+          socket?.send(JSON.stringify({ type: 'open', streamId, endpoint: 'account/watch', payload: { args: {} } }))
+        })
+        socket.on('message', (data) => {
+          try {
+            const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)
+            const frame = parseRemoteStreamServerMessage(bytes.toString('utf8'))
+            if (frame.streamId === analyticsPolicyStreamId) {
+              if (frame.type === 'item' && typeof frame.value === 'boolean') onAnalyticsEnabledChanged?.(frame.value)
+              else onAnalyticsEnabledChanged?.(false)
+              return
+            }
+            if (frame.streamId === expiryStreamId && frame.type === 'item' && frame.value === 'session-expired') { expired(); return }
+            if (frame.streamId !== streamId) throw new Error('desktop account: unexpected stream')
+            if (frame.type === 'item') {
+              const update = frame.value
+              if (typeof update !== 'object' || update === null || !('type' in update)
+                || (update.type !== 'snapshot' && update.type !== 'credentials-changed') || !('state' in update)) {
+                throw new Error('desktop account: invalid stream update')
               }
-              if (frame.streamId === expiryStreamId && frame.type === 'item' && frame.value === 'session-expired') { expired(); return }
-              if (frame.streamId !== streamId) throw new Error('desktop account: unexpected stream')
-              if (frame.type === 'item') listener(accountView(frame.value))
-              else socket?.close()
-            } catch { socket?.close() }
-          })
-          socket.on('error', () => { socket?.close() })
-          socket.on('close', () => { if (!closed) { onAnalyticsEnabledChanged?.(false); failed(); retry = setTimeout(connect, 1000) } })
-        }).catch(() => { if (!closed) { onAnalyticsEnabledChanged?.(false); failed(); retry = setTimeout(connect, 1000) } })
+              listener(accountView(update.state))
+            }
+            else socket?.close()
+          } catch { socket?.close() }
+        })
+        socket.on('error', () => { socket?.close() })
+        socket.on('close', () => { if (!closed) { onAnalyticsEnabledChanged?.(false); failed(); retry = setTimeout(connect, 1000) } })
       }
       connect()
       return () => { closed = true; onAnalyticsEnabledChanged?.(false); clearTimeout(retry); socket?.close() }

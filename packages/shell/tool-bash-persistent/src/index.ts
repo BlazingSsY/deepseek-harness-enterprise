@@ -9,10 +9,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { truncateWithoutSplittingSurrogatePair } from '@deepseek-ai/dsh-output-retention'
+import { TerminalError } from '@deepseek-ai/dsh-terminal'
 import type { TerminalReadResult, TerminalSessionId } from '@deepseek-ai/dsh-terminal'
 import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
-import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 
 // TODO: Replace the file-search advice; arbitrary command output need not come from a searchable file.
 const TRUNCATED_MESSAGE = '<response clipped><NOTE>To save on context only part of this file has been shown to you. You should retry this tool after you have searched inside the file with `grep -n` in order to find the line numbers of what you are looking for.</NOTE>'
@@ -34,19 +34,6 @@ interface ResolvedConfig {
   timeoutMs: number
   maxOutputChars: number
   description: string
-  requireApprovalPerCommand: boolean
-}
-
-type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
-
-interface ApprovalServiceView {
-  request(req: {
-    readonly agent: Agent
-    readonly toolName: string
-    readonly callId?: ToolExecution['callId']
-    readonly reason?: string
-    readonly signal?: AbortSignal
-  }): Promise<ApprovalOutcome>
 }
 
 interface CommandMarkers {
@@ -292,7 +279,7 @@ function persistentShells(ctx: Context, config: ResolvedConfig): PersistentShell
         })
         const result = await setup.done
         if (result.sessionStatus.kind === 'exited' || result.waitReason === 'timeout') {
-          throw new Error('persistent bash shell did not accept initialization')
+          throw new TerminalError('persistent bash shell did not accept initialization', 'INIT_REJECTED')
         }
         return spawned.sessionId
       } catch (error: unknown) {
@@ -406,43 +393,6 @@ async function executeCommand(
   }
 }
 
-/* jscpd:ignore-start -- deliberate mirror of tool-bash's per-command approval sequence without adding a user-approval dependency. */
-/**
- * Require interactive per-command approval before starting or writing to a
- * persistent bash session when `requireApprovalPerCommand` is enabled.
- */
-async function approvePersistentBashCommand(
-  ctx: Context,
-  exec: ToolExecution,
-  command: string,
-): Promise<void> {
-  const approval = ctx.get('approval') as ApprovalServiceView | undefined
-  if (approval === undefined) {
-    throw new Error('bash command execution requires approval, but no approval service is composed')
-  }
-  if (exec.agent === undefined) {
-    throw new Error('bash command execution requires approval, but the call has no agent to route it through')
-  }
-  const outcome = await approval.request({
-    agent: exec.agent,
-    toolName: 'bash',
-    callId: exec.callId,
-    reason: command,
-    signal: exec.signal,
-  })
-  switch (outcome) {
-    case 'allowed-once': return
-    case 'rejected': throw new Error('the user rejected executing this bash command; it stays denied, so stop and explain instead of working around it')
-    case 'cancelled': throw new Error('approval for executing this bash command was cancelled')
-    case 'unavailable': throw new Error('bash command execution requires approval, but no approval channel is available')
-    default: {
-      const unexpected: never = outcome
-      throw new Error(`unexpected approval outcome: ${String(unexpected)}`)
-    }
-  }
-}
-/* jscpd:ignore-end */
-
 /**
  * Register the model-facing persistent `bash` tool.
  * @param ctx - plugin context carrying tools and the owner-scoped PTY service.
@@ -479,21 +429,11 @@ function registerPersistentBash(ctx: Context, config: ResolvedConfig): void {
       render: (_args, value) => [{ type: 'text', text: value }],
     },
     async execute(args, exec) {
-      if (args.command.trim().length === 0) throw new Error('command must be a non-empty string')
-      const needsApproval = config.requireApprovalPerCommand && exec.agent?.session.header.origin !== 'subagent'
+      if (args.command.trim().length === 0) throw new ToolArgsError(['command must be a non-empty string'])
       const owner = exec.agent
-      if (owner === undefined) {
-        if (needsApproval) await approvePersistentBashCommand(ctx, exec, args.command)
-        throw new Error('bash requires an owning agent session')
-      }
+      if (owner === undefined) throw new ToolContextUnavailableError('bash requires an owning agent session')
       return serialized(owner, async () => {
-        // A function read keeps the flag honest for flow analysis: approval awaits can flip it.
-        const isAborted = (): boolean => exec.signal.aborted
-        if (isAborted()) return '' // ToolRuntime publishes ABORTED after settlement.
-        if (needsApproval) {
-          await approvePersistentBashCommand(ctx, exec, args.command)
-          if (isAborted()) return '' // ToolRuntime publishes ABORTED after settlement.
-        }
+        if (exec.signal.aborted) return '' // ToolRuntime publishes ABORTED after settlement.
         return executeCommand(ctx, shells, owner, args.command, config, exec.signal)
       })
     },
@@ -514,12 +454,6 @@ export interface Config {
   maxOutputChars?: number
   /** Model-facing tool description; deployments may describe their environment. */
   description?: string
-  /**
-   * Require interactive `ctx.approval.request()` confirmation before executing
-   * each shell command when not running inside a delegated subagent session
-   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
-   */
-  requireApprovalPerCommand?: boolean
 }
 
 /** Runtime configuration schema for the persistent Bash tool. */
@@ -528,7 +462,6 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().default(300_000),
   maxOutputChars: z.number().default(16_000),
   description: z.string().default(DEFAULT_DESCRIPTION),
-  requireApprovalPerCommand: z.boolean().default(false),
 })
 
 /** Register one owner-scoped persistent `bash` tool. */
@@ -538,7 +471,6 @@ export function apply(ctx: Context, config: Config): void {
     timeoutMs: config.timeoutMs ?? 300_000,
     maxOutputChars: config.maxOutputChars ?? 16_000,
     description: config.description ?? DEFAULT_DESCRIPTION,
-    requireApprovalPerCommand: config.requireApprovalPerCommand ?? false,
   }
   if (resolved.backendType.trim().length === 0) {
     throw new Error('tool-bash-persistent: backendType must be non-empty')

@@ -14,10 +14,11 @@
 - [`dsh`](#dsh)
 - [`dsh plugin`](#dsh-plugin)
 - [`dsh acp`](#dsh-acp)
-- [`dsh enterprise-server`](#dsh-enterprise-server)
+- [`dsh cua-mcp`](#dsh-cua-mcp)
 - [`dsh headless`](#dsh-headless)
 - [`dsh sdk`](#dsh-sdk)
 - [`dsh sdk-minimal`](#dsh-sdk-minimal)
+- [`dsh sdk-preset`](#dsh-sdk-preset)
 - [`dsh web`](#dsh-web)
 
 <a id="dsh"></a>
@@ -29,8 +30,8 @@
 Usage: dsh [--profile] <name> [options] [app-args...]
        dsh plugin --profile <name> <pnpm-args...>
 
-dsh: boot a JZ Harness profile — an ordered stack of plugin-bundle patch layers
-under your own overrides.
+dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch
+layers under your own overrides.
 
 Arguments:
   args                           arguments for the booted profile's app (see:
@@ -100,23 +101,23 @@ Example:
 
 ```
 
-<a id="dsh-enterprise-server"></a>
-## `dsh enterprise-server`
+<a id="dsh-cua-mcp"></a>
+## `dsh cua-mcp`
 
-调用方式: `dsh enterprise-server --help`, `dsh --profile enterprise-server --help`
+调用方式: `dsh cua-mcp --help`, `dsh --profile cua-mcp --help`
 
 ```text
-Usage: dsh --profile enterprise-server [options]
+Usage: dsh --profile cua-mcp [options]
 
-Serve the SQLite-backed enterprise server on its configured listener.
+Serve DeepSeek Harness Computer Use to an MCP client over stdio.
 
 Options:
-  -h, --help  show this help
+  -h, --help  display help for command
 
 Examples:
-  dsh enterprise-server                        serve with environment-provided settings
-  DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=... dsh enterprise-server
-                                              first start initializes the enterprise database
+  dsh --profile cua-mcp                          serve one MCP client until it closes stdin
+  DSH_CUA_CONSENT=allow dsh --profile cua-mcp    grant application access without a human
+  DSH_CUA_WORKSPACE=/work dsh --profile cua-mcp  start programs in /work and let them write there
 
 ```
 
@@ -190,6 +191,24 @@ Options:
 
 Example:
   dsh --profile sdk-minimal     serve one SDK runtime until its client disconnects
+
+```
+
+<a id="dsh-sdk-preset"></a>
+## `dsh sdk-preset`
+
+调用方式: `dsh sdk-preset --help`, `dsh --profile sdk-preset --help`
+
+```text
+Usage: dsh --profile sdk-preset [options]
+
+Serve DeepSeek Harness SDK clients over stdio JSON-RPC.
+
+Options:
+  -h, --help  show this help
+
+Example:
+  dsh --profile sdk-preset     serve one SDK runtime until its client disconnects
 
 ```
 

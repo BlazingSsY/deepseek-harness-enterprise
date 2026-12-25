@@ -6,9 +6,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { mkdir, stat } from 'node:fs/promises'
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import z from '@deepseek-ai/schemastery'
+import pLimit, { type LimitFunction } from 'p-limit'
+import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { DomainGlobal, KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { WorkspaceEntity } from './entity.ts'
@@ -18,10 +21,10 @@ export { WorkspaceMoveInvalidError } from './entity.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize } from './paths.ts'
 import { workspaceDomainSpec } from './spec.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
-import type { ArchivedSessionInfo, SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
+import type { SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
 
 export type {
-  ArchivedSessionInfo, SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
+  SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
 } from './types.ts'
 export { workspaceDomainState, workspaceRecord, workspaceDomainSpec } from './spec.ts'
 export type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
@@ -82,38 +85,27 @@ export class WorkspaceArchivedSessionPinError extends Error {
   }
 }
 
-/** Permanent deletion named a session that is not in the archived set. */
-export class WorkspaceNotArchivedError extends Error {
-  /**
-   * @param sessionId - The session that is not archived.
-   */
-  constructor(readonly sessionId: SessionId) {
-    super(`cannot delete session '${sessionId}': only archived sessions may be permanently deleted`)
-    this.name = 'WorkspaceNotArchivedError'
-  }
+/** One active member that refused {@link WorkspaceRegistry.archiveAllSessions}. */
+export interface ActiveWorkspaceSession {
+  readonly sessionId: SessionId
+  /** Activity the `workspace/session-activity` providers reported, in listener order. */
+  readonly activity: readonly SessionActivity[]
 }
 
-/** Restoring an archived session named a target workspace that does not exist. */
-export class WorkspaceRestoreTargetUnknownError extends Error {
+/**
+ * An archiveAllSessions request found at least one member that a
+ * `workspace/session-activity` listener reported active. Nothing was written;
+ * `sessions` lists every active member with what must stop first.
+ */
+export class WorkspaceActiveSessionsError extends Error {
   /**
-   * @param workspaceId - Missing target workspace id.
+   * @param workspaceId - The Workspace whose Sessions were requested.
+   * @param sessions - Every active member, in Workspace order.
    */
-  constructor(readonly workspaceId: WorkspaceId) {
-    super(`cannot restore archived session: workspace '${workspaceId}' does not exist`)
-    this.name = 'WorkspaceRestoreTargetUnknownError'
-  }
-}
-
-/** Permanent deletion named a session id unsafe for physical storage paths. */
-export class WorkspaceInvalidSessionIdError extends Error {
-  /**
-   * @param sessionId - The rejected session id.
-   * @param message - Underlying path-safety refusal.
-   * @param options - Original storage error.
-   */
-  constructor(readonly sessionId: SessionId, message: string, options?: ErrorOptions) {
-    super(message, options)
-    this.name = 'WorkspaceInvalidSessionIdError'
+  constructor(readonly workspaceId: WorkspaceId, readonly sessions: readonly ActiveWorkspaceSession[]) {
+    super(`cannot archive the sessions of workspace '${workspaceId}': `
+      + `${String(sessions.length)} session(s) are active (${sessions.map(entry => entry.sessionId).join(', ')})`)
+    this.name = 'WorkspaceActiveSessionsError'
   }
 }
 
@@ -131,11 +123,6 @@ export class WorkspaceOrderInvalidError extends Error {
 
 /** The session an archive request is about to write into the archive set. */
 export interface SessionActivityRequest {
-  readonly sessionId: SessionId
-}
-
-/** The session whose durable log is about to be permanently deleted. */
-export interface SessionEvictionRequest {
   readonly sessionId: SessionId
 }
 
@@ -186,15 +173,34 @@ declare module '@deepseek-ai/cordis' {
      */
     'workspace/session-stop'(request: SessionActivityRequest): Promise<void> | void
     /**
-     * Release all resident in-memory Agent and Session state for one Session
-     * whose persisted log is about to be permanently deleted. Providers must
-     * dispose live instances and derived caches; a rejection aborts the
-     * deletion before any artifact is removed.
-     * @param request - the session about to be permanently deleted.
+     * Admit optional follow-up work after durable archival and any stop requests.
+     * Dispatched inside the registry's write queue: a listener registers its work
+     * and returns, and runs the work and any unbounded I/O afterwards. Listener
+     * failures are logged without undoing archival. Listeners own and drain their background work.
+     * @param request - newly archived Session; repeated archive requests do not dispatch.
      * @mode parallel
      */
-    'workspace/session-evict'(request: SessionEvictionRequest): Promise<void> | void
+    'workspace/session-archived'(request: SessionActivityRequest): Promise<void> | void
+    /**
+     * Cancel or settle archive follow-up work before making a Session available again.
+     * A rejection retains the archived state.
+     * @param request - Session about to leave the archive set.
+     * @mode parallel
+     */
+    'workspace/session-unarchiving'(request: SessionActivityRequest): Promise<void> | void
   }
+}
+
+/** Default maximum Session cwd resolutions in flight while indexing headers. */
+const DEFAULT_INDEX_CONCURRENCY = 4
+
+/** Workspace registry deployment policy. */
+export interface Config {
+  /**
+   * Maximum Session cwd resolutions (`realpath` and `stat`) in flight while the
+   * registry indexes Session headers. Defaults to 4.
+   */
+  readonly indexConcurrency?: number
 }
 
 interface BootstrapGroup {
@@ -203,18 +209,33 @@ interface BootstrapGroup {
   readonly newestAt: number
 }
 
-/** Extract the latest normalized title from a live or stored event log. */
-function sessionTitleOf(events: readonly SessionEvent[]): string {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    /* v8 ignore next -- index is bounded by the loop condition. */
-    if (event === undefined) continue
-    const type: string = event.type
-    if (type !== 'session/title') continue
-    const data = (event as { readonly data?: { readonly title?: unknown } }).data
-    if (typeof data?.title === 'string' && data.title.trim() !== '') return data.title
+/** How a header's cwd enters the header index. */
+type SessionCwd =
+  | { readonly status: 'directory'; readonly path: string }
+  | { readonly status: 'invalid'; readonly reason: string; readonly missing: boolean }
+
+/** The index entry of a header without a cwd. */
+const NO_CWD: SessionCwd = { status: 'invalid', reason: 'header has no cwd', missing: false }
+
+/**
+ * Canonicalize one Session cwd. Resolution never rejects: a fully qualified
+ * cwd that fails with `ENOENT` is `missing`, which keeps an existing account.
+ */
+async function resolveSessionCwd(cwd: string): Promise<SessionCwd> {
+  try {
+    const path = await realpathNormalize(cwd)
+    if (!(await stat(path)).isDirectory()) {
+      return { status: 'invalid', reason: `cwd '${cwd}' is not a directory`, missing: false }
+    }
+    return { status: 'directory', path }
+  } catch (error) {
+    return {
+      status: 'invalid',
+      reason: `cwd '${cwd}' does not resolve`,
+      missing: fullyQualifiedWorkspacePath(cwd)
+        && error instanceof Error && 'code' in error && error.code === 'ENOENT',
+    }
   }
-  return ''
 }
 
 const sameIds = (left: readonly WorkspaceId[], right: readonly WorkspaceId[]): boolean =>
@@ -233,9 +254,15 @@ const compareHeaders = (left: SessionHeader, right: SessionHeader): number =>
 export class WorkspaceRegistry extends Service {
   static inject = ['storageDomain', 'sessionPersistence']
 
+  static Config: z<Config, Required<Config>> = z.object({
+    indexConcurrency: z.natural().min(1).default(DEFAULT_INDEX_CONCURRENCY),
+  })
+
   private table?: KvTable<WorkspaceId, WorkspaceRecord>
   private global?: DomainGlobal<WorkspaceDomainState>
   private state?: WorkspaceDomainState
+  /** Bounds Session cwd resolutions across concurrent header indexing. */
+  private readonly indexLimit: LimitFunction
   private readonly entities = new Map<WorkspaceId, WorkspaceEntity>()
   private readonly headers = new Map<SessionId, SessionHeader>()
   private readonly sessionPaths = new Map<SessionId, string>()
@@ -246,13 +273,15 @@ export class WorkspaceRegistry extends Service {
   private readonly host: WorkspaceEntityHost = {
     table: () => this.requireTable(),
     candidateMatches: (id, path) => this.sessionPaths.get(id) === path || this.missingSessionPaths.has(id),
-    ownedElsewhere: (id, workspaceId) => {
-      for (const entity of this.entities.values()) {
-        if (entity.id !== workspaceId && entity.accountsSession(id)) return true
-      }
-      return false
-    },
     readSessionHeader: id => this.readSessionHeader(id),
+    sessionHeader: (id) => {
+      const header = this.headers.get(id)
+      /* v8 ignore next 3 -- every path that admits a candidate indexes its header first. */
+      if (header === undefined) {
+        throw new Error(`workspace member '${id}' has no indexed session header`)
+      }
+      return header
+    },
     rememberSessionPath: (id, path) => {
       this.sessionPaths.set(id, path)
       this.missingSessionPaths.delete(id)
@@ -260,8 +289,13 @@ export class WorkspaceRegistry extends Service {
     },
   }
 
-  constructor(ctx: Context) {
+  /**
+   * @param ctx - the owning plugin context.
+   * @param config - header indexing deployment policy.
+   */
+  constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'workspaceRegistry')
+    this.indexLimit = pLimit(WorkspaceRegistry.Config(config).indexConcurrency)
   }
 
   /** Open the domain, finish bootstrap when required, and rebuild the ordered cache. */
@@ -429,7 +463,7 @@ export class WorkspaceRegistry extends Service {
    * resolves without writing, asking, or stopping.
    * @param sessionId - The session to archive.
    * @param options - Whether running work is stopped instead of refusing.
-   * @returns resolution after durability and, with `stopActivity`, after every stop request was issued.
+   * @returns resolution after durability, any stop requests, and follow-up admission.
    */
   archiveSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promise<void> {
     return this.enqueueOperation(async () => {
@@ -452,6 +486,47 @@ export class WorkspaceRegistry extends Service {
         pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
       })
       if (options.stopActivity === true) await this.stopSessionActivity(sessionId)
+      await this.admitArchiveFollowUp(sessionId)
+    })
+  }
+
+  /**
+   * Archive every unarchived Session the Workspace accounts, in one durable
+   * write that also drops those Sessions' pins. Archived members, the Workspace
+   * itself, and every accounting slot stay as they are, so each Session can be
+   * unarchived individually back to its position. The
+   * `workspace/session-activity` waterfall is asked once per candidate; when
+   * any candidate is active the call rejects with
+   * {@link WorkspaceActiveSessionsError} and writes nothing. A later Workspace
+   * deletion leaves the archive set unchanged.
+   * @param workspaceId - The Workspace whose Sessions are archived.
+   * @returns the newly archived Session ids in Workspace order (empty when none
+   *   remained), or `undefined` when no Workspace has that id.
+   */
+  archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[] | undefined> {
+    return this.enqueueOperation(async () => {
+      const entity = this.entities.get(workspaceId)
+      if (entity === undefined) return undefined
+      const archived = new Set(this.requireState().archivedSessionIds)
+      const candidates = entity.sessionIds.filter(id => !archived.has(id))
+      if (candidates.length === 0) return []
+      const active: ActiveWorkspaceSession[] = []
+      for (const sessionId of candidates) {
+        const activity = await this.ctx.waterfall(
+          'workspace/session-activity', { sessionId }, () => Promise.resolve([]),
+        )
+        if (activity.length > 0) active.push({ sessionId, activity })
+      }
+      if (active.length > 0) throw new WorkspaceActiveSessionsError(workspaceId, active)
+      const state = this.requireState()
+      const added = new Set(candidates)
+      await this.setState({
+        ...state,
+        archivedSessionIds: [...state.archivedSessionIds, ...candidates],
+        pinnedSessionIds: state.pinnedSessionIds.filter(id => !added.has(id)),
+      })
+      await Promise.all(candidates.map(sessionId => this.admitArchiveFollowUp(sessionId)))
+      return candidates
     })
   }
 
@@ -471,153 +546,10 @@ export class WorkspaceRegistry extends Service {
       // check-then-write pair cannot interleave with a concurrent archive.
       const state = this.requireState()
       if (!state.archivedSessionIds.includes(sessionId)) return
+      await this.ctx.parallel('workspace/session-unarchiving', { sessionId })
       await this.setState({
         ...state,
         archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
-      })
-    })
-  }
-
-  /**
-   * List every archived session with its log-backed title, activity timestamp,
-   * and live-workspace ownership facts. Orphaned archives created by a deleted
-   * workspace remain listed with `workspaceExists: false`.
-   * @returns detached archived-session rows, newest activity first.
-   */
-  async listArchivedSessions(): Promise<readonly ArchivedSessionInfo[]> {
-    const workspaces = this.list()
-    const items: ArchivedSessionInfo[] = []
-    for (const sessionId of this.archivedSessionIds) {
-      const workspace = workspaces.find(candidate => candidate.sessionIds.includes(sessionId))
-      const live = this.ctx.get('sessions')?.get(sessionId)
-      let header: SessionHeader | undefined
-      let events: readonly SessionEvent[] = []
-      if (live !== undefined) {
-        header = live.header
-        events = await live.events()
-      } else {
-        try {
-          const snapshot = await this.ctx.sessionPersistence.stat(sessionId)
-          header = snapshot?.header
-          if (header !== undefined) {
-            const handle = await this.ctx.sessionPersistence.open(sessionId, 'read')
-            try {
-              events = (await handle.read()).events
-            } finally {
-              await handle.close()
-            }
-          }
-        } catch (error: unknown) {
-          this.ctx.logger.warn(`workspace: reading archived session '${sessionId}' failed: ${String(error)}`)
-        }
-      }
-      const last = events.length === 0 ? undefined : events[events.length - 1]
-      items.push({
-        sessionId,
-        title: sessionTitleOf(events),
-        createdAt: header?.createdAt ?? 0,
-        updatedAt: Math.max(header?.createdAt ?? 0, last?.time ?? 0),
-        ...(workspace === undefined
-          ? {}
-          : {
-            workspaceId: workspace.id,
-            workspaceTitle: workspace.title,
-            workspacePath: workspace.path,
-          }),
-        workspaceExists: workspace !== undefined,
-      })
-    }
-    return items.sort((left, right) =>
-      right.updatedAt - left.updatedAt
-      || String(left.sessionId).localeCompare(String(right.sessionId)))
-  }
-
-  /**
-   * Permanently delete archived sessions from durable indexes and persistence
-   * storage. Every requested id must already be archived; active turn and
-   * background activity stops first, then each backend artifact is removed and
-   * workspace/archive/pin accounting drops the id atomically in registry order.
-   * @param sessionIds - Archived session ids to delete.
-   * @returns the unique deleted ids in request order.
-   */
-  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<readonly SessionId[]> {
-    return this.enqueueOperation(async () => {
-      const unique = [...new Set(sessionIds)]
-      if (unique.length === 0) return []
-      const state = this.requireState()
-      for (const sessionId of unique) {
-        if (!state.archivedSessionIds.includes(sessionId)) {
-          throw new WorkspaceNotArchivedError(sessionId)
-        }
-      }
-      for (const sessionId of unique) await this.stopSessionActivity(sessionId)
-      for (const sessionId of unique) {
-        await this.ctx.parallel('workspace/session-evict', { sessionId })
-      }
-      for (const sessionId of unique) {
-        try {
-          await this.ctx.sessionPersistence.delete(sessionId)
-        } catch (error: unknown) {
-          if (error instanceof Error
-            && (error.name === 'SessionPersistenceInvalidSessionIdError'
-              || error.name === 'SessionPersistencePathEscapeError')) {
-            throw new WorkspaceInvalidSessionIdError(sessionId, error.message, { cause: error })
-          }
-          throw error
-        }
-      }
-      for (const sessionId of unique) {
-        for (const entity of this.entities.values()) {
-          if (entity.accountsSession(sessionId)) await entity.detachSession(sessionId)
-        }
-        this.headers.delete(sessionId)
-        this.sessionPaths.delete(sessionId)
-        this.missingSessionPaths.delete(sessionId)
-        this.invalidSessionPaths.delete(sessionId)
-      }
-      const deleted = new Set(unique)
-      const current = this.requireState()
-      await this.setState({
-        ...current,
-        archivedSessionIds: current.archivedSessionIds.filter(id => !deleted.has(id)),
-        pinnedSessionIds: current.pinnedSessionIds.filter(id => !deleted.has(id)),
-      })
-      return unique
-    })
-  }
-
-  /**
-   * Restore one archived session durably. With `targetWorkspaceId`, the session
-   * is moved to that live workspace's account (including orphaned archives
-   * whose original directory differs); without one, its existing account slot
-   * is retained. The session must be archived when a target workspace is named.
-   * @param sessionId - The archived session to restore.
-   * @param targetWorkspaceId - Optional live workspace that should own the restored session.
-   * @returns resolution after durability.
-   */
-  restoreArchivedSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void> {
-    return this.enqueueOperation(async () => {
-      const target = targetWorkspaceId === undefined ? undefined : this.entities.get(targetWorkspaceId)
-      if (targetWorkspaceId !== undefined && target === undefined) {
-        throw new WorkspaceRestoreTargetUnknownError(targetWorkspaceId)
-      }
-      const state = this.requireState()
-      if (!state.archivedSessionIds.includes(sessionId)) {
-        if (target !== undefined) throw new WorkspaceNotArchivedError(sessionId)
-        return
-      }
-      if (target !== undefined) {
-        for (const entity of this.entities.values()) {
-          if (entity.id !== target.id && entity.sessionIds.includes(sessionId)) {
-            await entity.detachSession(sessionId)
-          }
-        }
-        await target.adoptSession(sessionId)
-      }
-      const current = this.requireState()
-      await this.setState({
-        ...current,
-        archivedSessionIds: current.archivedSessionIds.filter(id => id !== sessionId),
       })
     })
   }
@@ -691,6 +623,15 @@ export class WorkspaceRegistry extends Service {
     return this.headers.has(id)
   }
 
+  /** Dispatch `workspace/session-archived` for a newly archived Session; a listener failure is logged without undoing archival. */
+  private async admitArchiveFollowUp(sessionId: SessionId): Promise<void> {
+    try {
+      await this.ctx.parallel('workspace/session-archived', { sessionId })
+    } catch (error) {
+      this.ctx.logger.warn('Session archived, but archive follow-up admission failed: %s', error)
+    }
+  }
+
   /** Request every provider's stop; a failing provider is logged, never a reason to keep the session visible. */
   private async stopSessionActivity(sessionId: SessionId): Promise<void> {
     try {
@@ -728,7 +669,7 @@ export class WorkspaceRegistry extends Service {
     const workspaceName = title ?? defaultWorkspaceTitle(canonical)
     const table = this.requireTable()
     const state = this.requireState()
-    const id = WorkspaceId(randomUUID())
+    const id = brandString<WorkspaceId>(randomUUID())
     const now = new Date().toISOString()
     const record: WorkspaceRecord = {
       path: canonical,
@@ -892,7 +833,7 @@ export class WorkspaceRegistry extends Service {
           .map(header => header.id)
           .filter(sessionId => !accounted.has(sessionId))
         if (sessionIds.length === 0) continue
-        id = WorkspaceId(randomUUID())
+        id = brandString<WorkspaceId>(randomUUID())
         const createdAt = new Date(group.newestAt).toISOString()
         const record: WorkspaceRecord = {
           path: group.path,
@@ -1013,33 +954,37 @@ export class WorkspaceRegistry extends Service {
     await this.indexHeaders(headers)
   }
 
+  /**
+   * Index headers in order. Each distinct cwd resolves once per call, so the
+   * index observes one filesystem state per directory; nothing is retained
+   * after the call.
+   */
   private async indexHeaders(headers: readonly SessionHeader[]): Promise<void> {
-    for (const header of headers) await this.indexHeader(header)
+    const resolutions = new Map<string, Promise<SessionCwd>>()
+    const resolutionOf = (cwd: string): Promise<SessionCwd> => {
+      let resolution = resolutions.get(cwd)
+      if (resolution === undefined) {
+        resolution = this.indexLimit(() => resolveSessionCwd(cwd))
+        resolutions.set(cwd, resolution)
+      }
+      return resolution
+    }
+    const indexed = await Promise.all(headers.map(async header =>
+      [header, header.cwd === undefined ? NO_CWD : await resolutionOf(header.cwd)] as const))
+    for (const [header, cwd] of indexed) this.indexHeader(header, cwd)
   }
 
-  private async indexHeader(header: SessionHeader): Promise<void> {
+  private indexHeader(header: SessionHeader, cwd: SessionCwd): void {
     this.headers.set(header.id, header)
     this.sessionPaths.delete(header.id)
     this.missingSessionPaths.delete(header.id)
-    if (header.cwd === undefined) {
-      this.invalidSessionPaths.set(header.id, 'header has no cwd')
+    if (cwd.status === 'directory') {
+      this.sessionPaths.set(header.id, cwd.path)
+      this.invalidSessionPaths.delete(header.id)
       return
     }
-    try {
-      const path = await realpathNormalize(header.cwd)
-      if (!(await stat(path)).isDirectory()) {
-        this.invalidSessionPaths.set(header.id, `cwd '${header.cwd}' is not a directory`)
-        return
-      }
-      this.sessionPaths.set(header.id, path)
-      this.invalidSessionPaths.delete(header.id)
-    } catch (error) {
-      if (fullyQualifiedWorkspacePath(header.cwd)
-        && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        this.missingSessionPaths.add(header.id)
-      }
-      this.invalidSessionPaths.set(header.id, `cwd '${header.cwd}' does not resolve`)
-    }
+    if (cwd.missing) this.missingSessionPaths.add(header.id)
+    this.invalidSessionPaths.set(header.id, cwd.reason)
   }
 
   /** Every stored session's header, projected from the persistence snapshot listing. */
@@ -1057,9 +1002,8 @@ export class WorkspaceRegistry extends Service {
   private reportFilteredCandidates(): void {
     for (const entity of this.entities.values()) {
       const record = this.requireTable().get(entity.id) as WorkspaceRecord
-      const adopted = new Set(record.adoptedSessionIds ?? [])
       for (const sessionId of record.sessionIds) {
-        if (adopted.has(sessionId) || this.host.candidateMatches(sessionId, record.path)) continue
+        if (this.host.candidateMatches(sessionId, record.path)) continue
         const path = this.sessionPaths.get(sessionId)
         const reason = this.invalidSessionPaths.get(sessionId)
           ?? (this.headers.has(sessionId)

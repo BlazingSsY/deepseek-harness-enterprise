@@ -1,7 +1,5 @@
 /** Host Workspace Remote owner: explicit commands and reconnect-safe state. */
 
-import { mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -12,14 +10,13 @@ import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
 import type {
-  WorkspaceArchivedSessionsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
-  WorkspaceDeleteArchivedSessionsRequest,
-  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
@@ -44,8 +41,6 @@ export interface Config {
   documentsDirectory?: string
   /** Maximum duration of the operating system's Documents lookup. */
   documentsLookupTimeoutMs?: number
-  /** Optional containment root for hosted mode; also read from `DSH_WORKSPACE_ROOT`. */
-  workspaceRoot?: string
 }
 
 /** Directory policy after schema defaults have been applied. */
@@ -65,7 +60,6 @@ export class WorkspaceController extends TypertRemoteService {
   static Config: z<Config, ResolvedConfig> = z.object({
     documentsDirectory: z.string(),
     documentsLookupTimeoutMs: z.natural().min(1).default(10_000),
-    workspaceRoot: z.string(),
   })
 
   private readonly config: ResolvedConfig
@@ -81,7 +75,7 @@ export class WorkspaceController extends TypertRemoteService {
     ctx.typert.resources.register('workspace', { field: 'workspaceId' })
     this.config = WorkspaceController.Config(config)
     if (this.config.documentsDirectory !== undefined) validateDocumentsDirectory(this.config.documentsDirectory)
-    this.commands = new WorkspaceCommands(ctx, this.config.workspaceRoot)
+    this.commands = new WorkspaceCommands(ctx)
     this.feed = new WorkspaceFeed(ctx)
     // This package is the Loader entry for both Remote owners it hosts: the
     // directory-picking seam is abstract and never an entry itself. The child
@@ -111,12 +105,6 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('initializeDefault')
   async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined> {
     const workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
-      const fenceRoot = (this.config.workspaceRoot ?? process.env['DSH_WORKSPACE_ROOT'])?.trim()
-      if (fenceRoot) {
-        const resolvedRoot = resolve(fenceRoot)
-        await mkdir(resolvedRoot, { recursive: true })
-        return resolvedRoot
-      }
       const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
       return await defaultWorkspaceDirectory(
         this.config.documentsDirectory, AbortSignal.any([signal, timeout]),
@@ -176,18 +164,8 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
-   * List every archived Session with metadata and live Workspace ownership.
-   * @returns complete archived Session list.
-   */
-  @Remote('listArchivedSessions')
-  listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue> {
-    return this.commands.listArchivedSessions()
-  }
-
-  /**
-   * Restore one archived Session to Workspace grouping surfaces, optionally
-   * moving an orphaned archive into a live target Workspace.
-   * @param request - Session identity to unarchive and optional target Workspace.
+   * Restore one archived Session to Workspace grouping surfaces.
+   * @param request - Session identity to unarchive.
    * @returns the complete resulting archive set.
    */
   @Remote('unarchiveSession')
@@ -196,13 +174,17 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
-   * Permanently delete archived Sessions from indexes and physical storage.
-   * @param request - Archived Session identities to delete.
-   * @returns deleted ids and the complete resulting archive set.
+   * Hide every unarchived Session of one Workspace from grouping surfaces,
+   * keeping the Workspace. Refused as `workspace/sessions-active` without a
+   * write while any of them has running work.
+   * @param request - Workspace identity.
+   * @returns the complete resulting archive set and the Sessions this call archived.
    */
-  @Remote('deleteArchivedSessions')
-  deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue> {
-    return this.commands.deleteArchivedSessions(request)
+  @Remote('archiveAllSessions')
+  archiveAllSessions(
+    request: WorkspaceArchiveAllSessionsRequest,
+  ): Promise<WorkspaceArchiveAllSessionsValue> {
+    return this.commands.archiveAllSessions(request)
   }
 
   /**

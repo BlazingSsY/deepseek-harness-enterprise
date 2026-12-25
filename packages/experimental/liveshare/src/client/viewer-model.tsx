@@ -16,14 +16,14 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NS } from './locales.ts'
 import { ViewerSeat, VIEWER_SEAT_PRIORITY } from './viewer-seat.tsx'
 
 export const name = 'liveshare-viewer-model'
 
 /** Composer slot registry, the Session list, and the Remote face the model catalog comes from. */
-export const inject: readonly string[] = ['slots', 'sessions', 'remote', 'remote.session']
+export const inject: readonly string[] = ['slots', 'sessions', 'remote', 'remote.models']
 
 /** One exact model route, as the Session's own selection fold states it. */
 interface StatedModel {
@@ -69,7 +69,7 @@ interface ObservedFold {
 
 /** The Host's advisory catalog: the default route plus the display names to label it with. */
 interface Catalog {
-  readonly default: StatedModel | null
+  readonly default: StatedModel
   readonly groups: readonly CatalogGroup[]
 }
 
@@ -166,7 +166,7 @@ export function ViewerModelSeat(
         if (cancelled || value === undefined) return
         setNames(catalogNames(value.groups))
         setReasoning(catalogReasoning(value.groups))
-        setFallback(value.default ?? undefined)
+        setFallback(value.default)
       })
       .catch(() => { /* an unreadable catalog leaves the model id stated */ })
     return () => { cancelled = true }
@@ -174,7 +174,7 @@ export function ViewerModelSeat(
   // The Session's own selection wins; the Host's default speaks for a Session that has not chosen
   // one yet, which is the same answer the owner's own selector shows.
   const model = fold?.next ?? fallback
-  if (model == null) return null
+  if (model === undefined) return null
   const route = `${model.provider}/${model.model}`
   const effort = names === undefined || reasoning === undefined
     ? model.reasoningEffort
@@ -195,7 +195,7 @@ export function ViewerModelSeat(
  * @param ctx - the viewer page's root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.inject(['slots', 'sessions', 'remote', 'remote.session'], (scope: ClientContext) => {
+  ctx.inject(['slots', 'sessions', 'remote', 'remote.models'], (scope: ClientContext) => {
     scope.slots.inject('conversation.input.model', () => scope.slots.register({
       name: 'conversation.input.model',
       priority: VIEWER_SEAT_PRIORITY,
@@ -203,7 +203,7 @@ export function apply(ctx: ClientContext): void {
       inject: (sessionId: SessionId) => ({
         selection: scope.sessions.binding(sessionId)?.session.projections.faceOf('modelSelection'),
         catalog: async () => {
-          const response = await scope.remote.session.modelCatalog() as {
+          const response = await scope.remote.models.catalog() as {
             readonly ok: boolean
             readonly value: Catalog
           }

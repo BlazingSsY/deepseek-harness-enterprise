@@ -67,15 +67,9 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 
 ### 失败与恢复
 
-失败会抛出 `WebError`，其中包含可供程序路由的错误码：`WEB_INVALID_URL`、`WEB_BLOCKED_URL`、`WEB_FETCH_TOO_LARGE`、`WEB_FETCH_TIMEOUT`、`WEB_REDIRECT_BLOCKED`、`WEB_UNSUPPORTED_CONTENT_TYPE`、`WEB_ABORTED` 或 `WEB_PROVIDER_ERROR`。`WEB_UNSUPPORTED_CONTENT_TYPE` 涵盖不支持的媒体类型、不支持的 charset 声明，以及畸形声明恢复过程中遇到的非法 UTF-8。直接调用方可以按错误码路由；面向模型的 `web_fetch` 工具会在自己的错误包装层内把失败文本呈现给模型。
+失败会抛出 `WebError`，其中包含可供程序路由的错误码：`WEB_INVALID_URL`、`WEB_BLOCKED_URL`、`WEB_FETCH_TOO_LARGE`、`WEB_FETCH_TIMEOUT`、`WEB_REDIRECT_BLOCKED`、`WEB_UNSUPPORTED_CONTENT_TYPE`、`WEB_ABORTED`、某个传输故障错误码，或 `WEB_PROVIDER_ERROR`。`WEB_UNSUPPORTED_CONTENT_TYPE` 涵盖不支持的媒体类型、不支持的 charset 声明，以及畸形声明恢复过程中遇到的非法 UTF-8。响应之前或响应期间发生的网络故障会按其系统错误码归类为 `WEB_FETCH_DNS_FAILED`、`WEB_FETCH_CONNECTION_REFUSED`、`WEB_FETCH_CONNECTION_TIMEOUT`、`WEB_FETCH_CERTIFICATE_INVALID`、`WEB_FETCH_CONNECTION_INTERRUPTED` 或 `WEB_FETCH_NETWORK_UNREACHABLE`；系统错误码缺失、无法识别或相互混杂时，结果为 `WEB_FETCH_NETWORK_ERROR`。错误消息会写明故障类别、已知时的系统错误码以及底层错误，例如 `web fetch failed: could not resolve the host name (ENOTFOUND): getaddrinfo ENOTFOUND host`。详情最多列出四次连接尝试，其余尝试只计数，且最多保留 500 个字符。直接调用方可以按错误码路由；面向模型的 `web_fetch` 工具会在自己的错误包装层内把失败文本呈现给模型。
 
 -----
-
-### 允许访问的内网站点
-
-按需启用的 `@deepseek-ai/dsh-web-fetch-http/intranet` 插件注册独立的 `intranet` 提供方。将 `web.fetchProvider` 设为 `intranet`，并把 `origins` 配置为包含端口的精确 HTTP(S) 源站；路径、查询参数、片段、通配符、内嵌凭据和重复源站会在激活时被拒绝。空列表使提供方不可用。每个请求都先匹配源站，再解析 DNS 或读取凭据。只有允许的源站才能使用私有、回环和公共单播地址；链路本地、多播、未指定地址及无效 DNS 应答会被拒绝。连接固定到一组已校验的解析结果，直接访问站点，不使用 HTTP 代理。
-
-每个源站可以配置 `apiKeyEnv`，由 `ctx.credentials` 在每次请求时解析该凭据引用。已配置的凭据缺失时返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`。所有重定向都在联系目标前被拒绝，包括同源重定向。`maxResponseBytes`、`maxBodyChars` 和 `timeoutMs` 使用上表的默认值；内网提供方始终不跟随重定向。卸载时取消进行中的请求并等待传输关闭。它读取已有的文本页面，不建立文档索引或执行语义检索。HTTP 与 MCP 示例见[内网部署指南](../../../docs/intranet-use.zh.md)。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -84,8 +78,6 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 <summary>实现细节——点击展开</summary>
 
 本节解释提供方背后的设计决策；可观察行为已在[使用本包](#use-this-package)中完整说明。
-
-包根入口和 `/intranet` 分别发布包含本地辅助实现的独立 bundle，无需从源码检出目录获取其他生成的 chunk。
 
 ### 设计理念
 
@@ -100,6 +92,7 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：配置 schema、上限验证、提供方注册 |
 | [`src/provider.ts`](src/provider.ts) | `HttpFetchProvider`：传输、重定向跟随、有界读取、charset 解码 |
+| [`src/transport-failure.ts`](src/transport-failure.ts) | 传输故障类别：系统错误码到 `WEB_FETCH_*` 错误码的映射、摘要和有界详情 |
 | [`src/policy.ts`](src/policy.ts) | URL 校验、同源检查、内容类型分类、charset 解析 |
 
 ### 读取路径
@@ -113,21 +106,20 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 <a id="further-exploration"></a>
 ## 进一步探索
 
-当包级约定不够用时阅读以下页面。它们从共享词汇逐步进入服务、面向模型的工具与设计依据。
+当包级约定不够用时阅读以下页面。它们从共享词汇逐步进入服务、面向模型的工具与配置目录。
 
 - [web 子系统](../../../docs/subsystems/web.zh.md)——穷尽式的抓取请求／结果词汇与错误码。
 - [web 包映射](../README.zh.md)——六包家族与各角色。
 - [dsh-web](../web/README.zh.md)——本提供方注册进入的 web 服务。
 - [dsh-tool-web](../tool-web/README.zh.md)——渲染本提供方正文的面向模型 `web_fetch` 工具。
 - [生成配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-web-fetch-http)——每个受支持配置字段及其源声明。
-- [web 能力 seam 决策](../../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.zh.md)——搜索与抓取为何共用一项提供方选择服务。
 
 -----
 
 <a id="model-experience"></a>
 ## 模型体验
 
-间接地，通过 `dsh-tool-web`：该工具把本提供方经 `maxBodyChars` 限制的解码文本或由 HTML 转换得到的 markdown 置于抓取结果包装层内，而重定向、标头与传输上限保持隐藏。
+间接地，通过 `dsh-tool-web`：该工具把本提供方经 `maxBodyChars` 限制的解码文本或由 HTML 转换得到的 markdown 置于抓取结果包装层内，而重定向、标头与传输上限保持隐藏。网络故障会以其分类后的消息呈现给模型。
 
 #### KV Cache 影响
 

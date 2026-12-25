@@ -1,30 +1,28 @@
 /** Workspace command implementation and stable Remote failure mapping. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { canonicalizePathForFence, isPathUnder } from '@deepseek-ai/dsh-sandbox'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   WorkspaceActiveSessionError,
+  WorkspaceActiveSessionsError,
   WorkspaceArchivedSessionPinError,
-  WorkspaceId,
-  WorkspaceInvalidSessionIdError,
   WorkspaceMoveInvalidError,
-  WorkspaceNotArchivedError,
   WorkspaceOrderInvalidError,
-  WorkspaceRestoreTargetUnknownError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
+import { errorMessage } from '@deepseek-ai/dsh-error'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { workspaceView } from './feed.ts'
 import type {
-  ArchivedSessionView,
-  WorkspaceArchivedSessionsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
-  WorkspaceDeleteArchivedSessionsRequest,
-  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceInsertBeforeRequest,
@@ -42,17 +40,8 @@ import type {
 export class WorkspaceCommands {
   private operationTail = Promise.resolve()
 
-  /**
-   * @param ctx - Host context containing the Workspace registry.
-   * @param workspaceRoot - Optional containment root; defaults to `process.env.DSH_WORKSPACE_ROOT` when set.
-   */
-  constructor(private readonly ctx: Context, private readonly workspaceRoot?: string) {}
-
-  private activeWorkspaceRoot(): string | undefined {
-    const raw = this.workspaceRoot ?? process.env['DSH_WORKSPACE_ROOT']
-    const trimmed = raw?.trim()
-    return trimmed ? trimmed : undefined
-  }
+  /** @param ctx - Host context containing the Workspace registry. */
+  constructor(private readonly ctx: Context) {}
 
   /**
    * Create or resolve one Workspace over an existing directory.
@@ -62,27 +51,11 @@ export class WorkspaceCommands {
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
     return this.enqueue(async () => {
       try {
-        let targetPath = request.path
-        const fenceRoot = this.activeWorkspaceRoot()
-        if (fenceRoot !== undefined) {
-          const [canonicalRoot, canonicalTarget] = await Promise.all([
-            canonicalizePathForFence(fenceRoot),
-            canonicalizePathForFence(request.path),
-          ])
-          if (!await isPathUnder(canonicalTarget, canonicalRoot)) {
-            throw new RemoteError(
-              'workspace/invalid-path',
-              `cannot create a Workspace at "${request.path}": path is outside the allowed workspace root`,
-              { path: request.path },
-            )
-          }
-          targetPath = canonicalTarget
-        }
-        const existing = await this.ctx.workspaceRegistry.resolveByPath(targetPath)
+        const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
         if (existing !== undefined) {
           return { workspace: workspaceView(existing), created: false }
         }
-        const workspace = await this.ctx.workspaceRegistry.create(targetPath)
+        const workspace = await this.ctx.workspaceRegistry.create(request.path)
         return { workspace: workspaceView(workspace), created: true }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -130,7 +103,7 @@ export class WorkspaceCommands {
    */
   delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue> {
     return this.enqueue(async () => {
-      if (!await this.ctx.workspaceRegistry.delete(WorkspaceId(request.workspaceId))) {
+      if (!await this.ctx.workspaceRegistry.delete(brandString<WorkspaceId>(request.workspaceId))) {
         throw workspaceNotFound(request.workspaceId)
       }
       return { deleted: true }
@@ -145,10 +118,10 @@ export class WorkspaceCommands {
   async insertBefore(request: WorkspaceInsertBeforeRequest): Promise<WorkspaceOrderValue> {
     try {
       const workspaceIds = await this.ctx.workspaceRegistry.insertBefore(
-        WorkspaceId(request.workspaceId),
+        brandString<WorkspaceId>(request.workspaceId),
         request.beforeWorkspaceId === undefined
           ? undefined
-          : WorkspaceId(request.beforeWorkspaceId),
+          : brandString<WorkspaceId>(request.beforeWorkspaceId),
       )
       return { workspaceIds: [...workspaceIds] }
     } catch (error) {
@@ -216,95 +189,46 @@ export class WorkspaceCommands {
   }
 
   /**
-   * List every archived Session with its title, last activity, and owning live
-   * Workspace facts. Archived Sessions whose original Workspace was deleted
-   * report `workspaceExists: false` for unclassified grouping.
-   * @returns complete archived Session list.
+   * Archive every unarchived Session one Workspace accounts. When any of them
+   * has running work the call is refused as `workspace/sessions-active`
+   * without a write, naming every active Session.
+   * @param request - Workspace identity.
+   * @returns the complete resulting archive set and the Sessions this call archived.
    */
-  async listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue> {
-    const items: ArchivedSessionView[] = (await this.ctx.workspaceRegistry.listArchivedSessions()).map(item => ({
-      sessionId: item.sessionId,
-      title: item.title,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      ...(item.workspaceId === undefined ? {} : { workspaceId: item.workspaceId }),
-      ...(item.workspaceTitle === undefined ? {} : { workspaceTitle: item.workspaceTitle }),
-      ...(item.workspacePath === undefined ? {} : { workspacePath: item.workspacePath }),
-      workspaceExists: item.workspaceExists,
-    }))
-    return { items }
+  async archiveAllSessions(
+    request: WorkspaceArchiveAllSessionsRequest,
+  ): Promise<WorkspaceArchiveAllSessionsValue> {
+    let archived: readonly SessionId[] | undefined
+    try {
+      archived = await this.ctx.workspaceRegistry.archiveAllSessions(
+        brandString<WorkspaceId>(request.workspaceId),
+      )
+    } catch (error) {
+      if (!(error instanceof WorkspaceActiveSessionsError)) throw error
+      throw new RemoteError(
+        'workspace/sessions-active',
+        error.message,
+        { workspaceId: request.workspaceId, sessions: error.sessions },
+        { cause: error },
+      )
+    }
+    if (archived === undefined) throw workspaceNotFound(request.workspaceId)
+    return {
+      archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds],
+      newlyArchivedSessionIds: [...archived],
+    }
   }
 
   /**
-   * Drop one Session from the registry-global archive set, optionally moving
-   * it into a live target Workspace (orphaned archives use this path).
-   * An id that is not archived is not an error without a target: the call is
-   * idempotent, so a lost race with another surface resolves as a no-op.
-   * @param request - Session identity to unarchive and optional target Workspace.
+   * Drop one Session from the registry-global archive set. An id that is not
+   * archived is not an error: the call is idempotent, so a lost race with
+   * another surface resolves as a no-op.
+   * @param request - Session identity to unarchive.
    * @returns the complete resulting archive set.
    */
   async unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    try {
-      if (request.targetWorkspaceId === undefined) {
-        await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
-      } else {
-        await this.ctx.workspaceRegistry.restoreArchivedSession(
-          request.sessionId,
-          WorkspaceId(request.targetWorkspaceId),
-        )
-      }
-    } catch (error) {
-      if (error instanceof WorkspaceRestoreTargetUnknownError) throw workspaceNotFound(error.workspaceId)
-      if (error instanceof WorkspaceNotArchivedError) {
-        throw new RemoteError(
-          'workspace/session-not-archived',
-          error.message,
-          { sessionId: error.sessionId },
-          { cause: error },
-        )
-      }
-      throw error
-    }
+    await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
     return { archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds] }
-  }
-
-  /**
-   * Permanently delete archived Sessions from indexes and physical storage.
-   * Only archived ids are accepted; active Sessions are rejected with
-   * `workspace/session-not-archived`.
-   * @param request - Archived Session identities to delete permanently.
-   * @returns deleted ids and the complete resulting archive set.
-   */
-  async deleteArchivedSessions(
-    request: WorkspaceDeleteArchivedSessionsRequest,
-  ): Promise<WorkspaceDeleteArchivedSessionsValue> {
-    return await this.enqueue(async () => {
-      try {
-        const deletedSessionIds = await this.ctx.workspaceRegistry.deleteArchivedSessions(request.sessionIds)
-        return {
-          deletedSessionIds: [...deletedSessionIds],
-          archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds],
-        }
-      } catch (error) {
-        if (error instanceof WorkspaceNotArchivedError) {
-          throw new RemoteError(
-            'workspace/session-not-archived',
-            error.message,
-            { sessionId: error.sessionId },
-            { cause: error },
-          )
-        }
-        if (error instanceof WorkspaceInvalidSessionIdError) {
-          throw new RemoteError(
-            'workspace/invalid-session-id',
-            error.message,
-            { sessionId: error.sessionId },
-            { cause: error },
-          )
-        }
-        throw error
-      }
-    })
   }
 
   /**
@@ -340,7 +264,7 @@ export class WorkspaceCommands {
   }
 
   private requireWorkspace(workspaceId: WorkspaceId): Workspace {
-    const workspace = this.ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
+    const workspace = this.ctx.workspaceRegistry.get(brandString<WorkspaceId>(workspaceId))
     if (workspace === undefined) throw workspaceNotFound(workspaceId)
     return workspace
   }
@@ -358,8 +282,4 @@ function workspaceNotFound(workspaceId: WorkspaceId): RemoteError<'workspace/not
     `Workspace "${workspaceId}" not found`,
     { workspaceId },
   )
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

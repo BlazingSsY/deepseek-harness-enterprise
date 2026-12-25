@@ -1,6 +1,6 @@
 /** Resolve direct third-party browser inputs through the shipping build configurations, without emitting files. */
 
-import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs'
+import { globSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -89,12 +89,6 @@ async function collectClientBundles(
   for (const [manifestPath, manifest] of manifests) {
     if (manifest.private === true || manifest.dsh?.client === undefined) continue
     const dir = dirname(manifestPath)
-    const tsdownConfigPath = resolve(dir, 'tsdown.config.ts')
-    const isVendoredDir = dir.replaceAll('\\', '/').startsWith(`${root.replaceAll('\\', '/')}/vendor/`)
-    if (!existsSync(tsdownConfigPath) && isVendoredDir && existsSync(resolve(dir, 'lib/client.js'))) {
-      // Prebuilt vendored client bundles ship lib/client.js and carry their own THIRD_PARTY_NOTICES.
-      continue
-    }
     const loaded = await import(pathToFileURL(resolve(dir, 'tsdown.config.ts')).href) as { default: UserConfigExport }
     const factory = await loaded.default
     const configured = typeof factory === 'function' ? await factory({ env: {} }, { ci: false }) : factory
@@ -102,6 +96,7 @@ async function collectClientBundles(
     const client = configs.find(config => config.name === `${manifest.name}/client`)
     if (client === undefined) throw new Error(`browser notices: ${manifest.name} has no browser build config`)
     if (typeof client.inputOptions === 'function') throw new Error(`browser notices: ${manifest.name} needs resolved input options`)
+    if (typeof client.outputOptions === 'function') throw new Error(`browser notices: ${manifest.name} needs resolved output options`)
     const bundle = await Rolldown.rolldown({
       ...client.inputOptions,
       cwd: dir,
@@ -112,7 +107,7 @@ async function collectClientBundles(
       tsconfig: resolve(root, 'tsconfig.base.client.json'),
     })
     try {
-      await bundle.generate({ format: 'cjs', sourcemap: false })
+      await bundle.generate({ format: 'cjs', ...client.outputOptions, sourcemap: false })
     } finally {
       await bundle.close()
     }
@@ -175,7 +170,7 @@ export async function browserBundledExternals(root: string): Promise<Set<string>
   // Vite resolves HTML through native realpath, including Windows 8.3 alias expansion.
   root = realpathSync.native(root)
   const manifests = new Map<string, Manifest>()
-  for (const glob of ['packages/*/*/package.json', 'vendor/*/package.json']) {
+  for (const glob of ['packages/*/*/package.json', 'vendor/*/package.json', 'vendor/im/*/package.json']) {
     for (const path of globSync(glob, { cwd: root }).sort()) {
       const absolute = resolve(root, path)
       manifests.set(absolute, readManifest(absolute))

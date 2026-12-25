@@ -33,12 +33,12 @@ describe('DocumentTitle', () => {
   it('projects a durable title and restores the product title', () => {
     const { sessionId, sessions, props } = titleSources()
     document.title = 'stale title'
-    const mounted = render(<DocumentTitle {...props} productTitle="JZ Harness" />)
-    expect(document.title).toBe('JZ Harness')
+    const mounted = render(<DocumentTitle {...props} productTitle="DeepSeek Harness" />)
+    expect(document.title).toBe('DeepSeek Harness')
     act(() => { sessions.update((state) => { state.byId[sessionId]!.title = 'First title' }) })
-    expect(document.title).toBe('First title — JZ Harness')
+    expect(document.title).toBe('First title — DeepSeek Harness')
     act(() => { sessions.update((state) => { state.byId[sessionId]!.title = 'Revised title' }) })
-    expect(document.title).toBe('Revised title — JZ Harness')
+    expect(document.title).toBe('Revised title — DeepSeek Harness')
     act(() => {
       const state = sessions.getSnapshot()
       sessions.set({
@@ -46,9 +46,9 @@ describe('DocumentTitle', () => {
         byId: { ...state.byId, [sessionId]: { ...state.byId[sessionId]!, retainedBy: {} } },
       })
     })
-    expect(document.title).toBe('JZ Harness')
+    expect(document.title).toBe('DeepSeek Harness')
     mounted.unmount()
-    expect(document.title).toBe('JZ Harness')
+    expect(document.title).toBe('DeepSeek Harness')
   })
 
   it('uses the localized product title supplied by the frame', () => {

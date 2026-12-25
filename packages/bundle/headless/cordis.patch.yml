@@ -8,10 +8,12 @@
 
 - id: system-prompt
   config:
-    # Enterprise office-assistant persona (IDN-02): aligns with the locked
-    # harness:identity contract; never names a model vendor.
     personaPrefix: >-
-      你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。
+      You are a coding agent powered by the {{model}} model.
+
+# Session adoption reads the registry's projection. An earlier bundle may supply its default.
+- id: agent-preset-registry
+  disabled: false
 
 - insert:
     - id: headless-startup
@@ -26,26 +28,13 @@
         sessionId: !!js ctx.headlessStartup.sessionId
         json: !!js ctx.headlessStartup.json
 
-    # Local JSONL security audit log for one-shot headless runs.
-    - id: session-audit-jsonl
-      name: '@deepseek-ai/dsh-session-audit-jsonl'
-
 # Replacing config retains the base mode/root defaults while adding the CLI grants.
 - id: sandbox-policy
   inject: [headlessStartup]
   config:
-    allowedModes:
-      - read-only
-      - workspace-write
-      - danger-full-access
-    mode: !!js "['read-only', 'workspace-write', 'danger-full-access'].includes(process.env.DSH_PERMISSION_MODE ?? '') ? process.env.DSH_PERMISSION_MODE : 'workspace-write'"
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
     workspaceRoot: !!js process.cwd()
     additionalWritableRoots: !!js ctx.headlessStartup.additionalWritableRoots
-
-- id: approval
-  config:
-    policy: ask
-    allowRuntimeNever: true
 
 - id: hmr
   disabled: true
@@ -55,4 +44,7 @@
   disabled: true
 
 - id: authorization
+  disabled: true
+
+- id: deepseek-account
   disabled: true

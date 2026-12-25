@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { AgentLoopCard, type AgentLoopCardProps } from '../src/client/AgentLoopCard.tsx'
 import type { AgentLoopCardState } from '../src/client/agent-loop-card-controller.ts'
 import { en } from '../src/client/locales.ts'
@@ -62,22 +62,5 @@ describe('AgentLoopCard', () => {
     renderCard({ writable: false })
     expect(screen.getByRole('status').textContent).toBe(en.readOnly)
     expect(screen.getByLabelText(en.maxParallel)).toHaveProperty('disabled', true)
-  })
-
-  it('renders the admin lock badge, disables the field and Save when locked, and shows policyLocked on failure', () => {
-    renderCard({
-      allLocked: true,
-      dirty: true,
-      maxParallelToolCalls: field('8', { locked: true, overridden: true }),
-    })
-
-    expect(screen.getByText(en.configuredByAdmin)).toBeTruthy()
-    expect(screen.getByLabelText(en.maxParallel)).toHaveProperty('disabled', true)
-    expect(screen.queryByRole('button', { name: en.reset })).toBeNull()
-    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', true)
-    cleanup()
-
-    renderCard({ dirty: true, failed: true, policyLocked: true })
-    expect(screen.getByText(en.policyLocked)).toBeTruthy()
   })
 })

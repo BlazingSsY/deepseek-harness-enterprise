@@ -9,31 +9,28 @@
   ],
   "references": [
     {
-      "path": "../../../vendor/cordis"
+      "path": "../../../vendor/cosmokit"
     },
     {
-      "path": "../../../vendor/cosmokit"
+      "path": "../../../vendor/cordis"
     },
     {
       "path": "../../../vendor/schemastery"
     },
     {
-      "path": "../../core/session"
-    },
-    {
-      "path": "../../core/system-prompt"
-    },
-    {
-      "path": "../../core/tools"
+      "path": "../../util/output-retention"
     },
     {
       "path": "../../llm/llm"
     },
     {
-      "path": "../../sandbox/sandbox"
+      "path": "../../core/session"
     },
     {
-      "path": "../../session/working-directory"
+      "path": "../../core/tools"
+    },
+    {
+      "path": "../../core/system-prompt"
     },
     {
       "path": "../../shell/shell"
@@ -42,10 +39,16 @@
       "path": "../../spill/spill"
     },
     {
-      "path": "../../util/output-retention"
+      "path": "../../util/timeout"
     },
     {
-      "path": "../../util/timeout"
+      "path": "../../session/working-directory"
+    },
+    {
+      "path": "../../util/ripgrep"
+    },
+    {
+      "path": "../../experimental/exec-host"
     }
   ]
 }

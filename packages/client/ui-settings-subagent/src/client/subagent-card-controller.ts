@@ -1,6 +1,6 @@
 /** Shared presentation and actions for the two Host-owned Subagent settings sections. */
 
-import type { SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SubagentLimitsCardFace, SubagentLimitsCardState } from './subagent-limits-card-controller.ts'
 import type {
   SubagentModelSelectionCardFace, SubagentModelSelectionCardState,
@@ -13,6 +13,7 @@ export interface SubagentCardFace {
   resetLimit: SubagentLimitsCardFace['resetField']
   toggleEnabled: SubagentModelSelectionCardFace['toggleEnabled']
   toggleModel: SubagentModelSelectionCardFace['toggleModel']
+  selectDefault: SubagentModelSelectionCardFace['selectDefault']
   retryCatalog: SubagentModelSelectionCardFace['retryCatalog']
   /** Save valid drafts through their owning namespace controllers. */
   save: () => void
@@ -31,20 +32,14 @@ export function subagentCardShell(
   models: SubagentModelSelectionCardState,
 ): SettingsFormShell {
   const sections = [limits, models].filter(section => section.available)
-  const allLocked = sections.length > 0 && sections.every(section => section.allLocked === true)
-  const policyLocked = sections.some(section => section.policyLocked === true)
-  const policyLockedMessage = sections.find(section => section.policyLockedMessage !== undefined)?.policyLockedMessage
   return {
     available: sections.length > 0,
     writable: sections.every(section => section.writable),
-    dirty: !allLocked && sections.some(section => section.dirty),
+    dirty: sections.some(section => section.dirty),
     invalid: sections.some(section => section.invalid)
       || (models.available && models.dirty && models.conflicted),
     saving: sections.some(section => section.saving),
     failed: sections.some(section => section.failed),
-    allLocked,
-    ...policyLocked ? { policyLocked: true } : {},
-    ...policyLockedMessage === undefined ? {} : { policyLockedMessage },
   }
 }
 
@@ -64,12 +59,13 @@ export function subagentCardFace(
     resetLimit: limits.resetField,
     toggleEnabled: models.toggleEnabled,
     toggleModel: models.toggleModel,
+    selectDefault: models.selectDefault,
     retryCatalog: models.retryCatalog,
     save: () => {
       const limitState = limits.hooks.subagentLimitsCard.getSnapshot()
       const modelState = models.hooks.subagentModelSelectionCard.getSnapshot()
       const state = subagentCardShell(limitState, modelState)
-      if (!state.available || !state.writable || state.allLocked === true || !state.dirty || state.invalid || state.saving) return
+      if (!state.available || !state.writable || !state.dirty || state.invalid || state.saving) return
       if (modelState.available && modelState.dirty) models.save()
       if (limitState.available && limitState.dirty) limits.save()
     },

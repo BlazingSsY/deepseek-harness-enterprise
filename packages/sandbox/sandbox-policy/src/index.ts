@@ -2,8 +2,9 @@
  * The sandbox POLICY home (`ctx.sandboxPolicy`): the single owner of the
  * deployment's sandbox fallbacks plus per-session resolution: the file-effect
  * {@link SandboxMode}, the `workspace-write` root, the explicit extra writable
- * directories, and the override kit (the `sandbox/mode` event, its fold, and
- * its write path; the fold is the `sandboxMode` session-projection unit
+ * directories from configuration and live Session registrations, and the override
+ * kit (the `sandbox/mode` event, its fold, and its write path; the fold is the
+ * `sandboxMode` session-projection unit
  * registered here, while the event and write path come from
  * `./session-mode.ts`).
  * Before each agent request, the owner also contributes the resolved policy to
@@ -26,67 +27,19 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { z as zod } from 'zod'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
-import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
+import { SandboxInvalidRootError } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-tool-exec-host'
+import type {} from '@deepseek-ai/dsh-working-directory'
 
 export { SANDBOX_MODES, setSandboxMode } from './session-mode.ts'
 
-const ALL_SANDBOX_MODES: readonly SandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
-const CLAMP_FALLBACK_ORDER: readonly SandboxMode[] = ['workspace-write', 'read-only']
-
-function isSandboxMode(value: unknown): value is SandboxMode {
-  return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access'
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-interface SystemPolicyPatchEntry {
-  readonly id?: string
-  readonly name?: string
-  readonly config?: Readonly<Record<string, unknown>>
-  readonly insert?: readonly SystemPolicyPatchEntry[]
-  readonly 'cordis:group'?: readonly SystemPolicyPatchEntry[]
-}
-
-interface SystemPolicyView {
-  readonly allowedPermissionPresets?: readonly string[]
-  readonly patches?: readonly SystemPolicyPatchEntry[]
-}
-
-interface PermissionPresetsSandboxView {
-  resolve?(name: string): { readonly sandbox?: unknown } | undefined
-}
-
-function collectPatchPresetSandboxModes(
-  entries: readonly SystemPolicyPatchEntry[] | undefined,
-  out: Map<string, SandboxMode>,
-): void {
-  if (entries === undefined) return
-  for (const entry of entries) {
-    if ((entry.id === 'permission' || entry.name === '@deepseek-ai/dsh-permission-presets') && isPlainRecord(entry.config)) {
-      const presets = entry.config['presets']
-      if (isPlainRecord(presets)) {
-        for (const [presetName, spec] of Object.entries(presets)) {
-          if (isPlainRecord(spec) && isSandboxMode(spec['sandbox'])) {
-            out.set(presetName, spec['sandbox'])
-          }
-        }
-      }
-    }
-    collectPatchPresetSandboxModes(entry.insert, out)
-    collectPatchPresetSandboxModes(entry['cordis:group'], out)
-  }
-}
-
-/** Preserve execution-world spelling; enforcing providers resolve filesystem identity on their host. */
-function resolveWorkspaceRoot(path: string): string {
-  if (!isAbsolute(path) || path.includes('\0')) throw new Error('sandbox-policy: workspace root must be an absolute execution-world path without NUL bytes')
-  return path
+/** Whether a path is usable as an execution-world grant: absolute and free of NUL bytes. */
+function isExecutionWorldPath(path: string): boolean {
+  return isAbsolute(path) && !path.includes('\0')
 }
 
 /**
@@ -100,7 +53,7 @@ function resolveAdditionalWritableRoots(roots: readonly string[] | undefined): r
   if (roots === undefined || roots.length === 0) return undefined
   for (const root of roots) {
     if (!isAbsolute(root) || root.includes('\0')) {
-      throw new Error('sandbox-policy: additionalWritableRoots entries must be absolute execution-world paths')
+      throw new Error('sandbox-policy: writable directories must be absolute execution-world paths without NUL bytes')
     }
   }
   return Object.freeze([...new Set(roots)])
@@ -115,7 +68,7 @@ function renderPolicyContext(policy: SandboxExecutionPolicy): string {
       const additional = policy.additionalWritableRoots
       const extra = additional === undefined
         ? ''
-        : ` Additional writable directories: ${JSON.stringify(additional)}.`
+        : ` Additional writable directories: ${JSON.stringify(additional)}. On Windows, these additional grants apply to file tools only, not sandboxed processes.`
       return `Current DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: ${JSON.stringify(policy.workspaceRoot)}.${extra} Some platform temporary areas may also be writable.`
     }
     case 'danger-full-access':
@@ -145,15 +98,9 @@ export interface Config {
   /** File-sandbox mode a session starts from (default: `read-only`). */
   mode?: SandboxMode
   /**
-   * Permitted sandbox modes for this deployment (default: all
-   * {@link SANDBOX_MODES}). Requests, session overrides, and default modes
-   * outside this allowlist are clamped at resolution time without mutating
-   * the session log.
-   */
-  allowedModes?: SandboxMode[]
-  /**
-   * Absolute fallback root for agentless calls and sessions without a cwd (default:
-   * `process.cwd()`). Normal agent calls use their session cwd instead.
+   * Absolute fallback root for agentless calls and, without the working-directory
+   * service, sessions without a header directory (default: `process.cwd()`).
+   * Normal agent calls use their session's working directory instead.
    */
   workspaceRoot?: string
   /**
@@ -162,14 +109,14 @@ export interface Config {
    * automatic repository or gitfile discovery. Entries are execution-world
    * paths: this service validates absoluteness and detaches the list, while
    * the enforcing host rejects missing, non-directory, or symlinked paths. They grant nothing under
-   * `read-only`.
+   * `read-only`. Windows process confinement ignores them; harness file tools honor them.
    */
   additionalWritableRoots?: string[]
 }
 
 /** Inputs that select the sandbox policy for one capability call. */
 export interface SandboxPolicyRequest {
-  /** Calling session; its immutable cwd becomes the workspace boundary. */
+  /** Calling Session whose current workspace root supplies the boundary. */
   session?: Session
   /** Explicit approved mode override, which outranks session policy. */
   mode?: SandboxMode
@@ -184,17 +131,14 @@ const sandboxModeStateSchema = zod.union([
 
 /**
  * The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment
- * default mode, fallback workspace root, and current request-time policy
- * section. Tool layers call {@link resolve} for each execution so a session's
- * mode log and immutable cwd travel together to every enforcing capability.
+ * default mode, fallback workspace root, session-scoped directory grants, and
+ * request-time policy section. Tool layers call {@link resolve} for each execution so a session's
+ * mode and current workspace root travel together to every enforcing capability.
  */
 export class SandboxPolicyService extends Service {
   // Inline schema call: the config catalog walks `static Config` statically.
   static Config: z<Config> = z.object({
     mode: z.union(['read-only', 'workspace-write', 'danger-full-access'] as const).default('read-only'),
-    allowedModes: z.array(z.union(['read-only', 'workspace-write', 'danger-full-access'] as const))
-      .min(1)
-      .default(['read-only', 'workspace-write', 'danger-full-access']),
     // No schema default: process.cwd() is resolved in the constructor so the
     // stored root is always absolute regardless of how it was supplied.
     workspaceRoot: z.string(),
@@ -209,17 +153,22 @@ export class SandboxPolicyService extends Service {
   readonly workspaceRoot: string
   /** The frozen extra writable directories shared by every resolved policy, or `undefined` for none. */
   readonly additionalWritableRoots: readonly string[] | undefined
-  private readonly configuredAllowedModes: readonly SandboxMode[]
+  /** Independently owned grants for each live Session; never restored from its log. */
+  private readonly writableRootRegistrations = new WeakMap<Session, Map<symbol, string>>()
   private sandboxModeProjectionHandle!: ProjectionHandle<SandboxMode | null>
-  private resolvingSystemPolicy = false
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'sandboxPolicy')
-    // schemastery (static Config) already filled `mode` and `allowedModes`; fall
-    // backs keep direct class construction safe when tests omit schema defaults.
-    this.defaultMode = config.mode ?? 'read-only'
-    this.configuredAllowedModes = Object.freeze([...new Set(config.allowedModes ?? ALL_SANDBOX_MODES)])
-    this.workspaceRoot = resolveWorkspaceRoot(config.workspaceRoot ?? process.cwd())
+    // schemastery (static Config) already filled `mode`; the cast records that
+    // runtime fact. `workspaceRoot` has NO schema default, so its fallback to
+    // the process cwd is real branching, resolved absolute either way.
+    this.defaultMode = config.mode as SandboxMode
+    // Execution-world spelling is preserved; enforcing providers resolve filesystem identity on their host.
+    const workspaceRoot = config.workspaceRoot ?? process.cwd()
+    if (!isExecutionWorldPath(workspaceRoot)) {
+      throw new Error('sandbox-policy: workspace root must be an absolute execution-world path without NUL bytes')
+    }
+    this.workspaceRoot = workspaceRoot
     this.additionalWritableRoots = resolveAdditionalWritableRoots(config.additionalWritableRoots)
   }
 
@@ -239,104 +188,96 @@ export class SandboxPolicyService extends Service {
         order: scope.systemPrompt.getContextOrder('SANDBOX_POLICY'),
         text: (context) => {
           const session = context.agent?.session
-          return session === undefined
-            ? ''
-            : renderPolicyContext(this.resolve({ session }))
+          return session === undefined ? '' : renderPolicyContext(this.contextPolicy(session))
         },
       })
     })
   }
 
   /**
-   * Return a mutable list of the currently permitted {@link SandboxMode}s after
-   * applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and
-   * intersecting configured `allowedModes` with any active `systemPolicy`
-   * allowed-preset constraints. A hosted instance can never select
-   * `danger-full-access`; its filesystem tools additionally enforce the
-   * hosted workspace root as a hard path fence.
-   * @returns permitted sandbox modes in configured declaration order.
+   * The policy the model reads: the resolved one or, while a selected execution host is the agent's only machine, the
+   * policy that host's calls carry as `remoteSandboxPolicy` derives it: rooted at the selected directory, without this
+   * machine's additional writable directories.
    */
-  allowedModes(): SandboxMode[] {
-    const hosted = hostedWorkspaceRoot() !== undefined
-    const configured = hosted
-      ? this.configuredAllowedModes.filter(mode => mode !== 'danger-full-access')
-      : this.configuredAllowedModes
-    const ceilingModes = configured.length > 0 ? configured : (hosted ? ['workspace-write' as const] : configured)
-    if (this.resolvingSystemPolicy) return [...ceilingModes]
-    const systemPolicy = this.ctx.get('systemPolicy') as SystemPolicyView | undefined
-    const allowedPresets = systemPolicy?.allowedPermissionPresets
-    if (allowedPresets === undefined) return [...ceilingModes]
-    const patchModes = new Map<string, SandboxMode>()
-    collectPatchPresetSandboxModes(systemPolicy?.patches, patchModes)
-    const policyModes = new Set<SandboxMode>()
-    this.resolvingSystemPolicy = true
-    try {
-      const presetsService = this.ctx.get('permissionPresets') as PermissionPresetsSandboxView | undefined
-      for (const presetName of allowedPresets) {
-        const fromPatch = patchModes.get(presetName)
-        if (fromPatch !== undefined) {
-          policyModes.add(fromPatch)
-          continue
-        }
-        if (isSandboxMode(presetName)) {
-          policyModes.add(presetName)
-          continue
-        }
-        try {
-          const resolved = presetsService?.resolve?.(presetName)
-          if (resolved !== undefined && isSandboxMode(resolved.sandbox)) {
-            policyModes.add(resolved.sandbox)
-          }
-        } catch {
-          // Unknown or restricted preset contributes no sandbox mode.
-        }
-      }
-    } finally {
-      this.resolvingSystemPolicy = false
-    }
-    return ceilingModes.filter(mode => policyModes.has(mode))
+  private contextPolicy(session: Session): SandboxExecutionPolicy {
+    const policy = this.resolve({ session })
+    if (this.ctx.get('toolExecHosts')?.allowHostSwitch !== false) return policy
+    const onlyHost = this.ctx.get('workingDirectory')?.host(session)
+    if (onlyHost === undefined) return policy
+    return { mode: policy.mode, workspaceRoot: onlyHost.cwd }
   }
 
   /**
    * Resolve the complete policy for one capability call. An approved explicit
    * mode outranks the session's last `sandbox/mode` event, which outranks the
-   * deployment default. Disallowed modes under configured `allowedModes` or
-   * `systemPolicy` are clamped at runtime without mutating the session log.
-   * A session cwd is its workspace-write boundary; the configured root is the
-   * fallback for agentless calls and sessions without a cwd.
+   * deployment default. A session's working directory is its workspace-write
+   * boundary, so a Host move of the Session moves the boundary; the configured
+   * root is the fallback for agentless calls and, without the working-directory
+   * service, sessions without a header directory. Configured extra roots and
+   * this Session's active registrations are snapshotted together; existing
+   * operations and processes keep their policy.
    * @param request - optional session and approved mode override.
    * @returns the fully resolved per-call mode and absolute workspace root.
+   * @throws `SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session's directory is
+   *   relative or contains a NUL byte.
    */
   resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy {
     const { session } = request
-    const sessionOverride = session === undefined ? undefined : this.overrideOf(session)
-    let rawMode: SandboxMode
-    let source: 'escalation' | 'session-log' | 'patch'
-    if (request.mode !== undefined) {
-      rawMode = request.mode
-      source = 'escalation'
-    } else if (sessionOverride !== undefined) {
-      rawMode = sessionOverride
-      source = 'session-log'
-    } else {
-      rawMode = this.defaultMode
-      source = 'patch'
-    }
-    const allowed = this.allowedModes()
-    const isRestricted = !ALL_SANDBOX_MODES.every(candidate => allowed.includes(candidate))
-    let mode = rawMode
-    if (isRestricted && !allowed.includes(rawMode)) {
-      mode = CLAMP_FALLBACK_ORDER.find(candidate => allowed.includes(candidate)) ?? allowed[0] ?? 'read-only'
-      this.ctx.logger.warn(
-        `permission.preset.rejected preset=${JSON.stringify(rawMode)} source=${source} reason=${JSON.stringify(`sandbox mode "${rawMode}" is outside allowed modes [${allowed.join(', ')}]; clamped to "${mode}"`)}`,
-      )
-    }
+    const registrations = session === undefined ? undefined : this.writableRootRegistrations.get(session)
+    const additionalWritableRoots = registrations === undefined
+      ? this.additionalWritableRoots
+      : resolveAdditionalWritableRoots([...(this.additionalWritableRoots ?? []), ...registrations.values()])
     return {
-      mode,
-      workspaceRoot: resolveWorkspaceRoot(session?.header.cwd ?? this.workspaceRoot),
-      ...this.additionalWritableRoots === undefined ? {} : { additionalWritableRoots: this.additionalWritableRoots },
+      mode: request.mode ?? (session === undefined ? undefined : this.overrideOf(session)) ?? this.defaultMode,
+      workspaceRoot: this.sessionWorkspaceRoot(session),
+      ...additionalWritableRoots === undefined ? {} : { additionalWritableRoots },
       ...session === undefined ? {} : { sessionId: session.id },
     }
+  }
+
+  /**
+   * The workspace-write boundary: the session's directory from the working-directory service; without
+   * that service its header directory, else the configured root.
+   */
+  private sessionWorkspaceRoot(session: Session | undefined): string {
+    if (session === undefined) return this.workspaceRoot
+    const cwd = this.ctx.get('workingDirectory')?.get(session) ?? session.header.cwd
+    if (cwd === undefined) return this.workspaceRoot
+    if (!isExecutionWorldPath(cwd)) {
+      throw new SandboxInvalidRootError(cwd, 'the Session working directory must be an absolute execution-world path without NUL bytes', 'sandbox workspace root')
+    }
+    return cwd
+  }
+
+  /**
+   * Permit writes under one directory in this Session's future workspace-write
+   * operations. The calling context owns the effect; disposal removes only this
+   * registration. Other grants to the directory remain effective. Existing
+   * operations and persistent processes retain their resolved permissions.
+   * Grants are runtime-only and must be registered again after resume or fork.
+   * On Windows, only harness file tools honor extra grants; process permissions stay unchanged.
+   * @param session - exact live Session receiving the grant; other Sessions and agentless calls are unaffected.
+   * @param directory - absolute execution-world path; execution rejects missing, non-directory, or symlinked paths.
+   * @returns the exact Cordis effect disposer for this registration.
+   * @throws when the directory is relative or contains a NUL byte.
+   */
+  registerWritableRoot(session: Session, directory: string): () => void {
+    resolveAdditionalWritableRoots([directory])
+    const dispose = this.ctx.effect(() => {
+      let registrations = this.writableRootRegistrations.get(session)
+      if (registrations === undefined) {
+        registrations = new Map()
+        this.writableRootRegistrations.set(session, registrations)
+      }
+      const key = Symbol()
+      registrations.set(key, directory)
+      return () => {
+        registrations.delete(key)
+        if (registrations.size === 0) this.writableRootRegistrations.delete(session)
+      }
+    }, 'sandboxPolicy.registerWritableRoot()')
+    // oxlint-disable-next-line typescript/no-misused-promises -- synchronous cleanup preserves the exact Cordis effect disposer
+    return dispose
   }
 
   /**

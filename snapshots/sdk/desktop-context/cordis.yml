@@ -34,13 +34,3 @@
 - id: time-context
   config:
     timeZone: UTC
-
-# The recorded tool catalog includes the optional patch tool.
-- id: tool-fs
-  config:
-    applyPatch: true
-
-# Match the base permission preset table when a scenario selects danger-full-access.
-- id: approval
-  config:
-    policy: !!js "process.env.DSH_PERMISSION_MODE === 'danger-full-access' ? 'never' : 'ask'"

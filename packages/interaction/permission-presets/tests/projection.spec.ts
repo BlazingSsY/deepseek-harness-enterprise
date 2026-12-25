@@ -8,17 +8,19 @@
  * The service requires the projection registry, omits the command without its
  * registry, and removes the projection key on unload (HMR safety).
  */
-
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import PermissionPresetService, { AUTO_PRESET, CUSTOM_PRESET } from '@deepseek-ai/dsh-permission-presets'
+import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
+import { AUTO_PRESET } from '@deepseek-ai/dsh-permission-presets'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { omitsGeneratedPage } from '../../../settings/settings/tests/live-config.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function harness(options: {
   withPermission?: boolean
@@ -36,13 +38,9 @@ async function harness(options: {
     run() { throw new Error('permission tests do not execute bash') },
     start() { throw new Error('permission tests do not execute bash') },
   })
-  ctx.provide('sandboxPolicy', {
-    defaultMode: 'workspace-write',
-    allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
-  })
   await ctx.plugin(ApprovalService)
   if (options.withPermission !== false) await ctx.plugin(PermissionPresetService, options.config ?? {})
-  const { agent } = await ctx.agents.create({ sessionId: SessionId('perm-projected') })
+  const { agent } = await ctx.agents.create({ sessionId: brandString<SessionId>('perm-projected') })
   return { ctx, session: agent.session }
 }
 
@@ -63,7 +61,7 @@ async function mountAuto(ctx: Context) {
 describe('permissions projection unit', () => {
   it('serves only the pinned new-session current value', async () => {
     const { ctx, session } = await harness()
-    const value = ctx.sessionProjections.snapshot(session).values.permissions
+    const value = ctx.sessionProjections.getProjections(session).values.permissions
     expect(value).toEqual({ currentValue: 'workspace-write' })
     expect(value).not.toHaveProperty('options')
   })
@@ -79,20 +77,20 @@ describe('permissions projection unit', () => {
     expect(permissionChanges).toHaveLength(3)
     expect(permissionChanges.at(-1)).toMatchObject({ key: 'permissions', value: { currentValue: 'danger-full-access' } })
     session.append('turn/start', { turn: 1 })
-    expect(changes).toHaveLength(3)
+    expect(changes.filter(change => change.key === 'permissions')).toEqual(permissionChanges)
   })
 
   it('projects custom as a current value when the knobs match no preset', async () => {
     const { ctx, session } = await harness()
     session.append('sandbox/mode', { mode: 'read-only' })
-    const value = ctx.sessionProjections.snapshot(session).values.permissions
+    const value = ctx.sessionProjections.getProjections(session).values.permissions
     expect(value).toEqual({ currentValue: 'custom' })
   })
 
   it('publishes Auto only through the process catalog and never changes Session seq or projection', async () => {
     const { ctx, session } = await harness()
     const beforeSeq = session.seq
-    const beforeProjection = ctx.sessionProjections.snapshot(session)
+    const beforeProjection = ctx.sessionProjections.getProjections(session)
     const notifications: number[] = []
     ctx.on('permission-presets/catalog-changed', () => { notifications.push(notifications.length + 1) })
 
@@ -102,13 +100,13 @@ describe('permissions projection unit', () => {
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
       .toEqual(['workspace-write', 'danger-full-access', AUTO_PRESET])
     expect(session.seq).toBe(beforeSeq)
-    expect(ctx.sessionProjections.snapshot(session)).toEqual(beforeProjection)
+    expect(ctx.sessionProjections.getProjections(session)).toEqual(beforeProjection)
 
     await fiber.dispose()
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
       .toEqual(['workspace-write', 'danger-full-access'])
     expect(session.seq).toBe(beforeSeq)
-    expect(ctx.sessionProjections.snapshot(session)).toEqual(beforeProjection)
+    expect(ctx.sessionProjections.getProjections(session)).toEqual(beforeProjection)
 
     const reinstalled = await mountAuto(ctx)
     expect(ctx.permissionPresets.catalog().options.map(option => option.value))
@@ -138,12 +136,12 @@ describe('permissions projection unit', () => {
 
   it('has no permissions key without the service, and drops it on unload (HMR safety)', async () => {
     const { ctx, session } = await harness({ withPermission: false })
-    expect('permissions' in ctx.sessionProjections.snapshot(session).values).toBe(false)
+    expect('permissions' in ctx.sessionProjections.getProjections(session).values).toBe(false)
     const fiber = await ctx.plugin(PermissionPresetService, {})
-    expect(ctx.sessionProjections.snapshot(session).values.permissions)
+    expect(ctx.sessionProjections.getProjections(session).values.permissions)
       .toMatchObject({ currentValue: 'workspace-write' })
     await fiber.dispose()
-    expect('permissions' in ctx.sessionProjections.snapshot(session).values).toBe(false)
+    expect('permissions' in ctx.sessionProjections.getProjections(session).values).toBe(false)
   })
 })
 
@@ -206,67 +204,15 @@ describe('/permission command', () => {
       event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)
   })
 
-  it('keeps selecting the active default preset idempotent across repeated selections (T4)', async () => {
+  it('surfaces a listener veto during the switch with its own message', async () => {
     const { ctx, session } = await harness()
-    expect(ctx.permissionPresets.current(session)).toBe('workspace-write')
-    ctx.permissionPresets.set(session, 'workspace-write')
-    ctx.permissionPresets.set(session, 'workspace-write')
-    expect(session.snapshotEvents().filter(event => event.type === 'permission/preset')).toHaveLength(1)
-    expect(ctx.approval.overrideOf(session)).toBe('ask')
-  })
-
-  it('rejects /permission danger-full-access repeatedly without changing preset or appending events (T12, T14)', async () => {
-    const { ctx, session } = await harness({
-      config: {
-        presets: {
-          'read-only': { sandbox: 'read-only', approval: 'ask' },
-          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
-        },
-      },
-    })
     const { agent } = await agentFor(ctx, session)
-    const warnings: string[] = []
-    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
-      warnings.push(args.map(String).join(' '))
+    ctx.on('internal/dispatch', (_mode, name, args) => {
+      if (name !== 'session/event') return
+      if ((args[1] as { type?: string }).type === 'sandbox/mode') throw new Error('close the persistent terminal first')
     })
-    try {
-      const before = session.snapshotEvents().filter(event =>
-        event.type !== 'command/run' && event.type !== 'command/done')
-      for (let i = 0; i < 2; i++) {
-        const execution = await ctx.commands.execute(agent, '/permission danger-full-access', [], new AbortController().signal)
-        expect(execution?.result).toEqual({
-          kind: 'error',
-          text: 'unknown preset "danger-full-access" (available: read-only, workspace-write)',
-        })
-      }
-      expect(ctx.permissionPresets.current(session)).toBe('workspace-write')
-      expect(session.snapshotEvents().filter(event =>
-        event.type !== 'command/run' && event.type !== 'command/done')).toEqual(before)
-      expect(warnings.filter(msg => msg.includes('permission.preset.rejected') && msg.includes('source=command'))).toHaveLength(2)
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-
-  it('maps legacy v4 danger-full-access session logs to custom without mutating history (R100)', async () => {
-    const { ctx } = await harness({
-      config: {
-        presets: {
-          'read-only': { sandbox: 'read-only', approval: 'ask' },
-          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
-        },
-      },
-    })
-    const legacySource = Session.create(SessionId('legacy-v4-source'))
-    legacySource.append('permission/preset', { preset: 'danger-full-access' })
-    legacySource.append('sandbox/mode', { mode: 'danger-full-access' })
-    legacySource.append('approval/policy', { policy: 'never' })
-    const { agent } = await ctx.agents.create({
-      sessionId: SessionId('legacy-v4-restored'),
-      seed: legacySource.snapshotEvents(),
-    })
-    expect(ctx.permissionPresets.current(agent.session)).toBe(CUSTOM_PRESET)
-    expect(agent.session.snapshotEvents().at(-1)?.type).toBe('session/end-seed')
+    const execution = await ctx.commands.execute(agent, '/permission danger-full-access', [], new AbortController().signal)
+    expect(execution?.result).toEqual({ kind: 'error', text: 'close the persistent terminal first' })
   })
 })
 

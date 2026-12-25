@@ -5,27 +5,35 @@ import { cleanup, render } from '@testing-library/react'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { apply, inject } from '../src/client/index.ts'
 import { OfficialBrandMark, OfficialBrandName } from '../src/client/Brand.tsx'
-import { OFFICIAL_BRAND_NAME } from '../src/client/locales.ts'
 import { apply as hostApply } from '../src/index.ts'
 
 afterEach(() => {
   cleanup()
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const HOLES = [
   'sidebar.brand.mark',
   'sidebar.brand.name',
-  'conversation.hero.brand.mark',
+  'conversation.hero.frame',
 ] as const
+
+const HERO_HOLE = 'conversation.hero.brand.mark'
 
 async function bench(declare = true) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry).await()
+  // The plugin injects `theme` because the whale reads the `useTheme` standard prop that service's owner publishes.
+  ctx.provide('theme', {} as never)
   const slots = ctx.get('slots') as SlotRegistry
   const declareHoles = () => slots.register({
     name: 'root',
-    children: Object.fromEntries([...HOLES].map(name => [name, { kind: 'single', scope: 'root' }])),
+    children: Object.fromEntries([...HOLES, HERO_HOLE].map(name => [name, {
+      kind: name === 'conversation.hero.frame' ? 'hoc' : 'single',
+      scope: 'root',
+    }])),
   } as never, () => null)
   const disposeHoles = declare ? declareHoles() : undefined
   return { ctx, slots, declareHoles, disposeHoles }
@@ -36,15 +44,17 @@ describe('official browser-brand plugin', () => {
     expect(hostApply).not.toThrow()
   })
 
-  it('declares only the slot service it uses', () => {
-    expect(inject).toEqual(['slots'])
+  it('declares the slot registry and the theme owner of the useTheme prop', () => {
+    expect(inject).toEqual(['slots', 'theme'])
   })
 
-  it('leaves every slot empty outside the official build profile', async () => {
+  it('keeps local sidebar branding and provides the same blank-home feedback', async () => {
     vi.stubEnv('DSH_CLIENT_BUILD_PROFILE', 'local')
     const subject = await bench()
     await subject.ctx.plugin({ inject: [...inject], apply }).await()
-    for (const hole of HOLES) expect(subject.slots.entries(hole)).toHaveLength(0)
+    expect(subject.slots.entries('sidebar.brand.mark')).toHaveLength(0)
+    expect(subject.slots.entries('sidebar.brand.name')).toHaveLength(0)
+    expect(subject.slots.entries('conversation.hero.frame')).toHaveLength(1)
   })
 
   it('fills declarations before or after apply and removes every occupant on teardown', async () => {
@@ -71,41 +81,36 @@ describe('official browser-brand plugin', () => {
     for (const hole of HOLES) expect(after.slots.entries(hole)).toHaveLength(1)
   })
 
-  it('renders the pure square emblem in every requested presentation', () => {
-    expect(OFFICIAL_BRAND_NAME).toBe('JZ Harness')
-    // The name renders the shell-supplied product title as plain text; the
-    // shell owns the spacing and typography, so the occupant adds no chrome.
-    const name = render(<OfficialBrandName title="机载Harness办公助手" />)
-    expect(name.container.textContent).toBe('机载Harness办公助手')
-    expect(name.container.children).toHaveLength(0)
+  it('leaves the conversation hero on its declaring fallback even in official builds', async () => {
+    vi.stubEnv('DSH_CLIENT_BUILD_PROFILE', 'official')
+    const subject = await bench()
+    await subject.ctx.plugin({ inject: [...inject], apply }).await()
+    expect(subject.slots.entries(HERO_HOLE)).toHaveLength(0)
+  })
+
+  it('registers the whale as a self-contained frame layer without replacing the hero mark', async () => {
+    vi.stubEnv('DSH_CLIENT_BUILD_PROFILE', 'official')
+    const subject = await bench()
+    const fiber = subject.ctx.plugin({ inject: [...inject], apply })
+    try {
+      await fiber.await()
+      const [entry] = subject.slots.entries('conversation.hero.frame')
+      expect(entry?.options.id).toBe('pixel-whale')
+      expect(entry?.inject).toBeUndefined()
+      expect(subject.slots.entries(HERO_HOLE)).toHaveLength(0)
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
+  it('renders the official name independently from both requested mark sizes', () => {
+    const name = render(<OfficialBrandName />)
+    expect(name.container.querySelector('svg')?.getAttribute('viewBox')).toBe('26 0 156 24')
     name.unmount()
-    const untitled = render(<OfficialBrandName />)
-    expect(untitled.container.textContent).toBe('')
-    untitled.unmount()
 
-    const square = render(<OfficialBrandMark size={34} />)
-    const squareImg = square.container.querySelector('img')
-    expect(squareImg?.getAttribute('width')).toBe('34')
-    expect(squareImg?.getAttribute('height')).toBe('34')
-    expect(squareImg?.getAttribute('alt')).toBe('')
-    square.unmount()
-
-    const rail = render(<OfficialBrandMark size={24} variant="square" />)
-    expect(rail.container.querySelector('img')?.getAttribute('width')).toBe('24')
-    expect(rail.container.querySelector('img')?.getAttribute('height')).toBe('24')
-    rail.unmount()
-
-    // The sidebar shell pairs the 24px square emblem with the product title.
-    const wide = render(<OfficialBrandMark size={24} variant="horizontal" />)
-    const wideImg = wide.container.querySelector('img')
-    expect(wideImg?.getAttribute('height')).toBe('24')
-    expect(wideImg?.getAttribute('width')).toBe('24')
-    expect(wideImg?.getAttribute('alt')).toBe('')
-    expect(wideImg?.getAttribute('src')).toBe(squareImg?.getAttribute('src'))
-    wide.unmount()
-
-    const hosted = render(<OfficialBrandMark size={24} className="host-mark" />)
-    expect(hosted.container.querySelector('img')?.className).toContain('host-mark')
-    hosted.unmount()
+    const mark = render(<OfficialBrandMark size={34} />)
+    expect(mark.container.querySelector('svg')?.getAttribute('width')).toBe('34')
+    mark.rerender(<OfficialBrandMark size={24} />)
+    expect(mark.container.querySelector('svg')?.getAttribute('width')).toBe('24')
   })
 })

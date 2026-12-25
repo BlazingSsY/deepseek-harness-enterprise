@@ -1,4 +1,4 @@
-/** Recorded npm evidence stays intact while authored files and exact edits remain checked. */
+/** Rescope file selection, exact edits, and round-trip rewrites stay intact. */
 
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -27,7 +27,7 @@ it('lists the complete eligible corpus when tracked paths exceed one MiB', () =>
     const paths = Array.from({ length: 12_000 }, (_, i) => `packages/example/src/${String(i).padStart(5, '0')}-${'x'.repeat(80)}.ts`)
     expect(Buffer.byteLength(paths.join('\0'))).toBeGreaterThan(1024 * 1024)
     // Index-only entries exercise Git's complete output without creating thousands of source files.
-    const entries = [...paths, 'scripts/dependency-catalog/package-lock.json']
+    const entries = [...paths, 'pnpm-lock.yaml']
     execFileSync('git', ['update-index', '--index-info'], {
       cwd: root, env, input: entries.map(path => `100644 ${blob}\t${path}\n`).join(''),
     })
@@ -38,13 +38,12 @@ it('lists the complete eligible corpus when tracked paths exceed one MiB', () =>
 })
 
 describe('rescope file selection', () => {
-  it('preserves the recorded npm resolution', () => {
-    expect(isRescopeExcluded('scripts/dependency-catalog/package-lock.json')).toBe(true)
+  it('excludes generated lockfiles and pairing records', () => {
+    expect(isRescopeExcluded('pnpm-lock.yaml')).toBe(true)
+    expect(isRescopeExcluded('docs/architecture.i18n.yaml')).toBe(true)
   })
 
   it.each([
-    'scripts/dependency-catalog/package.json',
-    'scripts/dependency-catalog/source.ts',
     'scripts/other/package-lock.json',
     'packages/example/src/index.ts',
     'packages/example/package.json',
@@ -85,12 +84,24 @@ describe('exactEditState', () => {
 
 describe('product identifiers', () => {
   it.each([
-    'scripts/gen-tool-catalog.ts',
     'apps/cli/tests/optional-bundle-transitions.e2e.ts',
     'apps/web/tests/agent-preset-selection.e2e.ts',
+    'apps/web/tests/creator-persona.e2e.ts',
     'apps/web/tests/developer-tools-settings.e2e.ts',
     'docs/subsystems/extensions.md',
     'docs/subsystems/extensions.zh.md',
+    'docs/tool-catalog.md',
+    'docs/tool-catalog.zh.md',
+    'docs/upgrade-guide/v0.2.0-rc.2/schedule-bundle-retired/guide.md',
+    'docs/upgrade-guide/v0.2.0-rc.2/schedule-bundle-retired/guide.zh.md',
+    'docs/upgrade-guide/v0.2.1-alpha.1/subagent-preset-composition/guide.md',
+    'docs/upgrade-guide/v0.2.1-alpha.1/subagent-preset-composition/guide.zh.md',
+    'docs/upgrade-guide/v0.2.2-alpha.2/fs-observation-policy-default-off/guide.md',
+    'docs/upgrade-guide/v0.2.2-alpha.2/fs-observation-policy-default-off/guide.zh.md',
+    'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.md',
+    'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.zh.md',
+    'docs/upgrade-guide/v0.2.3-alpha.2/apply-patch-default-on/guide.md',
+    'docs/upgrade-guide/v0.2.3-alpha.2/apply-patch-default-on/guide.zh.md',
     'docs/user/guide/schedule.md',
     'docs/user/guide/schedule.zh.md',
     'packages/bundle/web-app/cordis.patch.yml',
@@ -106,6 +117,7 @@ describe('product identifiers', () => {
     'packages/client/ui-entry-customization/tests/menu.client.spec.tsx',
     'packages/client/ui-workspace/tests/workspaces-service.client.spec.ts',
     'packages/extensions/cordis-host-runner/tests/inspect-registry.spec.ts',
+    'scripts/gen-tool-catalog.ts',
     'snapshots/session/cordis-inspect-liveness/client-fixture.mjs',
     'snapshots/session/cordis-inspect-timeout/client-fixture.mjs',
   ])('preserves the product values in %s', (file) => {
@@ -122,6 +134,17 @@ describe('product identifiers', () => {
     expect(rescopeText(text, file)).toEqual({ text: scoped, lines: 2 })
     expect(rescopeText(scoped, file)).toEqual({ text: scoped, lines: 0 })
     expect(rescopeText(scoped, file, true)).toEqual({ text, lines: 2 })
+  })
+
+  it.each([
+    'apps/web/tests/creator-persona.e2e.ts',
+    'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.md',
+    'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.zh.md',
+  ])('still rewrites package imports in %s', (file) => {
+    const source = "const preset = 'cordis'\nimport { Context } from 'cordis'\n"
+    const text = file.endsWith('.md') ? `The \`cordis\` preset.\n\`\`\`ts\n${source}\`\`\`\n` : source
+    const scoped = text.replace("from 'cordis'", "from '@deepseek-ai/cordis'")
+    expectRoundTrip(file, text, scoped, 1)
   })
 
   it('keeps unlisted package references subject to residue detection', () => {
@@ -163,6 +186,7 @@ describe('product identifiers', () => {
     ['packages/client/ui-entry-customization/tests/menu.client.spec.tsx', 1],
     ['packages/client/ui-workspace/tests/workspaces-service.client.spec.ts', 1],
     ['packages/extensions/cordis-host-runner/tests/inspect-registry.spec.ts', 2],
+    ['scripts/gen-tool-catalog.ts', 1],
     ['snapshots/session/cordis-inspect-liveness/client-fixture.mjs', 1],
     ['snapshots/session/cordis-inspect-timeout/client-fixture.mjs', 2],
   ] as const)('reverses real package references in %s and restores them', (file, lines) => {
@@ -204,6 +228,23 @@ describe('product identifiers', () => {
     expectRoundTrip(file, text, scoped, 1)
   })
 
+  it.each([
+    'apps/web/tests/client-config-sync.e2e.ts',
+    'apps/web/tests/input-plugin-extensions.e2e.ts',
+  ])('preserves the `node_modules/@deepseek-ai` directory name in %s', (file) => {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+    expect(text).toMatch(/(['"`])schemastery\1/)
+    expect(isRescopeExcluded(file)).toBe(false)
+    expect(rescopeText(text, file)).toEqual({ text, lines: 0 })
+  })
+
+  it('keeps the `node_modules/@deepseek-ai` directory name while rewriting a same-file import', () => {
+    const file = 'apps/web/tests/input-plugin-extensions.e2e.ts'
+    const text = "await symlink(source, join(scopeDir, 'schemastery'), 'junction')\nimport Schema from 'schemastery'\n"
+    const scoped = "await symlink(source, join(scopeDir, 'schemastery'), 'junction')\nimport Schema from '@deepseek-ai/schemastery'\n"
+    expectRoundTrip(file, text, scoped, 1)
+  })
+
   it('rewrites declarations in an older event-name exception', () => {
     const file = 'packages/extensions/cordis-host-runner/src/index.ts'
     const text = "ctx.emit('cordis/inspect-query')\nimport { Context } from 'cordis'\ndeclare module 'cordis' {}\n"
@@ -216,14 +257,4 @@ describe('product identifiers', () => {
     const scoped = text.replace("import 'cordis'", "import '@deepseek-ai/cordis'")
     expectRoundTrip(file, text, scoped, scoped === text ? 0 : 1)
   })
-})
-
-it.each([
-  'docs/subsystems/schedule.md', 'docs/subsystems/schedule.zh.md',
-  'docs/tool-catalog.md', 'docs/tool-catalog.zh.md',
-  'docs/upgrade-guide/v0.2.2-alpha.2/fs-observation-policy-default-off/guide.md',
-  'docs/upgrade-guide/v0.2.2-alpha.2/fs-observation-policy-default-off/guide.zh.md',
-])('preserves the preset in %s while rewriting example imports', (file) => {
-  const input = "The `cordis` preset.\n```ts\nimport { Context } from 'cordis'\n```\n"
-  expectRoundTrip(file, input, input.replace("from 'cordis'", "from '@deepseek-ai/cordis'"), 1)
 })

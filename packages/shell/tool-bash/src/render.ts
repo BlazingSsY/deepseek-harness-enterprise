@@ -6,12 +6,13 @@
 
 import type { ShellRunResult, ShellSandboxInfo, CollectedOutput } from '@deepseek-ai/dsh-shell'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { WIDER_MODES, escalationHintMarker, sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
+import { escalationHintMarker, sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
 
 /** Append the truncation notice (with the full-output spill path) to a stream's text. */
 function streamText(output: CollectedOutput): string {
   if (!output.truncated) return output.text
-  return `${output.text}\n[output truncated; full output: ${output.spillPath ?? '(unavailable)'}]`
+  const notice = `[output truncated; full output: ${output.spillPath ?? '(unavailable)'}]`
+  return output.text.length === 0 ? notice : `${output.text}\n${notice}`
 }
 
 /**
@@ -44,10 +45,9 @@ export function renderResult(
   // Keep the exit marker last because parseExitStatus anchors there.
   if (result.sandbox?.denied) {
     markers.push(sandboxDenialMarker(result.sandbox.mode))
-    // Hint only when the composition exposes a wider allowed target, before the final exit marker.
-    const wider = WIDER_MODES[result.sandbox.mode]?.filter(mode => escalationModes.includes(mode))
-    if (wider !== undefined && wider.length > 0) {
-      markers.push(escalationHintMarker('command', wider))
+    // Hint only when the composition exposes escalation, before the final exit marker.
+    if (escalationModes.length > 0) {
+      markers.push(escalationHintMarker('command'))
     }
   }
   // A command may trap SIGTERM and exit 0 after timeout; still report interruption.
@@ -110,9 +110,8 @@ export function renderJobRead(
     notices.push(`[sandbox: the sandbox runner itself failed under ${sandbox.mode} mode — the command did not run; this is a sandbox problem, not a command failure]`)
   } else if (sandbox?.denied) {
     notices.push(sandboxDenialMarker(sandbox.mode))
-    const wider = WIDER_MODES[sandbox.mode]?.filter(mode => escalationModes.includes(mode))
-    if (wider !== undefined && wider.length > 0) {
-      notices.push(escalationHintMarker('command', wider))
+    if (escalationModes.length > 0) {
+      notices.push(escalationHintMarker('command'))
     }
   }
   if (notices.length === 0) return delta

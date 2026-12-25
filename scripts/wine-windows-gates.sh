@@ -2,8 +2,8 @@
 # Run the blocking Windows gates (workspace build, production site) with real
 # win-x64 Node.js under Wine — the same script the master-only `windows` job
 # in ci-master.yml executes and the optional local gate `pnpm run check:windows-wine`
-# wraps. Owning rationale and fidelity limits:
-# .agents/notes/implemented/process/2026-08-08-native-windows-pull-request-ci.md
+# wraps. Historical rationale and fidelity limits:
+# .agents/notes/archived/process/2026-08-08-native-windows-pull-request-ci.md
 #
 # The working tree is never mutated: tracked plus untracked-unignored files
 # are snapshotted into a scratch directory, the Wine-specific pnpm overrides
@@ -12,7 +12,7 @@
 # pnpm store. The Wine prefix and the checksum-verified Windows Node zip
 # persist in .cache/wine-windows/ so reruns skip provisioning.
 #
-# Environment: DSH_WINE_NODE_MAJOR (default $PRIMARY_NODE_VERSION, then 24)
+# Environment: DSH_WINE_NODE_MAJOR (default: the major of $PRIMARY_NODE_VERSION, then 24)
 # picks the Windows Node line; DSH_WINE_GATE_CACHE_DIR relocates the cache;
 # DSH_WINE_GATE_KEEP=1 preserves the scratch tree for inspection.
 
@@ -22,7 +22,15 @@ repo_root="$(git rev-parse --show-toplevel)"
 # The scratch tree has no Git metadata or Windows Git executable.
 DSH_CLIENT_COMMIT_HASH="$(git -C "$repo_root" rev-parse HEAD)"
 export DSH_CLIENT_COMMIT_HASH
-node_major="${DSH_WINE_NODE_MAJOR:-${PRIMARY_NODE_VERSION:-24}}"
+# This gate always compiles with TypeScript 6, whatever compiler the
+# environment selects. The aggregate checks below start that compiler by path;
+# Wine passes this variable to the Windows processes, so the package
+# compilations of scripts/compile-referenced-projects.ts start it too.
+export DSH_TYPESCRIPT_COMPILER=typescript6
+# PRIMARY_NODE_VERSION is a setup-node range such as ^24.22.3; keep only its major.
+primary_node_version="${PRIMARY_NODE_VERSION:-24}"
+primary_node_version="${primary_node_version#^}"
+node_major="${DSH_WINE_NODE_MAJOR:-${primary_node_version%%.*}}"
 cache_dir="${DSH_WINE_GATE_CACHE_DIR:-$repo_root/.cache/wine-windows}"
 
 export WINEDEBUG='-all'
@@ -152,7 +160,7 @@ snapshot_and_install() {
   # win32-x64 so the Windows esbuild/rolldown/rollup binaries materialize.
   # Neither is recorded in the lockfile, so --frozen-lockfile stays valid;
   # --ignore-scripts skips host lifecycle scripts no gate loads.
-  git -C "$repo_root" ls-files -z --cached --others --exclude-standard -- . \
+  git -C "$repo_root" ls-files -z --cached --others --exclude-standard -- . ':!:.claude' ':!:.codex' \
     | while IFS= read -r -d '' file; do [ -e "$repo_root/$file" ] && printf '%s\0' "$file"; done \
     | tar -C "$repo_root" --null --files-from=- -cf - \
     | tar -C "$scratch/tree" -xf -

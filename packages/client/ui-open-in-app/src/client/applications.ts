@@ -23,6 +23,7 @@ export const APP_LABEL_KEY: Record<string, OpenInAppKey | undefined> = {
   rustrover: 'app.rustrover',
   fork: 'app.fork',
   sourcetree: 'app.sourcetree',
+  github: 'app.github',
   tower: 'app.tower',
   gitkraken: 'app.gitkraken',
   smartgit: 'app.smartgit',

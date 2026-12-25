@@ -13,16 +13,12 @@ import { ConfigForms } from './config-form.ts'
 import { SettingsDescribeMirror } from './settings-mirror.ts'
 
 export type {
-  SettingsLauncherOwnerProps, SettingsGeneralItemOwnerProps, SettingsHeaderOwnerProps, SettingsNavigation,
-  SettingsOnboardingOwnerProps, SettingsPluginsTabOwnerProps, SettingsSectionIconOwnerProps,
-  SettingsSectionOwnerProps, SettingsTriggerOwnerProps,
+  SettingsLauncherOwnerProps, SettingsGeneralItemOwnerProps, SettingsGeneralGroupOwnerProps, SettingsGeneralGroupItemSlot,
+  SettingsHeaderOwnerProps, SettingsOnboardingOwnerProps, SettingsNoticeOwnerProps, SettingsSectionIconOwnerProps,
+  SettingsSectionOwnerProps, SettingsSectionViewProps, SettingsTriggerOwnerProps,
 } from './contract/slots.ts'
 export type { ConfigForms } from './config-form.ts'
-export type { ConfigForm, ConfigFormSnapshot, LockedFieldInfo, LockedFieldsMap } from './config-form-types.ts'
-export {
-  de, en, es, fr, ja, pt, resolveUiSettingsMessage, ru, zh,
-  type UiSettingsLocaleKey,
-} from './locales.ts'
+export type { ConfigForm, ConfigFormSnapshot } from './config-form-types.ts'
 export type { SettingsSchemaService } from './schema.ts'
 export type { SchemaNode } from './schema.ts'
 export type {
@@ -40,8 +36,7 @@ export const inject = ['remote', 'remote.settings']
  */
 export function apply(ctx: Context): void {
   const schema = new SettingsSchemaService(ctx)
-  // Persistence policy: every authenticated browser persists through the Host document
-  // (.agents/notes/implemented/bug-fix/2026-09-15-authenticated-browser-host-preferences.md).
+  // All authenticated browsers share the Host settings document.
   const mirror = new SettingsDescribeMirror(ctx)
   ctx.effect(() => {
     const disposers = [

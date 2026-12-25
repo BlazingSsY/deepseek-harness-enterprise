@@ -35,8 +35,9 @@ describe.skipIf(MODE === 'record').each([
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
     // The whole reasoning offer is the profile: key = selectable level, value
     // = the wire spelling dispatch would send (`max: ultra` renames; the
-    // valueless `off` means "supported, send nothing"). The route sets no
-    // deployment default, so the pane leads with the provider-default entry.
+    // valueless `off` declares that the model can turn reasoning off). The
+    // route sets no deployment default, so the model starts at Off, which is
+    // the level a request that names no effort runs at.
     await scaffold.ctx.settings.update('llm-pi-ai', {
       providers: {
         'acme-gateway': {
@@ -77,12 +78,12 @@ describe.skipIf(MODE === 'record').each([
     await trigger.click()
     await page.getByRole('menuitem', { name: /推理等级/ }).click()
 
-    // Declared levels, nothing else: the provider-default entry (the route
-    // configures no `reasoning`), then Off/High/Max — minimal, low, medium,
-    // and xhigh were not declared and must not be offered.
+    // Declared levels, nothing else: Off/High/Max — minimal, low, medium, and
+    // xhigh were not declared and must not be offered, and a model that
+    // declares Off has no provider-default entry.
     const levels = page.getByRole('menuitemradio')
     await expect.poll(async () => levels.allTextContents(), { timeout: 10_000 })
-      .toEqual(['Default', 'Off', 'High', 'Max'])
+      .toEqual(['Off', 'High', 'Max'])
     const snapshot = await captureStableAria(page, '[role="menu"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
 
@@ -96,11 +97,6 @@ describe.skipIf(MODE === 'record').each([
     await page.keyboard.press('ArrowDown')
     await expect.poll(
       () => levels.nth(1).evaluate(element => element === document.activeElement),
-      { timeout: 10_000 },
-    ).toBe(true)
-    await page.keyboard.press('ArrowDown')
-    await expect.poll(
-      () => levels.nth(2).evaluate(element => element === document.activeElement),
       { timeout: 10_000 },
     ).toBe(true)
 
@@ -205,7 +201,7 @@ describe.skipIf(MODE === 'record').each([
     await target.getByText('Acme Swift', { exact: true }).click()
     await menu.waitFor({ state: 'detached' })
     expect(selections).toBe(1)
-    await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection()?.model, { timeout: 10_000 })
+    await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection().model, { timeout: 10_000 })
       .toBe('acme-swift')
 
     await trigger.click()
@@ -213,7 +209,7 @@ describe.skipIf(MODE === 'record').each([
     await page.getByRole('menuitemradio', { name: 'Max', exact: true }).click()
     await menu.waitFor({ state: 'detached' })
     expect(selections).toBe(2)
-    await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection()?.reasoningEffort, { timeout: 10_000 })
+    await expect.poll(() => scaffold.ctx.agentDefaultModel.currentSelection().reasoningEffort, { timeout: 10_000 })
       .toBe('max')
 
     await page.route('**/api/session/selectModel', async (route) => {

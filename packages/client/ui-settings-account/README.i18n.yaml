@@ -3,38 +3,38 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/client/ui-settings-account/README.md
 /:
-  en: dcfb3088dd68077b
-  zh: d837ce5d70922e3d
+  en: 13d891a226092817
+  zh: 90bf6ff56dd3c096
 /deepseek-ai-dsh-client-ui-settings-account:
-  en: f4c9934dbb7d3bc8
-  zh: 0fd8e51031bbe4a3
+  en: 9ff7ac2d70f70b59
+  zh: ded522c4cfd6e040
 /deepseek-ai-dsh-client-ui-settings-account/summary:
-  en: 52532af624a18aad
-  zh: e836fdbce56a8576
+  en: 54da65ea807d7af1
+  zh: 359f85d16724d71d
 /deepseek-ai-dsh-client-ui-settings-account/table-of-contents:
-  en: 122f0d41696980b1
-  zh: 5423073f383f055d
+  en: c26f81e8adf0128b
+  zh: e11ab371f51f66bc
 /deepseek-ai-dsh-client-ui-settings-account/use-this-package:
-  en: fae29879123639dd
-  zh: 6b08a6bc4be225e5
-/deepseek-ai-dsh-client-ui-settings-account/use-this-package/desktop-sign-in:
-  en: bb5e4afdbd829eee
-  zh: 92e615d0eb656630
+  en: a890ac3e13246b42
+  zh: e17ea1302b91eaac
+/deepseek-ai-dsh-client-ui-settings-account/use-this-package/desktop-onboarding:
+  en: b17e3d33f66af025
+  zh: 780f813205d955d9
 /deepseek-ai-dsh-client-ui-settings-account/understand-the-implementation:
-  en: 984ff13d40a5fa1a
-  zh: da71c8f8a1c3fd88
+  en: c0f5ce0c6bd80ff0
+  zh: 71511c6270e4908c
 /deepseek-ai-dsh-client-ui-settings-account/further-exploration:
-  en: 85d5e451f499dbc1
-  zh: b9551692c19ed5cc
+  en: d3e41d03404197ca
+  zh: ea116e6290398017
 /deepseek-ai-dsh-client-ui-settings-account/model-experience:
-  en: 58cf4a738580c624
-  zh: fc57b56a563ac134
+  en: ee1df7ca3467ee3f
+  zh: 84904a5148da3862
 /deepseek-ai-dsh-client-ui-settings-account/model-experience/kv-cache-effect:
-  en: 764145eedd65b7f7
-  zh: 573c7cd119ca8687
+  en: ca3015e252db0114
+  zh: ebca9253cf15e8e9
 /deepseek-ai-dsh-client-ui-settings-account/known-limitations-and-deferred-work:
-  en: 8c3f88a29745e92b
-  zh: 596b085b34f98a09
+  en: d34c8fea4a069317
+  zh: 4350aaf02d3190e2
 /deepseek-ai-dsh-client-ui-settings-account/known-limitations-and-deferred-work/dev-note:
-  en: c0c98654a93893c0
-  zh: f016300fb21bcd0c
+  en: ac10612436120979
+  zh: bfc905a6e5e0cc9d

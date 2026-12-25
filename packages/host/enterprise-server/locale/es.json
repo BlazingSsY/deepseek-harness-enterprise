@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Servidor empresarial",
-    "description": "Proporciona autenticación empresarial, detección de modelos, comprobaciones de estado y persistencia en SQLite."
-  }
-}

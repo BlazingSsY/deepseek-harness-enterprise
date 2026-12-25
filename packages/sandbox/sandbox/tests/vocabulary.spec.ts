@@ -8,18 +8,15 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { SANDBOX_UNAVAILABLE, SandboxProvider, SandboxUnavailableError, SandboxUnsupportedPolicyError } from '@deepseek-ai/dsh-sandbox'
-import type { ConfinedArgv } from '@deepseek-ai/dsh-sandbox'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import { SANDBOX_PREPARATION_ERROR_CODES, SANDBOX_UNAVAILABLE, SandboxPreparationError, SandboxProvider, SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
+import type { ConfinedArgv, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 
-describe('SandboxUnsupportedPolicyError', () => {
-  it('distinguishes an unsupported policy from an unavailable backend', () => {
-    const error = new SandboxUnsupportedPolicyError('The selected backend cannot grant additional directories.')
-    expect(error).toBeInstanceOf(Error)
-    expect(error.name).toBe('SandboxUnsupportedPolicyError')
-    expect(error.code).toBe('SANDBOX_UNSUPPORTED_POLICY')
-    expect(error.message).toBe('The selected backend cannot grant additional directories.')
-  })
-})
+class BareProvider extends SandboxProvider {
+  confine(_argv: readonly string[], _policy: SandboxPolicy): Promise<ConfinedArgv> {
+    return Promise.reject(new Error('confine is unused in this test'))
+  }
+}
 
 describe('SandboxUnavailableError', () => {
   it('carries the structured { name, code } identity consumers key on', () => {
@@ -29,13 +26,10 @@ describe('SandboxUnavailableError', () => {
     expect(error).toBeInstanceOf(Error)
   })
 
-  it('names the refused mode and missing local backends without suggesting danger-full-access', () => {
+  it('names the refused mode and the operator escape hatches in its message', () => {
     const error = new SandboxUnavailableError('workspace-write')
     expect(error.message).toContain('"workspace-write"')
-    expect(error.message).toContain('refusing to run the command unconfined')
-    expect(error.message).toContain('bwrap')
-    expect(error.message).toContain('Landlock')
-    expect(error.message).not.toContain('danger-full-access')
+    expect(error.message).toContain('danger-full-access')
     expect(error.message).not.toContain('Runner failure')
   })
 
@@ -49,18 +43,26 @@ describe('SandboxUnavailableError', () => {
   })
 })
 
-describe('SandboxProvider#activeBackend', () => {
-  class BaseOnlySandboxProvider extends SandboxProvider {
-    async confine(): Promise<ConfinedArgv> {
-      throw new Error('not implemented')
-    }
-  }
-
-  it('defaults to unavailable and respects an already-aborted signal', async () => {
+describe('SandboxProvider.describe', () => {
+  it('reports no backend description by default and honors pre-abort', async () => {
     const ctx = new Context()
-    await ctx.plugin(BaseOnlySandboxProvider)
-    await expect(ctx.sandbox.activeBackend()).resolves.toBe('unavailable')
-    await expect(ctx.sandbox.activeBackend(AbortSignal.abort(new Error('aborted')))).rejects.toThrow('aborted')
-    await ctx.fiber.dispose()
+    try {
+      const provider = new BareProvider(ctx)
+      expect(await provider.describe()).toBeUndefined()
+      const reason = new Error('cancel description')
+      await expect(provider.describe(AbortSignal.abort(reason))).rejects.toBe(reason)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('SandboxPreparationError', () => {
+  it('carries a literal name, a closed code, and the platform failure as cause', () => {
+    const cause = new Error('SetNamedSecurityInfoW failed (Win32 5)')
+    const error = new SandboxPreparationError('cannot grant the workspace', 'SANDBOX_PREPARATION_FAILED', { cause })
+    expect(error).toBeInstanceOf(HarnessError)
+    expect(error).toMatchObject({ name: 'SandboxPreparationError', code: 'SANDBOX_PREPARATION_FAILED', cause })
+    expect(SANDBOX_PREPARATION_ERROR_CODES).toEqual(['SANDBOX_PREPARATION_FAILED', 'SANDBOX_INVALID_TEMP_ROOT'])
   })
 })

@@ -34,7 +34,7 @@ export const pt = {
   'collapse': 'Recolher',
   'expand': 'Expandir',
   'back': 'Voltar',
-  'brand.localBuild': 'JZ Harness',
+  'brand.localBuild': 'Versão local do DSH',
   'workspace.defaultName': 'Espaço de trabalho padrão',
   'unknown': 'Desconhecido',
   'none': 'Nenhum',
@@ -44,6 +44,4 @@ export const pt = {
   'markdown.truncatedCharacters': '… truncado em {total} caracteres',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-  'settings.configuredByAdmin': 'Configurado pelo administrador',
-  'settings.policyLocked': 'Configurado pelo administrador; esta configuração não pode ser modificada.',
 } satisfies Record<keyof typeof en, string>

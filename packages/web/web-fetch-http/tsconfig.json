@@ -9,9 +9,6 @@
   ],
   "references": [
     {
-      "path": "../../credentials/credentials"
-    },
-    {
       "path": "../../../vendor/cosmokit"
     },
     {

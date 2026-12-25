@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { ShellCard, type ShellCardProps } from '../src/client/ShellCard.tsx'
 import type { ShellCardState } from '../src/client/shell-card-controller.ts'
 import { en } from '../src/client/locales.ts'
@@ -121,35 +121,5 @@ describe('ShellCard', () => {
 
     expect(screen.getByRole('status')).toHaveProperty('textContent', en.readOnly)
     expect(screen.getByLabelText(en.timeoutMs)).toHaveProperty('disabled', true)
-  })
-
-  it('locks admin-configured fields individually while keeping unlocked fields editable', () => {
-    const actions = renderCard({
-      timeoutMs: field('30000', { locked: true, overridden: true }),
-      maxOutputBytes: field('64000', { overridden: true }),
-    })
-
-    expect(screen.getAllByText(en.configuredByAdmin)).toHaveLength(1)
-    expect(screen.getByLabelText(en.timeoutMs)).toHaveProperty('disabled', true)
-    expect(screen.getByLabelText(en.maxOutputBytes)).toHaveProperty('disabled', false)
-    // Only the unlocked overridden field exposes Reset.
-    expect(screen.getAllByRole('button', { name: en.reset })).toHaveLength(1)
-
-    fireEvent.change(screen.getByLabelText(en.maxOutputBytes), { target: { value: '32000' } })
-    expect(actions.edit).toHaveBeenCalledWith('maxOutputBytes', '32000')
-  })
-
-  it('disables Save when every field is locked and surfaces policyLocked failures', () => {
-    renderCard({
-      allLocked: true,
-      dirty: true,
-      timeoutMs: field('30000', { locked: true }),
-      maxOutputBytes: field('64000', { locked: true }),
-    })
-    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', true)
-    cleanup()
-
-    renderCard({ dirty: true, failed: true, policyLocked: true })
-    expect(screen.getByText(en.policyLocked)).toBeTruthy()
   })
 })

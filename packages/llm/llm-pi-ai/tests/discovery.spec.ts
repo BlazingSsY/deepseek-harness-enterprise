@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
-import { discoverModels, TLS_DISCOVERY_PROVIDER_MARKER } from '../src/discovery.ts'
+import { discoverModels } from '../src/discovery.ts'
 
 const servers: Server[] = []
 /** Credential variables a test set, cleared so the next one starts unset. */
@@ -16,7 +16,6 @@ afterEach(async () => {
   // A no-op when the test never stubbed `fetch`; only 'probe key format'
   // below installs one.
   vi.unstubAllGlobals()
-  vi.unstubAllEnvs()
   for (const name of touchedEnv.splice(0)) Reflect.deleteProperty(process.env, name)
   await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))))
 })
@@ -221,6 +220,52 @@ describe('draft-provider model discovery', () => {
     expect(server.headers.map(headers => headers['user-agent'])).toEqual([userAgent(), userAgent(), userAgent()])
   })
 
+  it('uses the Gemini model-listing path, header, and fields', async () => {
+    const server = await listingServer({
+      body: JSON.stringify({
+        models: [
+          {
+            name: 'models/gemini-pro',
+            displayName: 'Gemini Pro',
+            inputTokenLimit: 1_048_576,
+            outputTokenLimit: 65_536,
+            supportedGenerationMethods: ['generateContent', 'countTokens'],
+          },
+          { name: 'models/text-embedding', supportedGenerationMethods: ['embedContent'] },
+          { name: 'gateway-alias' },
+          { name: 'models/' },
+          { displayName: 'nameless' },
+        ],
+        nextPageToken: 'ignored',
+      }),
+    })
+    const ctx = await harness()
+
+    const models = await ctx.llm.discoverModels('llm-pi-ai', {
+      baseURL: `${server.url}/v1beta/`,
+      api: 'google-generative-ai',
+      apiKey: 'gemini-key',
+    })
+
+    expect(models).toEqual([
+      { id: 'gemini-pro', name: 'Gemini Pro', contextWindow: 1_048_576, maxTokens: 65_536 },
+      { id: 'gateway-alias', name: 'gateway-alias' },
+    ])
+    expect(server.paths).toEqual(['/v1beta/models?pageSize=1000'])
+    expect(server.headers[0]?.['x-goog-api-key']).toBe('gemini-key')
+    expect(server.headers[0]?.authorization).toBeUndefined()
+  })
+
+  it('leaves a Gemini probe with no key unauthenticated, and rejects a reply with no models array', async () => {
+    const server = await listingServer({ body: JSON.stringify({ data: [{ id: 'm' }] }) })
+    const ctx = await harness()
+
+    const failure = ctx.llm.discoverModels('llm-pi-ai', { baseURL: server.url, api: 'google-generative-ai' })
+    await expect(failure).rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
+    await expect(failure).rejects.toThrow(/no "models" array/)
+    expect(server.headers[0]?.['x-goog-api-key']).toBeUndefined()
+  })
+
   it('prefers the standard data array when both supported formats are present', async () => {
     const server = await listingServer({
       body: JSON.stringify({
@@ -380,7 +425,7 @@ describe('draft-provider model discovery', () => {
       .rejects.toMatchObject({ code: 'DISCOVERY_FAILED' })
   })
 
-  it.each(['azure-openai-responses', 'openai-codex-responses', 'google-generative-ai'])(
+  it.each(['azure-openai-responses', 'openai-codex-responses'])(
     'says it cannot interrogate %s rather than guessing a shape',
     async (api) => {
       // Azure authenticates with an `api-key` header and an `api-version`
@@ -428,127 +473,6 @@ describe('draft-provider model discovery', () => {
     }, aborted)).rejects.toMatchObject({ code: 'ABORTED' })
   })
 
-  it('refuses the reserved intranet provider in every spelling with and without a bridge', async () => {
-    const variants = [
-      'intranet',
-      'INTRANET',
-      ' intranet ',
-      `intranet${TLS_DISCOVERY_PROVIDER_MARKER}1`,
-      `intranet${TLS_DISCOVERY_PROVIDER_MARKER}0`,
-    ]
-    const upstream = await listingServer({ body: JSON.stringify({ data: [{ id: 'blocked' }] }) })
-    let bridgeHits = 0
-    const bridge = createServer((request: IncomingMessage, response: ServerResponse) => {
-      bridgeHits += 1
-      request.resume()
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ data: [{ id: 'bridged' }] }))
-    })
-    servers.push(bridge)
-    await new Promise<void>(resolve => bridge.listen(0, '127.0.0.1', resolve))
-    const address = bridge.address()
-    if (address === null || typeof address === 'string') throw new Error('no port')
-
-    for (const bridged of [false, true]) {
-      if (bridged) {
-        vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_URL', `http://127.0.0.1:${String(address.port)}/local-llm-forward`)
-        vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_TOKEN', 'bridge-token-test')
-      } else {
-        vi.unstubAllEnvs()
-      }
-      for (const provider of variants) {
-        await expect(discoverModels({
-          provider,
-          baseURL: `${upstream.url}/v1`,
-          api: 'openai-completions',
-          apiKey: 'probe',
-        })).rejects.toMatchObject({
-          code: 'DISCOVERY_FAILED',
-          message: 'provider "intranet" is managed by the enterprise catalog and cannot be probed as a custom endpoint',
-        })
-      }
-    }
-    expect(upstream.paths).toEqual([])
-    expect(bridgeHits).toBe(0)
-  })
-
-  it.each(['custom-bridge', `custom-bridge${TLS_DISCOVERY_PROVIDER_MARKER}1`])(
-    'forces %s through the bridge and keeps a 503 without direct fallback',
-    async (provider) => {
-      const upstream = await listingServer({ body: JSON.stringify({ data: [{ id: 'direct' }] }) })
-      let bridgeHits = 0
-      const bridge = createServer((request: IncomingMessage, response: ServerResponse) => {
-        bridgeHits += 1
-        request.resume()
-        response.writeHead(503, { 'content-type': 'application/json' })
-        response.end('{"error":{"code":"local_llm_tunnel_offline"}}')
-      })
-      servers.push(bridge)
-      await new Promise<void>(resolve => bridge.listen(0, '127.0.0.1', resolve))
-      const address = bridge.address()
-      if (address === null || typeof address === 'string') throw new Error('no port')
-      vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_URL', `http://127.0.0.1:${String(address.port)}/local-llm-forward`)
-      vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_TOKEN', 'bridge-token-test')
-
-      await expect(discoverModels({
-        provider,
-        baseURL: `${upstream.url}/v1`,
-        api: 'openai-completions',
-        apiKey: 'probe',
-      })).rejects.toMatchObject({
-        code: 'DISCOVERY_FAILED',
-        failure: { status: 503 },
-      })
-      expect(bridgeHits).toBe(1)
-      expect(upstream.paths).toEqual([])
-    },
-  )
-
-  it('does not follow a 302 redirect returned by the bridge during discovery', async () => {
-    let upstreamHits = 0
-    const upstream = createServer((request: IncomingMessage, response: ServerResponse) => {
-      upstreamHits += 1
-      request.resume()
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ data: [{ id: 'should-not-be-reached' }] }))
-    })
-    servers.push(upstream)
-    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
-    const upstreamAddress = upstream.address()
-    if (upstreamAddress === null || typeof upstreamAddress === 'string') throw new Error('no port')
-    const upstreamUrl = `http://127.0.0.1:${String(upstreamAddress.port)}/redirect-target`
-
-    let bridgeHits = 0
-    const bridge = createServer((request: IncomingMessage, response: ServerResponse) => {
-      bridgeHits += 1
-      request.resume()
-      response.writeHead(302, { location: upstreamUrl })
-      response.end()
-    })
-    servers.push(bridge)
-    await new Promise<void>(resolve => bridge.listen(0, '127.0.0.1', resolve))
-    const bridgeAddress = bridge.address()
-    if (bridgeAddress === null || typeof bridgeAddress === 'string') throw new Error('no port')
-    vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_URL', `http://127.0.0.1:${String(bridgeAddress.port)}/local-llm-forward`)
-    vi.stubEnv('DSH_LOCAL_LLM_BRIDGE_TOKEN', 'bridge-token-test')
-
-    const failure = await discoverModels({
-      provider: 'custom-redirect',
-      baseURL: 'https://acme.test/v1',
-      api: 'openai-completions',
-      apiKey: 'probe',
-    }).catch((error: unknown) => error)
-    expect(failure).toBeInstanceOf(Error)
-    if (!(failure instanceof Error)) throw new Error('expected discovery failure')
-    expect(failure.message).toContain('answered 302')
-    expect(failure).toMatchObject({
-      code: 'DISCOVERY_FAILED',
-      failure: { status: 302 },
-    })
-    expect(bridgeHits).toBe(1)
-    expect(upstreamHits).toBe(0)
-  })
-
   it('is offered for the namespace, and refuses one it does not serve', async () => {
     const ctx = await harness()
 
@@ -581,33 +505,16 @@ describe('probe key format', () => {
     })).rejects.toMatchObject({ code: 'INVALID_CREDENTIAL' })
   })
 
-  it('reports a blank probe key as a credential fault', async () => {
+  it('reports a blank probe key as a credential fault too', async () => {
+    // The Models page omits `apiKey` entirely for a cleared field rather than
+    // sending '', so this pins the contract for every other caller: a supplied
+    // key is judged, and only an absent one probes unauthenticated. '' means
+    // "I have a key" and is answered as the empty key it is.
     await expect(discoverModels({
       baseURL: 'https://acme.test',
       api: 'openai-completions',
-      apiKey: '   ',
-    })).rejects.toMatchObject({ code: 'INVALID_CREDENTIAL' })
-  })
-
-  it('treats an empty probe key as unauthenticated rather than a credential fault', async () => {
-    const requests: RequestInit[] = []
-    vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
-      requests.push(init ?? {})
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    })
-
-    await discoverModels({
-      baseURL: 'https://acme.test',
-      api: 'openai-completions',
       apiKey: '',
-    })
-
-    const headers = new Headers(requests[0]?.headers)
-    expect(headers.has('authorization')).toBe(false)
-    expect(headers.has('x-api-key')).toBe(false)
+    })).rejects.toMatchObject({ code: 'INVALID_CREDENTIAL' })
   })
 
   it('leaves a probe with no key unauthenticated', async () => {

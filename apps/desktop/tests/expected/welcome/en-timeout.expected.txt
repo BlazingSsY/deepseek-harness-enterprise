@@ -1,5 +1,5 @@
-JZ Harness
-JZ Harness
+DeepSeek Harness
+DeepSeek Harness
 Sign in timed out
 Sign in again
 Add API Key

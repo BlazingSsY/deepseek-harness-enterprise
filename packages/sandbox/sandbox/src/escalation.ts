@@ -1,7 +1,7 @@
 /**
  * The escalation vocabulary and choreography shared by every sandbox-enforcing
  * tool family (`@deepseek-ai/dsh-tool-bash`, `@deepseek-ai/dsh-tool-fs`): the
- * strictly-wider ladder, the argument-pairing validation, the model-facing
+ * widening ladder, the argument-pairing validation, the model-facing
  * denial/hint markers, and {@link approveEscalation} — the ordered fail-closed
  * sequence that resolves a `sandbox_permissions` request through a
  * user-approval channel BEFORE anything executes. One home keeps the two
@@ -16,10 +16,44 @@
  * @module dsh-sandbox/escalation
  */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { hostedWorkspaceRoot } from './hosted-fence.ts'
 import { escalationDisplayReason } from './locales.ts'
 import type { SandboxMode } from './index.ts'
+
+/**
+ * Every {@link SandboxEscalationError} code:
+ * - `SANDBOX_ESCALATION_INVALID_ARGUMENT` — the escalation fields are unpaired, the justification is blank, or the
+ *   target or the call's effective mode is not a sandbox mode; the model corrects the request.
+ * - `SANDBOX_ESCALATION_UNAVAILABLE` — the composition cannot ask for approval: no approval service, no calling Agent,
+ *   or no approval channel.
+ * - `SANDBOX_ESCALATION_REJECTED` — the user declined the escalation; the operation stays denied.
+ * - `SANDBOX_ESCALATION_CANCELLED` — the approval request ended without a decision while the call itself was not cancelled.
+ */
+export const SANDBOX_ESCALATION_ERROR_CODES = [
+  'SANDBOX_ESCALATION_INVALID_ARGUMENT',
+  'SANDBOX_ESCALATION_UNAVAILABLE',
+  'SANDBOX_ESCALATION_REJECTED',
+  'SANDBOX_ESCALATION_CANCELLED',
+] as const
+
+/** One code from {@link SANDBOX_ESCALATION_ERROR_CODES}. */
+export type SandboxEscalationErrorCode = typeof SANDBOX_ESCALATION_ERROR_CODES[number]
+
+/** A `sandbox_permissions` request that did not produce a grant; nothing executed. */
+export class SandboxEscalationError extends HarnessError {
+  override readonly code: SandboxEscalationErrorCode
+
+  /**
+   * @param message - the model-facing explanation and the safe next step.
+   * @param code - the failure class consumers route on.
+   */
+  constructor(message: string, code: SandboxEscalationErrorCode) {
+    super(message, code)
+    this.name = 'SandboxEscalationError'
+    this.code = code
+  }
+}
 
 /**
  * The strictly-wider table: what a call whose effective mode is the key may
@@ -47,18 +81,19 @@ export const ESCALATION_TARGETS: readonly SandboxMode[] = ['workspace-write', 'd
  * `sandbox_permissions` and `justification` travel together — an approval
  * prompt without a reason, or a reason driving nothing, is a malformed ask —
  * and the justification must be a non-empty sentence.
+ * A violation throws {@link SandboxEscalationError} `SANDBOX_ESCALATION_INVALID_ARGUMENT`.
  * @param sandboxPermissions - the raw `sandbox_permissions` argument, if given.
  * @param justification - the raw `justification` argument, if given.
  */
 export function validateEscalationArgs(sandboxPermissions: string | undefined, justification: string | undefined): void {
   if (sandboxPermissions !== undefined && justification === undefined) {
-    throw new Error('invalid escalation: sandbox_permissions requires a justification')
+    throw new SandboxEscalationError('invalid escalation: sandbox_permissions requires a justification', 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
   if (justification !== undefined && sandboxPermissions === undefined) {
-    throw new Error('invalid escalation: justification is only valid together with sandbox_permissions')
+    throw new SandboxEscalationError('invalid escalation: justification is only valid together with sandbox_permissions', 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
   if (justification !== undefined && justification.trim().length === 0) {
-    throw new Error('invalid justification: expected a non-empty sentence')
+    throw new SandboxEscalationError('invalid justification: expected a non-empty sentence', 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
 }
 
@@ -81,17 +116,9 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
  * description.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
- * @param allowedTargets - permitted escalation targets in this composition
- *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the hint line, exactly as the model sees it.
  */
-export function escalationHintMarker(
-  subject: string,
-  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
-): string {
-  if (allowedTargets.length === 0) {
-    return `[sandbox: escalation unavailable — no wider sandbox mode is permitted for this ${subject} in this composition]`
-  }
+export function escalationHintMarker(subject: string): string {
   return `[sandbox: escalation available — retry this exact ${subject} once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`
 }
 
@@ -100,20 +127,9 @@ export function escalationHintMarker(
  * the escalation rules for every enforcing family.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
- * @param allowedTargets - permitted escalation targets in this composition
- *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the parameter description, exactly as the model sees it.
  */
-export function sandboxPermissionsDescription(
-  subject: string,
-  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
-): string {
-  if (allowedTargets.length === 0) {
-    return `No wider sandbox mode is permitted for a one-shot retry of this ${subject}.`
-  }
-  if (!allowedTargets.includes('danger-full-access')) {
-    return `The narrowest wider permitted sandbox mode (${allowedTargets.join(', ')}) for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
-  }
+export function sandboxPermissionsDescription(subject: string): string {
   return `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
 }
 
@@ -165,8 +181,14 @@ export interface EscalationApproval<A = object, C = string> {
   toolName: string
   /** The tool-execution abort signal the approval request rides, when present. */
   signal?: AbortSignal
-  /** Optional structured logger for recording rejected escalation attempts. */
-  logger?: { warn(message: string): void } | undefined
+}
+
+/** The execution host an escalated call runs on, as the approval prompt names it. */
+export interface EscalationHost {
+  /** The host's display name. */
+  readonly name: string
+  /** The absolute directory on that machine the call runs in. */
+  readonly directory: string
 }
 
 /** One escalation request, as {@link approveEscalation} judges it. */
@@ -175,61 +197,52 @@ export interface EscalationRequest {
   requestedMode: string
   /** The model's one-sentence reason, shown verbatim to the user inside the audit reason. */
   justification: string
-  /** The call's effective mode (session override ?? composition default); repeating it needs no approval. */
+  /** The call's effective mode (session override ?? composition default); requesting it or a weaker mode needs no approval. */
   effectiveMode: SandboxMode
   /** The family's noun for the escalated action in user-facing texts (`command` for bash, `operation` for fs). */
   subject: string
-  /** Permitted escalation targets for this composition (defaults to {@link ESCALATION_TARGETS}). */
-  allowedTargets?: readonly SandboxMode[] | undefined
+  /**
+   * The execution host the call runs on, which the prompt and the audit reason name; absent for a call on this
+   * host. The approval is asked on this host either way, before the call reaches that machine.
+   */
+  host?: EscalationHost
 }
 
 /**
- * Resolve a sandbox permission request before execution. Repeating the call's
- * effective mode returns it without approval. A strictly wider mode requires
- * both composition allowance ({@link EscalationRequest.allowedTargets}) and
- * user approval, and applies only to this call. Narrower, disallowed, or
- * unsupported targets, hosted `danger-full-access` escalations, missing
- * approval services or agents for widening, and non-grant outcomes throw
- * before execution.
+ * Resolve a sandbox permission request before execution. The sandbox never
+ * narrows a call: a target that is the call's effective mode or weaker is a
+ * no-op that returns the effective mode without approval. A strictly wider
+ * mode requires approval and applies only to this call. Unknown modes,
+ * missing approval services or agents for widening, and non-grant outcomes
+ * throw {@link SandboxEscalationError} before execution; a `cancelled`
+ * outcome while `approval.signal` is aborted rethrows the signal's reason.
  * @param request - the escalation to judge (see {@link EscalationRequest}).
  * @param approval - the approval ingredients the tool holds (see {@link EscalationApproval}).
  * @returns the granted mode, consumed by the one call that asked.
  */
 export async function approveEscalation<A, C>(request: EscalationRequest, approval: EscalationApproval<A, C>): Promise<SandboxMode> {
-  const {
-    requestedMode: mode,
-    effectiveMode,
-    justification,
-    subject,
-    allowedTargets = ESCALATION_TARGETS,
-  } = request
-  if (mode === effectiveMode) return effectiveMode
-  // Strict widening is an EXECUTION check against the call's effective mode —
+  const { requestedMode: mode, effectiveMode, justification, subject, host } = request
+  if (mode === effectiveMode || (WIDER_MODES[mode] ?? []).includes(effectiveMode)) return effectiveMode
+  // Widening is an EXECUTION check against the call's effective mode —
   // deliberately not a schema constraint (the enum is the closed target
   // vocabulary; the effective mode is per-call truth).
   if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode as SandboxMode)) {
-    throw new Error(`sandbox escalation to "${mode}" is not strictly wider than this call's current "${effectiveMode}" mode`)
-  }
-  if (!allowedTargets.includes(mode as SandboxMode)) {
-    const detail = allowedTargets.length === 0
-      ? 'no escalation targets are permitted in this composition'
-      : `allowed targets: ${allowedTargets.join(', ')}`
-    approval.logger?.warn(
-      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify(`sandbox escalation to "${mode}" is disallowed (${detail})`)}`,
+    throw new SandboxEscalationError(
+      `unsupported sandbox escalation from "${effectiveMode}" to "${mode}"`,
+      'SANDBOX_ESCALATION_INVALID_ARGUMENT',
     )
-    throw new Error(`sandbox escalation to "${mode}" is disallowed in this composition (${detail})`)
-  }
-  if (mode === 'danger-full-access' && hostedWorkspaceRoot() !== undefined) {
-    approval.logger?.warn(
-      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify('hosted workspaces cannot escalate to danger-full-access')}`,
-    )
-    throw new Error('sandbox escalation to "danger-full-access" is disallowed in hosted workspaces')
   }
   if (approval.approver === undefined) {
-    throw new Error(`sandbox escalation to "${mode}" requires approval, but no approval service is composed`)
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${mode}" requires approval, but no approval service is composed`,
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    )
   }
   if (approval.agent === undefined) {
-    throw new Error(`sandbox escalation to "${mode}" requires approval, but the call has no agent to route it through`)
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${mode}" requires approval, but the call has no agent to route it through`,
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    )
   }
   // Self-contained for the audit trail: approval/asked stores this reason,
   // and the target mode is part of the grant's identity.
@@ -237,17 +250,30 @@ export async function approveEscalation<A, C>(request: EscalationRequest, approv
     agent: approval.agent,
     toolName: approval.toolName,
     callId: approval.callId,
-    reason: `escalate sandbox to ${mode}: ${justification}`,
-    displayReason: escalationDisplayReason(mode, justification),
+    reason: host === undefined
+      ? `escalate sandbox to ${mode}: ${justification}`
+      : `escalate sandbox to ${mode} on ${host.name} in ${host.directory}: ${justification}`,
+    displayReason: escalationDisplayReason(mode, justification, host),
     ...approval.signal ? { signal: approval.signal } : {},
   })
   switch (outcome) {
     // The schema enum already pinned `mode` to the closed target vocabulary;
     // the check above proved it is strictly wider.
     case 'allowed-once': return mode as SandboxMode
-    case 'rejected': throw new Error(`the user rejected escalating this ${subject} to "${mode}"; it stays denied, so stop and explain instead of working around it`)
-    case 'cancelled': throw new Error(`approval for escalating to "${mode}" was cancelled`)
-    case 'unavailable': throw new Error(`sandbox escalation to "${mode}" requires approval, but no approval channel is available`)
+    case 'rejected':
+      throw new SandboxEscalationError(
+        `the user rejected escalating this ${subject} to "${mode}"; it stays denied, so stop and explain instead of working around it`,
+        'SANDBOX_ESCALATION_REJECTED',
+      )
+    case 'cancelled':
+      // A cancelled call keeps its own cancellation so the registry records it as aborted.
+      approval.signal?.throwIfAborted()
+      throw new SandboxEscalationError(`approval for escalating to "${mode}" was cancelled`, 'SANDBOX_ESCALATION_CANCELLED')
+    case 'unavailable':
+      throw new SandboxEscalationError(
+        `sandbox escalation to "${mode}" requires approval, but no approval channel is available`,
+        'SANDBOX_ESCALATION_UNAVAILABLE',
+      )
     default: return assertNever(outcome, 'EscalationOutcome')
   }
 }

@@ -1,21 +1,25 @@
 /**
- * The sandbox-escalation API shared by the `write` and `edit` tools: the
- * per-call policy resolution, the advertised escalation fields, and the denial-marker
- * mapping — all delegating the vocabulary and the fail-closed approval
- * sequence to `@deepseek-ai/dsh-sandbox` (the same pieces `@deepseek-ai/dsh-tool-bash`
- * uses), so bash and fs escalate identically. Built ONCE per plugin from
+ * The sandbox API shared by the mutating file tools: the per-call policy
+ * resolution, the advertised escalation fields, and the denial-marker mapping —
+ * all delegating the vocabulary and the fail-closed approval sequence to
+ * `@deepseek-ai/dsh-sandbox` (the same pieces `@deepseek-ai/dsh-tool-bash` uses),
+ * so bash and fs escalate identically. Built ONCE per plugin from
  * `ctx.fs.sandboxMode` (the capability fact — is a confining backend mounted?)
- * and shared by both mutating tools.
+ * and shared by the mutating tools. A call bound to an execution host
+ * resolves the same standing or approved policy and carries it with every run
+ * there; its approval is asked on this host, naming the execution host.
  *
  * @module @deepseek-ai/dsh-tool-fs/sandbox
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { ESCALATION_TARGETS, WIDER_MODES, approveEscalation, canonicalizePathForFence, escalationHintMarker, hostedWorkspaceRoot, isPathUnder, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
+import { ESCALATION_TARGETS, approveEscalation, escalationHintMarker, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
-import { FsError, type FsTarget } from '@deepseek-ai/dsh-fs'
+import { FsError } from '@deepseek-ai/dsh-fs'
+import type { CallFileSelection } from './exec-host.ts'
 
 /** The two escalation arguments a mutating tool may carry (advertised only under a confining backend). */
 export interface FsEscalationArgs {
@@ -37,42 +41,31 @@ export interface EscalationSchemaFields {
 export class FsSandboxController {
   /** The escalation targets this composition advertises (`[]` when no confining backend is mounted). */
   readonly escalationModes: readonly SandboxMode[]
-  /** Whether the mounted filesystem confines mutations. */
-  private readonly hasSandbox: boolean
   /** Shared per-session policy resolver, required by a confining backend. */
   private readonly policy: SandboxPolicyService | undefined
 
-  constructor(private readonly ctx: Context) {
+  constructor(private readonly ctx: Context, private readonly selection: CallFileSelection) {
     const defaultMode = ctx.fs.sandboxMode
-    this.hasSandbox = defaultMode !== undefined
+    this.escalationModes = defaultMode === undefined ? [] : ESCALATION_TARGETS
     this.policy = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
     if (defaultMode !== undefined && this.policy === undefined) {
       throw new Error('tool-fs: the mounted filesystem confines but ctx.sandboxPolicy is missing')
     }
-    this.escalationModes = this.allowedTargets()
-  }
-
-  /** Compute permitted escalation targets from `sandboxPolicy.allowedModes()` and `ESCALATION_TARGETS`. */
-  private allowedTargets(): SandboxMode[] {
-    if (this.policy === undefined) return []
-    const permitted = this.policy.allowedModes()
-    return ESCALATION_TARGETS.filter(mode => permitted.includes(mode))
   }
 
   /**
    * The escalation schema fields for a mutating tool's `parameters`. Call it
    * only under a confining backend (guard on {@link escalationModes}); the
-   * enum pins the composition-permitted target vocabulary, the strict-wider
-   * check happens per call at execution.
+   * enum pins the closed target vocabulary, the strict-wider check happens per
+   * call at execution.
    * @returns the two escalation parameter specs.
    */
   schemaFields(): EscalationSchemaFields {
-    const targets = this.allowedTargets()
     return {
       sandbox_permissions: {
         type: 'string',
-        enum: [...targets],
-        description: sandboxPermissionsDescription('operation', targets),
+        enum: [...this.escalationModes],
+        description: sandboxPermissionsDescription('operation'),
       },
       justification: {
         type: 'string',
@@ -83,60 +76,65 @@ export class FsSandboxController {
   }
 
   /**
-   * The policy to stamp onto this mutation: an approved escalation grant (a
+   * The policy each mutation of this call passes: an approved escalation grant (a
    * strictly wider retry resolved through `ctx.approval` before anything
    * executes), else the Session's standing mode. An omitted or repeated mode
    * permits an omitted or blank justification; repeating the mode needs no
    * approval. A different mode requires a non-empty justification, and a
-   * non-empty justification without a mode is rejected. The workspace root is
-   * the original Session directory, or the deployment fallback when absent.
+   * non-empty justification without a mode is rejected. A local call's
+   * workspace root is the original Session directory, or the deployment
+   * fallback when absent.
+   *
+   * A call bound to a non-local exec host resolves the same mode under the
+   * target machine's own workspace root, which the exec host enforces on its
+   * own paths. Its approval is asked on this host before the call runs on that
+   * machine, and the prompt names the exec host and the directory the call
+   * runs in.
    * @param toolName - the mutating tool's name, for the approval audit trail.
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal).
-   * @param targets - resolved mutation targets when the caller has them; used
-   *   to refuse a hosted-workspace escalation before any approval prompt.
-   * @returns the policy to pass to the mutation, or undefined for an
-   *   unsandboxed backend.
+   * @returns the policy, or undefined under an unsandboxed backend.
    */
   async resolvePolicy(
-    toolName: string,
-    args: FsEscalationArgs,
-    exec: ToolExecution,
-    targets?: readonly FsTarget[],
+    toolName: string, args: FsEscalationArgs, exec: ToolExecution,
   ): Promise<SandboxExecutionPolicy | undefined> {
+    // The schema omits both fields without a sandboxing filesystem; reject them before pairing checks.
+    if (this.escalationModes.length === 0 && (args.sandbox_permissions !== undefined || (args.justification ?? '').trim() !== '')) {
+      throw new ToolArgsError(['sandbox_permissions and justification are not available in this composition (no sandboxing filesystem to escalate)'])
+    }
+    const target = exec.host
     const standingPolicy = this.policy?.resolve({ ...exec.agent ? { session: exec.agent.session } : {} })
-    if (args.sandbox_permissions !== undefined && args.sandbox_permissions === standingPolicy?.mode) return standingPolicy
+    const mode = await this.approvedMode(toolName, args, exec, standingPolicy)
+    const policy = mode === undefined ? standingPolicy : { ...standingPolicy as SandboxExecutionPolicy, mode }
+    return target === undefined ? policy : await this.selection.sandbox(exec, target, policy)
+  }
+
+  /**
+   * The mode an escalation request was granted, after asking `ctx.approval`; the prompt of a call bound to an
+   * execution host names the host and its directory.
+   * @param toolName - the mutating tool's name, for the approval audit trail.
+   * @param args - the call's escalation arguments.
+   * @param exec - the tool-execution context (agent, callId, signal, host).
+   * @param standingPolicy - the Session's standing policy, or undefined under an unsandboxed backend.
+   * @returns the granted mode, or undefined when the call asks for none beyond its standing mode.
+   */
+  private async approvedMode(
+    toolName: string, args: FsEscalationArgs, exec: ToolExecution, standingPolicy: SandboxExecutionPolicy | undefined,
+  ): Promise<SandboxMode | undefined> {
+    if (args.sandbox_permissions !== undefined && args.sandbox_permissions === standingPolicy?.mode) return undefined
     const justification = args.sandbox_permissions === undefined && args.justification?.trim() === ''
       ? undefined
       : args.justification
     validateEscalationArgs(args.sandbox_permissions, justification)
-    if (args.sandbox_permissions === undefined || args.justification === undefined) {
-      return standingPolicy
-    }
-    if (!this.hasSandbox) {
-      throw new Error('sandbox_permissions is not available in this composition (no sandboxing filesystem to escalate)')
-    }
-    const hostedRoot = hostedWorkspaceRoot()
-    if (targets !== undefined && hostedRoot !== undefined) {
-      const root = await canonicalizePathForFence(hostedRoot)
-      for (const candidate of targets) {
-        const physical = await canonicalizePathForFence(candidate.displayPath)
-        if (!(await isPathUnder(physical, root))) {
-          throw new FsError(
-            `cannot escalate sandbox for "${candidate.displayPath}": file access denied outside hosted workspace root`,
-            'FS_SANDBOX_DENIED',
-          )
-        }
-      }
-    }
-    const policy = standingPolicy as SandboxExecutionPolicy
-    const approvedMode = await approveEscalation(
+    if (args.sandbox_permissions === undefined || args.justification === undefined) return undefined
+    const target = exec.host
+    return approveEscalation(
       {
         requestedMode: args.sandbox_permissions,
         justification: args.justification,
-        effectiveMode: policy.mode,
+        effectiveMode: (standingPolicy as SandboxExecutionPolicy).mode,
         subject: 'operation',
-        allowedTargets: this.allowedTargets(),
+        ...target === undefined ? {} : { host: await this.selection.escalationHost(exec, target) },
       },
       {
         approver: this.ctx.get('approval'),
@@ -144,43 +142,38 @@ export class FsSandboxController {
         callId: exec.callId,
         toolName,
         signal: exec.signal,
-        logger: this.ctx.logger,
       },
     )
-    return { ...policy, mode: approvedMode }
   }
 
   /**
-   * Map a thrown provider error for the model: a `FS_SANDBOX_DENIED` becomes a
-   * `FsError` whose text is the shared `[sandbox: …]` denial marker plus the
-   * same-turn escalation hint, so a policy denial reads identically to bash's
-   * WHILE keeping the structured `FS_SANDBOX_DENIED` code — `ToolRuntime`
-   * populates `result.error` only for `HarnessError` instances, so a plain
-   * `Error` would strip the code retry/observers key off. Any other error
-   * passes through unchanged. A `FS_SANDBOX_DENIED` only arises under a
-   * confining backend, which always advertises the escalation fields, so the
-   * hint always applies here.
+   * Map a thrown provider error for the model: an `FS_SANDBOX_DENIED` becomes a
+   * `FsError` whose text is the shared `[sandbox: …]` denial marker, so a policy
+   * denial reads identically to bash's WHILE keeping the structured
+   * `FS_SANDBOX_DENIED` code — `ToolRuntime` populates `result.error` only for
+   * `HarnessError` instances, so a plain `Error` would strip the code retry and
+   * observers key off. Any other error passes through unchanged.
+   *
+   * The denial also carries the same-turn escalation hint, because this
+   * composition's fields can widen the retry, on this host or on an execution
+   * host alike.
    * @param error - the error thrown by the mutation.
-   * @param policy - the policy stamped onto the call (names the mode in the marker).
-   * @returns the error to throw — the marker `FsError` for a sandbox denial, else the original.
+   * @param policy - the policy applied to this call (its mode names the marker).
+   * @returns the marker `FsError` for a sandbox denial, else the original error.
    */
   mapError(error: FsError, policy: SandboxExecutionPolicy | undefined): FsError
   /**
    * Map a caught value, preserving failures other than sandbox denials.
-   * @param error - value thrown by a mutation.
-   * @param policy - policy stamped onto the call, when applicable.
-   * @returns the denial marker error, or the unchanged caught value.
+   * @param error - the value thrown by the mutation.
+   * @param policy - the policy applied to this call.
+   * @returns the marker `FsError` for a sandbox denial, else the unchanged caught value.
    */
   mapError(error: unknown, policy: SandboxExecutionPolicy | undefined): unknown
   mapError(error: unknown, policy: SandboxExecutionPolicy | undefined): unknown {
     if (!(error instanceof FsError) || error.code !== 'FS_SANDBOX_DENIED') return error
-    // A FS_SANDBOX_DENIED only arises under a confining backend, whose tool
-    // path always resolves a policy before mutation.
-    const mode = (policy as SandboxExecutionPolicy).mode
-    const wider = WIDER_MODES[mode]?.filter(target => this.allowedTargets().includes(target))
-    const body = wider !== undefined && wider.length > 0
-      ? `${sandboxDenialMarker(mode)}\n${escalationHintMarker('operation', wider)}`
-      : sandboxDenialMarker(mode)
-    return new FsError(body, 'FS_SANDBOX_DENIED', { cause: error })
+    // A denial only arises under a policy, which every mutating call resolves before it executes, and only a confining
+    // composition resolves one, which always advertises escalation.
+    const marker = sandboxDenialMarker((policy as SandboxExecutionPolicy).mode)
+    return new FsError(`${marker}\n${escalationHintMarker('operation')}`, 'FS_SANDBOX_DENIED', { cause: error })
   }
 }

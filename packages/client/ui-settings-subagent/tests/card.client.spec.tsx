@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 /** The Subagent page as the Plugins page renders it: both sections on one page with one save. */
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SubagentCard, type SubagentCardProps } from '../src/client/SubagentCard.tsx'
 import type { SubagentLimitsCardState } from '../src/client/subagent-limits-card-controller.ts'
-import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SettingsFieldState, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SubagentModelSelectionCardState } from '../src/client/subagent-model-selection-card-controller.ts'
 import { en } from '../src/client/locales.ts'
 
@@ -46,6 +46,8 @@ function renderSubagent(
     ...settled,
     enabled: false,
     candidates: [],
+    defaultCandidates: [],
+    defaultKey: undefined,
     catalogStatus: 'idle',
     catalogPartial: false,
     conflicted: false,
@@ -57,6 +59,7 @@ function renderSubagent(
     toggleEnabled: vi.fn(),
     toggleModel: vi.fn(),
     retryCatalog: vi.fn(),
+    selectDefault: vi.fn(),
     save: vi.fn(),
     discard: vi.fn(),
   }
@@ -84,6 +87,55 @@ describe('Subagent model selection fields', () => {
     fireEvent.click(control)
 
     expect(actions.toggleEnabled).toHaveBeenCalledOnce()
+  })
+
+  it('stages the default route from grouped candidates, including a saved unavailable route', () => {
+    const { actions, models } = renderSubagent({ available: false }, {
+      catalogStatus: 'ready',
+      defaultKey: 'legacy\0old',
+      defaultCandidates: [
+        {
+          key: 'alpha\0fast', provider: 'alpha', model: 'fast', providerName: 'Alpha API',
+          modelName: 'Fast', available: true, selected: false,
+        },
+        {
+          key: 'legacy\0old', provider: 'legacy', model: 'old', providerName: 'legacy',
+          modelName: 'old', available: false, selected: true,
+        },
+      ],
+    })
+
+    const picker = screen.getByRole('button', { name: `${en.subagentDefaultModel} legacy/old` })
+    fireEvent.click(picker)
+    const menu = within(screen.getByRole('menu'))
+    expect(menu.getByText('Alpha API')).toBeTruthy()
+    expect(menu.getByText(en.subagentModelSelectionUnavailableGroup)).toBeTruthy()
+    expect(menu.getByRole('menuitem', { name: 'Fast · Alpha API' })).toBeTruthy()
+    fireEvent.click(menu.getByRole('menuitem', { name: 'legacy/old' }))
+    expect(actions.selectDefault).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Fast · Alpha API' }))
+    act(() => { models.set({ ...models.getSnapshot(), defaultKey: 'alpha\0fast' }) })
+    expect(screen.getByRole('button', { name: `${en.subagentDefaultModel} Fast · Alpha API` })).toBe(picker)
+    fireEvent.click(picker)
+    fireEvent.click(screen.getByRole('menuitem', { name: en.subagentDefaultModelInherit }))
+    expect(actions.selectDefault.mock.calls).toEqual([['alpha\0fast'], [undefined]])
+  })
+
+  it('closes the default model menu when write access changes', () => {
+    const { models } = renderSubagent()
+    const picker = screen.getByLabelText(en.subagentDefaultModel)
+    fireEvent.click(picker)
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menuitem'), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(picker)
+    act(() => { models.set({ ...models.getSnapshot(), writable: false }) })
+    expect(screen.queryByRole('menu')).toBeNull()
+    act(() => { models.set({ ...models.getSnapshot(), writable: true }) })
+    expect(picker.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('groups available adapter candidates by provider', () => {
@@ -173,6 +225,7 @@ describe('Subagent model selection fields', () => {
     const actions = renderSubagentModelSelection({ writable: false })
     const control = screen.getByRole('switch') as HTMLButtonElement
     expect(control.disabled).toBe(true)
+    expect(screen.getByLabelText(en.subagentDefaultModel)).toHaveProperty('disabled', true)
     fireEvent.click(control)
     expect(actions.toggleEnabled).not.toHaveBeenCalled()
   })
@@ -261,6 +314,7 @@ describe('SubagentCard', () => {
     })
     expect(screen.getByLabelText(en.subagentMaxDepth)).toHaveProperty('disabled', true)
     expect(screen.getByRole('switch')).toHaveProperty('disabled', true)
+    expect(screen.getByLabelText(en.subagentDefaultModel)).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: en.saving })).toHaveProperty('disabled', true)
     act(() => { limits.set({ ...limits.getSnapshot(), saving: false, dirty: false }) })
     expect(screen.getByRole('switch')).toHaveProperty('disabled', true)
@@ -288,82 +342,5 @@ describe('SubagentCard', () => {
     renderSubagent({ available: false })
     expect(screen.getByRole('switch')).toBeTruthy()
     expect(screen.queryByLabelText(en.subagentMaxDepth)).toBeNull()
-  })
-
-  it('shows admin lock badges for locked limits and model selection fields and disables Save only when all available fields are locked', () => {
-    const partial = renderSubagent(
-      {
-        allLocked: false,
-        dirty: true,
-        maxDepth: field('3', { locked: true, overridden: true }),
-        maxActiveSubagents: field('8', { overridden: true }),
-      },
-      {
-        enabled: true,
-        enabledLocked: true,
-        allowedModelsLocked: false,
-        allLocked: false,
-        catalogStatus: 'ready',
-        candidates: [
-          {
-            key: 'alpha\0fast',
-            provider: 'alpha',
-            model: 'fast',
-            providerName: 'Alpha',
-            modelName: 'Fast',
-            available: true,
-            selected: true,
-          },
-        ],
-      },
-    )
-
-    expect(screen.getAllByText(en.configuredByAdmin)).toHaveLength(2)
-    expect(screen.getByLabelText(en.subagentMaxDepth)).toHaveProperty('disabled', true)
-    expect(screen.getByLabelText(en.subagentMaxActive)).toHaveProperty('disabled', false)
-    expect(screen.getAllByRole('button', { name: en.reset })).toHaveLength(1)
-    expect(screen.getByRole('switch', { name: en.subagentModelSelectionToggle })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('checkbox', { name: /Fast/ })).toHaveProperty('disabled', false)
-    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', false)
-
-    fireEvent.click(screen.getByRole('checkbox', { name: /Fast/ }))
-    expect(partial.actions.toggleModel).toHaveBeenCalledWith('alpha\0fast')
-    cleanup()
-
-    renderSubagent(
-      { available: false },
-      {
-        enabled: true,
-        enabledLocked: false,
-        allowedModelsLocked: true,
-        allLocked: false,
-        catalogStatus: 'ready',
-        candidates: [
-          {
-            key: 'alpha\0fast',
-            provider: 'alpha',
-            model: 'fast',
-            providerName: 'Alpha',
-            modelName: 'Fast',
-            available: true,
-            selected: false,
-          },
-        ],
-      },
-    )
-    expect(screen.getByText(en.configuredByAdmin)).toBeTruthy()
-    expect(screen.getByRole('switch', { name: en.subagentModelSelectionToggle })).toHaveProperty('disabled', false)
-    expect(screen.getByRole('checkbox', { name: /Fast/ })).toHaveProperty('disabled', true)
-    cleanup()
-
-    renderSubagent(
-      { allLocked: true, dirty: true, maxDepth: field('3', { locked: true }), maxActiveSubagents: field('8', { locked: true }) },
-      { allLocked: true, enabledLocked: true, allowedModelsLocked: true, dirty: true },
-    )
-    expect(screen.getByRole('button', { name: en.save })).toHaveProperty('disabled', true)
-    cleanup()
-
-    renderSubagent({ dirty: true, failed: true, policyLocked: true }, {})
-    expect(screen.getByText(en.policyLocked)).toBeTruthy()
   })
 })

@@ -13,72 +13,37 @@
  * metadata the surface offers for adoption. `cordis.patch.yml` remains the only
  * thing that decides what a route serves.
  *
- * OpenAI-compatible and Anthropic Messages protocols are interrogated through
- * their native model-listing endpoints. The parser accepts the standard
- * `data` array and the enriched `models` map some compatible gateways expose.
+ * OpenAI-compatible, Anthropic Messages, and Gemini protocols are interrogated
+ * through their native model-listing endpoints. The OpenAI and Anthropic parser
+ * accepts the standard `data` array and the enriched `models` map some
+ * compatible gateways expose; Gemini replies with its own `models` array.
  * Every other protocol reports that it cannot be interrogated so the surface
  * falls back to hand-entry rather than guessing its response fields.
  *
  * @module dsh-llm-pi-ai/discovery
  */
 
-import { INVALID_CREDENTIAL_CODE, LlmError, normalizeApiKey } from '@deepseek-ai/dsh-llm'
+import { normalizeApiKey } from '@deepseek-ai/dsh-credentials'
+import { INVALID_CREDENTIAL_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { catalogModels } from './catalog.ts'
-import { createCustomProviderFetch } from './custom-fetch.ts'
-
-declare module '@deepseek-ai/dsh-llm/types' {
-  interface LlmModelDiscoveryRequest {
-    /**
-     * Skip TLS certificate verification for this draft interrogation only.
-     * Used by the custom-model editor when the provider is not saved yet.
-     */
-    tlsInsecureSkipVerify?: boolean
-  }
-}
-
-/**
- * Tail marker the client appends to `provider` when a draft probe needs the
- * per-provider TLS override. The Remote request codec strips undeclared fields,
- * so this marker carries the draft toggle across that boundary without
- * changing the shared LLM discovery contract.
- */
-export const TLS_DISCOVERY_PROVIDER_MARKER = '\u0000dsh-tls-insecure-skip-verify'
-
-/**
- * Split the draft TLS marker from a discovery request's provider route.
- * @param provider - Encoded provider route, optionally carrying the draft TLS marker.
- * @returns the decoded provider route and optional TLS override flag.
- */
-export function decodeDiscoveryProvider(provider: string | undefined): {
-  provider?: string
-  tlsInsecureSkipVerify?: boolean
-} {
-  if (provider === undefined) return {}
-  for (const flag of ['1', '0'] as const) {
-    const suffix = `${TLS_DISCOVERY_PROVIDER_MARKER}${flag}`
-    if (!provider.endsWith(suffix)) continue
-    const route = provider.slice(0, -suffix.length)
-    return {
-      ...route.length === 0 ? {} : { provider: route },
-      tlsInsecureSkipVerify: flag === '1',
-    }
-  }
-  return { provider }
-}
 
 /**
  * Protocols whose model listing this module can read. OpenAI protocols use
  * bearer auth at `GET {baseURL}/models`; Anthropic Messages uses `x-api-key`
- * and `anthropic-version` at its native `GET /v1/models`. Azure is absent
+ * and `anthropic-version` at its native `GET /v1/models`; Gemini uses
+ * `x-goog-api-key` at `GET {baseURL}/models`. Azure is absent
  * despite its OpenAI lineage — it authenticates with an `api-key` header and
  * requires an `api-version` query — and Codex authenticates through OAuth;
  * guessing at either would report an authentication failure as a provider
  * with no models. pi-ai's remaining protocols are absent for the same reason.
+ * The route protocol table in `provider.ts` may name a protocol absent here;
+ * discovery reports it as unsupported.
  */
 const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
   'anthropic-messages',
+  'google-generative-ai',
   'openai-completions',
   'openai-responses',
 ])
@@ -88,6 +53,9 @@ const ANTHROPIC_VERSION = '2023-06-01'
 
 /** Largest model-list page accepted by Anthropic's public endpoint; discovery reads one page and does not follow `has_more`. */
 const ANTHROPIC_MODEL_LIMIT = 1000
+
+/** Largest model-list page accepted by the Gemini API; discovery reads one page and does not follow `nextPageToken`. */
+const GEMINI_MODEL_LIMIT = 1000
 
 /**
  * Endpoint replies larger than this are refused. The endpoint is whatever URL
@@ -116,8 +84,6 @@ interface ListingEntry {
   name?: unknown
   display_name?: unknown
   displayName?: unknown
-  contextLength?: unknown
-  capabilities?: { image?: unknown; reasoning?: unknown; tools?: unknown } | null
   contextWindow?: unknown
   context_window?: unknown
   context_length?: unknown
@@ -151,14 +117,16 @@ function label(...candidates: readonly unknown[]): string | undefined {
  * treated as a prefix rather than a URL to resolve against, so a deployment
  * path such as `https://gateway.example/openai/v1` keeps its segments instead
  * of losing them to `URL` resolution. OpenAI protocols list at
- * `{baseURL}/models`. Anthropic lists at `{root}/v1/models`, where the root is
- * the base without trailing slashes and without one trailing `/v1` segment:
- * gateway documentation publishes both spellings of the same root. Only this
- * listing URL normalizes that segment; model requests receive the configured
- * `baseURL` unchanged.
+ * `{baseURL}/models`, and Gemini at `{baseURL}/models` with a page size,
+ * because its `baseURL` already carries the API version. Anthropic lists at
+ * `{root}/v1/models`, where the root is the base without trailing slashes and
+ * without one trailing `/v1` segment: gateway documentation publishes both
+ * spellings of the same root. Only this listing URL normalizes that segment;
+ * model requests receive the configured `baseURL` unchanged.
  */
 function listingUrl(baseURL: string, api: string): string {
   const base = baseURL.replace(/\/+$/, '')
+  if (api === 'google-generative-ai') return `${base}/models?pageSize=${String(GEMINI_MODEL_LIMIT)}`
   if (api !== 'anthropic-messages') return `${base}/models`
   const root = base.endsWith('/v1') ? base.slice(0, -3) : base
   return `${root}/v1/models?limit=${String(ANTHROPIC_MODEL_LIMIT)}`
@@ -169,16 +137,12 @@ function listingUrl(baseURL: string, api: string): string {
  * is checked first so an honest server is turned away without transferring
  * anything; the accumulated total is what actually enforces the bound, because
  * a server that under-declares (or streams) tells us nothing up front.
- * @param response - response whose body is consumed or cancelled.
- * @param url - diagnostic label safe to disclose to the caller.
- * @param limit - maximum response bytes, defaulting to the model-list limit.
- * @returns the decoded UTF-8 body.
  */
-export async function readBounded(response: Response, url: string, limit = MAX_RESPONSE_BYTES): Promise<string> {
+async function readBounded(response: Response, url: string): Promise<string> {
   const oversized = (): LlmError =>
-    new LlmError(`${url} answered with more than ${limit} bytes`, 'DISCOVERY_FAILED')
+    new LlmError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes`, 'DISCOVERY_FAILED')
   const declared = Number(response.headers.get('content-length') ?? Number.NaN)
-  if (Number.isFinite(declared) && declared > limit) {
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
     await response.body?.cancel()
     throw oversized()
   }
@@ -192,7 +156,7 @@ export async function readBounded(response: Response, url: string, limit = MAX_R
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > limit) throw oversized()
+      if (total > MAX_RESPONSE_BYTES) throw oversized()
       chunks.push(value)
     }
   } finally {
@@ -222,12 +186,10 @@ export async function readBounded(response: Response, url: string, limit = MAX_R
  *
  * Entries without a usable id are skipped rather than failing the whole
  * interrogation: a single malformed row should not deny the user the rest of
- * a working endpoint's catalog.
- * @param body - parsed listing supplied by the endpoint.
- * @param onInvalidCapability - observes unusable fields independently of other models.
- * @returns disclosed fields only; the caller supplies any display or capacity defaults.
+ * a working endpoint's catalog. Missing names fall back to the adopted id so
+ * the Web form receives a complete human-readable row.
  */
-export function readListing(body: unknown, onInvalidCapability?: (id: string, field: string) => void): LlmDiscoveredModel[] {
+function readListing(body: unknown): LlmDiscoveredModel[] {
   const listing = body as { data?: unknown; models?: unknown } | null
   const data = listing?.data
   let listed: { readonly key?: string; readonly raw: unknown }[]
@@ -252,15 +214,8 @@ export function readListing(body: unknown, onInvalidCapability?: (id: string, fi
     const entry = raw as ListingEntry | null
     const id = label(key, entry?.id)
     if (id === undefined) continue
-    const name = label(entry?.name, entry?.display_name, entry?.displayName)
-    if (entry?.contextLength !== undefined && capacity(entry.contextLength) === undefined) onInvalidCapability?.(id, 'contextLength')
-    if (entry?.maxOutputTokens !== undefined && capacity(entry.maxOutputTokens) === undefined) onInvalidCapability?.(id, 'maxOutputTokens')
-    const caps = entry?.capabilities
-    for (const field of ['image', 'reasoning', 'tools'] as const) {
-      if (caps?.[field] !== undefined && typeof caps[field] !== 'boolean') onInvalidCapability?.(id, field)
-    }
+    const name = label(entry?.name, entry?.display_name, entry?.displayName) ?? id
     const contextWindow = capacity(
-      entry?.contextLength,
       entry?.contextWindow,
       entry?.context_window,
       entry?.context_length,
@@ -277,9 +232,50 @@ export function readListing(body: unknown, onInvalidCapability?: (id: string, fi
     )
     models.push({
       id,
-      ...name === undefined ? {} : { name },
-      ...typeof caps?.image === 'boolean' ? { inputModalities: caps.image ? ['text', 'image'] : ['text'] } : {},
-      ...typeof caps?.reasoning === 'boolean' ? { reasoning: caps.reasoning } : {},
+      name,
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...maxTokens === undefined ? {} : { maxTokens },
+    })
+  }
+  return models
+}
+
+/** One entry of a Gemini `GET /models` reply. */
+interface GeminiListingEntry {
+  name?: unknown
+  displayName?: unknown
+  inputTokenLimit?: unknown
+  outputTokenLimit?: unknown
+  supportedGenerationMethods?: unknown
+}
+
+/**
+ * Read a Gemini model-listing reply. Each entry's `name` is a resource name
+ * such as `models/gemini-2.5-pro`; the request id is that name without the
+ * `models/` prefix, because pi-ai's Gemini protocol sends the bare id. Entries
+ * that declare generation methods without `generateContent`, such as embedding
+ * models, cannot serve a conversation and are skipped.
+ */
+function readGeminiListing(body: unknown): LlmDiscoveredModel[] {
+  const listed = (body as { models?: unknown } | null)?.models
+  if (!Array.isArray(listed)) {
+    throw new LlmError(
+      'the endpoint\'s model listing has no "models" array; enter this provider\'s models by hand',
+      'DISCOVERY_FAILED',
+    )
+  }
+  const models: LlmDiscoveredModel[] = []
+  for (const raw of listed as readonly unknown[]) {
+    const entry = raw as GeminiListingEntry | null
+    const methods = entry?.supportedGenerationMethods
+    if (Array.isArray(methods) && !methods.includes('generateContent')) continue
+    const id = label(entry?.name)?.replace(/^models\//, '')
+    if (id === undefined || id.length === 0) continue
+    const contextWindow = capacity(entry?.inputTokenLimit)
+    const maxTokens = capacity(entry?.outputTokenLimit)
+    models.push({
+      id,
+      name: label(entry?.displayName) ?? id,
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
     })
@@ -312,8 +308,6 @@ export interface StoredModelDiscoveryProfile {
   readonly headers: Readonly<Record<string, string>> | undefined
   /** Resolve the named route's credential only when the draft carries none. */
   readonly resolveApiKey: () => Promise<string | undefined>
-  /** Whether the stored route opted into skipping TLS verification on its own HTTPS requests. */
-  readonly tlsInsecureSkipVerify?: boolean
 }
 
 /**
@@ -330,18 +324,10 @@ export async function discoverModels(
   request: LlmModelDiscoveryOperation,
   storedProfile?: () => StoredModelDiscoveryProfile | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
-  const decoded = decodeDiscoveryProvider(request.provider)
-  const provider = decoded.provider
-  if (provider !== undefined && provider.trim().toLowerCase() === 'intranet') {
-    throw new LlmError(
-      'provider "intranet" is managed by the enterprise catalog and cannot be probed as a custom endpoint',
-      'DISCOVERY_FAILED',
-    )
-  }
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
-  if (provider !== undefined) {
-    const installed = catalogModels(provider)
+  if (request.provider !== undefined) {
+    const installed = catalogModels(request.provider)
     if (installed.size > 0) {
       return [...installed.values()].map(model => ({
         id: model.id,
@@ -354,7 +340,7 @@ export async function discoverModels(
   }
   if (request.baseURL === undefined || request.baseURL.length === 0) {
     throw new LlmError(
-      `pi-ai ships no catalog for provider "${provider ?? ''}", so its models can only come from its`
+      `pi-ai ships no catalog for provider "${request.provider ?? ''}", so its models can only come from its`
       + " endpoint; set a baseURL, or enter this provider's models by hand",
       'DISCOVERY_FAILED',
     )
@@ -380,62 +366,48 @@ export async function discoverModels(
   // deployment-owned Authorization header when neither key exists.
   const stored = storedProfile?.()
   const supplied = request.apiKey ?? await stored?.resolveApiKey()
-  // An empty key is the keyless intranet posture, not a credential fault:
-  // no Authorization / x-api-key header is sent at all.
-  const apiKey = supplied === undefined || supplied === '' ? undefined : usableProbeKey(supplied)
-  const tlsInsecureSkipVerify = request.tlsInsecureSkipVerify
-    ?? decoded.tlsInsecureSkipVerify
-    ?? stored?.tlsInsecureSkipVerify
-    ?? false
-  const customFetch = createCustomProviderFetch({
-    tlsInsecureSkipVerify,
-    stripAuthHeaders: apiKey === undefined,
-    allowLocalBridge: true,
-  })
+  const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
   let response: Response
+  try {
+    const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+    headers.set('accept', 'application/json')
+    if (api === 'anthropic-messages') {
+      headers.set('anthropic-version', ANTHROPIC_VERSION)
+      if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+    } else if (api === 'google-generative-ai') {
+      if (apiKey !== undefined) headers.set('x-goog-api-key', apiKey)
+    } else if (apiKey !== undefined) {
+      headers.set('authorization', `Bearer ${apiKey}`)
+    }
+    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
+    response = await fetch(url, {
+      method: 'GET',
+      headers,
+      ...request.signal === undefined ? {} : { signal: request.signal },
+    })
+  } catch (error: unknown) {
+    if (request.signal?.aborted) {
+      throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
+    }
+    throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
+  }
+  if (!response.ok) {
+    throw new LlmError(
+      `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
+      'DISCOVERY_FAILED',
+    )
+  }
   let text: string
   try {
-    try {
-      const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
-      headers.set('accept', 'application/json')
-      if (api === 'anthropic-messages') {
-        headers.set('anthropic-version', ANTHROPIC_VERSION)
-        if (apiKey !== undefined) headers.set('x-api-key', apiKey)
-      } else if (apiKey !== undefined) {
-        headers.set('authorization', `Bearer ${apiKey}`)
-      }
-      for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
-      response = await customFetch(url, {
-        method: 'GET',
-        headers,
-        ...request.signal === undefined ? {} : { signal: request.signal },
-      })
-    } catch (error: unknown) {
-      if (request.signal?.aborted) {
-        throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
-      }
-      throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
+    text = await readBounded(response, url)
+  } catch (error: unknown) {
+    // Cancellation during the body read rejects with the abort reason, which
+    // may be any value; the caller gets the same coded failure it would have
+    // for a cancellation before the request went out.
+    if (request.signal?.aborted) {
+      throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
-    if (!response.ok) {
-      throw new LlmError(
-        `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
-        'DISCOVERY_FAILED',
-        { status: response.status },
-      )
-    }
-    try {
-      text = await readBounded(response, url)
-    } catch (error: unknown) {
-      // Cancellation during the body read rejects with the abort reason, which
-      // may be any value; the caller gets the same coded failure it would have
-      // for a cancellation before the request went out.
-      if (request.signal?.aborted) {
-        throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
-      }
-      throw error
-    }
-  } finally {
-    customFetch.close()
+    throw error
   }
   let body: unknown
   try {
@@ -443,5 +415,5 @@ export async function discoverModels(
   } catch (error: unknown) {
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
-  return readListing(body).map(model => ({ ...model, name: model.name ?? model.id }))
+  return api === 'google-generative-ai' ? readGeminiListing(body) : readListing(body)
 }

@@ -1,14 +1,11 @@
 /**
  * @deepseek-ai/dsh-harness-dev-context — model context for an agent that can
- * inspect and extend the 机载Harness办公助手 runtime serving its Web GUI.
- * It registers path- and URL-free prompt sections and states the current
- * implementation checkout and Web GUI URL as runtime context, so a process
- * started from another checkout, port, or installation leaves the system
- * prompt unchanged. The product identity stays 机载Harness办公助手:
- * these paragraphs never reintroduce upstream DeepSeek Harness self-naming
- * (IDN-03 audit). A Session whose admitted prompt holds the paragraphs that
- * embedded those values keeps them verbatim, so resuming it never rewrites
- * its logged prompt.
+ * inspect and extend the DeepSeek Harness serving its Web GUI. It registers
+ * path- and URL-free prompt sections and states the current implementation
+ * checkout and Web GUI URL as runtime context, so a process started from
+ * another checkout, port, or installation leaves the system prompt unchanged.
+ * A Session whose admitted prompt holds the paragraphs that embedded those
+ * values keeps them verbatim, so resuming it never rewrites its logged prompt.
  * @module @deepseek-ai/dsh-harness-dev-context
  */
 
@@ -16,10 +13,13 @@ import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { z as zod } from 'zod'
 import type {} from '@deepseek-ai/dsh-agent'
+import type { TextBlock } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-web-app'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-tool-exec-host'
+import type {} from '@deepseek-ai/dsh-working-directory'
 
 /** Stable Cordis plugin name. */
 export const name = 'harness-dev-context'
@@ -40,7 +40,7 @@ const HARNESS_SOURCE_GUIDANCE = 'The checkout location and current working direc
   + 'never infer the working directory from the checkout path. Use pwd to determine the current working directory. '
   + 'Use this checkout only to inspect or extend DSH itself.'
 
-const HARNESS_SOURCE_PROMPT = `The runtime context names the 机载Harness办公助手 implementation checkout. ${HARNESS_SOURCE_GUIDANCE}`
+const HARNESS_SOURCE_PROMPT = `The runtime context names the DeepSeek Harness implementation checkout. ${HARNESS_SOURCE_GUIDANCE}`
 
 const WEB_SURFACE_GUIDANCE = 'When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. '
   + 'The browser provides no implicit DOM, route, or screenshot context. '
@@ -51,7 +51,7 @@ const WEB_SURFACE_GUIDANCE = 'When the user refers to "this page", "this GUI", o
   + 'The apps/web Vite entry builds the shell but is not a standalone application because only dsh web injects window.__DSH_BOOT__. '
   + 'Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.'
 
-const WEB_SURFACE_PROMPT = `You are interacting with the user through the 机载Harness办公助手 Web GUI whose URL the runtime context names. ${WEB_SURFACE_GUIDANCE}`
+const WEB_SURFACE_PROMPT = `You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. ${WEB_SURFACE_GUIDANCE}`
 
 /**
  * Fixed text around the value in each paragraph that embedded it, frozen as
@@ -98,19 +98,31 @@ function legacyParagraph(prompt: string, { prefix, suffix }: { prefix: string; s
   return paragraph.includes('\n') ? null : paragraph
 }
 
-/**
- * Fold one committed event into the admitted paragraphs. Like the loop's own
- * prompt-version reading, only a single nonempty text block is a prompt
- * version; an emptied or other version keeps the previous state, because a
- * series consolidation can log only the emptied later version.
- */
+/** Preserve legacy paragraphs until that section explicitly changes or retires. */
 function foldLegacyPrompt(state: LegacyPrompt, event: SessionEvent): LegacyPrompt {
   if (event.type !== 'system/message') return state
-  const { content } = event.data.message
-  const [block] = content
-  if (content.length !== 1 || block?.type !== 'text' || block.text === '') return state
-  const source = legacyParagraph(block.text, LEGACY_SOURCE)
-  const web = legacyParagraph(block.text, LEGACY_WEB_SURFACE)
+  const { content, source: metadata } = event.data.message
+  if (metadata.sections === undefined) {
+    const text = content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+    if (text === '') return state
+    const source = legacyParagraph(text, LEGACY_SOURCE)
+    const web = legacyParagraph(text, LEGACY_WEB_SURFACE)
+    return source === state.source && web === state.web ? state : { source, web }
+  }
+
+  let source = metadata.reset === true ? null : state.source
+  let web = metadata.reset === true ? null : state.web
+  for (const section of metadata.sections) {
+    if (section.name !== HARNESS_SOURCE && section.name !== WEB_SURFACE) continue
+    if (section.state === 'retired') {
+      if (section.name === HARNESS_SOURCE) source = null
+      else web = null
+      continue
+    }
+    const text = (content[section.contentIndex] as TextBlock).text
+    if (section.name === HARNESS_SOURCE) source = legacyParagraph(text, LEGACY_SOURCE)
+    else web = legacyParagraph(text, LEGACY_WEB_SURFACE)
+  }
   return source === state.source && web === state.web ? state : { source, web }
 }
 
@@ -118,14 +130,17 @@ const ADMITS_NOTHING: LegacyPrompt = { source: null, web: null }
 
 /**
  * Register the two sections, their runtime-context values, and the
- * projection that keeps a Session's admitted paragraphs.
+ * projection that keeps a Session's admitted paragraphs. An Agent whose only
+ * machine is a selected execution host, because `ctx.toolExecHosts` reports
+ * that the model cannot switch hosts, receives neither value: both name this
+ * machine.
  * @param ctx - plugin context with every {@link inject} service.
  * @returns after the projection reader and prompt registrations are ready.
  */
 export async function apply(ctx: Context): Promise<void> {
   const legacyPromptProjectionHandle = await ctx.sessionProjections.register({
     key: LEGACY_PROMPT,
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: legacyPromptSchema,
     init: () => ADMITS_NOTHING,
     apply: foldLegacyPrompt,
@@ -134,28 +149,42 @@ export async function apply(ctx: Context): Promise<void> {
     const session = context.agent?.session
     return session === undefined ? ADMITS_NOTHING : legacyPromptProjectionHandle.stateOf(session)
   }
+  // The checkout and the Web GUI are on this machine, which an Agent whose only machine is a selected execution host
+  // does not reach.
+  const onThisMachine = ({ agent }: AssembleContext): boolean => {
+    if (agent === undefined || ctx.get('toolExecHosts')?.allowHostSwitch !== false) return true
+    return ctx.get('workingDirectory')?.host(agent.session) === undefined
+  }
   ctx.systemPrompt.section({
     name: HARNESS_SOURCE,
     order: ctx.systemPrompt.getSectionOrder('HARNESS_SOURCE'),
     interpolate: false,
     text: context => admitted(context).source ?? HARNESS_SOURCE_PROMPT,
+    retirement: 'The harness-development instructions no longer apply.',
   })
   ctx.systemPrompt.context({
     name: HARNESS_SOURCE,
     order: ctx.systemPrompt.getContextOrder('HARNESS_SOURCE'),
     interpolate: false,
-    text: `Current 机载Harness办公助手 implementation checkout: ${JSON.stringify(SOURCE_ROOT)}.`,
+    text: (context) => {
+      if (!onThisMachine(context)) return ''
+      return `Current DeepSeek Harness implementation checkout: ${JSON.stringify(SOURCE_ROOT)}.`
+    },
   })
   ctx.systemPrompt.section({
     name: WEB_SURFACE,
     order: ctx.systemPrompt.getSectionOrder('WEB_SURFACE'),
     interpolate: false,
     text: context => admitted(context).web ?? WEB_SURFACE_PROMPT,
+    retirement: 'The Web-client development instructions no longer apply.',
   })
   ctx.systemPrompt.context({
     name: WEB_SURFACE,
     order: ctx.systemPrompt.getContextOrder('WEB_SURFACE'),
     interpolate: false,
-    text: () => `Current 机载Harness办公助手 Web GUI URL: ${JSON.stringify(ctx.webApp.getAdvertisedUrl())}.`,
+    text: (context) => {
+      if (!onThisMachine(context)) return ''
+      return `Current DeepSeek Harness Web GUI URL: ${JSON.stringify(ctx.webApp.getAdvertisedUrl())}.`
+    },
   })
 }

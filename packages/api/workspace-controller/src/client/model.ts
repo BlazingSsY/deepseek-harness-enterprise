@@ -7,11 +7,11 @@ import type { RemoteFailure, RemoteResult, TypertClientRemote } from '@deepseek-
 import type {
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
-  WorkspaceDeleteArchivedSessionsRequest,
-  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteValue,
   WorkspaceInsertSessionBeforeRequest,
   WorkspaceOrderValue,
@@ -212,18 +212,13 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * Unarchive one Session and install the returned complete archive set.
    * A reply superseded by a later archive request or a pushed set installs nothing.
    * @param sessionId - Session to unarchive.
-   * @param targetWorkspaceId - Optional live Workspace for orphaned archives.
    * @returns generated Remote result.
    */
   async unarchiveSession(
     sessionId: WorkspaceUnarchiveSessionRequest['sessionId'],
-    targetWorkspaceId?: WorkspaceUnarchiveSessionRequest['targetWorkspaceId'],
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq
-    const result = await this.remote.unarchiveSession({
-      sessionId,
-      ...(targetWorkspaceId === undefined ? {} : { targetWorkspaceId }),
-    })
+    const result = await this.remote.unarchiveSession({ sessionId })
     if (result.ok && requestSeq === this.archiveRequestSeq) {
       this.installArchived(result.value.archivedSessionIds)
     }
@@ -231,21 +226,22 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   /**
-   * Permanently delete archived Sessions and install the returned complete
-   * archive set. A reply superseded by a later archive request or a pushed set
-   * installs nothing.
-   * @param sessionIds - Archived Sessions to delete.
+   * Archive every unarchived Session of one Workspace and install the returned
+   * complete archive set. A reply superseded by a later archive request or a
+   * pushed set installs nothing.
+   * @param workspaceId - Workspace whose Sessions are archived.
    * @returns generated Remote result.
    */
-  async deleteArchivedSessions(
-    sessionIds: WorkspaceDeleteArchivedSessionsRequest['sessionIds'],
-  ): Promise<RemoteResult<WorkspaceDeleteArchivedSessionsValue>> {
+  async archiveAllSessions(
+    workspaceId: WorkspaceArchiveAllSessionsRequest['workspaceId'],
+  ): Promise<RemoteResult<WorkspaceArchiveAllSessionsValue>> {
     const requestSeq = ++this.archiveRequestSeq
-    const result = await this.remote.deleteArchivedSessions({ sessionIds })
+    const result = await this.remote.archiveAllSessions({ workspaceId })
     if (result.ok && requestSeq === this.archiveRequestSeq) {
       this.installArchived(result.value.archivedSessionIds)
-      const deleted = new Set(result.value.deletedSessionIds)
-      this.installPinned(this.pinnedSessionIds.filter(id => !deleted.has(id)))
+      // The Host drops the archived Sessions' pins in the same durable write.
+      const archived = new Set(result.value.newlyArchivedSessionIds)
+      this.installPinned(this.pinnedSessionIds.filter(id => !archived.has(id)))
     }
     return result
   }

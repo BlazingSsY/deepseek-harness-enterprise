@@ -44,16 +44,24 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly sessionId: SessionId
       readonly activity: readonly SessionActivity[]
     }
+    /**
+     * At least one of the Workspace's unarchived Sessions still has running
+     * work, so archiving its Sessions was refused without a write; `sessions`
+     * names every active Session and what must stop first.
+     */
+    'workspace/sessions-active': {
+      readonly workspaceId: WorkspaceId
+      readonly sessions: readonly {
+        readonly sessionId: SessionId
+        readonly activity: readonly SessionActivity[]
+      }[]
+    }
     /** The Session or its anchor is not in the Workspace's manual order. */
     'workspace/move-invalid': {
       readonly workspaceId: WorkspaceId
       readonly sessionId: SessionId
       readonly beforeSessionId?: SessionId
     }
-    /** Permanent deletion named a Session that is not archived. */
-    'workspace/session-not-archived': { readonly sessionId: SessionId }
-    /** Permanent deletion named a Session id unsafe for physical storage paths. */
-    'workspace/invalid-session-id': { readonly sessionId: SessionId }
     /** The verb needs an interaction the composed backend does not serve. */
     'directory-picker/unavailable': { readonly capability: string }
     /** The target is not fully qualified, or the backend cannot list it. */
@@ -131,8 +139,6 @@ export interface WorkspaceArchiveSessionRequest {
 /** Session requested for restoration from the archived Session list. */
 export interface WorkspaceUnarchiveSessionRequest {
   readonly sessionId: SessionId
-  /** Live Workspace to move a restored session into, including orphaned archives from a deleted Workspace. */
-  readonly targetWorkspaceId?: WorkspaceId
 }
 
 /** Complete archived Session set after a mutation. */
@@ -140,32 +146,15 @@ export interface WorkspaceArchiveValue {
   readonly archivedSessionIds: readonly SessionId[]
 }
 
-/** One archived Session with metadata and live Workspace ownership facts. */
-export interface ArchivedSessionView {
-  readonly sessionId: SessionId
-  readonly title: string
-  readonly createdAt: number
-  readonly updatedAt: number
-  readonly workspaceId?: WorkspaceId
-  readonly workspaceTitle?: string
-  readonly workspacePath?: string
-  readonly workspaceExists: boolean
+/** Workspace whose unarchived Sessions are requested for archival. */
+export interface WorkspaceArchiveAllSessionsRequest {
+  readonly workspaceId: WorkspaceId
 }
 
-/** Complete archived Session list requested for the settings management panel. */
-export interface WorkspaceArchivedSessionsValue {
-  readonly items: readonly ArchivedSessionView[]
-}
-
-/** Archived Sessions requested for permanent deletion. */
-export interface WorkspaceDeleteArchivedSessionsRequest {
-  readonly sessionIds: readonly SessionId[]
-}
-
-/** Receipt after archived Sessions are permanently deleted. */
-export interface WorkspaceDeleteArchivedSessionsValue {
-  readonly deletedSessionIds: readonly SessionId[]
-  readonly archivedSessionIds: readonly SessionId[]
+/** Archive result for one Workspace's Sessions. */
+export interface WorkspaceArchiveAllSessionsValue extends WorkspaceArchiveValue {
+  /** Sessions this call archived, in Workspace order; empty when every member was already archived. */
+  readonly newlyArchivedSessionIds: readonly SessionId[]
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */

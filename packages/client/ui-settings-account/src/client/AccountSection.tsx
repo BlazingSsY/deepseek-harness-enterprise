@@ -1,25 +1,18 @@
 /** Account settings renders safe Host state and explicit login actions. */
 import { Big } from 'big.js'
-import type { EnterpriseAccountView, EnterpriseProfile } from '@deepseek-ai/dsh-identity-enterprise/types'
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
-import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AccountDetails, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { PropsRuntime, PropsLocale, InjectFace, HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { Button, IconRightUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { AccountDetails, AccountView, SignInAttemptId, SignInAttemptView } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { PropsRuntime, PropsLocale, InjectFace, HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PlatformPage, PlatformPages } from './platform-pages.ts'
 import { formatBalance } from './formatBalance.ts'
 import { AccountAvatar } from './AccountAvatar.tsx'
-import { SignOutDialog } from './SignOutDialog.tsx'
 import type { AccountAvatarSnapshot } from './account-avatar.ts'
 import { authorizeUrlWithTheme } from './authorize-url.ts'
-import type { BonusNotice } from './bonus-notices.ts'
 import css from './AccountSection.module.css'
 
 /** Safe account snapshot shared by the settings page and launcher. */
 export interface AccountSnapshot {
-  /** Server-authored notices in front-to-back order, absent when none are available. */
-  notices?: readonly BonusNotice[]
-
   /** Latest Host state, absent until the stream responds. */
   view: AccountView | undefined
   /** Sanitized profile and balance query outcomes, absent while loading. */
@@ -32,7 +25,7 @@ export interface AccountSnapshot {
   loginVisible?: boolean
   /** Latest explicit start request failed before a Host state was available. */
   loginFailed?: boolean
-  /** Model credential onboarding owns the login dialog and delays bonus notices while mounted. */
+  /** Model credential onboarding owns the login dialog and delays account notifications while mounted. */
   onboarding?: boolean
   /** Desktop introduction covers the workspace during loading, saving, and exit animation.
    * True on Desktop until shell.overlay reports visibility, false in browsers; Desktop layouts must render that slot.
@@ -57,14 +50,12 @@ export interface AccountSectionInjected {
   /** Desktop-only: show one page in the account feature's shared native host; absent in ordinary browsers. */
   openPlatformPage?: PlatformPages['open']
 
-  /** Account stream owned by the Host and theme snapshots published by the renderer, observed through framework hooks. */
+  /** Account stream owned by the Host, observed through a framework hook. */
   hooks: {
     account: HostObservable<AccountSnapshot>
-    /** Palette the Platform login pages follow. */
-    theme: HostObservable<ThemeSnapshot>
   }
   /**
-   * Retry a failed avatar and read the profile, balance, bonus wallets and unnotified bonus once. The Settings launcher
+   * Retry a failed avatar, read the profile and balances, and notify account refresh extensions. The Settings launcher
    * calls it on each entry, and a page opener on return from top-up.
    * @returns after the account queries settle; image loading completes independently.
    */
@@ -75,10 +66,6 @@ export interface AccountSectionInjected {
   showLogin: (visible: boolean) => void
   /** Claim dialog ownership for the onboarding step. */
   setOnboarding: (active: boolean) => void
-  /** @param orderId - notice whose card finished a presented frame while visible. */
-  bonusNoticeShown: (orderId: BonusNotice['orderId']) => void
-  /** @param orderId - notice the user closed. */
-  bonusNoticeDismissed: (orderId: BonusNotice['orderId']) => void
   /** @returns after the login attempt is created. */
   start: () => Promise<void>
   /** @param id - attempt to cancel. @returns after cancellation or an already-admitted commit. */
@@ -91,10 +78,26 @@ export interface AccountSectionInjected {
 /** Composed account section props. */
 export type AccountSectionProps =
   PropsRuntime<'settings.section'> & PropsLocale<'settings.account'> & InjectFace<AccountSectionInjected>
+/** The running sign-in attempt's actions: the authorization link and its Cancel. */
+function AttemptActions({ attempt, busy, colorScheme, t, run, cancel }: {
+  readonly attempt: SignInAttemptView
+  readonly busy: boolean
+  readonly colorScheme: 'light' | 'dark'
+  readonly t: AccountSectionProps['t']
+  readonly run: (action: () => Promise<void>) => Promise<void>
+  readonly cancel: AccountSectionInjected['cancel']
+}) {
+  const cancelAttempt = useCallback((): void => { void run(() => cancel(attempt.id)) }, [attempt.id, cancel, run])
+  return <div className={css.actions}>
+    {attempt.authorizeUrl && <a className={css.linkButton} href={authorizeUrlWithTheme(attempt.authorizeUrl, colorScheme)}
+      target="_blank" rel="noreferrer">
+      {t('open')}
+    </a>}
+    <Button variant="outline" disabled={busy || attempt.phase === 'committing'} onClick={cancelAttempt}>{t('cancel')}</Button>
+  </div>
+}
 /** @param props - localized actions, account subscription, and the shared Platform page channel. @returns account settings UI. */
-export function AccountSection({
-  t, useAccount, useTheme, start, cancel, openPlatformPage, signOut, hasRunningAccountTasks, avatarFailed,
-}: AccountSectionProps) {
+export function AccountSection({ t, useAccount, useTheme, start, cancel, openPlatformPage, avatarFailed }: AccountSectionProps) {
   const { view: state, details, avatar, failed: streamFailed } = useAccount(value => value)
   const colorScheme = useTheme(snapshot => snapshot.active.colorScheme)
   // The shared host owns the native view; this page holds only its own request,
@@ -102,13 +105,6 @@ export function AccountSection({
   const releasePage = useRef<(() => void) | undefined>(undefined)
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [signOutImpact, setSignOutImpact] = useState<boolean | 'unknown'>()
-  const requestSignOut = async () => {
-    setBusy(true)
-    try { setSignOutImpact(await hasRunningAccountTasks()) }
-    catch (_error) { setSignOutImpact('unknown') }
-    finally { setBusy(false) }
-  }
   const profile = details?.profile?.status === 'ready' ? details.profile.value : undefined
   const wallets = details?.balance?.status === 'ready' ? details.balance.value : undefined
   const bonusWallets = details?.balance?.status === 'ready'
@@ -128,18 +124,19 @@ export function AccountSection({
     releasePage.current?.()
     releasePage.current = open(page, () => { releasePage.current = undefined })
   }
-  const run = async (action: () => Promise<void>) => {
+  const run = useCallback(async (action: () => Promise<void>): Promise<void> => {
     setBusy(true)
     setFailed(false)
     try { await action() } catch { setFailed(true) } finally { setBusy(false) }
-  }
+  }, [])
   /**
    * @param event - click on a Platform destination link.
    * @returns nothing; on Desktop the embedded page replaces the pending navigation.
    */
-  const openUsage = (event: MouseEvent<HTMLAnchorElement>): void => {
+  const openUsage = useCallback((event: MouseEvent<HTMLAnchorElement>): void => {
     if (openPlatformPage !== undefined && signedIn) { event.preventDefault(); showPage(openPlatformPage, 'usage') }
-  }
+  }, [openPlatformPage, signedIn])
+  const openSignIn = useCallback((): void => { void run(start) }, [run, start])
   /**
    * The Platform entry the balance rows share with the Usage action: an embedded page on
    * Desktop, a new tab elsewhere. A wallet read that failed still reaches the same
@@ -167,7 +164,7 @@ export function AccountSection({
           </span>
         </div>
         <Button variant="primary" className={css.signInButton} disabled={busy || state === undefined}
-          onClick={() => { void run(start) }}>{t('signIn')}</Button>
+          onClick={openSignIn}>{t('signIn')}</Button>
       </div>
     </section>
   )
@@ -187,14 +184,7 @@ export function AccountSection({
           {t('accountInfo')}<IconRightUpOutlineRegular size={12} />
         </a>}
       </div>
-      {active && <div className={css.actions}>
-        {attempt.authorizeUrl && <a className={css.linkButton} href={authorizeUrlWithTheme(attempt.authorizeUrl, colorScheme)}
-          target="_blank" rel="noreferrer">
-          {t('open')}
-        </a>}
-        <Button variant="outline" disabled={busy || attempt.phase === 'committing'}
-          onClick={() => { void run(() => cancel(attempt.id)) }}>{t('cancel')}</Button>
-      </div>}
+      {active && <AttemptActions attempt={attempt} busy={busy} colorScheme={colorScheme} t={t} run={run} cancel={cancel} />}
       <div className={css.balanceCard}>
         <div className={css.row}>
           <span>{t('balance')}</span>
@@ -232,70 +222,6 @@ export function AccountSection({
           </div>
         </div>
       </div>
-      {signedIn && <div className={css.actions}>
-        <Button variant="outline" disabled={busy} onClick={() => { void requestSignOut() }}>{t('signOut')}</Button>
-      </div>}
-      {signedIn && signOutImpact !== undefined && <SignOutDialog running={signOutImpact} signOut={signOut}
-        close={() => { setSignOutImpact(undefined) }} t={t} />}
     </section>
   )
-}
-
-
-/** Enterprise account state and the settings page's latest profile request. */
-export interface EnterpriseAccountSnapshot {
-  readonly view: EnterpriseAccountView | undefined
-  readonly profile?: { readonly status: 'ready'; readonly value: EnterpriseProfile } | { readonly status: 'failed' }
-}
-
-/** Enterprise account operations injected into settings. */
-export interface EnterpriseAccountSectionInjected {
-  readonly hooks: { readonly account: HostObservable<EnterpriseAccountSnapshot> }
-  readonly refreshAccount: () => Promise<void>
-  readonly hasRunningAccountTasks: () => Promise<boolean>
-  readonly signOut: () => Promise<void>
-}
-
-/** Enterprise settings page supplied to the settings section slot. */
-export type EnterpriseAccountSectionProps =
-  PropsRuntime<'settings.section'> & PropsLocale<'settings.account'> & InjectFace<EnterpriseAccountSectionInjected>
-
-/**
- * Show the enterprise profile and its sign-out action.
- * @param props - localized copy, account view and actions.
- * @returns the account section, or null outside an authenticated session.
- */
-export function EnterpriseAccountSection(
-  { t, useAccount, refreshAccount, hasRunningAccountTasks, signOut }: EnterpriseAccountSectionProps,
-) {
-  const { view, profile } = useAccount(value => value)
-  const [busy, setBusy] = useState(false)
-  const [impact, setImpact] = useState<boolean | 'unknown'>()
-  const userId = view?.status === 'signed-in' ? view.profile?.userId : undefined
-  useEffect(() => {
-    if (userId !== undefined) void refreshAccount()
-  }, [refreshAccount, userId])
-  if (view?.status !== 'signed-in') return null
-  const requestSignOut = async () => {
-    setBusy(true)
-    try { setImpact(await hasRunningAccountTasks()) }
-    catch { setImpact('unknown') }
-    finally { setBusy(false) }
-  }
-  return <section className={css.section} aria-label={t('nav')}>
-    {profile?.status === 'ready' ? <dl className={css.profileCard}>
-      <div className={css.row}><dt>{t('enterpriseDisplayName')}</dt><dd>{profile.value.displayName}</dd></div>
-      <div className={css.row}><dt>{t('enterpriseUsername')}</dt><dd>{profile.value.username}</dd></div>
-      <div className={css.row}><dt>{t('enterpriseEmployeeNo')}</dt><dd>{profile.value.employeeNo || '—'}</dd></div>
-      <div className={css.row}><dt>{t('enterpriseCompany')}</dt><dd>{profile.value.company}</dd></div>
-      <div className={css.row}><dt>{t('enterpriseDepartment')}</dt><dd>{profile.value.department || '—'}</dd></div>
-    </dl> : profile?.status === 'failed' ? <div>
-      <p role="alert">{t('enterpriseProfileFailed')}</p>
-      <Button variant="outline" onClick={() => { void refreshAccount() }}>{t('platformRetry')}</Button>
-    </div> : <p role="status">{t('loading')}</p>}
-    <div className={css.actions}>
-      <Button variant="outline" disabled={busy} onClick={() => { void requestSignOut() }}>{t('signOut')}</Button>
-    </div>
-    {impact !== undefined && <SignOutDialog t={t} running={impact} signOut={signOut} close={() => { setImpact(undefined) }} />}
-  </section>
 }

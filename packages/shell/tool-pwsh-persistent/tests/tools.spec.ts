@@ -1,11 +1,11 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { unsupportedModel, provideWorkingDirectoryFixture, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createUnpublishedSession, unsupportedModel, provideWorkingDirectoryFixture, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import TerminalSessionService from '@deepseek-ai/dsh-terminal'
@@ -22,6 +22,7 @@ import type {
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRegistry from '@deepseek-ai/dsh-tools'
 import * as ToolPwshPersistent from '@deepseek-ai/dsh-tool-pwsh-persistent'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const contexts: Context[] = []
 let callNumber = 0
@@ -31,16 +32,17 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function agent(ctx: Context, cwd: string | undefined, origin?: 'subagent'): Promise<Agent> {
-  const id = SessionId(`persistent-pwsh-owner-${callNumber}`)
+async function agent(ctx: Context, cwd: string | undefined): Promise<Agent> {
+  const id = brandString<SessionId>(`persistent-pwsh-owner-${callNumber}`)
   const scope = ctx.plugin(() => {})
-  const session = Session.create(id, [], {
-    version: SESSION_FORMAT_VERSION,
-    id,
-    createdAt: 0,
-    isSeeded: false,
-    ...cwd === undefined ? {} : { cwd },
-    ...origin === undefined ? {} : { origin },
+  const session = await createUnpublishedSession(ctx, {
+    id, seed: [], header: {
+      version: SESSION_FORMAT_VERSION,
+      id,
+      createdAt: 0,
+      isSeeded: false,
+      ...cwd === undefined ? {} : { cwd },
+    },
   })
   const value: Agent = {
     id,
@@ -74,7 +76,7 @@ function call(
 ) {
   return executeToolFixture(ctx, {
     signal,
-    callId: ToolCallId(`persistent-pwsh-${++callNumber}`),
+    callId: brandString<ToolCallId>(`persistent-pwsh-${++callNumber}`),
     name: 'pwsh',
     arguments: { command },
     ...owner === undefined ? {} : { agent: owner },
@@ -324,10 +326,11 @@ async function setup(
   const ctx = new Context()
   provideWorkingDirectoryFixture(ctx)
   contexts.push(ctx)
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRegistry)
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(TerminalSessionService)
   const stub = stubBackend(initialMode)
@@ -342,8 +345,8 @@ describe('tool-pwsh-persistent', () => {
       backendType: 'stub',
       description: 'deployment-specific persistent shell',
     })
-    const schema = ctx.tools.schemas()[0]
-    expect(ctx.tools.schemas().map(item => item.name)).toEqual(['pwsh'])
+    const schema = ctx.tools.getAll()[0]
+    expect(ctx.tools.getAll().map(item => item.name)).toEqual(['pwsh'])
     expect(schema?.description).toBe('deployment-specific persistent shell')
     expect(schema?.parameters).toMatchObject({
       required: ['command'],
@@ -362,7 +365,7 @@ describe('tool-pwsh-persistent', () => {
     expect(stub.sessions).toHaveLength(2)
 
     await fiber.dispose()
-    expect(ctx.tools.schemas()).toEqual([])
+    expect(ctx.tools.getAll()).toEqual([])
     expect(ctx.tools.get('pwsh')).toBeUndefined()
   })
 
@@ -797,10 +800,11 @@ describe('tool-pwsh-persistent', () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
     contexts.push(ctx)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(TerminalSessionService)
     const spawnStarted = Promise.withResolvers<undefined>()
@@ -830,8 +834,13 @@ describe('tool-pwsh-persistent', () => {
 
   it('rejects invalid config and invalid calls', async () => {
     const { ctx, owner, stub } = await setup()
-    expect((await call(ctx, undefined, 'pwd')).isError).toBe(true)
-    expect(text(await call(ctx, owner, ' '))).toContain('command must be a non-empty string')
+    expect(await call(ctx, undefined, 'pwd')).toMatchObject({
+      isError: true,
+      error: { info: { name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' } },
+    })
+    const blank = await call(ctx, owner, ' ')
+    expect(text(blank)).toContain('command must be a non-empty string')
+    expect(blank).toMatchObject({ isError: true, error: { info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } } })
 
     const controller = new AbortController()
     controller.abort(new Error('caller stopped'))
@@ -850,128 +859,5 @@ describe('tool-pwsh-persistent', () => {
     expect(() => {
       ToolPwshPersistent.apply(new Context(), { description: ' ' })
     }).toThrow('description must be non-empty')
-  })
-})
-
-type ApprovalOutcomeFixture = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
-
-interface ApprovalRequestFixture {
-  readonly agent: Agent
-  readonly toolName: string
-  readonly callId?: ToolCallId
-  readonly reason?: string
-  readonly signal?: AbortSignal
-}
-
-function provideApproval(
-  ctx: Context,
-  request: (req: ApprovalRequestFixture) => Promise<ApprovalOutcomeFixture>,
-): () => void {
-  const serviceName: string = 'approval'
-  return ctx.provide(serviceName, { request })
-}
-
-describe('tool-pwsh-persistent requireApprovalPerCommand', () => {
-  it('executes without prompting when requireApprovalPerCommand is omitted or false', async () => {
-    for (const config of [{ backendType: 'stub' }, { backendType: 'stub', requireApprovalPerCommand: false }] as const) {
-      const { ctx, owner } = await setup(config)
-      const request = vi.fn(async () => 'rejected' as const)
-      provideApproval(ctx, request)
-      const result = await call(ctx, owner, 'Write-Output ok')
-      expect(result.isError).toBe(false)
-      expect(text(result)).toBe('hello from stub')
-      expect(request).not.toHaveBeenCalled()
-    }
-  })
-
-  it.each([
-    ['rejected', 'user rejected'],
-    ['cancelled', 'was cancelled'],
-    ['unavailable', 'no approval channel'],
-    ['rogue' as ApprovalOutcomeFixture, 'unexpected approval outcome'],
-  ] as const)('blocks command before spawning when per-command approval resolves %s', async (outcome, expectedText) => {
-    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
-    const asked: Array<{ agent: Agent; toolName: string; reason?: string }> = []
-    provideApproval(ctx, async (req) => {
-      asked.push({ agent: req.agent, toolName: req.toolName, ...req.reason === undefined ? {} : { reason: req.reason } })
-      return outcome
-    })
-    const result = await call(ctx, owner, 'Set-Content ~/x.txt hi')
-    expect(result.isError).toBe(true)
-    expect(text(result)).toContain(expectedText)
-    expect(asked).toEqual([{ agent: owner, toolName: 'pwsh', reason: 'Set-Content ~/x.txt hi' }])
-    expect(stub.sessions).toHaveLength(0)
-  })
-
-  it('fails closed when requireApprovalPerCommand is true without approval service or agent', async () => {
-    const withoutApproval = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
-    const noServiceWithAgent = await call(withoutApproval.ctx, withoutApproval.owner, 'pwd')
-    expect(noServiceWithAgent.isError).toBe(true)
-    expect(text(noServiceWithAgent)).toContain('no approval service')
-    expect(withoutApproval.stub.sessions).toHaveLength(0)
-
-    const noServiceNoAgent = await call(withoutApproval.ctx, undefined, 'pwd')
-    expect(noServiceNoAgent.isError).toBe(true)
-    expect(text(noServiceNoAgent)).toContain('no approval service')
-    expect(withoutApproval.stub.sessions).toHaveLength(0)
-
-    const withoutAgent = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
-    const request = vi.fn(async () => 'allowed-once' as const)
-    provideApproval(withoutAgent.ctx, request)
-    const noAgentResult = await call(withoutAgent.ctx, undefined, 'pwd')
-    expect(noAgentResult.isError).toBe(true)
-    expect(text(noAgentResult)).toContain('no agent to route')
-    expect(request).not.toHaveBeenCalled()
-    expect(withoutAgent.stub.sessions).toHaveLength(0)
-  })
-
-  it('prompts per command, keeps live shell untouched on denial, and skips delegated subagents', async () => {
-    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
-    let nextOutcome: ApprovalOutcomeFixture = 'allowed-once'
-    const asked: string[] = []
-    provideApproval(ctx, async (req) => {
-      asked.push(req.reason ?? '')
-      return nextOutcome
-    })
-
-    const first = await call(ctx, owner, 'Write-Output first')
-    expect(first.isError).toBe(false)
-    expect(text(first)).toBe('hello from stub')
-    expect(asked).toEqual(['Write-Output first'])
-    expect(stub.sessions).toHaveLength(1)
-    expect(stub.sessions[0]?.sends).toBe(1)
-
-    nextOutcome = 'rejected'
-    const denied = await call(ctx, owner, 'Remove-Item ~/blocked')
-    expect(denied.isError).toBe(true)
-    expect(text(denied)).toContain('user rejected')
-    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked'])
-    expect(stub.sessions[0]?.sends).toBe(1)
-
-    nextOutcome = 'allowed-once'
-    const second = await call(ctx, owner, 'Write-Output second')
-    expect(second.isError).toBe(false)
-    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked', 'Write-Output second'])
-    expect(stub.sessions[0]?.sends).toBe(2)
-
-    const subagent = await agent(ctx, '/workspace', 'subagent')
-    nextOutcome = 'rejected'
-    const subResult = await call(ctx, subagent, 'Write-Output subagent')
-    expect(subResult.isError).toBe(false)
-    expect(text(subResult)).toBe('hello from stub')
-    expect(asked).toEqual(['Write-Output first', 'Remove-Item ~/blocked', 'Write-Output second'])
-  })
-
-  it('does not start or write to the shell when aborted during approval resolution', async () => {
-    const { ctx, owner, stub } = await setup({ backendType: 'stub', requireApprovalPerCommand: true })
-    const controller = new AbortController()
-    provideApproval(ctx, async () => {
-      controller.abort({ kind: 'user' })
-      return 'allowed-once'
-    })
-    const result = await call(ctx, owner, 'Write-Output late', controller.signal)
-    expect(result.isError).toBe(true)
-    expect(result.error?.info?.code).toBe('ABORTED')
-    expect(stub.sessions).toHaveLength(0)
   })
 })

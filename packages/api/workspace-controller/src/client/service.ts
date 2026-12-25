@@ -19,8 +19,9 @@ export class WorkspaceCreateError extends Error {
 
 /**
  * Archive failed on the Host. `rpcError.code` distinguishes the active-session
- * refusal (`workspace/session-active`, whose details name what still runs)
- * from a missing session or a carrier fault.
+ * refusals (`workspace/session-active` for one Session and
+ * `workspace/sessions-active` for a Workspace's Sessions, whose details name
+ * what still runs) from a missing Session or Workspace and a carrier fault.
  */
 export class WorkspaceArchiveError extends Error {
   override readonly name = 'WorkspaceArchiveError'
@@ -28,20 +29,6 @@ export class WorkspaceArchiveError extends Error {
   /** @param rpcError - Host business or folded carrier failure. */
   constructor(readonly rpcError: RemoteFailure) {
     super(`workspace session archive failed: ${rpcError.code}: ${rpcError.message}`)
-  }
-}
-
-/**
- * Permanent deletion of archived Sessions failed on the Host. `rpcError.code`
- * distinguishes a stale non-archived id (`workspace/session-not-archived`),
- * an invalid id (`workspace/invalid-session-id`), and transport faults.
- */
-export class WorkspaceSessionDeleteError extends Error {
-  override readonly name = 'WorkspaceSessionDeleteError'
-
-  /** @param rpcError - Host business or folded carrier failure. */
-  constructor(readonly rpcError: RemoteFailure) {
-    super(`workspace session delete failed: ${rpcError.code}: ${rpcError.message}`)
   }
 }
 
@@ -102,16 +89,16 @@ export interface IWorkspaces {
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
-   * @param targetWorkspaceId - Optional live Workspace for orphaned archives.
    */
-  unarchiveSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>
+  unarchiveSession(sessionId: SessionId): Promise<void>
   /**
-   * Permanently delete archived Sessions from the Host and update the archive
-   * and pin sets from the Host-confirmed result.
-   * @param sessionIds - Archived Sessions to delete.
-   * @throws {WorkspaceSessionDeleteError} when the Host refuses the deletion.
+   * Archive every unarchived Session of one Workspace, keeping the Workspace.
+   * @param workspaceId - Workspace whose Sessions are archived.
+   * @returns the Sessions this call archived, in Workspace order.
+   * @throws {WorkspaceArchiveError} when the Host refuses; while any of those Sessions has running
+   *   work the call fails as `workspace/sessions-active` without archiving any of them.
    */
-  deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void>
+  archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[]>
   /**
    * Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces.
    * @param sessionId - Session to pin.
@@ -182,14 +169,15 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
-  async unarchiveSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void> {
-    const result = await this.model.unarchiveSession(sessionId, targetWorkspaceId)
+  async unarchiveSession(sessionId: SessionId): Promise<void> {
+    const result = await this.model.unarchiveSession(sessionId)
     if (!result.ok) throw commandError('session unarchive', result.error)
   }
 
-  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
-    const result = await this.model.deleteArchivedSessions(sessionIds)
-    if (!result.ok) throw new WorkspaceSessionDeleteError(result.error)
+  async archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[]> {
+    const result = await this.model.archiveAllSessions(workspaceId)
+    if (!result.ok) throw new WorkspaceArchiveError(result.error)
+    return result.value.newlyArchivedSessionIds
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {

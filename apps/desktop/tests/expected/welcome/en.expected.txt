@@ -1,6 +1,6 @@
-JZ Harness
-JZ Harness
-Welcome to JZ Harness
+DeepSeek Harness
+DeepSeek Harness
+Welcome to DeepSeek Harness
 Build potential. Explore intelligence.
 Sign in
 Add API Key

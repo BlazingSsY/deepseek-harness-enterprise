@@ -1,6 +1,16 @@
+/**
+ * `model` namespace dictionaries.
+ *
+ * `trigger.selectAria` intentionally matches `trigger.fallback` but remains a
+ * separate key: the visible fallback label and the accessible name of
+ * an unset trigger are free to diverge per locale, and folding it into
+ * `trigger.aria` would announce the degenerate "Select model, current Select
+ * model".
+ */
+
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
-  'provider.account': '企业账号',
+  'provider.account': 'DeepSeek 账号',
   'command.label': '模型',
   'command.description': '选择本会话使用的模型',
   'option.loadError': '目录加载失败：{message}',
@@ -11,10 +21,7 @@ export const zh = {
   'trigger.ariaEffort': '选择模型，当前 {model}，推理等级 {effort}',
   'menu.aria': '模型与推理等级',
   'menu.model': '模型',
-  'customModels.action': '自定义模型',
   'menu.effort': '推理等级',
-  'modality.text': '文本',
-  'modality.textImage': '文本、图片',
   'effort.providerDefault': 'Default',
   'status.loading': '正在刷新模型列表…',
   'error.action': '模型操作失败：{message}',
@@ -25,15 +32,7 @@ export const zh = {
   'search.clear': '清除搜索',
   'search.empty': '没有匹配的模型。',
   'empty.models': '暂无可用模型',
-  'empty.unreachable': '无法连接模型服务',
-  'empty.invalidClientConfig': '客户端配置无效，请联系管理员',
   'empty.efforts': '当前模型未提供推理等级。',
-  'refresh.button': '刷新',
-  'refresh.aria': '刷新模型列表',
-  'refresh.loading': '正在刷新…',
-  'refresh.failed': '刷新模型列表失败，请稍后重试',
-  'refresh.notSignedIn': '请先登录后再刷新模型列表',
-  'notice.modelUnavailable': '{model} 已不可用，请重新选择模型',
 } satisfies Record<string, string>
 
 /** The model namespace key union. */
@@ -41,7 +40,7 @@ export type ModelKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
-  'provider.account': 'Enterprise account',
+  'provider.account': 'DeepSeek Account',
   'command.label': 'Model',
   'command.description': 'Select the model for this conversation',
   'option.loadError': 'Catalog failed to load: {message}',
@@ -52,10 +51,7 @@ export const en = {
   'trigger.ariaEffort': 'Select model, current {model}, reasoning effort {effort}',
   'menu.aria': 'Model and reasoning effort',
   'menu.model': 'Model',
-  'customModels.action': 'Custom models',
   'menu.effort': 'Effort',
-  'modality.text': 'Text',
-  'modality.textImage': 'Text, image',
   'effort.providerDefault': 'Default',
   'status.loading': 'Refreshing model list…',
   'error.action': 'Model operation failed: {message}',
@@ -66,20 +62,12 @@ export const en = {
   'search.clear': 'Clear search',
   'search.empty': 'No matching models.',
   'empty.models': 'No models available.',
-  'empty.unreachable': 'Unable to connect to the model service',
-  'empty.invalidClientConfig': 'Invalid client configuration. Please contact your administrator.',
   'empty.efforts': 'This model provides no reasoning effort levels.',
-  'refresh.button': 'Refresh',
-  'refresh.aria': 'Refresh model list',
-  'refresh.loading': 'Refreshing…',
-  'refresh.failed': 'Failed to refresh the model list. Please try again.',
-  'refresh.notSignedIn': 'Please sign in before refreshing the model list.',
-  'notice.modelUnavailable': '{model} is no longer available. Please select another model.',
 } satisfies Record<ModelKey, string>
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
-  'provider.account': 'エンタープライズアカウント',
+  'provider.account': 'DeepSeek アカウント',
   'command.label': 'モデル',
   'command.description': 'この会話で使用するモデルを選択',
   'option.loadError': 'カタログの読み込みに失敗しました: {message}',
@@ -90,10 +78,7 @@ export const ja = {
   'trigger.ariaEffort': 'モデルを選択、現在 {model}、推論強度 {effort}',
   'menu.aria': 'モデルと推論強度',
   'menu.model': 'モデル',
-  'customModels.action': 'カスタムモデル',
   'menu.effort': '強度',
-  'modality.text': 'テキスト',
-  'modality.textImage': 'テキスト、画像',
   'effort.providerDefault': 'デフォルト',
   'status.loading': 'モデル一覧を更新中…',
   'error.action': 'モデル操作に失敗しました: {message}',
@@ -104,20 +89,12 @@ export const ja = {
   'search.clear': '検索をクリア',
   'search.empty': '一致するモデルがありません。',
   'empty.models': '利用可能なモデルがありません。',
-  'empty.unreachable': 'モデルサービスに接続できません',
-  'empty.invalidClientConfig': 'クライアント設定が無効です。管理者にお問い合わせください。',
   'empty.efforts': 'このモデルには推論強度の設定がありません。',
-  'refresh.button': '更新',
-  'refresh.aria': 'モデル一覧を更新',
-  'refresh.loading': '更新中…',
-  'refresh.failed': 'モデル一覧の更新に失敗しました。しばらくしてから再試行してください。',
-  'refresh.notSignedIn': 'モデル一覧を更新する前にログインしてください。',
-  'notice.modelUnavailable': '{model} は利用できなくなりました。別のモデルを選択してください。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
-  'provider.account': 'Cuenta empresarial',
+  'provider.account': 'Cuenta DeepSeek',
   'command.label': 'modelo',
   'command.description': 'Selecciona el modelo para esta conversación',
   'option.loadError': 'No se pudo cargar el catálogo: {message}',
@@ -128,10 +105,7 @@ export const es = {
   'trigger.ariaEffort': 'Seleccionar modelo, {model} actual, esfuerzo de razonamiento {effort}',
   'menu.aria': 'Esfuerzo de modelo y razonamiento.',
   'menu.model': 'modelo',
-  'customModels.action': 'Modelos personalizados',
   'menu.effort': 'Esfuerzo',
-  'modality.text': 'Texto',
-  'modality.textImage': 'Texto, imagen',
   'effort.providerDefault': 'Predeterminado',
   'status.loading': 'Lista de modelos refrescante...',
   'error.action': 'Error en la operación del modelo: {message}',
@@ -142,20 +116,12 @@ export const es = {
   'search.clear': 'Borrar búsqueda',
   'search.empty': 'No hay modelos coincidentes.',
   'empty.models': 'No hay modelos disponibles.',
-  'empty.unreachable': 'No se puede conectar con el servicio de modelos',
-  'empty.invalidClientConfig': 'Configuración de cliente no válida. Póngase en contacto con el administrador.',
   'empty.efforts': 'Este modelo no proporciona niveles de esfuerzo de razonamiento.',
-  'refresh.button': 'Actualizar',
-  'refresh.aria': 'Actualizar lista de modelos',
-  'refresh.loading': 'Actualizando…',
-  'refresh.failed': 'No se pudo actualizar la lista de modelos. Inténtalo de nuevo.',
-  'refresh.notSignedIn': 'Inicia sesión antes de actualizar la lista de modelos.',
-  'notice.modelUnavailable': '{model} ya no está disponible. Seleccione otro modelo.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
-  'provider.account': 'Compte entreprise',
+  'provider.account': 'Compte DeepSeek',
   'command.label': 'Modèle',
   'command.description': 'Sélectionnez le modèle pour cette conversation',
   'option.loadError': 'Échec du chargement du catalogue : {message}',
@@ -166,10 +132,7 @@ export const fr = {
   'trigger.ariaEffort': 'Sélectionnez le modèle, {model} actuel, effort de raisonnement {effort}',
   'menu.aria': 'Effort de modélisation et de raisonnement',
   'menu.model': 'Modèle',
-  'customModels.action': 'Modèles personnalisés',
   'menu.effort': 'Effort',
-  'modality.text': 'Texte',
-  'modality.textImage': 'Texte, image',
   'effort.providerDefault': 'Par défaut',
   'status.loading': 'Liste des modèles actualisée…',
   'error.action': "Échec de l'opération du modèle : {message}",
@@ -180,20 +143,12 @@ export const fr = {
   'search.clear': 'Effacer la recherche',
   'search.empty': 'Aucun modèle correspondant.',
   'empty.models': 'Aucun modèle disponible.',
-  'empty.unreachable': 'Impossible de se connecter au service de modèles',
-  'empty.invalidClientConfig': 'Configuration client invalide. Veuillez contacter votre administrateur.',
   'empty.efforts': 'Ce modèle ne fournit aucun niveau d’effort de raisonnement.',
-  'refresh.button': 'Actualiser',
-  'refresh.aria': 'Actualiser la liste des modèles',
-  'refresh.loading': 'Actualisation…',
-  'refresh.failed': 'Échec de l’actualisation de la liste des modèles. Veuillez réessayer.',
-  'refresh.notSignedIn': 'Veuillez vous connecter avant d’actualiser la liste des modèles.',
-  'notice.modelUnavailable': '{model} n’est plus disponible. Veuillez sélectionner un autre modèle.',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
 export const de = {
-  'provider.account': 'Unternehmenskonto',
+  'provider.account': 'DeepSeek-Konto',
   'command.label': 'Modell',
   'command.description': 'Wählen Sie das Modell für dieses Gespräch aus',
   'option.loadError': 'Katalog konnte nicht geladen werden: {message}',
@@ -204,10 +159,7 @@ export const de = {
   'trigger.ariaEffort': 'Modell auswählen, aktuell {model}, Argumentationsaufwand {effort}',
   'menu.aria': 'Modell- und Argumentationsaufwand',
   'menu.model': 'Modell',
-  'customModels.action': 'Benutzerdefinierte Modelle',
   'menu.effort': 'Aufwand',
-  'modality.text': 'Text',
-  'modality.textImage': 'Text, Bild',
   'effort.providerDefault': 'Standard',
   'status.loading': 'Erfrischende Modellliste…',
   'error.action': 'Modellvorgang fehlgeschlagen: {message}',
@@ -218,20 +170,12 @@ export const de = {
   'search.clear': 'Suche löschen',
   'search.empty': 'Keine passenden Modelle.',
   'empty.models': 'Keine Modelle verfügbar.',
-  'empty.unreachable': 'Verbindung zum Modelldienst nicht möglich',
-  'empty.invalidClientConfig': 'Ungültige Client-Konfiguration. Bitte wenden Sie sich an Ihren Administrator.',
   'empty.efforts': 'Dieses Modell liefert keine Argumentationsaufwandsstufen.',
-  'refresh.button': 'Aktualisieren',
-  'refresh.aria': 'Modellliste aktualisieren',
-  'refresh.loading': 'Wird aktualisiert…',
-  'refresh.failed': 'Die Modellliste konnte nicht aktualisiert werden. Bitte versuchen Sie es erneut.',
-  'refresh.notSignedIn': 'Bitte melden Sie sich an, bevor Sie die Modellliste aktualisieren.',
-  'notice.modelUnavailable': '{model} ist nicht mehr verfügbar. Bitte wählen Sie ein anderes Modell aus.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
-  'provider.account': 'Корпоративная учетная запись',
+  'provider.account': 'DeepSeek Аккаунт',
   'command.label': 'Модель',
   'command.description': 'Выберите модель для этого разговора',
   'option.loadError': 'Не удалось загрузить каталог: {message}.',
@@ -242,10 +186,7 @@ export const ru = {
   'trigger.ariaEffort': 'Выберите модель, текущую версию {model}, аргументацию {effort}',
   'menu.aria': 'Модель и рассуждения',
   'menu.model': 'Модель',
-  'customModels.action': 'Пользовательские модели',
   'menu.effort': 'Усилие',
-  'modality.text': 'Текст',
-  'modality.textImage': 'Текст, изображение',
   'effort.providerDefault': 'По умолчанию',
   'status.loading': 'Обновление списка моделей…',
   'error.action': 'Не удалось выполнить операцию модели: {message}.',
@@ -256,20 +197,12 @@ export const ru = {
   'search.clear': 'Очистить поиск',
   'search.empty': 'Нет подходящих моделей.',
   'empty.models': 'Нет доступных моделей.',
-  'empty.unreachable': 'Не удается подключиться к сервису моделей',
-  'empty.invalidClientConfig': 'Недопустимая конфигурация клиента. Обратитесь к администратору.',
   'empty.efforts': 'Эта модель не обеспечивает обоснования уровней усилий.',
-  'refresh.button': 'Обновить',
-  'refresh.aria': 'Обновить список моделей',
-  'refresh.loading': 'Обновление…',
-  'refresh.failed': 'Не удалось обновить список моделей. Пожалуйста, повторите попытку.',
-  'refresh.notSignedIn': 'Пожалуйста, войдите в систему перед обновлением списка моделей.',
-  'notice.modelUnavailable': '{model} больше недоступна. Пожалуйста, выберите другую модель.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
-  'provider.account': 'Conta empresarial',
+  'provider.account': 'DeepSeek Conta',
   'command.label': 'Modelo',
   'command.description': 'Selecione o modelo para esta conversa',
   'option.loadError': 'Falha ao carregar o catálogo: {message}',
@@ -280,10 +213,7 @@ export const pt = {
   'trigger.ariaEffort': 'Selecione modelo, atual {model}, esforço de raciocínio {effort}',
   'menu.aria': 'Modelo e esforço de raciocínio',
   'menu.model': 'Modelo',
-  'customModels.action': 'Modelos personalizados',
   'menu.effort': 'Esforço',
-  'modality.text': 'Texto',
-  'modality.textImage': 'Texto, imagem',
   'effort.providerDefault': 'Padrão',
   'status.loading': 'Atualizando lista de modelos…',
   'error.action': 'Falha na operação do modelo: {message}',
@@ -294,13 +224,5 @@ export const pt = {
   'search.clear': 'Limpar pesquisa',
   'search.empty': 'Não há modelos correspondentes.',
   'empty.models': 'Nenhum modelo disponível.',
-  'empty.unreachable': 'Não foi possível conectar ao serviço de modelos',
-  'empty.invalidClientConfig': 'Configuração de cliente inválida. Entre em contato com o administrador.',
   'empty.efforts': 'Este modelo não fornece níveis de esforço de raciocínio.',
-  'refresh.button': 'Atualizar',
-  'refresh.aria': 'Atualizar lista de modelos',
-  'refresh.loading': 'Atualizando…',
-  'refresh.failed': 'Falha ao atualizar a lista de modelos. Tente novamente.',
-  'refresh.notSignedIn': 'Faça login antes de atualizar a lista de modelos.',
-  'notice.modelUnavailable': '{model} não está mais disponível. Selecione outro modelo.',
 } satisfies Record<keyof typeof en, string>

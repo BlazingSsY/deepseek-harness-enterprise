@@ -9,7 +9,6 @@
 import { Command, CommanderError, Option } from 'commander'
 import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-app-boot'
 import { parseCmdline } from '@deepseek-ai/dsh-cmdline'
 import { APPROVAL_POLICIES, type ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { boundJsonLine } from './json-stream.ts'
@@ -143,24 +142,6 @@ export function apply(ctx: Context): void {
     if (options.permissionMode !== undefined && options.permissionMode.trim() === '') {
       program.error('error: --permission-mode requires a non-empty preset name')
     }
-    const permissionMode = options.permissionMode?.trim()
-    const systemPolicy = ctx.get('systemPolicy')
-    if (permissionMode !== undefined) {
-      const allowedPresets = systemPolicy?.allowedPermissionPresets
-      if (allowedPresets !== undefined && !allowedPresets.includes(permissionMode)) {
-        program.error(
-          `error: --permission-mode ${JSON.stringify(permissionMode)} is disallowed by system policy (allowed: ${allowedPresets.join(', ') || 'none'})`,
-        )
-      }
-    }
-    if (options.approvalPolicy !== undefined) {
-      const lockedApproval = systemPolicy?.lockedApprovalPolicy
-      if (lockedApproval !== undefined && options.approvalPolicy !== lockedApproval) {
-        program.error(
-          `error: --approval-policy ${JSON.stringify(options.approvalPolicy)} is disallowed by system policy (locked: ${JSON.stringify(lockedApproval)})`,
-        )
-      }
-    }
     if (options.addDir?.some(path => !isAbsolute(path) || path.includes('\0')) === true) {
       program.error('error: --add-dir requires an absolute directory path in the execution environment')
     }
@@ -168,7 +149,7 @@ export function apply(ctx: Context): void {
       task,
       sessionId,
       json: options.json === true,
-      ...permissionMode === undefined ? {} : { permissionMode },
+      ...options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode.trim() },
       ...options.approvalPolicy === undefined ? {} : { approvalPolicy: options.approvalPolicy },
       ...options.addDir === undefined ? {} : { additionalWritableRoots: [...new Set(options.addDir)] },
     } satisfies HeadlessStartupValues)

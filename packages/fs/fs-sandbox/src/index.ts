@@ -4,7 +4,7 @@
  * text-storage mechanics — resolve, stat, read/stream, list, the atomic
  * write and the read-match-write edit critical section — are the local
  * implementation's, verbatim; this package adds only the per-call POLICY fence
- * on all five mutations. Reads pass through untouched: every mode permits
+ * on all six mutations. Reads pass through untouched: every mode permits
  * reading.
  *
  * The fence is a policy check in TRUSTED code over a MODEL-CONTROLLED path,
@@ -30,13 +30,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import type { Config as LocalConfig } from '@deepseek-ai/dsh-fs-local'
 import { FsError } from '@deepseek-ai/dsh-fs'
-import type {
-  FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsInfo, FsMoveOutcome,
-  FsPathInfo, FsTarget, FsVersion, FsWriteIntent, FsWriteOutcome,
-} from '@deepseek-ai/dsh-fs'
-import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder, writableRoots } from '@deepseek-ai/dsh-sandbox'
+import type { FsDeleteOutcome, FsMoveOutcome, FsEditOutcome, FsEditRequest, FsTarget, FsVersion, FsWriteIntent, FsWriteBytesOutcome, FsWriteOutcome } from '@deepseek-ai/dsh-fs'
+import { writableRoots } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import { isPathUnder } from './containment.ts'
 
 /**
  * Plugin config: the local backend's knobs verbatim (`cwd` resolution default
@@ -68,75 +66,6 @@ export class SandboxedFileSystem extends LocalFileSystem {
     return this.defaultMode
   }
 
-  private async canonicalFenceRoot(): Promise<string | undefined> {
-    const raw = hostedWorkspaceRoot()
-    return raw === undefined ? undefined : canonicalizePathForFence(raw)
-  }
-
-  private async assertInsideWorkspaceFence(target: FsTarget, operation: string): Promise<FsTarget> {
-    const fenceRoot = await this.canonicalFenceRoot()
-    if (fenceRoot === undefined) return target
-    const fresh = await this.resolve(target.displayPath)
-    const physical = await canonicalizePathForFence(fresh.targetKey)
-    if (!(await isPathUnder(physical, fenceRoot))) {
-      throw new FsError(
-        `cannot ${operation} "${target.displayPath}": file access denied outside hosted workspace root`,
-        'FS_SANDBOX_DENIED',
-      )
-    }
-    return fresh
-  }
-
-  override async stat(target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'stat')
-    return super.stat(checked, signal)
-  }
-
-  override async lstat(path: string, opts?: { cwd?: string }, signal?: AbortSignal): Promise<FsPathInfo | undefined> {
-    const fenceRoot = await this.canonicalFenceRoot()
-    if (fenceRoot !== undefined) {
-      const resolved = await this.resolve(path, opts)
-      const physical = await canonicalizePathForFence(resolved.targetKey)
-      if (!(await isPathUnder(physical, fenceRoot))) {
-        throw new FsError(
-          `cannot stat "${path}": file access denied outside hosted workspace root`,
-          'FS_SANDBOX_DENIED',
-        )
-      }
-    }
-    return super.lstat(path, opts, signal)
-  }
-
-  override async readText(target: FsTarget, signal?: AbortSignal): Promise<string> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'read')
-    return super.readText(checked, signal)
-  }
-
-  override async streamText(target: FsTarget, signal?: AbortSignal): Promise<AsyncIterable<string>> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'read')
-    return super.streamText(checked, signal)
-  }
-
-  override async readBytes(target: FsTarget, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'read')
-    return super.readBytes(checked, signal, maxBytes)
-  }
-
-  override async readByteRange(target: FsTarget, range: { offset: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'read')
-    return super.readByteRange(checked, range, signal)
-  }
-
-  override async listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'list')
-    return super.listDir(checked, signal)
-  }
-
-  override async watch(target: FsTarget, changed: (error?: Error) => void, signal: AbortSignal): Promise<() => Promise<void>> {
-    const checked = await this.assertInsideWorkspaceFence(target, 'watch')
-    return super.watch(checked, changed, signal)
-  }
-
   /**
    * Fence the write by the per-call policy, then delegate to the inherited
    * atomic write. See {@link checkedTarget}.
@@ -156,6 +85,27 @@ export class SandboxedFileSystem extends LocalFileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     return super.writeText(await this.checkedTarget(target, sandboxPolicy), content, expected, signal)
+  }
+
+  /**
+   * Fence the byte write by the per-call policy, then delegate to the inherited
+   * atomic write. See {@link checkedTarget}.
+   * @param target - the resolved target to write.
+   * @param data - the exact bytes to store.
+   * @param expected - the write intent guarding the write; omit for unconditional.
+   * @param signal - aborts before atomic publication takes effect.
+   * @param sandboxPolicy - the per-call mode and workspace root; omit to use
+   *   the deployment fallback.
+   * @returns the write outcome from the inherited backend.
+   */
+  override async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    return super.writeBytes(await this.checkedTarget(target, sandboxPolicy), data, expected, signal)
   }
 
   /**
@@ -225,17 +175,16 @@ export class SandboxedFileSystem extends LocalFileSystem {
    * and the escalation hint.
    */
   private async checkedTarget(target: FsTarget, sandboxPolicy?: SandboxExecutionPolicy): Promise<FsTarget> {
-    const fencedTarget = await this.assertInsideWorkspaceFence(target, 'write')
     const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve()
     const { mode } = policy
-    if (mode === 'danger-full-access') return fencedTarget
+    if (mode === 'danger-full-access') return target
     if (mode === 'read-only') {
-      throw new FsError(`cannot write "${fencedTarget.displayPath}": file access denied under read-only mode`, 'FS_SANDBOX_DENIED')
+      throw new FsError(`cannot write "${target.displayPath}": file access denied under read-only mode`, 'FS_SANDBOX_DENIED')
     }
     // workspace-write: containment on the FRESH canonical path (catches a
     // symlink ancestor swapped since the tool resolved this target), and the
     // mutation delegates with THIS fresh target — never the stale one.
-    const fresh = await this.resolve(fencedTarget.displayPath)
+    const fresh = await this.resolve(target.displayPath)
     let contained = false
     for (const root of writableRoots(policy)) {
       if (await isPathUnder(fresh.targetKey, root)) {
@@ -244,7 +193,7 @@ export class SandboxedFileSystem extends LocalFileSystem {
       }
     }
     if (!contained) {
-      throw new FsError(`cannot write "${fencedTarget.displayPath}": file access denied under workspace-write mode`, 'FS_SANDBOX_DENIED')
+      throw new FsError(`cannot write "${target.displayPath}": file access denied under workspace-write mode`, 'FS_SANDBOX_DENIED')
     }
     return fresh
   }

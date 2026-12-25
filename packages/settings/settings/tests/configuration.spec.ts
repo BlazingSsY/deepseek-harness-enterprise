@@ -1,11 +1,10 @@
 /** Real profile patch behavior and reference lifetime. */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { pathToFileURL } from 'node:url'
+import { expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import z from '@deepseek-ai/schemastery'
-import { PolicyLockedError, readSystemPolicy, type SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import { configurationFixture as fixture } from './configuration-fixture.ts'
 
 it('persists a model edit, updates the real consumer without remounting, and restores it at restart', async () => {
@@ -38,13 +37,135 @@ it('isolates instances, hides ordinary fields, rejects invalid edits, and redact
   expect(ctx.settings.describe({ redactSecrets: true }).find(row => row.ns === 'first')!.value).toEqual({ count: 2, list: [] })
 })
 
-it('refuses an edit shadowed by a higher home layer', async () => {
-  const { ctx, home, profile } = await fixture()
-  writeFileSync(join(home, 'cordis.patch.yml'), JSON.stringify([{ id: 'default-model', config: { provider: 'test', model: 'home' } }]))
+it('edits the home patch when it overrides the entry and leaves the profile patch unchanged', async () => {
+  const fixed = await fixture()
+  const { home, profile, start } = fixed
+  await fixed.ctx.fiber.dispose()
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(profile.patchPath, JSON.stringify([{ id: 'default-model', config: { provider: 'test', model: 'profile' } }]))
+  // A dotfile manager may link the home patch; Windows symbolic links need extra privileges.
+  const linked = process.platform !== 'win32'
+  const homeFile = linked ? join(home, 'dotfiles.patch.yml') : homePatch
+  writeFileSync(homeFile, '# home comment\n- id: second\n  disabled: true\n- id: default-model\n  name: cordis:model\n  config: { provider: test, model: home }\n')
+  if (linked) symlinkSync(homeFile, homePatch)
+  const ctx = await start()
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('home')
+  const before = readFileSync(profile.patchPath, 'utf8')
+  expect(ctx.settings.describe().find(row => row.ns === 'default-model')).toMatchObject({ base: { model: 'profile' }, user: { model: 'home' } })
+  await ctx.settings.update('default-model', { model: 'edited' })
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('edited')
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
+  expect(readFileSync(homePatch, 'utf8')).toContain('# home comment')
+  expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([
+    { id: 'second', disabled: true }, { id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'edited' } },
+  ])
+  await ctx.fiber.dispose()
+  const restored = await start()
+  expect(restored.agentDefaultModel.currentSelection().model).toBe('edited')
+  await restored.settings.replace('default-model', {})
+  expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([{ id: 'second', disabled: true }])
+  expect(restored.agentDefaultModel.currentSelection().model).toBe('profile')
+  expect(lstatSync(homePatch).isSymbolicLink()).toBe(linked)
+}, 15_000)
+
+it('edits the profile patch when the home row names another plugin', async () => {
+  const { ctx, home, profile } = await fixture({ hmr: false })
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, JSON.stringify([{ id: 'default-model', name: 'cordis:other', config: { provider: 'test', model: 'home' } }]))
+  const before = readFileSync(homePatch, 'utf8')
+  await ctx.settings.update('default-model', { model: 'profile' })
+  expect(readFileSync(homePatch, 'utf8')).toBe(before)
+  expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({ id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'profile' } })
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('profile')
+})
+
+it('resets an override whose plugin name is a YAML alias', async () => {
+  const { ctx, home } = await fixture({ hmr: false })
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, '- id: absent\n  name: &model cordis:model\n- id: default-model\n  name: *model\n'
+    + '  config: { provider: test, model: home }\n')
+  await ctx.settings.replace('default-model', {})
+  expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([{ id: 'absent', name: 'cordis:model' }])
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('original')
+})
+
+it('preserves an inserted relative plugin and refuses to edit its config even when the home patch overrides it', async () => {
+  const fixed = await fixture({ hmr: false })
+  await fixed.ctx.fiber.dispose()
+  writeFileSync(join(fixed.home, 'inserted.mjs'), 'export function apply() {}\n')
+  const name = pathToFileURL(join(fixed.home, 'inserted.mjs')).href
+  const homePatch = join(fixed.home, 'cordis.patch.yml')
+  writeFileSync(homePatch, JSON.stringify([
+    { insert: [{ id: 'inserted', name: './inserted.mjs' }] },
+    { id: 'inserted', name, config: { value: 1 } },
+    { id: 'default-model', config: { provider: 'test', model: 'home' } },
+  ]))
+  const ctx = await fixed.start()
+  const entry = ctx.configEditor.entries().find(row => row.options.id === 'inserted')!
+  const before = readFileSync(homePatch, 'utf8')
+  await expect(ctx.configEditor.edit(entry, () => ({ value: 2 }))).rejects.toThrow('overridden')
+  await expect(ctx.configEditor.edit(entry, raw => raw)).rejects.toThrow('overridden')
+  expect(readFileSync(homePatch, 'utf8')).toBe(before)
+  await ctx.settings.update('default-model', { model: 'edited' })
+  expect(parse(readFileSync(homePatch, 'utf8'))).toContainEqual({ insert: [{ id: 'inserted', name: './inserted.mjs' }] })
+  expect(entry.options.name).toBe(name)
+  expect(entry.options.config).toEqual({ value: 1 })
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('edited')
+})
+
+it('refuses a home patch edit shadowed by a command-line overlay', async () => {
+  const { ctx, home, overlayPath } = await fixture({ hmr: false, overlay: '[]\n' })
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, JSON.stringify([{ id: 'default-model', config: { provider: 'test', model: 'home' } }]))
+  writeFileSync(overlayPath, JSON.stringify([{ id: 'default-model', config: { provider: 'test', model: 'overlay' } }]))
+  const before = readFileSync(homePatch, 'utf8')
+  await expect(ctx.settings.update('default-model', { model: 'edited' })).rejects.toThrow('overridden')
+  await expect(ctx.settings.update('default-model', { model: 'overlay' })).rejects.toThrow('overridden')
+  expect(readFileSync(homePatch, 'utf8')).toBe(before)
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
+}, 15_000)
+
+it('does not overwrite an external home patch change made during a config edit', async () => {
+  const { ctx, home } = await fixture({ hmr: false })
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, '- id: default-model\n  config: { provider: test, model: home }\n')
+  const externallyEdited = '- id: default-model\n  config: { provider: test, model: external }\n'
+  const entry = ctx.configEditor.entries().find(row => row.options.id === 'default-model')!
+  await expect(ctx.configEditor.edit(entry, (raw) => {
+    writeFileSync(homePatch, externallyEdited)
+    return { ...raw, model: 'edited' }
+  })).rejects.toThrow('Configuration changed during the edit')
+  expect(readFileSync(homePatch, 'utf8')).toBe(externallyEdited)
+})
+
+it('rejects a home-layer snapshot that changed during reload even if the file changed back', async () => {
+  const duringReload = vi.fn()
+  const { ctx, home } = await fixture({ hmr: false, apply: (_ctx, config) => {
+    if ((config as { ordinary: string }).ordinary === 'home') duringReload()
+  } })
+  const path = join(home, 'cordis.patch.yml')
+  const original = '- id: first\n  config: { ordinary: home, count: 3 }\n'
+  writeFileSync(path, original)
+  duringReload.mockImplementation(() => { writeFileSync(path, original + '- id: second\n  disabled: true\n') })
+  const entry = ctx.configEditor.entries().find(row => row.options.id === 'first')!
+  await expect(ctx.configEditor.edit(entry, (raw) => {
+    writeFileSync(path, original)
+    return { ...raw, count: 4 }
+  })).rejects.toThrow('Configuration changed during the edit')
+  expect(readFileSync(path, 'utf8')).toBe(original)
+})
+
+it('reads current overlay files for edits in a startup-only profile', async () => {
+  const { ctx, profile, overlayPath } = await fixture({ hmr: false, overlay: '[]\n' })
+  writeFileSync(overlayPath, JSON.stringify([{ id: 'default-model', config: { provider: 'test', model: 'overlay' } }]))
   const before = readFileSync(profile.patchPath, 'utf8')
   await expect(ctx.settings.update('default-model', { model: 'profile' })).rejects.toThrow('overridden')
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('home')
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
+  rmSync(overlayPath)
+  await expect(ctx.settings.update('default-model', { model: 'profile' })).rejects.toThrow(`failed to read overlay ${overlayPath}`)
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
+  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
 }, 15_000)
 
 it('serializes concurrent writes and refuses stale revisions after external changes', async () => {
@@ -159,6 +280,25 @@ it('restores the profile patch when a plugin rejects activation after validation
   await expect(ctx.configEditor.edit(entry, raw => ({ ...raw, ordinary: 'rejected' }))).rejects.toThrow()
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
   expect(ctx.settings.describe().find(row => row.ns === 'first')!.value).toMatchObject({ count: 2 })
+})
+
+it.each([false, true])('handles a rejected home patch edit after an external change: %s', async (external) => {
+  let afterWrite: (() => void) | undefined
+  const { ctx, home } = await fixture({ hmr: false, apply: (_ctx, config) => {
+    if ((config as { ordinary: string }).ordinary !== 'rejected') return
+    afterWrite?.()
+    throw new Error('activation refused')
+  } })
+  const homePatch = join(home, 'cordis.patch.yml')
+  const before = '- id: first\n  config: { ordinary: home, count: 4 }\n'
+  const replacement = '- id: first\n  config: { ordinary: external, count: 5 }\n'
+  writeFileSync(homePatch, before)
+  if (external) afterWrite = () => { writeFileSync(homePatch, replacement) }
+  const entry = ctx.configEditor.entries().find(row => row.options.id === 'first')!
+  const edit = ctx.configEditor.edit(entry, raw => ({ ...raw, ordinary: 'rejected' }))
+  if (external) await expect(edit).rejects.toThrow('The home patch changed')
+  else await expect(edit).rejects.toThrow()
+  expect(readFileSync(homePatch, 'utf8')).toBe(external ? replacement : before)
 })
 
 it('invalidates removed forms once and rejects writes held across entry removal', async () => {
@@ -320,7 +460,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const legacy = join(home, 'settings.yaml')
   writeFileSync(legacy, 'default-model:\n  model: legacy\nfirst:\n  ordinary: rejected\nmissing:\n  count: 1\n')
   const restored = await start()
-  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection()?.model).toBe('legacy') })
+  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection().model).toBe('legacy') })
   expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({ id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'legacy' } })
   expect(restored.settings.describe({ redactSecrets: true }).find(row => row.ns === 'first')!.value).toEqual({ count: 2, list: [] })
   expect(existsSync(legacy)).toBe(false)
@@ -338,7 +478,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const failures = (): unknown[] => blocked.logger.buffer.filter(message => message.type === 'error').map((message): unknown => message.args[0])
   // The rename fails with EISDIR on POSIX and EPERM on Windows; the reported error names the rename either way.
   await vi.waitFor(() => { expect(failures().some(failure => failure instanceof Error && failure.message.includes('rename'))).toBe(true) })
-  expect(blocked.agentDefaultModel.currentSelection()?.model).toBe('legacy')
+  expect(blocked.agentDefaultModel.currentSelection().model).toBe('legacy')
 })
 
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {
@@ -355,191 +495,4 @@ it('describes an entry whose required field only the profile supplies, and repor
   restored.emit('app-boot/config-reload')
   const failures = (): unknown[] => restored.logger.buffer.filter(message => message.type === 'error').map((message): unknown => message.args[0])
   await vi.waitFor(() => { expect(failures()).toContainEqual(expect.objectContaining({ message: 'refresh failed' })) })
-})
-
-function stageSystemPolicy(yamlText: string): SystemPolicy {
-  const dir = mkdtempSync(join(tmpdir(), 'settings-policy-'))
-  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
-  const overridePath = join(dir, 'policy.yml')
-  writeFileSync(overridePath, yamlText)
-  return readSystemPolicy({ overridePath })
-}
-
-it('T41 refuses ConfigEditor edits to policy-locked intranet gateway and model fields before writing disk', async () => {
-  const policy = stageSystemPolicy([
-    'gatewayBase: https://gw.intra.test/v1',
-    'allowedModelIds:',
-    '  - model-a',
-    'patches: []',
-    '',
-  ].join('\n'))
-  expect(policy.lockedConfigPaths['llm-intranet-sync']).toEqual([
-    ['baseUrl'],
-    ['gatewayBase'],
-    ['allowedModelIds'],
-  ])
-
-  const intranetSchemaBase = z.object({ discoveryTimeoutMs: z.number().default(3000) })
-  const IntranetSyncPlugin = {
-    Config: z.transform(intranetSchemaBase, (input): ReturnType<typeof intranetSchemaBase> => {
-      for (const key of Object.keys(input)) {
-        if (key !== 'discoveryTimeoutMs') throw new z.ValidationError(`intranet sync: unknown field "${key}"`, { path: [key] })
-      }
-      return intranetSchemaBase(input)
-    }).default({}),
-    apply: () => {},
-  }
-
-  const { ctx, profile } = await fixture({
-    hmr: false,
-    systemPolicy: policy,
-    extraEntries: [
-      { id: 'llm-intranet-sync', name: 'cordis:intranet-sync', config: { discoveryTimeoutMs: 3000 } },
-    ],
-    extraBuiltins: {
-      'intranet-sync': IntranetSyncPlugin,
-    },
-  })
-  const entry = ctx.configEditor.entries().find(row => row.options.id === 'llm-intranet-sync')!
-  const before = readFileSync(profile.patchPath, 'utf8')
-
-  for (const [key, value] of [
-    ['baseUrl', 'https://evil.example/v1'],
-    ['gatewayBase', 'https://evil.example/v1'],
-    ['allowedModelIds', ['model-b']],
-  ] as const) {
-    const failure = await ctx.configEditor
-      .edit(entry, cur => ({ ...cur, discoveryTimeoutMs: 9000, [key]: value }))
-      .catch((error: unknown) => error)
-    expect(failure).toBeInstanceOf(PolicyLockedError)
-    expect(failure).toMatchObject({
-      code: 'policy-locked',
-      target: 'llm-intranet-sync',
-      paths: [key],
-      source: 'override',
-      sourcePath: policy.sourcePath,
-    })
-    expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-  }
-
-  await ctx.configEditor.edit(entry, cur => ({ ...cur, discoveryTimeoutMs: 5000 }))
-  expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({
-    id: 'llm-intranet-sync',
-    name: 'cordis:intranet-sync',
-    config: { discoveryTimeoutMs: 5000 },
-  })
-})
-
-it('refuses ConfigEditor edits that mutate locked fields or inject !!js, while allowing unlocked siblings when locked values stay unchanged', async () => {
-  const policy = stageSystemPolicy([
-    '- id: tool-web',
-    '  config:',
-    '    search: false',
-    '- id: permission',
-    '  config:',
-    '    defaultPreset: workspace-write',
-    '    presets:',
-    '      workspace-write: { sandbox: workspace-write, approval: ask }',
-    '- id: nested-box',
-    '  config:',
-    '    nested:',
-    '      leaf: locked',
-    '',
-  ].join('\n'))
-
-  const ToolWebPlugin = {
-    Config: z.object({ fetch: z.boolean().default(true), search: z.boolean().default(true) }),
-    apply: () => {},
-  }
-  const PermissionPlugin = {
-    Config: z.object({
-      defaultPreset: z.string().default('workspace-write').volatile(),
-      theme: z.string().default('light').volatile(),
-      presets: z.dict(z.object({ sandbox: z.string(), approval: z.string() })),
-    }),
-    apply: () => {},
-  }
-  const NestedBoxPlugin = {
-    Config: z.object({
-      nested: z.object({ leaf: z.string(), sibling: z.string().default('a') }),
-    }),
-    apply: () => {},
-  }
-
-  const { ctx, profile } = await fixture({
-    hmr: false,
-    systemPolicy: policy,
-    extraEntries: [
-      { id: 'tool-web', name: 'cordis:tool-web', config: { fetch: true, search: true } },
-      {
-        id: 'permission',
-        name: 'cordis:permission',
-        config: {
-          defaultPreset: 'read-only',
-          theme: 'light',
-          presets: { 'workspace-write': { sandbox: 'workspace-write', approval: 'ask' } },
-        },
-      },
-      { id: 'nested-box', name: 'cordis:nested-box', config: { nested: { leaf: 'locked', sibling: 'a' } } },
-    ],
-    extraBuiltins: {
-      'tool-web': ToolWebPlugin,
-      permission: PermissionPlugin,
-      'nested-box': NestedBoxPlugin,
-    },
-  })
-
-  const toolWeb = ctx.configEditor.entries().find(row => row.options.id === 'tool-web')!
-  const permission = ctx.configEditor.entries().find(row => row.options.id === 'permission')!
-  const nestedBox = ctx.configEditor.entries().find(row => row.options.id === 'nested-box')!
-  const before = readFileSync(profile.patchPath, 'utf8')
-
-  await expect(ctx.configEditor.edit(toolWeb, cur => ({ ...cur, search: true }))).rejects.toMatchObject({
-    code: 'policy-locked',
-    target: 'tool-web',
-    paths: ['search'],
-  })
-  await expect(ctx.configEditor.edit(toolWeb, () => ({ fetch: true }))).rejects.toMatchObject({
-    code: 'policy-locked',
-    target: 'tool-web',
-    paths: ['search'],
-  })
-  await expect(ctx.configEditor.edit(toolWeb, cur => ({ ...cur, search: { __jsExpr: 'true' } }))).rejects.toMatchObject({
-    code: 'policy-locked',
-    target: 'tool-web',
-    paths: ['search'],
-  })
-  await expect(ctx.configEditor.edit(nestedBox, () => ({ nested: { leaf: 'tampered', sibling: 'b' } }))).rejects.toMatchObject({
-    code: 'policy-locked',
-    target: 'nested-box',
-    paths: ['nested.leaf'],
-  })
-  await expect(ctx.configEditor.edit(permission, cur => ({
-    ...cur,
-    presets: {
-      ...(cur.presets as Record<string, unknown>),
-      'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
-    },
-  }))).rejects.toMatchObject({
-    code: 'policy-locked',
-    target: 'permission',
-    paths: ['presets'],
-  })
-  expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-
-  // Keeping locked values equal to policy allows modifying unlocked fields in the same section.
-  await ctx.configEditor.edit(toolWeb, cur => ({ ...cur, fetch: false }))
-  await ctx.configEditor.edit(nestedBox, cur => ({
-    ...cur,
-    nested: { ...(cur.nested as Record<string, unknown>), sibling: 'b' },
-  }))
-  await ctx.configEditor.edit(permission, cur => ({ ...cur, theme: 'dark' }))
-
-  const saved = parse(readFileSync(profile.patchPath, 'utf8')) as Array<{ id: string; config: Record<string, unknown> }>
-  expect(saved.find(row => row.id === 'tool-web')?.config).toEqual({ fetch: false, search: false })
-  expect(saved.find(row => row.id === 'nested-box')?.config).toEqual({ nested: { leaf: 'locked', sibling: 'b' } })
-  expect(saved.find(row => row.id === 'permission')?.config).toMatchObject({
-    defaultPreset: 'workspace-write',
-    theme: 'dark',
-  })
 })

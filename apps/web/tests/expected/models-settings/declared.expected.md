@@ -2,11 +2,10 @@
   - text: 设置
   - navigation:
     - button "通用设置"
-    - button "外观与色调"
-    - button "主窗口与侧栏"
-    - button "动效与渲染"
     - button "模型"
-    - button "已归档会话"
+    - button "Agent 预设"
+    - button "远程连接"
+  - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
   - paragraph: 填入各提供商的 API 密钥即可使用其模型。

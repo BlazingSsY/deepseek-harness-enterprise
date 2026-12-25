@@ -34,7 +34,7 @@ export const ru = {
   'collapse': 'Свернуть',
   'expand': 'Развернуть',
   'back': 'Назад',
-  'brand.localBuild': 'JZ Harness',
+  'brand.localBuild': 'Локальная сборка DSH',
   'workspace.defaultName': 'Рабочая область по умолчанию',
   'unknown': 'Неизвестно',
   'none': 'Нет',
@@ -44,6 +44,4 @@ export const ru = {
   'markdown.truncatedCharacters': '… обрезано до {total} символов',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
-  'settings.configuredByAdmin': 'Настроено администратором',
-  'settings.policyLocked': 'Настроено администратором; этот параметр нельзя изменить.',
 } satisfies Record<keyof typeof en, string>

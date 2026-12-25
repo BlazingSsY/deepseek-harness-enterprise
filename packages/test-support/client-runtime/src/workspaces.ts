@@ -172,22 +172,25 @@ export class TestWorkspaces implements IWorkspaces {
   }
 
   /**
-   * Delete archived sessions (recorded). The default mirrors the production
-   * face's observable effect: deleted ids leave the archive and pin sets.
-   * @param sessionIds - archived sessions to delete.
+   * Archive a Workspace's unarchived sessions (recorded). The default mirrors
+   * the production face's observable effect: those ids join the archive set
+   * and leave the pin set.
+   * @param workspaceId - workspace whose sessions are archived.
+   * @returns the newly archived session ids.
    */
-  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
-    this.calls.push({ method: 'deleteArchivedSessions', args: [sessionIds] })
-    const stub = this.stubs.get('deleteArchivedSessions')
-    if (stub !== undefined) {
-      await (stub(sessionIds) as Promise<void>)
-      return
-    }
-    const deleted = new Set(sessionIds)
+  async archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[]> {
+    this.calls.push({ method: 'archiveAllSessions', args: [workspaceId] })
+    const stub = this.stubs.get('archiveAllSessions')
+    if (stub !== undefined) return await (stub(workspaceId) as Promise<readonly SessionId[]>)
+    const snapshot = this.list.getSnapshot()
+    const archived = new Set(snapshot.archivedSessionIds)
+    const added = (snapshot.items.find(item => item.workspaceId === workspaceId)?.sessionIds ?? [])
+      .filter(id => !archived.has(id))
     await this.update((draft) => {
-      draft.archivedSessionIds = draft.archivedSessionIds.filter(id => !deleted.has(id))
-      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !deleted.has(id))
+      draft.archivedSessionIds = [...draft.archivedSessionIds, ...added]
+      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !added.includes(id))
     })
+    return added
   }
 
   /**

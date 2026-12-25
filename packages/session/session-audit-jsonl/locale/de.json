@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Lokales JSONL-Audit-Protokoll",
-    "description": "Zeichnet bereinigte Identitäts-, Modell-, Shell-, Dateischreib-, Genehmigungs-, Plugin- und Richtlinienereignisse in einer lokalen JSONL-Datei auf."
-  }
-}

@@ -3,17 +3,16 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
-import react from '@vitejs/plugin-react'
 import { clientBuildEnvironmentDefines } from '../../scripts/client-build-environment.ts'
-import { addChromium108CssFallbacks } from '../../packages/client/chromium108-css.ts'
 import { productWebBundleIsolation } from './product-isolation.ts'
 import { katexWoff2Fonts } from './katex-fonts.ts'
+import { rejectShellReact } from './reject-react.ts'
 
 const src = (rel: string): string => fileURLToPath(new URL(rel, import.meta.url))
 const STANDALONE_ERROR = 'apps/web is not a standalone application: bare Vite cannot inject window.__DSH_BOOT__. '
   + 'From a repository checkout, run `pnpm dsh web`; an installed package uses `dsh web`. '
   + 'For client-plugin HMR, run `pnpm run dev:web`, which starts `dsh web` and the rebuild watchers together.'
-const DEFAULT_CLIENT_TITLE = 'JZ Harness'
+const DEFAULT_CLIENT_TITLE = 'DSH Local Build'
 
 /** Escape build-time text before placing it in the HTML title element. */
 function escapeHtmlText(value: string): string {
@@ -26,7 +25,7 @@ function clientDocumentTitle(): Plugin {
   return {
     name: 'dsh-client-document-title',
     transformIndexHtml(html) {
-      return html.replace('<title>JZ Harness</title>', `<title>${title}</title>`)
+      return html.replace('<title>DSH Local Build</title>', `<title>${title}</title>`)
     },
   }
 }
@@ -104,17 +103,12 @@ function emitPreviewPage(): Plugin {
  * imported solely by these and rollup's chunk coloring pulls them into
  * vendor automatically. A dependency shared with index-side code falls back
  * to index — a few kB of dilution, never a correctness problem. Anything not
- * listed (react family, the vendored cordis workspace, tiny helpers like
- * anser/clsx, all workspace code) stays in the default `index` chunk, so
- * editing shell code re-hashes only index and returning clients keep the
- * cached vendor chunk.
+ * listed (the vendored cordis workspace, tiny helpers like anser/clsx, all
+ * workspace code) stays in the default `index` chunk, so editing shell code
+ * re-hashes only index and returning clients keep the cached vendor chunk.
  *
- * Every member must be React-free. A package that
- * imports react/jsx-runtime must never be listed — rollup folds a module
- * shared between the entry and a manual chunk into the manual chunk, so one
- * react-importing member would drag the single shared react copy into
- * vendor. The React side of markdown/math rendering is workspace code and
- * rides index.
+ * No member imports React: `rejectShellReact` fails the build on any `react`
+ * or `react-dom` import.
  */
 const VENDOR_PACKAGES: ReadonlySet<string> = new Set([
   // math
@@ -126,10 +120,8 @@ const VENDOR_PACKAGES: ReadonlySet<string> = new Set([
   // over it is workspace code)
   'mdast-util-from-markdown',
   'mdast-util-gfm',
-  'mdast-util-math',
   'micromark-core-commonmark',
   'micromark-extension-gfm',
-  'micromark-extension-math',
   'micromark-factory-space',
   'micromark-util-character',
   'micromark-util-classify-character',
@@ -167,50 +159,21 @@ function npmPackageOf(id: string): string | undefined {
   return first
 }
 
-/** Inject Chromium 108 fallbacks for `color-mix()` and `light-dark()` before CSS Modules and minification. */
-function chromium108CssCompat(): Plugin {
-  return {
-    name: 'dsh-chromium108-css-compat',
-    enforce: 'pre',
-    transform(code, id) {
-      const cleanId = id.split('?', 1)[0]
-      if (!cleanId.endsWith('.css')) return null
-      const transformed = addChromium108CssFallbacks(code)
-      return transformed === code ? null : { code: transformed, map: null }
-    },
-  }
-}
-
-/** Prepend Chromium 108 polyfills to every bundled Web Worker entry (e.g. preview host worker). */
-function chromium108WorkerPolyfill(): Plugin {
-  const polyfillEntry = src('./src/chromium108-polyfills.ts')
-  return {
-    name: 'dsh-chromium108-worker-polyfill',
-    enforce: 'pre',
-    transform(code, id) {
-      const cleanId = id.split('?', 1)[0]
-      if (!cleanId.endsWith('/worker.js') && !cleanId.endsWith('\\worker.js')
-        && !cleanId.endsWith('/worker.ts') && !cleanId.endsWith('\\worker.ts')) return null
-      if (code.includes('chromium108-polyfills')) return null
-      return { code: `import ${JSON.stringify(polyfillEntry)};\n${code}`, map: null }
-    },
-  }
-}
-
 export default defineConfig({
   // Relative asset URLs: preview.html mounts the same output under any base
   // directory, and the served index resolves identically from the site root.
   base: './',
   plugins: [
-    rejectStandaloneServe(), clientDocumentTitle(), brandFontLicense(), katexWoff2Fonts(), chromium108CssCompat(), react(), emitPreviewPage(),
+    // React reaches the page only through the module table, from the ui-react
+    // Client row; a `react` or `react-dom` import anywhere in the shell graph
+    // fails the build.
+    rejectStandaloneServe(), clientDocumentTitle(), brandFontLicense(), katexWoff2Fonts(), rejectShellReact(), emitPreviewPage(),
     productWebBundleIsolation(src('../..'), src('.')),
   ],
   build: {
     // The worker bootstrap holds its page at top-level await; Vite's default
     // `modules` target (es2020-era) rejects that syntax.
     target: 'es2022',
-    // Preserve Chromium 108 fallback declarations ahead of `color-mix()` / `light-dark()`.
-    cssTarget: 'chrome108',
     sourcemap: true,
     rollupOptions: {
       input: {
@@ -259,23 +222,17 @@ export default defineConfig({
     },
   },
   worker: {
+    // Worker bundles take their own plugin list; the React rule covers them too.
+    plugins: () => [rejectShellReact()],
     // The preview worker rides dist/preview/ with the rest of that surface.
-    plugins: () => [chromium108WorkerPolyfill()],
     rollupOptions: { output: { entryFileNames: 'preview/[name]-[hash].js' } },
   },
   resolve: {
-    // One instance per shared npm identity: a bare specifier otherwise resolves
-    // from the importer's directory, so a diverging range ships a second React
-    // and splits hook and element identity. Entries are package ids — they cover
-    // react/jsx-runtime and react-dom/client — and resolve from this package's
-    // node_modules, so react must stay a devDependency here and any watcher must
-    // run vite from this directory (scripts/dev-web.ts). Workspace packages need
-    // no entry: pnpm links each of them to a single directory.
-    dedupe: ['react', 'react-dom'],
     // Workspace packages are consumed as built lib products: each resolves
-    // through its own package.json exports from the importer's directory, and
-    // CSS still rides Vite's pipeline because the client build preset emits it
-    // beside the bundle. Plugin packages never enter this graph; they arrive as
+    // through its own package.json exports from the importer's directory. A
+    // static library's own CSS arrives as module metadata for the renderer;
+    // only the third-party stylesheets it imports, such as KaTeX's, ride Vite's
+    // pipeline. Plugin packages never enter this graph; they arrive as
     // runtime bundles through the client module system. The node:module alias
     // supports Loader initialization; its filesystem resolver's other Node
     // imports must stay default imports for Vite's browser-external stubs.
@@ -292,6 +249,8 @@ export default defineConfig({
     // internal slot the shell boot fills with the client module loader).
     'process.versions.node': '"0.0.0"',
     'process.execArgv': '[]',
+    // vendored loader tree.ts: import() converts drive-letter names only on win32.
+    'process.platform': '"browser"',
     // vendored loader index.ts: envData falls to its default branch.
     'process.env.CORDIS_SHARED': 'undefined',
   },

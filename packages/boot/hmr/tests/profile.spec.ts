@@ -1,14 +1,12 @@
 /** Profile watches share HMR's queue and readiness barrier without waiting for package installation. */
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
-import {
-  boot, composeEntries, initProfile, readProfileManifest, readProfilePatches, readSystemPolicy, type ProfileContext,
-} from '@deepseek-ai/dsh-app-boot'
+import { boot, initProfile, readProfileManifest, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { FSWatcher } from 'chokidar'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -25,30 +23,37 @@ vi.mock('chokidar', async (original) => {
   } }
 })
 
-async function fixture(beforeWatch?: (profile: ProfileContext) => void, resources = false) {
+/** An overlay file's content, or the empty home patch named directly or through a linked directory. */
+type Overlay = string | { home: 'path' | 'link' }
+
+/** Write each overlay beside the home patch. */
+async function fixture(beforeWatch?: (profile: ProfileContext) => void, overlays: readonly Overlay[] = []) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'hmr-profile-')))
   const dir = join(home, 'profiles', 'test')
   initProfile(dir, [])
-  if (resources) {
-    const packageDir = join(dir, 'node_modules', 'resource-probe')
-    mkdirSync(packageDir, { recursive: true })
-    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: 'resource-probe', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-    writeFileSync(join(packageDir, 'cordis.patch.yml'), '- insert:\n    - id: probe\n      name: cordis:probe\n      config: { value: bundled }\n')
-    const manifest = readProfileManifest('test', dir)
-    manifest.dsh!.profile!.bundles = ['resource-probe']
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  }
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  const homePatch = join(home, 'cordis.patch.yml')
+  const overlayPaths = overlays.map((overlay, index) => {
+    if (typeof overlay === 'string') {
+      const path = join(home, `overlay-${index}.yml`)
+      writeFileSync(path, overlay)
+      return path
+    }
+    writeFileSync(homePatch, '[]\n')
+    if (overlay.home === 'path') return homePatch
+    // A directory junction aliases the home patch on every platform without file-symlink privileges.
+    const alias = join(home, `alias-${index}`)
+    symlinkSync(home, alias, 'junction')
+    return join(alias, 'cordis.patch.yml')
+  })
   const profile: ProfileContext = {
     name: 'test', dir, patchPath: join(dir, 'cordis.patch.yml'), home, cwd: home,
-    installAnchor: join(home, 'package.json'), startedBundles: [], overlays: [], telemetryDisabledEnv: undefined,
-    ...resources ? { resourceStores: [{ packageName: 'resource-probe', directory: join(home, 'resources', 'deb'),
-      defaults: [{ id: 'probe', config: { value: 'not-imported' } }] }] } : {},
+    installAnchor: join(home, 'package.json'), startedBundles: [], overlayPaths, telemetryDisabledEnv: undefined,
   }
   const rows = [{ insert: [
     { id: 'timer', name: 'cordis:timer' },
     { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
-    ...resources ? [] : [{ id: 'probe', name: 'cordis:probe', config: { value: 'initial' } }],
+    { id: 'probe', name: 'cordis:probe', config: { value: 'initial' } },
   ] }]
   writeFileSync(profile.patchPath, JSON.stringify(rows))
   let commit: (() => void) | undefined
@@ -62,32 +67,12 @@ async function fixture(beforeWatch?: (profile: ProfileContext) => void, resource
     host.loader.builtins.probe = { apply(ctx: Context, config: { value: string }) { ctx.provide('profileProbe', config.value) } }
   })
   onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
-  const configWatches = watchers.slice(start, start + 3 + (resources ? 1 : 0))
+  // Profile, home, and overlay patch watches precede the manifest watch.
+  const configWatches = watchers.slice(start, start + 3 + overlayPaths.length)
   const emit = (index: number, filename: string) => { configWatches[index]!.emit('change', filename) }
   const drain = () => ctx.hmr.runExclusive(async () => {})
   return { ctx, profile, dir, home, emit, drain, commit: () => commit?.() }
 }
-
-it('reloads private resource configuration and restores isolated defaults after cleanup', async () => {
-  const f = await fixture(undefined, true)
-  f.commit()
-  expect(f.ctx.get('profileProbe')).toBe('not-imported')
-  const directory = f.profile.resourceStores![0]!.directory
-  const privatePatch = join(directory, 'cordis.patch.yml')
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(privatePatch, '- id: probe\n  config: { value: imported-deb }\n')
-  f.emit(2, privatePatch)
-  await f.drain()
-  expect(f.ctx.get('profileProbe')).toBe('imported-deb')
-  const otherDirectory = join(f.home, 'resources', 'appimage')
-  mkdirSync(otherDirectory)
-  writeFileSync(join(otherDirectory, 'cordis.patch.yml'), '- id: probe\n  config: { value: imported-appimage }\n')
-  rmSync(directory, { recursive: true })
-  f.emit(2, privatePatch)
-  await f.drain()
-  expect(f.ctx.get('profileProbe')).toBe('not-imported')
-  expect(readFileSync(join(otherDirectory, 'cordis.patch.yml'), 'utf8')).toContain('imported-appimage')
-})
 
 it('waits for application readiness and applies profile, home and manifest changes', async () => {
   const f = await fixture()
@@ -240,111 +225,49 @@ it('applies a patch edited after boot parsing but before watcher registration', 
   expect(f.ctx.get('profileProbe')).toBe('edited-during-boot')
 })
 
-it('T14 preserves systemPolicy locks without duplicate stacking across profile HMR reloads', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'hmr-profile-policy-')))
-  const dir = join(home, 'profiles', 'test')
-  initProfile(dir, [])
-  writeFileSync(join(dir, 'cordis.yml'), '[]\n')
-  const policyPath = join(home, 'policy.yml')
-  const policyText = [
-    '- id: probe',
-    '  config:',
-    '    value: policy-locked',
-    '- id: banned',
-    '  disabled: true',
-    '',
-  ].join('\n')
-  writeFileSync(policyPath, policyText)
-  const systemPolicy = readSystemPolicy({ overridePath: policyPath })
-  // B1: the required system-prompt registry row must stay staged in every composition.
-  const systemPromptDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
-  mkdirSync(systemPromptDir, { recursive: true })
-  writeFileSync(join(systemPromptDir, 'package.json'), JSON.stringify({
-    name: '@deepseek-ai/dsh-system-prompt', version: '1.0.0', type: 'module', exports: './index.mjs',
-  }))
-  writeFileSync(join(systemPromptDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("systemPromptProbe", true) }\n')
-  const systemPromptRow = { id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' }
-  const profile: ProfileContext = {
-    name: 'test',
-    dir,
-    patchPath: join(dir, 'cordis.patch.yml'),
-    home,
-    cwd: home,
-    installAnchor: join(home, 'package.json'),
-    startedBundles: [],
-    overlays: [],
-    telemetryDisabledEnv: undefined,
-    systemPolicy,
-  }
-  writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
-    { id: 'timer', name: 'cordis:timer' },
-    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
-    systemPromptRow,
-    { id: 'probe', name: 'cordis:probe', config: { value: 'initial', label: 'boot' } },
-    { id: 'banned', name: 'cordis:banned' },
-  ] }]))
-  let commit: (() => void) | undefined
-  const start = watchers.length
-  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (host) => {
-    host.provide('profileContext', profile)
-    host.provide('appReady', { onReady(listener) { commit = listener; return () => { commit = undefined } } })
-    host.loader.builtins.timer = Timer
-    host.loader.builtins.hmr = Hmr
-    host.loader.builtins.probe = {
-      apply(inner: Context, config: { value: string; label?: string }) {
-        inner.provide('profileProbe', config.label === undefined ? config.value : `${config.value}|${config.label}`)
-      },
-    }
-    host.loader.builtins.banned = {
-      apply(inner: Context) {
-        inner.provide('bannedProbe', 'active')
-      },
-    }
-  })
-  onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
-  expect(ctx.get('profileProbe')).toBe('policy-locked|boot')
-  expect(ctx.get('bannedProbe')).toBeUndefined()
-  const configWatches = watchers.slice(start, start + 3)
-  expect(configWatches).toHaveLength(3)
-  commit?.()
-  writeFileSync(profile.patchPath, JSON.stringify([{ insert: [
-    { id: 'timer', name: 'cordis:timer' },
-    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
-    systemPromptRow,
-    { id: 'probe', name: 'cordis:probe', config: { value: 'profile-bypass', label: 'reloaded-profile' } },
-    { id: 'banned', name: 'cordis:banned', disabled: false },
-  ] }]))
-  configWatches[0]?.emit('change', profile.patchPath)
-  await ctx.hmr.runExclusive(async () => {})
-  expect(ctx.get('profileProbe')).toBe('policy-locked|reloaded-profile')
-  expect(ctx.get('bannedProbe')).toBeUndefined()
-  const homePatch = join(home, 'cordis.patch.yml')
-  writeFileSync(homePatch, [
-    '- id: probe',
-    '  config:',
-    '    value: !!js "\'home-bypass\'"',
-    '    label: reloaded-home',
-    '- id: banned',
-    '  disabled: false',
-    '',
-  ].join('\n'))
-  configWatches[1]?.emit('change', homePatch)
-  await ctx.hmr.runExclusive(async () => {})
-  expect(ctx.get('profileProbe')).toBe('policy-locked|reloaded-home')
-  expect(ctx.get('bannedProbe')).toBeUndefined()
-  const liveEntries = [...ctx.loader.entries()].filter(entry => entry.options.id === 'probe' || entry.options.id === 'banned')
-  expect(liveEntries.map(entry => ({ id: entry.options.id, disabled: entry.options.disabled }))).toEqual([
-    { id: 'probe', disabled: undefined },
-    { id: 'banned', disabled: true },
-  ])
-  expect(liveEntries[0]?.options.config).toEqual({ value: 'policy-locked', label: 'reloaded-home' })
-  expect(liveEntries[1]?.options.config).toBeUndefined()
-  const composed = composeEntries([readProfilePatches('test', profile)])
-  expect(composed.filter(entry => entry.id === 'probe')).toEqual([
-    { id: 'probe', name: 'cordis:probe', config: { value: 'policy-locked', label: 'reloaded-home' } },
-  ])
-  expect(composed.filter(entry => entry.id === 'banned')).toEqual([
-    { id: 'banned', name: 'cordis:banned', disabled: true },
-  ])
-  expect(readFileSync(policyPath, 'utf8')).toBe(policyText)
+it('applies edited --patch overlays above profile and home patches in argv order', async () => {
+  const f = await fixture(undefined, ['- id: probe\n  config: { value: first }\n', '[]\n'])
+  f.commit()
+  expect(f.ctx.get('profileProbe')).toBe('first')
+  const [first, second] = f.profile.overlayPaths
+  writeFileSync(second!, '- id: probe\n  config: { value: second }\n')
+  f.emit(3, second!)
+  await f.drain()
+  expect(f.ctx.get('profileProbe')).toBe('second')
+  writeFileSync(join(f.home, 'cordis.patch.yml'), '- id: probe\n  config: { value: home }\n')
+  writeFileSync(second!, '[]\n')
+  f.emit(1, join(f.home, 'cordis.patch.yml'))
+  await f.drain()
+  expect(f.ctx.get('profileProbe')).toBe('first')
+  writeFileSync(first!, '[]\n')
+  f.emit(2, first!)
+  await f.drain()
+  expect(f.ctx.get('profileProbe')).toBe('home')
+})
+
+it('keeps the running configuration when an overlay file disappears and recovers when it returns', async () => {
+  const f = await fixture(undefined, ['- id: probe\n  config: { value: overlay }\n'])
+  f.commit()
+  const warn = vi.spyOn(f.ctx.logger, 'warn').mockImplementation(() => {})
+  onTestFinished(() => { warn.mockRestore() })
+  const [overlay] = f.profile.overlayPaths
+  rmSync(overlay!)
+  f.emit(2, overlay!)
+  await f.drain()
+  expect(warn.mock.calls.some(([reason]) => reason instanceof Error && reason.message.includes(`failed to read overlay ${overlay}`))).toBe(true)
+  expect(f.ctx.get('profileProbe')).toBe('overlay')
+  writeFileSync(overlay!, '- id: probe\n  config: { value: restored }\n')
+  f.emit(2, overlay!)
+  await f.drain()
+  expect(f.ctx.get('profileProbe')).toBe('restored')
+})
+
+it('watches a home patch also named by repeated or linked-directory overlays once', async () => {
+  const f = await fixture(undefined, [{ home: 'path' }, { home: 'path' }, { home: 'link' }])
+  f.commit()
+  const homePatch = join(f.home, 'cordis.patch.yml')
+  writeFileSync(homePatch, '- id: probe\n  config: { value: home }\n')
+  f.emit(1, homePatch)
+  await f.drain()
+  expect(f.ctx.get('profileProbe')).toBe('home')
 })

@@ -13,6 +13,8 @@ import {
   type ConnectionHandle,
   type ConnectionState,
 } from '../src/client/index.ts'
+import type { ConnectionRecoveryConfig } from '../src/recovery-config.ts'
+import { syncedConnectionConfig as synced } from './synced-config.client.ts'
 
 type Win = {
   location?: { hostname: string; origin?: string }
@@ -34,11 +36,6 @@ class BrowserNetworkProbe extends EventTarget {
     this.dispatchEvent(new Event(online ? 'online' : 'offline'))
   }
 }
-
-const localHosts = [
-  { label: 'desktop local Host', hostname: 'app', origin: 'dsh-app://app', desktop: true },
-  { label: 'loopback Web Host', hostname: '127.0.0.1', origin: 'http://127.0.0.1:4000', desktop: false },
-]
 
 class GenerationProbe {
   private readonly active = new Set<() => void>()
@@ -69,22 +66,19 @@ function installGeneration(handle: ConnectionHandle): GenerationProbe {
   return probe
 }
 
-async function mount(): Promise<ConnectionHandle> {
+async function mount(recovery?: ConnectionRecoveryConfig): Promise<ConnectionHandle> {
   const ctx = new Context()
-  await ctx.plugin({ apply, inject: [] })
+  await ctx.plugin({ apply, inject: [] }, synced(recovery))
   const handle = ctx.get('connection') as ConnectionHandle | undefined
   if (handle === undefined) throw new Error('ctx.connection not provided')
   return handle
 }
 
 describe('connection client apply', () => {
-  it('uses Host bootstrap timing when Gateway starts without overrides', async () => {
+  it('uses Host-synced timing when Gateway starts without overrides', async () => {
     vi.useFakeTimers()
-    vi.stubGlobal('__DSH_CONNECTION_RECOVERY__', {
-      backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 20,
-    })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const handle = await mount()
+    const handle = await mount({ backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 20 })
     const signals: AbortSignal[] = []
     handle.registerGenerationSource(signal => new Promise<void>((resolve) => {
       signals.push(signal)
@@ -104,10 +98,9 @@ describe('connection client apply', () => {
     }
   })
 
-  it.each([{ generationReadyTimeoutMs: 0 }, { backoffFactor: NaN }])('rejects malformed bootstrap recovery before publishing the service: %j', (recovery) => {
-    vi.stubGlobal('__DSH_CONNECTION_RECOVERY__', recovery)
+  it.each([{ generationReadyTimeoutMs: 0 }, { backoffFactor: NaN }])('rejects malformed synced recovery before publishing the service: %j', (recovery) => {
     const ctx = new Context()
-    expect(() => { apply(ctx) }).toThrow()
+    expect(() => { apply(ctx, synced(recovery)) }).toThrow()
     expect(ctx.get('connection')).toBeUndefined()
   })
 
@@ -268,13 +261,13 @@ describe('connection client apply', () => {
     }
   })
 
-  it('feeds browser offline and online events into a remote Host retry loop', async () => {
+  it('feeds browser offline and online events into the owned retry loop', async () => {
     vi.useFakeTimers()
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const browser = new BrowserNetworkProbe()
     vi.stubGlobal('window', browser)
-    ;(globalThis as Win).location = { hostname: 'remote.example' }
+    ;(globalThis as Win).location = { hostname: 'localhost' }
     const handle = await mount()
     let calls = 0
     const source: ConnectionGenerationSource = (signal, ready) => new Promise<void>((resolve) => {
@@ -317,80 +310,23 @@ describe('connection client apply', () => {
     }
   })
 
-  it.each(localHosts)('keeps the reachable $label connected when the browser reports offline', async ({ hostname, origin, desktop }) => {
+  it('keeps connecting while the browser reports offline when recovery does not follow the browser network', async () => {
     vi.useFakeTimers()
     const browser = new BrowserNetworkProbe()
+    browser.navigator.onLine = false
     vi.stubGlobal('window', browser)
-    ;(globalThis as Win).location = { hostname, origin }
-    if (desktop) {
-      ;(globalThis as Win).__DSH_TRANSPORT__ = { ownsHost: true, streamBaseUrl: 'http://127.0.0.1:4000' }
-    }
-    const handle = await mount()
-    const signals: AbortSignal[] = []
-    handle.registerGenerationSource((signal, ready) => new Promise<void>((resolve) => {
-      signals.push(signal)
-      signal.addEventListener('abort', () => { resolve() }, { once: true })
-      ready({ home: '/h' })
-    }))
+    ;(globalThis as Win).location = { hostname: 'export.example' }
+    const handle = await mount({ followBrowserNetwork: false })
+    const probe = installGeneration(handle)
     const loop = handle.start({})
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(handle.state.getSnapshot()).toBe('connected')
-      const generation = handle.generation.getSnapshot()
-
       browser.setOnline(false)
-      await vi.advanceTimersByTimeAsync(10_000)
-
       expect(handle.state.getSnapshot()).toBe('connected')
-      expect(handle.generation.getSnapshot()).toBe(generation)
-      expect(signals).toHaveLength(1)
-      expect(signals[0]?.aborted).toBe(false)
     } finally {
       loop.stop()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-  })
-
-  it.each(localHosts)('starts and recovers the $label while the browser reports offline', async ({ hostname, origin, desktop }) => {
-    vi.useFakeTimers()
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const browser = new BrowserNetworkProbe()
-    browser.setOnline(false)
-    vi.stubGlobal('window', browser)
-    ;(globalThis as Win).location = { hostname, origin }
-    if (desktop) {
-      ;(globalThis as Win).__DSH_TRANSPORT__ = { ownsHost: true, streamBaseUrl: 'http://127.0.0.1:4000' }
-    }
-    const handle = await mount()
-    let attempt = Promise.withResolvers<undefined>()
-    handle.registerGenerationSource((signal, ready) => {
-      attempt = Promise.withResolvers<undefined>()
-      const current = attempt
-      signal.addEventListener('abort', () => { current.resolve(undefined) }, { once: true })
-      ready({ home: '/h' })
-      return current.promise
-    })
-    const loop = handle.start({}, { backoffBaseMs: 100 })
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      expect(handle.state.getSnapshot()).toBe('connected')
-      const generation = handle.generation.getSnapshot()
-
-      attempt.reject(new Error('local transport disconnected'))
-      await vi.advanceTimersByTimeAsync(0)
-      expect(handle.state.getSnapshot()).toBe('connecting')
-      expect(handle.generation.getSnapshot()).toBeUndefined()
-
-      await vi.advanceTimersByTimeAsync(50)
-      expect(handle.state.getSnapshot()).toBe('connected')
-      expect(handle.generation.getSnapshot()?.id).toBe((generation?.id ?? 0) + 1)
-      expect(browser.navigator.onLine).toBe(false)
-    } finally {
-      loop.stop()
-      await vi.advanceTimersByTimeAsync(0)
-      randomSpy.mockRestore()
-      warnSpy.mockRestore()
+      probe.end()
     }
   })
 

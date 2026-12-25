@@ -1,13 +1,12 @@
 /** Page-store join: directory × namespaces × credentials, with last-good rows on failure. */
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { Context, Service } from '@deepseek-ai/cordis'
-import type {
-  LlmConfigurableProvider, LlmProviderInfo, ModelCatalog, RpcResponse, SettingsNamespaceView,
-} from '@deepseek-ai/dsh-api-remotes/client'
+import { describe, expect, it } from 'vitest'
+import type { RpcResponse, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import Schema from '@deepseek-ai/schemastery'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { settingsSchema } from './settings-schema.client.ts'
-import { deriveKeyRef, joinProviderDirectory, ModelsSettingsStore, providerUsable } from '../src/client/store.ts'
+import { adapterNsOf, deriveKeyRef, joinProviderDirectory, ModelsSettingsStore, providerUsable } from '../src/client/store.ts'
 
 it.each([
   ['anthropic', 'ANTHROPIC_API_KEY'],
@@ -109,7 +108,7 @@ const NAMESPACES = [
 function api(overrides: {
   accountAvailable?: boolean
   providers?: () => Promise<RpcResponse<{ providers: typeof DIRECTORY }>>
-  describeSettings?: () => Promise<RemoteAnswer<{ writable: boolean; hasDocument: boolean; namespaces: typeof NAMESPACES }>>
+  describeSettings?: () => Promise<RemoteAnswer<{ writable: boolean; hasDocument: boolean; namespaces: SettingsNamespaceView[] }>>
   describeCredentials?: (refs: readonly string[]) => Promise<RemoteAnswer<Record<string, unknown>>>
 } = {}) {
   const seenRefs: string[][] = []
@@ -132,7 +131,7 @@ function api(overrides: {
       : remoteFail(response.result.error.message)
   }
   const face = {
-    session: { modelCatalog: async () => remoteOk({ groups: overrides.accountAvailable
+    models: { catalog: async () => remoteOk({ groups: overrides.accountAvailable
       ? [{ id: 'deepseek-account', models: [{ id: 'deepseek-flash' }] }] : [] }) },
     llm: {
       listProviders: () => mapProviderBatch(rows => rows
@@ -194,19 +193,56 @@ describe('ModelsSettingsStore', () => {
     expect(byProvider.get('deepseek-official')).toMatchObject({
       configured: true,
       removable: false,
+      adapterNs: 'llm-deepseek',
       apiKeyEnv: 'DEEPSEEK_API_KEY',
       credential: { configured: false, writable: true },
     })
     expect(byProvider.get('openai')).toMatchObject({
       configured: true,
       removable: true,
+      adapterNs: 'llm-pi-ai',
       apiKeyEnv: 'OPENAI_API_KEY',
       credential: { configured: true },
     })
     expect(byProvider.get('anthropic')).toMatchObject({ configured: false, removable: false })
     expect(byProvider.get('anthropic')?.apiKeyEnv).toBeUndefined()
-    expect(byProvider.get('ghost')).toMatchObject({ configured: false, removable: false })
+    // A route without a mounted namespace keeps its directory address as its adapter.
+    expect(byProvider.get('ghost')).toMatchObject({ configured: false, removable: false, adapterNs: '' })
     expect(state.namespaces.get('llm-pi-ai')?.ns).toBe('llm-pi-ai')
+  })
+
+  it('names the pi-ai adapter for a namespace whose whole form is a pi-ai profile, and the namespace itself otherwise', async () => {
+    const form = (schema: Schema): JsonValue => JSON.parse(JSON.stringify(schema.toJSON())) as JsonValue
+    const profile = { apiKeyEnv: Schema.string(), baseURL: Schema.string(), models: Schema.array(Schema.string()) }
+    const view = (ns: string, schema: Schema, value: JsonValue = {}): SettingsNamespaceView =>
+      ({ ns, schema: form(schema), value, autoGenerate: false, applies: 'live', secrets: [], revision: 0 })
+    const piAi = view('llm-pi-ai', Schema.object({ providers: Schema.dict(Schema.object(profile)) }))
+    // A provider row declares the same fields in any order, at the root of a namespace of its own.
+    const row = view('hub-team', Schema.object({ models: profile.models, baseURL: profile.baseURL, apiKeyEnv: profile.apiKeyEnv }), { apiKeyEnv: 'TEAM_KEY' })
+    expect(adapterNsOf(row, piAi, settingsSchema)).toBe('llm-pi-ai')
+    expect(adapterNsOf(piAi, piAi, settingsSchema)).toBe('llm-pi-ai')
+    // A form with one field more or less is another plugin's.
+    expect(adapterNsOf(view('wider', Schema.object({ ...profile, extra: Schema.string() })), piAi, settingsSchema)).toBe('wider')
+    expect(adapterNsOf(view('narrower', Schema.object({ apiKeyEnv: profile.apiKeyEnv })), piAi, settingsSchema)).toBe('narrower')
+    // Without the adapter mounted, or with an adapter form that declares no profile, nothing is a provider row.
+    expect(adapterNsOf(row, undefined, settingsSchema)).toBe('hub-team')
+    const bare = view('llm-pi-ai', Schema.object({}))
+    expect(adapterNsOf(view('empty', Schema.object({})), bare, settingsSchema)).toBe('empty')
+
+    const { ctx, mirror } = api({
+      providers: () => Promise.resolve(ok({ providers: [
+        ...DIRECTORY,
+        { provider: 'team', displayName: 'Team', settingsNs: 'hub-team', settingsPath: [], active: true },
+      ] })),
+      describeSettings: () => Promise.resolve(remoteOk({ writable: true, hasDocument: false, namespaces: [
+        ...NAMESPACES.filter(namespace => namespace.ns !== 'llm-pi-ai'), piAi, row,
+      ] })),
+    })
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror)
+    await store.load()
+    const team = store.store.getSnapshot().rows.find(entry => entry.entry.provider === 'team')
+    // The row's whole config section is the route's profile, and the row is not the page's to remove.
+    expect(team).toMatchObject({ configured: true, removable: false, adapterNs: 'llm-pi-ai', apiKeyEnv: 'TEAM_KEY' })
   })
 
   it('degrades the credential badge, not the page, when the credential domain fails', async () => {
@@ -573,378 +609,4 @@ it('removes the account row after sign-out and restores it after sign-in', async
   overrides.accountAvailable = true
   await store.load()
   expect(store.store.getSnapshot().rows[0]?.entry.provider).toBe('deepseek-account')
-})
-
-describe('ModelsSettingsStore in enterprise mode', () => {
-  function enterpriseApi(
-    modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>,
-    intranetModels?: { refresh: () => Promise<{ ok: true; value: { modelCount: number } } | { ok: false; error: RemoteError }> },
-  ) {
-    const discoverModels = vi.fn(() => Promise.resolve(remoteOk([])))
-    const listProviders = vi.fn(() => Promise.resolve(remoteOk([] as LlmProviderInfo[])))
-    const listConfigurableProviders = vi.fn(() => Promise.resolve(remoteOk([] as LlmConfigurableProvider[])))
-    const describeSettings = vi.fn(() => Promise.resolve(remoteOk({
-      writable: true, hasDocument: false, namespaces: [] as SettingsNamespaceView[],
-    })))
-    const describeCredentials = vi.fn(() => Promise.resolve(remoteOk({})))
-    const ctx = {
-      remote: {
-        session: { modelCatalog },
-        llm: { discoverModels, listProviders, listConfigurableProviders },
-        settings: { describe: describeSettings, mutate: vi.fn() },
-        credentials: { describe: describeCredentials, set: vi.fn(), unset: vi.fn() },
-        ...(intranetModels === undefined ? {} : { intranetModels }),
-      },
-    } as never
-    return {
-      ctx,
-      mirror: new SettingsDescribeMirror(ctx),
-      discoverModels,
-      listProviders,
-      listConfigurableProviders,
-      describeSettings,
-      describeCredentials,
-    }
-  }
-
-  it('joins the enterprise catalog with writable settings and directory data without invoking discoverModels (model-access-T31)', async () => {
-    const catalog: ModelCatalog = {
-      default: null,
-      routableProviders: ['intranet'],
-      groups: [{
-        id: 'intranet',
-        name: 'Enterprise Models',
-        models: [
-          { id: 'model-a', name: 'Model A' },
-          { id: 'model-b', name: 'Model B', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
-        ],
-      }],
-      failures: [],
-      catalogStatus: 'ok',
-    }
-    const modelCatalog = vi.fn(async () => remoteOk(catalog))
-    const {
-      ctx, mirror, discoverModels, listProviders, listConfigurableProviders, describeSettings, describeCredentials,
-    } = enterpriseApi(modelCatalog)
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
-
-    expect(store.store.getSnapshot()).toMatchObject({
-      status: 'idle',
-      enterpriseMode: true,
-      enterpriseCatalog: null,
-      writable: false,
-    })
-
-    await store.load()
-
-    expect(store.store.getSnapshot()).toMatchObject({
-      status: 'ready',
-      error: null,
-      credentialError: null,
-      writable: true,
-      enterpriseMode: true,
-      enterpriseCatalog: catalog,
-      rows: [],
-    })
-    expect(store.store.getSnapshot().namespaces.size).toBe(0)
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-    expect(discoverModels).not.toHaveBeenCalled()
-    expect(listProviders).toHaveBeenCalledTimes(1)
-    expect(listConfigurableProviders).toHaveBeenCalledTimes(1)
-    expect(describeSettings).toHaveBeenCalledTimes(1)
-    expect(describeCredentials).not.toHaveBeenCalled()
-  })
-
-  it('ignores a stale enterprise catalog response superseded while awaiting it', async () => {
-    const firstCatalog = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
-    let calls = 0
-    const modelCatalog = vi.fn(() => {
-      calls += 1
-      return calls === 1
-        ? firstCatalog.promise
-        : Promise.resolve(remoteOk({
-          default: null,
-          routableProviders: ['intranet'],
-          groups: [{ id: 'intranet', name: 'Newest', models: [{ id: 'new-model', name: 'New Model' }] }],
-          failures: [],
-          catalogStatus: 'ok' as const,
-        }))
-    })
-    const { ctx, mirror } = enterpriseApi(modelCatalog)
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
-    const first = store.load()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const second = store.load()
-    await second
-    firstCatalog.resolve(remoteOk({
-      default: null,
-      routableProviders: ['intranet'],
-      groups: [{ id: 'intranet', name: 'Stale', models: [{ id: 'old-model', name: 'Old Model' }] }],
-      failures: [],
-      catalogStatus: 'ok' as const,
-    }))
-    await first
-    expect(store.store.getSnapshot().enterpriseCatalog?.groups[0]?.name).toBe('Newest')
-    expect(modelCatalog).toHaveBeenCalledTimes(2)
-  })
-
-  it('reuses the enterprise catalog to enrich account availability rows', async () => {
-    const catalog: ModelCatalog = {
-      default: null,
-      routableProviders: ['deepseek-account', 'intranet'],
-      groups: [
-        { id: 'deepseek-account', name: 'DeepSeek Account', models: [{ id: 'account-model', name: 'Account Model' }] },
-        { id: 'intranet', name: 'Enterprise', models: [{ id: 'model-a', name: 'Model A' }] },
-      ],
-      failures: [],
-      catalogStatus: 'ok',
-    }
-    const modelCatalog = vi.fn(async () => remoteOk(catalog))
-    const { ctx, mirror, listProviders, listConfigurableProviders, describeSettings } = enterpriseApi(modelCatalog)
-    listProviders.mockResolvedValue(remoteOk([{ id: 'deepseek-account', name: 'DeepSeek Account' }]))
-    listConfigurableProviders.mockResolvedValue(remoteOk([{
-      provider: 'deepseek-account',
-      displayName: 'DeepSeek Account',
-      settingsNs: 'llm-deepseek-account',
-      settingsPath: [],
-      active: true,
-    }]))
-    describeSettings.mockResolvedValue(remoteOk({
-      writable: true,
-      hasDocument: true,
-      namespaces: [{
-        ns: 'llm-deepseek-account',
-        schema: {},
-        value: {},
-        autoGenerate: true,
-        applies: 'live',
-        secrets: [],
-        revision: 0,
-      }],
-    }))
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
-    await store.load()
-    const account = store.store.getSnapshot().rows.find(row => row.entry.provider === 'deepseek-account')
-    expect(account?.accountAvailable).toBe(true)
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-  })
-
-  it('publishes an error state when session.modelCatalog fails and ignores stale responses', async () => {
-    const stale = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
-    const latest = Promise.withResolvers<RemoteAnswer<ModelCatalog>>()
-    let call = 0
-    const modelCatalog = vi.fn(() => {
-      call += 1
-      return call === 1 ? stale.promise : latest.promise
-    })
-    const { ctx, mirror, discoverModels } = enterpriseApi(modelCatalog)
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
-
-    const first = store.load()
-    const second = store.load()
-    latest.resolve(remoteFail('catalog service unavailable'))
-    await second
-    expect(store.store.getSnapshot()).toMatchObject({
-      status: 'error',
-      error: 'catalog service unavailable',
-      enterpriseMode: true,
-    })
-
-    stale.resolve(remoteOk({ default: null, routableProviders: [], groups: [], failures: [], catalogStatus: 'ok' }))
-    await first
-    expect(store.store.getSnapshot()).toMatchObject({
-      status: 'error',
-      error: 'catalog service unavailable',
-    })
-    expect(discoverModels).not.toHaveBeenCalled()
-  })
-
-  it('retries the enterprise catalog through the Host intranetModels refresh before reloading', async () => {
-    let recovered = false
-    const modelCatalog = vi.fn(async () => remoteOk(recovered
-      ? {
-        default: null,
-        routableProviders: ['intranet'],
-        groups: [{ id: 'intranet', name: 'Enterprise Models', models: [{ id: 'model-a', name: 'Model A' }] }],
-        failures: [],
-        catalogStatus: 'ok' as const,
-      }
-      : { default: null, routableProviders: [], groups: [], failures: [], catalogStatus: 'never-fetched' as const }))
-    const refresh = vi.fn(async () => {
-      recovered = true
-      return { ok: true as const, value: { modelCount: 1 } }
-    })
-    const { ctx, mirror } = enterpriseApi(modelCatalog, { refresh })
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
-    await store.load()
-    expect(store.store.getSnapshot()).toMatchObject({
-      status: 'ready',
-      enterpriseCatalog: { catalogStatus: 'never-fetched', groups: [] },
-    })
-
-    await store.retryEnterpriseCatalog()
-
-    expect(refresh).toHaveBeenCalledTimes(1)
-    expect(modelCatalog).toHaveBeenCalledTimes(2)
-    expect(store.store.getSnapshot().enterpriseCatalog).toMatchObject({ catalogStatus: 'ok' })
-    expect(store.store.getSnapshot().enterpriseCatalog?.groups[0]?.models[0]).toMatchObject({ id: 'model-a' })
-  })
-
-  it('skips the intranetModels refresh outside enterprise mode and reloads only', async () => {
-    const modelCatalog = vi.fn(async () => remoteOk({
-      default: null,
-      routableProviders: [],
-      groups: [],
-      failures: [],
-      catalogStatus: 'ok' as const,
-    }))
-    const refresh = vi.fn(async () => ({ ok: true as const, value: { modelCount: 0 } }))
-    const { ctx, mirror, listProviders } = enterpriseApi(modelCatalog, { refresh })
-    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror)
-
-    await store.retryEnterpriseCatalog()
-
-    expect(refresh).not.toHaveBeenCalled()
-    expect(listProviders).toHaveBeenCalledTimes(1)
-    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', rows: [] })
-  })
-
-  class TracedStoreRemote extends Service {
-    constructor(ctx: Context) { super(ctx, 'remote') }
-  }
-
-  async function tracedEnterpriseStore(options: {
-    modelCatalog: () => Promise<RemoteAnswer<ModelCatalog>>
-    intranetModels?: { refresh: () => Promise<RemoteAnswer<{ modelCount: number }>> }
-  }) {
-    const ctx = new Context()
-    onTestFinished(() => ctx.fiber.dispose())
-    const remote = new TracedStoreRemote(ctx)
-    const modelCatalog = vi.fn(options.modelCatalog)
-    Object.assign(remote, {
-      session: { modelCatalog },
-      llm: {
-        listProviders: vi.fn(async () => remoteOk([] as LlmProviderInfo[])),
-        listConfigurableProviders: vi.fn(async () => remoteOk([] as LlmConfigurableProvider[])),
-        discoverModels: vi.fn(async () => remoteOk([])),
-      },
-      settings: {
-        describe: vi.fn(async () => remoteOk({ writable: true, hasDocument: false, namespaces: [] as SettingsNamespaceView[] })),
-        mutate: vi.fn(),
-      },
-      credentials: { describe: vi.fn(async () => remoteOk({})), set: vi.fn(), unset: vi.fn() },
-    })
-    if (options.intranetModels !== undefined) ctx.provide('remote.intranetModels', options.intranetModels)
-    const mirror = new SettingsDescribeMirror(ctx)
-    let store!: ModelsSettingsStore
-    const fiber = ctx.plugin({
-      inject: ['remote'],
-      apply(scope: Context) {
-        store = new ModelsSettingsStore(scope, settingsSchema, mirror, true)
-      },
-    })
-    await fiber.await()
-    return { ctx, store, modelCatalog, refresh: options.intranetModels?.refresh }
-  }
-
-  const neverFetchedCatalog: ModelCatalog = {
-    default: null,
-    routableProviders: [],
-    groups: [],
-    failures: [],
-    catalogStatus: 'never-fetched',
-  }
-  const recoveredCatalog: ModelCatalog = {
-    default: null,
-    routableProviders: ['intranet'],
-    groups: [{ id: 'intranet', name: 'Enterprise Models', models: [{ id: 'model-a', name: 'Model A' }] }],
-    failures: [],
-    catalogStatus: 'ok',
-  }
-
-  it('retries through a real Cordis dotted intranetModels service without injecting it', async () => {
-    let recovered = false
-    const refresh = vi.fn(async () => {
-      recovered = true
-      return remoteOk({ modelCount: 1 })
-    })
-    const { store, modelCatalog } = await tracedEnterpriseStore({
-      modelCatalog: async () => remoteOk(recovered ? recoveredCatalog : neverFetchedCatalog),
-      intranetModels: { refresh },
-    })
-    await store.load()
-
-    await store.retryEnterpriseCatalog()
-
-    expect(refresh).toHaveBeenCalledTimes(1)
-    expect(modelCatalog).toHaveBeenCalledTimes(2)
-    expect(store.store.getSnapshot().enterpriseCatalog).toEqual(recoveredCatalog)
-  })
-
-  it('still reloads the catalog when the dotted intranetModels refresh rejects', async () => {
-    const refresh = vi.fn(async () => { throw new Error('intranet/refresh-failed') })
-    const { store, modelCatalog } = await tracedEnterpriseStore({
-      modelCatalog: async () => remoteOk(recoveredCatalog),
-      intranetModels: { refresh },
-    })
-    const load = vi.spyOn(store, 'load')
-
-    await store.retryEnterpriseCatalog()
-
-    expect(refresh).toHaveBeenCalledTimes(1)
-    expect(load).toHaveBeenCalledTimes(1)
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
-  })
-
-  it('still reloads the catalog when the dotted intranetModels refresh returns an error result', async () => {
-    const refresh = vi.fn(async () => remoteFail<{ modelCount: number }>('gateway unreachable'))
-    const { store, modelCatalog } = await tracedEnterpriseStore({
-      modelCatalog: async () => remoteOk(neverFetchedCatalog),
-      intranetModels: { refresh },
-    })
-
-    await store.retryEnterpriseCatalog()
-
-    expect(refresh).toHaveBeenCalledTimes(1)
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: neverFetchedCatalog })
-  })
-
-  it('skips refresh and reloads when Cordis has no dotted intranetModels service mounted', async () => {
-    const { store, modelCatalog } = await tracedEnterpriseStore({
-      modelCatalog: async () => remoteOk(recoveredCatalog),
-    })
-
-    await store.retryEnterpriseCatalog()
-
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
-  })
-
-  it('does not read the remote property when Cordis declares the service but get returns undefined', async () => {
-    const modelCatalog = vi.fn(async () => remoteOk(recoveredCatalog))
-    const ctx = {
-      get: () => undefined,
-      reflect: { props: { 'remote.intranetModels': { type: 'service' } } },
-      remote: {
-        session: { modelCatalog },
-        llm: {
-          listProviders: vi.fn(async () => remoteOk([] as LlmProviderInfo[])),
-          listConfigurableProviders: vi.fn(async () => remoteOk([] as LlmConfigurableProvider[])),
-        },
-        get intranetModels(): never { throw new Error('unsafe remote read') },
-      },
-    } as never
-    const describeFace = {
-      ensure: vi.fn(async () => {}),
-      getSnapshot: () => ({ view: { writable: true, namespaces: [] }, error: null }),
-    }
-    const store = new ModelsSettingsStore(ctx, settingsSchema, describeFace as never, true)
-
-    await store.retryEnterpriseCatalog()
-
-    expect(modelCatalog).toHaveBeenCalledTimes(1)
-    expect(store.store.getSnapshot()).toMatchObject({ status: 'ready', enterpriseCatalog: recoveredCatalog })
-  })
 })

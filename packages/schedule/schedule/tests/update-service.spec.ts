@@ -1,24 +1,25 @@
 /** Shared management edits remain atomic and ordered against delivery, cancellation, and persistence. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { MemoryMediaPool } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import { agentFor, gatedScheduleBackend, harness, taskTable } from './harness.ts'
 import type { ScheduleCatalogEntry } from '../src/types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const tests: Awaited<ReturnType<typeof harness>>[] = []
 const releases: (() => void)[] = []
 const timing = { kind: 'every', every_seconds: 300 } as const
-const target = { kind: 'session', sessionId: SessionId('owner') } as const
+const target = { kind: 'session', sessionId: brandString<SessionId>('owner') } as const
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime('2026-09-16T00:00:00Z') })
 afterEach(async () => {
-  releases.splice(0).forEach((release) => { release() })
+  releases.splice(0).forEach((release) =>{  release() })
   await Promise.all(tests.splice(0).map(test => test.ctx.fiber.dispose()))
   vi.restoreAllMocks(); vi.useRealTimers()
 })
 
 function gate() {
   const pending = Promise.withResolvers<undefined>()
-  releases.push(() => { pending.resolve(undefined) })
+  releases.push(() =>{  pending.resolve(undefined) })
   return pending
 }
 
@@ -64,7 +65,7 @@ it('evaluates changed timing at queue acceptance after a blocked write', async (
   const pending = gate()
   test.block(pending.promise)
   const first = test.service.edit({ id: test.created.id, action: 'update', patch: { title: 'Blocks queue' } })
-  await vi.waitFor(() => { expect(test.writes()).toBe(2) })
+  await vi.waitFor(() =>{  expect(test.writes()).toBe(2) })
   const second = test.service.edit({ id: test.created.id, action: 'update', patch: { timing: { kind: 'every', every_seconds: 600 } } })
   vi.setSystemTime('2026-09-16T01:00:00Z')
   test.block(); pending.resolve(undefined)
@@ -76,7 +77,7 @@ it('refuses an absolute target that became past in the queue', async () => {
   const test = await setup()
   const pending = gate(); test.block(pending.promise)
   const first = test.service.edit({ id: test.created.id, action: 'update', patch: { title: 'Blocks queue' } })
-  await vi.waitFor(() => { expect(test.writes()).toBe(2) })
+  await vi.waitFor(() =>{  expect(test.writes()).toBe(2) })
   const second = test.service.edit({ id: test.created.id, action: 'update', patch: { timing: { kind: 'at', at: '2026-09-16T00:30:00Z' } } })
   const refused = expect(second).rejects.toMatchObject({ code: 'not_future' })
   vi.setSystemTime('2026-09-16T01:00:00Z'); test.block(); pending.resolve(undefined)
@@ -92,11 +93,11 @@ it.each(['before', 'queued', 'writing'] as const)('checks cancellation %s withou
   else if (stage === 'queued') {
     test.block(pending.promise)
     preceding = test.service.edit({ id: test.created.id, action: 'update', patch: { title: 'Preceding' } })
-    await vi.waitFor(() => { expect(test.writes()).toBe(2) })
+    await vi.waitFor(() =>{  expect(test.writes()).toBe(2) })
   } else test.block(pending.promise)
   const saving = test.service.edit({ id: test.created.id, action: 'update', patch: { title: 'Saved' } }, undefined, controller.signal)
   const outcome = stage === 'writing' ? expect(saving).resolves.toMatchObject({ title: 'Saved' }) : expect(saving).rejects.toThrow()
-  if (stage === 'writing') await vi.waitFor(() => { expect(test.writes()).toBe(2) })
+  if (stage === 'writing') await vi.waitFor(() =>{  expect(test.writes()).toBe(2) })
   controller.abort(); test.block(); pending.resolve(undefined)
   await preceding; await outcome
   expect((await test.service.view({ id: test.created.id })) as ScheduleCatalogEntry).toMatchObject({ title: stage === 'writing' ? 'Saved' : stage === 'queued' ? 'Preceding' : 'Task' })
@@ -116,7 +117,7 @@ it('publishes no update after a failed write and permits a later save', async ()
 
 it('orders an edit after the complete delivery commit and observes its changed revision', async () => {
   const test = await setup()
-  const agent = agentFor(test.ctx, 'owner'); test.resolve.mockResolvedValue({ agent })
+  const agent = await agentFor(test.ctx, 'owner'); test.resolve.mockResolvedValue({ agent })
   const pending = gate(); test.flush.mockImplementationOnce(() => pending.promise)
   await vi.advanceTimersByTimeAsync(300_000)
   expect(agent.followup).toHaveBeenCalledTimes(1)

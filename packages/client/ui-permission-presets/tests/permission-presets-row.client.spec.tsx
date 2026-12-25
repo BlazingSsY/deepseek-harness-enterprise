@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
-import type { PermissionCatalog } from '@deepseek-ai/dsh-permission-presets/client'
 import { PermissionRow, type PermissionRowProps } from '../src/client/PermissionRow.tsx'
 import { zh } from '../src/client/locales.ts'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
@@ -16,7 +15,7 @@ import { PermissionPresetSettingsController } from '../src/client/settings-store
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
 const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
-const catalog: PermissionCatalog = { options: [], defaultPreset: 'read-only', defaultOptions: ['read-only', 'workspace-write', 'danger-full-access'].map(value => ({ value, name: value })) }
+const catalog = { options: [], defaultPreset: 'read-only', defaultOptions: ['read-only', 'workspace-write', 'danger-full-access'].map(value => ({ value, name: value })) }
 const directory = { store: createSnapshotStore({ value: catalog }), load: () => Promise.resolve(catalog) }
 
 /** Controller over a real mirror derived from the same scripted context. */
@@ -67,6 +66,7 @@ const runtime = {
   useWorkspaces: (() => { throw new Error('unused') }) as never,
   ...allowAllAccess,
   useContextMenu: contextMenuHook(),
+  ...responsiveHooks(), ...themeHooks(),
 }
 
 function mount(controller: PermissionPresetSettingsController) {
@@ -178,40 +178,5 @@ describe('PermissionRow', () => {
     fireEvent.click(button)
     fireEvent.click(screen.getByRole('menuitem', { name: '工作区内修改' }))
     expect((await screen.findByRole('alert')).textContent).toBe('changed elsewhere')
-  })
-
-  it('disables the selector, closes open UI, and renders AdminLockedBadge when policy-locked', async () => {
-    const mutate = vi.fn()
-    const ctx = {
-      remote: {
-        settings: {
-          describe: () => Promise.resolve(ok({ writable: true, hasDocument: true, namespaces: [view('read-only')] })),
-          mutate,
-        },
-      },
-    } as never
-    const catalogStore = createSnapshotStore({ value: catalog })
-    const controller = new PermissionPresetSettingsController(
-      new SettingsDescribeMirror(ctx),
-      ctx,
-      { store: catalogStore, load: () => Promise.resolve(catalogStore.getSnapshot().value) },
-    )
-    mount(controller)
-    const button = await screen.findByRole<HTMLButtonElement>('button', { name: '仅可查看' })
-    expect(button.disabled).toBe(false)
-    expect(document.querySelector('[data-admin-locked-badge="true"]')).toBeNull()
-
-    fireEvent.click(button)
-    expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0)
-
-    catalogStore.set({ value: { ...catalog, lockedByPolicy: true } })
-    await waitFor(() => {
-      expect(button.disabled).toBe(true)
-      expect(screen.queryByRole('menuitem')).toBeNull()
-    })
-    expect(document.querySelector('[data-admin-locked-badge="true"]')?.textContent).toBe(zh.configuredByAdmin)
-    fireEvent.click(button)
-    expect(screen.queryByRole('menuitem')).toBeNull()
-    expect(mutate).not.toHaveBeenCalled()
   })
 })

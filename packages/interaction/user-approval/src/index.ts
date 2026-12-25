@@ -46,7 +46,8 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
-import { ApprovalRequestId } from './types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ApprovalRequestId } from './types.ts'
 import type { ApprovalOutcome, ApprovalRequestEvent } from './types.ts'
 
 export { ApprovalRequestId } from './types.ts'
@@ -80,13 +81,8 @@ const POLICY_NOTICE_NAMES: Readonly<Record<ApprovalPolicy, string>> = {
   never: 'never ask the user for approval',
 }
 
-interface SystemPolicyApprovalView {
-  readonly lockedApprovalPolicy?: ApprovalPolicy
-}
-
 interface ApprovalState {
   policy: ApprovalPolicy | null
-  source?: 'delegation' | undefined
   // Mirrors AgentRegistry's turn enclosure without requiring an agent registry.
   turnOpen: boolean
 }
@@ -96,21 +92,13 @@ const approvalStateDefinition = {
   stateVersion: 1,
   stateSchema: zod.object({
     policy: zod.enum(['ask', 'never']).nullable(),
-    source: zod.literal('delegation').optional(),
     turnOpen: zod.boolean(),
   }),
   init: (): ApprovalState => ({ policy: null, turnOpen: false }),
   apply(state: ApprovalState, event: SessionEvent): ApprovalState {
     switch (event.type) {
-      case 'approval/policy': {
-        const nextSource = event.data.source === 'delegation' ? 'delegation' : undefined
-        if (state.policy === event.data.policy && state.source === nextSource) return state
-        return {
-          policy: event.data.policy,
-          ...nextSource === 'delegation' ? { source: 'delegation' as const } : {},
-          turnOpen: state.turnOpen,
-        }
-      }
+      case 'approval/policy':
+        return state.policy === event.data.policy ? state : { ...state, policy: event.data.policy }
       case 'turn/start':
         return state.turnOpen ? state : { ...state, turnOpen: true }
       case 'turn/end':
@@ -170,13 +158,6 @@ export interface Config {
    * prompting (the deterministic CI/unattended stance).
    */
   readonly policy?: ApprovalPolicy
-  /**
-   * Whether top-level runtime/persisted `approval/policy: 'never'` overrides
-   * are honored (default: `true` for SDK and headless compatibility; interactive
-   * release bundles set `false`). Child overrides tagged `source: 'delegation'`
-   * retain `'never'` regardless.
-   */
-  readonly allowRuntimeNever?: boolean
 }
 
 /**
@@ -189,7 +170,6 @@ export class ApprovalService extends Service {
 
   static Config: z<Config> = z.object({
     policy: z.union(['ask', 'never'] as const).default('ask'),
-    allowRuntimeNever: z.boolean().default(true),
   })
 
   private approvalProjectionHandle!: ProjectionHandle<ApprovalState>
@@ -269,7 +249,7 @@ export class ApprovalService extends Service {
         + 'Ask from inside the turn that needs the decision.',
       )
     }
-    const id = ApprovalRequestId(randomUUID())
+    const id = brandString<ApprovalRequestId>(randomUUID())
     session.append('approval/asked', {
       id,
       toolName: req.toolName,
@@ -289,15 +269,7 @@ export class ApprovalService extends Service {
    * @returns the policy every ask for this session resolves under right now.
    */
   private effectivePolicy(session: Session): ApprovalPolicy {
-    const state = this.approvalStateOf(session)
-    const raw = state.policy ?? this.config.policy ?? 'ask'
-    if (raw === 'never' && state.source !== 'delegation') {
-      const systemPolicy = this.ctx.get('systemPolicy') as SystemPolicyApprovalView | undefined
-      if (this.config.allowRuntimeNever === false || systemPolicy?.lockedApprovalPolicy === 'ask') {
-        return 'ask'
-      }
-    }
-    return raw
+    return this.overrideOf(session) ?? this.config.policy ?? 'ask'
   }
 
   /**

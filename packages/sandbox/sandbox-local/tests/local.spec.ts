@@ -20,7 +20,8 @@ import {
   LocalSandboxProvider,
 } from '@deepseek-ai/dsh-sandbox-local'
 import type { Config } from '@deepseek-ai/dsh-sandbox-local'
-import { bwrapProfileArgs, landlockProfileArgs, seatbeltProfileArgs } from '../src/profiles.ts'
+import { bwrapProfileArgs } from '@deepseek-ai/dsh-util-bwrap'
+import { landlockProfileArgs, seatbeltProfileArgs } from '../src/profiles.ts'
 
 const RO: SandboxPolicy = { mode: 'read-only', workspaceRoot: '/ws' }
 const WW: SandboxPolicy = { mode: 'workspace-write', workspaceRoot: '/ws' }
@@ -73,17 +74,6 @@ function fakeSeatbeltExec(status: number): string {
 const SEATBELT_RO_PROFILE = '(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))'
 
 describe('profile dialects', () => {
-  it('bwrap read-only: whole tree read-only with fresh /dev and private PID-scoped /proc, no writable mounts', () => {
-    expect(bwrapProfileArgs(RO)).toEqual(['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'])
-  })
-
-  it('bwrap workspace-write: adds an ephemeral /tmp and rebinds the workspace root', () => {
-    expect(bwrapProfileArgs(WW)).toEqual([
-      '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
-      '--tmpfs', '/tmp', '--bind', '/ws', '/ws',
-    ])
-  })
-
   it('landlock read-only: readable tree plus a writable /dev/null, nothing else', () => {
     // /dev/null specifically, NOT /dev: a whole-/dev grant would let confined
     // commands write real host paths beneath it (/dev/shm) under read-only.
@@ -92,18 +82,6 @@ describe('profile dialects', () => {
 
   it('landlock workspace-write: adds the host /tmp and the workspace root', () => {
     expect(landlockProfileArgs(WW)).toEqual(['--ro', '/', '--rw', '/dev/null', '--rw', '/tmp', '--rw', '/ws'])
-  })
-
-  it('bwrap workspace-write binds each explicit extra root beside the workspace', () => {
-    const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
-    const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-')))
-    tempDirs.push(ws, extra)
-    const realWs = realpathSync.native(ws)
-    const realExtra = realpathSync.native(extra)
-    expect(bwrapProfileArgs({ mode: 'workspace-write', workspaceRoot: ws, additionalWritableRoots: [extra] })).toEqual([
-      '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
-      '--tmpfs', '/tmp', '--bind', realWs, realWs, '--bind', realExtra, realExtra,
-    ])
   })
 
   it('landlock workspace-write adds each explicit extra root to the writable list', () => {
@@ -115,9 +93,8 @@ describe('profile dialects', () => {
     ])
   })
 
-  it('read-only ignores extra roots in every backend dialect', () => {
+  it('read-only ignores extra roots in the landlock and seatbelt dialects', () => {
     const policy: SandboxPolicy = { mode: 'read-only', workspaceRoot: '/ws', additionalWritableRoots: ['/extra'] }
-    expect(bwrapProfileArgs(policy)).not.toContain('--bind')
     expect(landlockProfileArgs(policy)).toEqual(['--ro', '/', '--rw', '/dev/null'])
     expect(seatbeltProfileArgs(policy)).toEqual(['-p', SEATBELT_RO_PROFILE])
   })
@@ -430,18 +407,24 @@ describe('the default seatbelt probe (sandbox-exec contract)', () => {
 })
 
 describe('the windows-acl probe (runner invocation contract)', () => {
-  it('refuses unsupported extra grants before a Windows runner or ACL mutation', async () => {
+  it.each([RO, WW])('ignores extra directory grants in $mode runner arguments', async (policy) => {
     const { ctx, sandbox } = await setup({}, {
       chain: ['windows-acl'],
       probeWindowsAcl: () => true,
       windowsAclRunnerArgs: ['node', 'windows-acl-runner.js'],
     })
+    const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-acl-')))
+    tempDirs.push(extra)
+    const file = join(extra, 'file.txt')
+    writeFileSync(file, 'file')
     try {
-      await expect(sandbox.confine(['true'], { ...WW, additionalWritableRoots: ['/extra'] }))
-        .rejects.toThrow('Windows ACL confinement does not support additional writable directories')
-      await expect(sandbox.confine(['true'], { ...RO, additionalWritableRoots: ['/extra'] })).resolves.toBeDefined()
+      const original = await sandbox.confine(['true'], policy)
+      await expect(sandbox.confine(['true'], {
+        ...policy, additionalWritableRoots: [extra, join(extra, 'missing'), file],
+      })).resolves.toEqual(original)
     } finally {
       await ctx.fiber.dispose()
+      rmSync(extra, { recursive: true, force: true })
     }
   })
   // The product chain reaches windows-acl only unprobed (win32's sole
@@ -544,137 +527,55 @@ describe('the windows-acl probe (runner invocation contract)', () => {
     expect(confined.argv.slice(0, 2)).toEqual([process.execPath, builtEntry])
   })
 })
-
-describe('activeBackend, single-flight probe caching, and fail-closed diagnostics (T28-T30)', () => {
-  it('T28: fails closed with SANDBOX_UNAVAILABLE and logs diagnostics when bwrap and Landlock are both unavailable', async () => {
+describe('backend description', () => {
+  it('reports the selected Linux runner after confinement without starting more probes', async () => {
     const probeBwrap = vi.fn(() => false)
-    const probeLandlock = vi.fn(() => 'unusable' as const)
-    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
-    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    const errorSpy = vi.spyOn(ctx.logger, 'error').mockImplementation(() => undefined)
-
-    try {
-      await sandbox.confine(['ls'], RO)
-      expect.unreachable()
-    } catch (error) {
-      expect(error).toBeInstanceOf(SandboxUnavailableError)
-      expect(error).toMatchObject({ name: 'SandboxUnavailableError', code: SANDBOX_UNAVAILABLE })
-      if (error instanceof Error) {
-        expect(error.message).toContain('refusing to run the command unconfined')
-        expect(error.message).not.toContain('danger-full-access')
-      }
-    }
-
-    await expect(sandbox.confine(['ls'], WW)).rejects.toBeInstanceOf(SandboxUnavailableError)
-    await expect(sandbox.activeBackend()).resolves.toBe('unavailable')
-
-    expect(probeBwrap).toHaveBeenCalledTimes(1)
-    expect(probeLandlock).toHaveBeenCalledTimes(1)
-    expect(warnSpy).toHaveBeenCalledTimes(1)
-    expect(warnSpy).toHaveBeenCalledWith('sandbox.backend.selected runner=unavailable enforcement=none')
-    expect(errorSpy).toHaveBeenCalledTimes(2)
-    expect(errorSpy).toHaveBeenNthCalledWith(1, expect.stringContaining('sandbox.confine.unavailable mode=read-only'))
-    expect(errorSpy).toHaveBeenNthCalledWith(1, expect.stringContaining('unavailableCount=1'))
-    expect(errorSpy).toHaveBeenNthCalledWith(2, expect.stringContaining('sandbox.confine.unavailable mode=workspace-write'))
-    expect(errorSpy).toHaveBeenNthCalledWith(2, expect.stringContaining('unavailableCount=2'))
-    await ctx.fiber.dispose()
-  })
-
-  it('T29: reuses the initial probe across sequential commands and activeBackend()', async () => {
-    const probeBwrap = vi.fn(() => true)
-    const probeLandlock = vi.fn(() => 'full' as const)
-    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
-    const infoSpy = vi.spyOn(ctx.logger, 'info').mockImplementation(() => undefined)
-
-    const first = await sandbox.confine(['echo', 'one'], RO)
-    const second = await sandbox.confine(['echo', 'two'], WW)
-
-    expect(first.argv[0]).toBe('bwrap')
-    expect(second.argv[0]).toBe('bwrap')
-    await expect(sandbox.activeBackend()).resolves.toBe('bwrap')
-    expect(probeBwrap).toHaveBeenCalledTimes(1)
-    expect(probeLandlock).not.toHaveBeenCalled()
-    expect(infoSpy).toHaveBeenCalledTimes(1)
-    expect(infoSpy).toHaveBeenCalledWith('sandbox.backend.selected runner=bwrap enforcement=full')
-    await ctx.fiber.dispose()
-  })
-
-  it('maps landlock, seatbelt, windows-acl, and custom runnerCommand through activeBackend()', async () => {
     const probeLandlock = vi.fn(() => 'partial' as const)
-    const linuxLandlock = await setup({}, {
-      platform: 'linux',
-      probeBwrap: () => false,
-      probeLandlock,
-      landlockLauncher: fakeLauncher('landlock: partially enforced (older ABI)'),
-    })
-    await expect(linuxLandlock.sandbox.activeBackend()).resolves.toBe('landlock')
-    await expect(linuxLandlock.sandbox.confine(['true'], RO)).resolves.toMatchObject({ enforcement: 'partial' })
-    expect(probeLandlock).toHaveBeenCalledTimes(1)
-    await linuxLandlock.ctx.fiber.dispose()
-
-    const darwin = await setup({}, { platform: 'darwin' })
-    await expect(darwin.sandbox.activeBackend()).resolves.toBe('seatbelt')
-    await darwin.ctx.fiber.dispose()
-
-    const win32 = await setup({}, { platform: 'win32', windowsAclRunnerArgs: ['node', 'windows-acl-runner.js'] })
-    await expect(win32.sandbox.activeBackend()).resolves.toBe('windows-acl')
-    await win32.ctx.fiber.dispose()
-
-    const probeBwrap = vi.fn(() => true)
-    const custom = await setup({
-      runnerCommand: ['custom-runner', '--profile'],
-      runnerFailureSignatures: ['custom-runner: fatal'],
-    }, { platform: 'linux', probeBwrap })
-    await expect(custom.sandbox.activeBackend()).resolves.toBe('custom')
+    const { sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock, landlockLauncher: fakeLauncher() })
+    expect(await sandbox.describe()).toBeUndefined()
     expect(probeBwrap).not.toHaveBeenCalled()
-    await custom.ctx.fiber.dispose()
-  })
-
-  it('T30: shares a single-flight probe across concurrent confine() and activeBackend() calls', async () => {
-    const probeBwrap = vi.fn(() => true)
-    const probeLandlock = vi.fn(() => 'full' as const)
-    const { ctx, sandbox } = await setup({}, { platform: 'linux', probeBwrap, probeLandlock })
-
-    const [first, second, backend] = await Promise.all([
-      sandbox.confine(['echo', 'one'], RO),
-      sandbox.confine(['echo', 'two'], WW),
-      sandbox.activeBackend(),
-    ])
-
-    expect(probeBwrap).toHaveBeenCalledTimes(1)
     expect(probeLandlock).not.toHaveBeenCalled()
-    expect(first.argv[0]).toBe('bwrap')
-    expect(second.argv[0]).toBe('bwrap')
-    expect(backend).toBe('bwrap')
-    await ctx.fiber.dispose()
-  })
-
-  it('cancelling one caller AbortSignal does not abort shared single-flight waiters or corrupt probe cache', async () => {
-    const probeBwrap = vi.fn(() => false)
-    const probeLandlock = vi.fn(() => 'full' as const)
-    const { ctx, sandbox } = await setup({}, {
-      platform: 'linux',
-      probeBwrap,
-      probeLandlock,
-      landlockLauncher: fakeLauncher(),
-    })
-
-    const preAborted = AbortSignal.abort(new Error('already cancelled'))
-    await expect(sandbox.activeBackend(preAborted)).rejects.toThrow('already cancelled')
-    expect(probeBwrap).not.toHaveBeenCalled()
-
-    const controller = new AbortController()
-    const cancelledBackend = sandbox.activeBackend(controller.signal)
-    const sharedBackend = sandbox.activeBackend()
-    const sharedConfine = sandbox.confine(['true'], RO)
-    controller.abort(new Error('caller cancelled in flight'))
-
-    await expect(cancelledBackend).rejects.toThrow('caller cancelled in flight')
-    await expect(sharedBackend).resolves.toBe('landlock')
-    await expect(sharedConfine).resolves.toMatchObject({ enforcement: 'full' })
-    await expect(sandbox.activeBackend()).resolves.toBe('landlock')
+    await sandbox.confine(['true'], RO)
+    expect(await sandbox.describe()).toEqual({ runner: 'landlock', enforcement: 'partial' })
+    expect(await sandbox.describe()).toEqual({ runner: 'landlock', enforcement: 'partial' })
     expect(probeBwrap).toHaveBeenCalledTimes(1)
     expect(probeLandlock).toHaveBeenCalledTimes(1)
-    await ctx.fiber.dispose()
+  })
+
+  it('reports the sole macOS runner without probing', async () => {
+    const probeSeatbelt = vi.fn(() => false)
+    const { sandbox } = await setup({}, { platform: 'darwin', probeSeatbelt, seatbeltExec: fakeSeatbeltExec(1) })
+    expect(await sandbox.describe()).toEqual({ runner: 'seatbelt', enforcement: 'full' })
+    expect(probeSeatbelt).not.toHaveBeenCalled()
+  })
+
+  it('returns no description when the platform has no chain', async () => {
+    const { sandbox } = await setup({}, { platform: 'aix' })
+    expect(await sandbox.describe()).toBeUndefined()
+  })
+
+  it('returns no description when the chain is unavailable and leaves confinement failing closed', async () => {
+    const { sandbox } = await setup({}, { platform: 'linux', probeBwrap: () => false, probeLandlock: () => 'unusable' })
+    expect(await sandbox.describe()).toBeUndefined()
+    await expect(sandbox.confine(['true'], RO)).rejects.toBeInstanceOf(SandboxUnavailableError)
+    expect(await sandbox.describe()).toBeUndefined()
+  })
+
+  it('reports no runner for an operator-supplied runnerCommand', async () => {
+    const { sandbox } = await setup({ runnerCommand: ['fake-runner'], runnerFailureSignatures: ['fake-runner failed'] }, { platform: 'linux', probeBwrap: () => true })
+    expect(await sandbox.describe()).toBeUndefined()
+  })
+
+  it('reports the Windows ACL runner as partial', async () => {
+    const { sandbox } = await setup({}, { platform: 'win32', windowsAclRunnerArgs: ['node', 'runner.js'], windowsAclRunnerEntry: absentRunnerEntry() })
+    expect(await sandbox.describe()).toEqual({ runner: 'windows-acl', enforcement: 'partial' })
+  })
+
+  it('rejects an aborted description without selecting a runner', async () => {
+    const probeBwrap = vi.fn(() => true)
+    const { sandbox } = await setup({}, { platform: 'linux', probeBwrap })
+    const reason = new Error('cancel description')
+    await expect(sandbox.describe(AbortSignal.abort(reason))).rejects.toBe(reason)
+    expect(probeBwrap).not.toHaveBeenCalled()
   })
 })

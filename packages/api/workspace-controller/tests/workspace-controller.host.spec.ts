@@ -1,15 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+/* oxlint-disable typescript/no-unsafe-assignment -- Vitest asymmetric matchers are typed as any. */
+
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, sep } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
-import WorkspaceRegistry, {
-  WorkspaceId as makeWorkspaceId, WorkspaceInvalidSessionIdError,
-} from '@deepseek-ai/dsh-workspace'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import RemoteAccessService, { type RemoteAccessCondition, type RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
 import WorkspaceController from '../src/index.ts'
@@ -17,6 +18,8 @@ import { DEFAULT_WORKSPACE_DIRECTORY } from '../src/default-workspace.ts'
 import { WorkspaceFeed } from '../src/feed.ts'
 import type { WorkspaceFollowFrame } from '../src/types.ts'
 import { MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 // The controller relays whatever families the providers report; this suite merges its own.
 declare module '@deepseek-ai/dsh-workspace/types' {
@@ -53,21 +56,19 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean; hosted?: boolean } = {}) {
+async function harness(options: { systemDocuments?: boolean } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
-  const workspaceRoot = options.hosted === true ? join(root, 'workspace') : undefined
-  if (workspaceRoot !== undefined) mkdirSync(workspaceRoot)
   const ctx = new Context()
   roots.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(Storage)
   ctx.storage.backend.register('memory', new MemoryStorageBackend())
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
-  const remove = vi.fn(async (_id: SessionId) => undefined)
-  ctx.provide('sessionPersistence', { list: () => Promise.resolve([]), delete: remove } as never)
+  ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
   await ctx.plugin(WorkspaceRegistry)
   const dispose = (): void => {}
   ctx.provide('typert', {
@@ -76,11 +77,8 @@ async function harness(options: { systemDocuments?: boolean; hosted?: boolean } 
     resources: { register: vi.fn(() => dispose) },
   } as never)
   new RemoteAccessService(ctx)
-  const controller = new WorkspaceController(ctx, {
-    ...options.systemDocuments === true ? {} : { documentsDirectory: root },
-    ...workspaceRoot === undefined ? {} : { workspaceRoot },
-  })
-  return { controller, ctx, root, workspaceRoot, storageDomain, remove }
+  const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
+  return { controller, ctx, root, storageDomain }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -113,10 +111,6 @@ function stageDir(root: string, name: string): string {
   const path = join(root, name)
   mkdirSync(path, { recursive: true })
   return path
-}
-
-const linkDirectory = (target: string, path: string): void => {
-  symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 }
 
 async function nextFrame(
@@ -194,27 +188,27 @@ describe('WorkspaceController commands', () => {
     vi.spyOn(workspace, 'insertSessionBefore').mockRejectedValueOnce(moveFailure)
     await expect(controller.insertSessionBefore({
       workspaceId: created.workspace.workspaceId,
-      sessionId: SessionId('session'),
+      sessionId: brandString<SessionId>('session'),
     })).rejects.toBe(moveFailure)
 
     const archiveFailure = new Error('archive storage failed')
     vi.spyOn(ctx.workspaceRegistry, 'archiveSession').mockRejectedValueOnce(archiveFailure)
-    await expect(controller.archiveSession({ sessionId: SessionId('session') }))
+    await expect(controller.archiveSession({ sessionId: brandString<SessionId>('session') }))
       .rejects.toBe(archiveFailure)
 
     const unarchiveFailure = new Error('unarchive storage failed')
     vi.spyOn(ctx.workspaceRegistry, 'unarchiveSession').mockRejectedValueOnce(unarchiveFailure)
-    await expect(controller.unarchiveSession({ sessionId: SessionId('session') }))
+    await expect(controller.unarchiveSession({ sessionId: brandString<SessionId>('session') }))
       .rejects.toBe(unarchiveFailure)
 
     const pinFailure = new Error('pin storage failed')
     vi.spyOn(ctx.workspaceRegistry, 'pinSession').mockRejectedValueOnce(pinFailure)
-    await expect(controller.pinSession({ sessionId: SessionId('session') }))
+    await expect(controller.pinSession({ sessionId: brandString<SessionId>('session') }))
       .rejects.toBe(pinFailure)
 
     const unpinFailure = new Error('unpin storage failed')
     vi.spyOn(ctx.workspaceRegistry, 'unpinSession').mockRejectedValueOnce(unpinFailure)
-    await expect(controller.unpinSession({ sessionId: SessionId('session') }))
+    await expect(controller.unpinSession({ sessionId: brandString<SessionId>('session') }))
       .rejects.toBe(unpinFailure)
   })
 
@@ -255,7 +249,8 @@ describe('WorkspaceController commands', () => {
     await expect(controller.insertBefore({ workspaceId: 'missing' as WorkspaceId }))
       .rejects.toMatchObject({ code: 'workspace/not-found' })
 
-    const session = ctx.sessions.create(SessionId('session-one'), {
+    const session = await createLiveSession(ctx, {
+      id: brandString<SessionId>('session-one'),
       meta: { cwd: first.workspace.path },
     })
     const workspace = ctx.workspaceRegistry.get(first.workspace.workspaceId)
@@ -267,12 +262,12 @@ describe('WorkspaceController commands', () => {
     })).resolves.toMatchObject({ workspace: { sessionIds: [session.id] } })
     await expect(controller.insertSessionBefore({
       workspaceId: first.workspace.workspaceId,
-      sessionId: SessionId('missing-session'),
+      sessionId: brandString<SessionId>('missing-session'),
     })).rejects.toMatchObject({ code: 'workspace/move-invalid' })
     await expect(controller.insertSessionBefore({
       workspaceId: first.workspace.workspaceId,
       sessionId: session.id,
-      beforeSessionId: SessionId('missing-anchor'),
+      beforeSessionId: brandString<SessionId>('missing-anchor'),
     })).rejects.toMatchObject({
       code: 'workspace/move-invalid',
       details: { beforeSessionId: 'missing-anchor' },
@@ -306,7 +301,7 @@ describe('WorkspaceController commands', () => {
 
     await expect(controller.archiveSession({ sessionId: session.id }))
       .resolves.toEqual({ archivedSessionIds: [session.id] })
-    await expect(controller.archiveSession({ sessionId: SessionId('unknown') }))
+    await expect(controller.archiveSession({ sessionId: brandString<SessionId>('unknown') }))
       .rejects.toMatchObject({ code: 'session/not-found' })
     await expect(controller.unarchiveSession({ sessionId: session.id }))
       .resolves.toEqual({ archivedSessionIds: [] })
@@ -315,79 +310,51 @@ describe('WorkspaceController commands', () => {
       .resolves.toEqual({ archivedSessionIds: [] })
   })
 
-  it('lists archived Sessions and restores orphans into a target Workspace', async () => {
-    const { controller, ctx, root, remove } = await harness()
-    const first = await controller.create({ path: stageDir(root, 'archived-first') })
-    const target = await controller.create({ path: stageDir(root, 'archived-target') })
-    const session = ctx.sessions.create(SessionId('archived-live'), {
-      meta: { cwd: first.workspace.path },
+  it('archives every unarchived Session of one Workspace and refuses while any of them runs', async () => {
+    const { controller, ctx, root } = await harness()
+    const created = await controller.create({ path: stageDir(root, 'archive-all') })
+    const workspace = ctx.workspaceRegistry.get(created.workspace.workspaceId)!
+    for (const id of ['busy', 'idle']) {
+      await createLiveSession(ctx, { id: brandString<SessionId>(id), meta: { cwd: created.workspace.path } })
+      await workspace.attachSession(brandString<SessionId>(id))
+    }
+    const stopReporting = ctx.on('workspace/session-activity', async ({ sessionId }, next) =>
+      sessionId === 'busy' ? [{ kind: 'probe' as const }, ...(await next())] : next())
+    await expect(controller.archiveAllSessions({ workspaceId: created.workspace.workspaceId })).rejects.toMatchObject({
+      code: 'workspace/sessions-active',
+      details: { workspaceId: created.workspace.workspaceId, sessions: [{ sessionId: 'busy', activity: [{ kind: 'probe' }] }] },
     })
-    const workspace = ctx.workspaceRegistry.get(first.workspace.workspaceId)
-    if (workspace === undefined) throw new Error('fixture Workspace disappeared')
-    await workspace.attachSession(session.id)
-    await controller.archiveSession({ sessionId: session.id })
+    expect([...ctx.workspaceRegistry.archivedSessionIds]).toEqual([])
+    stopReporting()
 
-    await expect(controller.listArchivedSessions()).resolves.toMatchObject({
-      items: [{
-        sessionId: session.id,
-        title: '',
-        workspaceId: first.workspace.workspaceId,
-        workspaceTitle: first.workspace.title,
-        workspacePath: first.workspace.path,
-        workspaceExists: true,
-      }],
-    })
-
-    await controller.delete({ workspaceId: first.workspace.workspaceId })
-    await expect(controller.listArchivedSessions()).resolves.toMatchObject({
-      items: [{ sessionId: session.id, workspaceExists: false }],
-    })
-
-    await expect(controller.unarchiveSession({
-      sessionId: session.id,
-      targetWorkspaceId: target.workspace.workspaceId,
-    })).resolves.toEqual({ archivedSessionIds: [] })
-    expect(ctx.workspaceRegistry.get(target.workspace.workspaceId)?.sessionIds).toEqual([session.id])
-
-    await expect(controller.unarchiveSession({
-      sessionId: session.id,
-      targetWorkspaceId: makeWorkspaceId('missing-workspace'),
-    })).rejects.toMatchObject({ code: 'workspace/not-found' })
-
-    // Only archived Sessions may be deleted permanently.
-    await expect(controller.deleteArchivedSessions({ sessionIds: [session.id] }))
-      .rejects.toMatchObject({ code: 'workspace/session-not-archived', details: { sessionId: session.id } })
-    await controller.archiveSession({ sessionId: session.id })
-    await expect(controller.deleteArchivedSessions({ sessionIds: [session.id] }))
-      .resolves.toEqual({ deletedSessionIds: [session.id], archivedSessionIds: [] })
-    expect(remove).toHaveBeenCalledWith(session.id)
-
-    const invalid = vi.spyOn(ctx.workspaceRegistry, 'deleteArchivedSessions')
-      .mockRejectedValueOnce(new WorkspaceInvalidSessionIdError(SessionId('bad'), 'unsafe id'))
-    await expect(controller.deleteArchivedSessions({ sessionIds: [SessionId('bad')] }))
-      .rejects.toMatchObject({ code: 'workspace/invalid-session-id', details: { sessionId: SessionId('bad') } })
-    invalid.mockRestore()
-    vi.spyOn(ctx.workspaceRegistry, 'deleteArchivedSessions').mockRejectedValueOnce(new Error('storage exploded'))
-    await expect(controller.deleteArchivedSessions({ sessionIds: [SessionId('x')] }))
-      .rejects.toThrow('storage exploded')
-    vi.spyOn(ctx.workspaceRegistry, 'unarchiveSession').mockRejectedValueOnce(new Error('unarchive exploded'))
-    await expect(controller.unarchiveSession({ sessionId: SessionId('x') })).rejects.toThrow('unarchive exploded')
+    const archived = await controller.archiveAllSessions({ workspaceId: created.workspace.workspaceId })
+    expect(new Set(archived.newlyArchivedSessionIds)).toEqual(new Set(['busy', 'idle']))
+    expect(archived.archivedSessionIds).toEqual(archived.newlyArchivedSessionIds)
+    await expect(controller.archiveAllSessions({ workspaceId: created.workspace.workspaceId }))
+      .resolves.toEqual({ archivedSessionIds: archived.archivedSessionIds, newlyArchivedSessionIds: [] })
+    await expect(controller.archiveAllSessions({ workspaceId: 'missing' as WorkspaceId }))
+      .rejects.toMatchObject({ code: 'workspace/not-found' })
+    const failure = new Error('registry down')
+    vi.spyOn(ctx.workspaceRegistry, 'archiveAllSessions').mockRejectedValueOnce(failure)
+    await expect(controller.archiveAllSessions({ workspaceId: created.workspace.workspaceId })).rejects.toBe(failure)
   })
 
   it('pins only known unarchived Sessions and unpins idempotently', async () => {
     const { controller, ctx, root } = await harness()
     const created = await controller.create({ path: stageDir(root, 'pins') })
-    const session = ctx.sessions.create(SessionId('pin-me'), {
+    const session = await createLiveSession(ctx, {
+      id: brandString<SessionId>('pin-me'),
       meta: { cwd: created.workspace.path },
     })
 
     await expect(controller.pinSession({ sessionId: session.id }))
       .resolves.toEqual({ pinnedSessionIds: [session.id] })
-    await expect(controller.pinSession({ sessionId: SessionId('unknown') }))
+    await expect(controller.pinSession({ sessionId: brandString<SessionId>('unknown') }))
       .rejects.toMatchObject({ code: 'session/not-found' })
 
     // Pinning an archived Session is a caller error, not a missing session.
-    const archived = ctx.sessions.create(SessionId('stored'), {
+    const archived = await createLiveSession(ctx, {
+      id: brandString<SessionId>('stored'),
       meta: { cwd: created.workspace.path },
     })
     await controller.archiveSession({ sessionId: archived.id })
@@ -399,38 +366,6 @@ describe('WorkspaceController commands', () => {
     // Unpin is idempotent: an id that is not pinned is not an error.
     await expect(controller.unpinSession({ sessionId: session.id }))
       .resolves.toEqual({ pinnedSessionIds: [] })
-  })
-
-  it('rejects symlink and dangling-symlink escapes in hosted mode and registers canonical inside paths', async () => {
-    const { controller, root, workspaceRoot } = await harness({ hosted: true })
-    if (workspaceRoot === undefined) throw new Error('expected hosted workspace root')
-
-    const outsideTarget = join(root, 'outside-target')
-    mkdirSync(outsideTarget)
-    linkDirectory(outsideTarget, join(workspaceRoot, 'link-out'))
-    const symlinkEscape = `${workspaceRoot}${sep}link-out${sep}..${sep}escaped-via-link`
-    await expect(controller.create({ path: symlinkEscape })).rejects.toMatchObject({
-      code: 'workspace/invalid-path',
-      details: { path: symlinkEscape },
-    })
-    expect(existsSync(join(root, 'escaped-via-link'))).toBe(false)
-
-    linkDirectory(join(root, 'missing-target'), join(workspaceRoot, 'link-dangling'))
-    const danglingEscape = `${workspaceRoot}${sep}link-dangling${sep}..${sep}escaped-via-dangling`
-    await expect(controller.create({ path: danglingEscape })).rejects.toMatchObject({
-      code: 'workspace/invalid-path',
-      details: { path: danglingEscape },
-    })
-    expect(existsSync(join(root, 'escaped-via-dangling'))).toBe(false)
-
-    mkdirSync(join(workspaceRoot, 'real-inside'))
-    const canonicalInside = join(workspaceRoot, 'inside-via-link')
-    mkdirSync(canonicalInside)
-    linkDirectory(join(workspaceRoot, 'real-inside'), join(workspaceRoot, 'link-in'))
-    const insideLink = `${workspaceRoot}${sep}link-in${sep}..${sep}inside-via-link`
-    const created = await controller.create({ path: insideLink })
-    expect(created.created).toBe(true)
-    expect(created.workspace.path).toBe(canonicalInside)
   })
 })
 
@@ -456,12 +391,14 @@ describe('WorkspaceController follow', () => {
           pinnedSessionIds: [],
         },
       })
-    }).toThrow('references missing Workspace "missing"')
+    }).toThrow(expect.objectContaining({
+      errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('references missing Workspace "missing"') })]),
+    }))
   })
 
   it('starts a fresh feed with existing pins and follows their removal', async () => {
     const { controller, ctx, root } = await harness()
-    const session = ctx.sessions.create(SessionId('already-pinned'), { meta: { cwd: root } })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('already-pinned'), meta: { cwd: root } })
     await controller.pinSession({ sessionId: session.id })
     const feed = new WorkspaceFeed(ctx)
     const abort = new AbortController()
@@ -515,7 +452,8 @@ describe('WorkspaceController follow', () => {
       workspaceIds: [first.workspace.workspaceId, second.workspace.workspaceId],
     })
 
-    const session = ctx.sessions.create(SessionId('archived'), {
+    const session = await createLiveSession(ctx, {
+      id: brandString<SessionId>('archived'),
       meta: { cwd: first.workspace.path },
     })
     await controller.archiveSession({ sessionId: session.id })
@@ -556,8 +494,8 @@ describe('WorkspaceController follow', () => {
     const hiddenWorkspace = await controller.create({ path: stageDir(root, 'hidden') })
     const shownId = shown.workspace.workspaceId
     const hiddenId = hiddenWorkspace.workspace.workspaceId
-    const shared = ctx.sessions.create(SessionId('shared'), { meta: { cwd: shown.workspace.path } })
-    const secret = ctx.sessions.create(SessionId('secret'), { meta: { cwd: shown.workspace.path } })
+    const shared = await createLiveSession(ctx, { id: brandString<SessionId>('shared'), meta: { cwd: shown.workspace.path } })
+    const secret = await createLiveSession(ctx, { id: brandString<SessionId>('secret'), meta: { cwd: shown.workspace.path } })
     const workspace = ctx.workspaceRegistry.get(shownId)
     if (workspace === undefined) throw new Error('fixture Workspace disappeared')
     await workspace.attachSession(shared.id)
@@ -697,7 +635,7 @@ describe('first-use Remote', () => {
     const { controller, ctx, root } = await harness()
     const signal = new AbortController().signal
     const result = await controller.initializeDefault(signal)
-    expect(result!.workspace.path).toBe(join(root, 'jz-harness', DEFAULT_WORKSPACE_DIRECTORY))
+    expect(result!.workspace.path).toBe(join(root, 'deepseek-harness', DEFAULT_WORKSPACE_DIRECTORY))
     expect(result!.workspace.title).toBe(DEFAULT_WORKSPACE_DIRECTORY)
     expect(existsSync(result!.workspace.path)).toBe(true)
     expect(ctx.sessions.list()).toEqual([])

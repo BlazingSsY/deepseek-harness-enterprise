@@ -1,21 +1,26 @@
 /**
  * Registration: the General row, the settings section, the new-session chip,
- * and the header label all come from one apply, and each defers until the slot
+ * the composer chip, and the header label all come from one apply, and each defers until the slot
  * it fills has been declared. A pushed settings change refreshes the surfaces
  * that are already showing, so a default set from one converges the other.
  */
 
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
+import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { RemoteError, StaticUiResponsive, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { apply as settingsApply, inject as settingsInject } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-agent-preset/client'
+import { AgentPresetComposerSeat } from '../src/client/AgentPresetComposerSeat.tsx'
+import type { AgentPresetComposerSeatInjected } from '../src/client/AgentPresetComposerSeat.tsx'
 import { AgentPresetLabel } from '../src/client/AgentPresetLabel.tsx'
 import type { AgentPresetLabelInjected } from '../src/client/AgentPresetLabel.tsx'
+import { AgentPresetSection } from '../src/client/AgentPresetSection.tsx'
+import type { AgentPresetSectionInjected } from '../src/client/AgentPresetSection.tsx'
 import { AgentPresetSeat } from '../src/client/AgentPresetSeat.tsx'
 import type { AgentPresetSeatInjected } from '../src/client/AgentPresetSeat.tsx'
 import { AgentPresetSeatController } from '../src/client/seat-store.ts'
@@ -23,6 +28,7 @@ import { CreatePluginMenuItem, type CreatePluginMenuItemInjected } from '../src/
 import { AgentPresetSectionController } from '../src/client/section-store.ts'
 import { apply as hostApply } from '../src/index.ts'
 import type { AgentPresetRow } from '@deepseek-ai/dsh-agent-preset-registry/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 // These specs assert the shipped Chinese copy. The lane has no jsdom `window`,
 // so browser-language detection never runs and a fresh LocaleRuntime opens on
@@ -69,6 +75,8 @@ async function bench(options: {
   selectRefused?: boolean
   /** The preset the Host reports after a selection, when it differs from the request. */
   selectResult?: string
+  /** The preset the Host reports a Session's Agent is composed under. */
+  composed?: string
   settingsRosterGate?: Promise<undefined>
   describeGate?: Promise<undefined>
   presets?: AgentPresetRow[]
@@ -81,6 +89,7 @@ async function bench(options: {
     ? ROSTER_ONE : { ok: true, value: { presets: options.presets } }
   const moveDefault = (): void => { ROSTER = ROSTER_MOVED }
   await ctx.plugin(SlotRegistry).await()
+  await ctx.plugin(StaticUiResponsive).await()
   const locale = new LocaleRuntime(ctx)
   locale.setLocale('zh')
   ctx.provide('locale', locale)
@@ -163,6 +172,10 @@ async function bench(options: {
       ROSTER = ROSTER_AUTHORED
       return Promise.resolve({ ok: true as const, value: { saved: true } })
     },
+    composed: (agentId: SessionId) => {
+      calls.push(`composed:${agentId}`)
+      return Promise.resolve({ ok: true as const, value: options.composed ?? null })
+    },
     select: (_agentId: SessionId, agentPreset: string) => {
       calls.push(`select:${agentPreset}`)
       return Promise.resolve(options.selectGate).then(() => options.selectRefused === true
@@ -198,7 +211,6 @@ function declareRoot(slots: SlotRegistry): () => void {
       'settings.general.item': { kind: 'list', scope: 'root' },
       'settings.section': { kind: 'list', scope: 'root' },
       conversation: { kind: 'single', scope: 'root' },
-      'plugins.add.actions': { kind: 'list', scope: 'root' },
     },
   } as never, () => null)
 }
@@ -209,9 +221,25 @@ function declareConversation(slots: SlotRegistry): () => void {
     name: 'conversation',
     children: {
       'conversation.hero.agentPreset': { kind: 'single', scope: 'session-maybe' },
+      'conversation.input.left': { kind: 'list', scope: 'session' },
       'conversation.session.header.actions': { kind: 'list', scope: 'session' },
     },
   } as never, () => null)
+}
+
+/** Whether one slot entry's injected values are the preset chip's face. */
+function isSeatFace(face: Record<string, unknown>): face is Record<string, unknown> & AgentPresetSeatInjected {
+  return typeof face['load'] === 'function' && typeof face['select'] === 'function'
+    && typeof face['hooks'] === 'object' && face['hooks'] !== null && 'agentPresetSeat' in face['hooks']
+}
+
+/** Whether one slot entry's injected values are the composer chip's face, which adds the notice's dismissal. */
+function isComposerSeatFace(
+  face: Record<string, unknown>,
+): face is Record<string, unknown> & AgentPresetComposerSeatInjected {
+  return isSeatFace(face) && typeof face['dismissComposerNotice'] === 'function'
+    && typeof face['yieldComposerNotice'] === 'function'
+    && 'composerNoticeDismissed' in face.hooks && 'composerNoticeYielded' in face.hooks
 }
 
 /** A Workspace UI double recording new-session starts. */
@@ -229,7 +257,7 @@ function sessionsDouble(ctx: Context, state: {
   byId: Record<string, {
     id: string
     blank: boolean
-    projectionValues?: { agentPreset?: string | null }
+    projectionValues?: { agentPreset?: string | null; agentPresetSelectable?: boolean }
   }>
 }) {
   const listeners = new Set<() => void>()
@@ -256,7 +284,7 @@ function sessionsDouble(ctx: Context, state: {
       if (state.byId[id] === undefined) return undefined
       let binding = bindings.get(id)
       if (binding === undefined) {
-        binding = { sessionId: SessionId(id), ctx }
+        binding = { sessionId: brandString<SessionId>(id), ctx }
         bindings.set(id, binding)
       }
       return binding
@@ -280,44 +308,113 @@ function sessionsDouble(ctx: Context, state: {
   }
 }
 
-function isCreatePluginMenuItemInjected(
-  value: Record<string, unknown>,
-): value is Record<string, unknown> & CreatePluginMenuItemInjected {
-  const hooks = value['hooks']
-  return typeof hooks === 'object'
-    && hooks !== null
-    && typeof value['load'] === 'function'
-    && typeof value['startCreatorDraft'] === 'function'
+async function settingsWithoutChip(initialPreset: string, settingsRosterGate?: Promise<undefined>) {
+  const b = await bench(settingsRosterGate === undefined ? {} : { settingsRosterGate })
+  declareRoot(b.slots)
+  const sessions = sessionsDouble(b.ctx, {
+    current: 'blank',
+    byId: { blank: { id: 'blank', blank: true, projectionValues: { agentPreset: initialPreset } } },
+  })
+  const bindingOwner = b.ctx.plugin({ apply() {} })
+  await bindingOwner.await()
+  sessions.binding('blank')!.ctx = bindingOwner.ctx
+  b.ctx.provide('sessions', sessions as never)
+  const feature = b.ctx.plugin({ inject: [...inject], apply })
+  await feature.await()
+  const section = (b.slots.entries('settings.section')[0]!
+    .inject as unknown as () => AgentPresetSectionInjected)()
+  await section.load()
+  expect(b.slots.entries('conversation.hero.agentPreset')).toHaveLength(0)
+  return { ...b, bindingOwner, feature, section, sessions }
 }
 
 describe('ui-agent-preset apply', () => {
+  const settingsActions = [
+    { action: 'makeDefault', initial: 'standard', selected: 'minimal', run: (section: AgentPresetSectionInjected) => section.makeDefault('minimal') },
+  ]
+
+  it.each(settingsActions)('synchronizes $action before the chip mounts', async ({ initial, selected, run }) => {
+    const b = await settingsWithoutChip(initial)
+    try {
+      await run(b.section)
+      expect(b.calls.filter(call => call.startsWith('select:'))).toEqual([`select:${selected}`])
+      expect(b.sessions.listenerCount()).toBe(1)
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+    expect(b.sessions.listenerCount()).toBe(0)
+  })
+
+  it.each(settingsActions.flatMap(action => (['feature', 'binding'] as const).map(owner => ({ ...action, owner }))))(
+    'does not finish $action into a disposed $owner before the chip mounts',
+    async ({ initial, run, owner }) => {
+      const saved = Promise.withResolvers<undefined>()
+      const b = await settingsWithoutChip(initial, saved.promise)
+      const operation = run(b.section)
+      try {
+        expect(b.sessions.listenerCount()).toBe(1)
+        await b.settingsRosterStarted
+        await (owner === 'feature' ? b.feature : b.bindingOwner).dispose()
+        expect(b.sessions.listenerCount()).toBe(0)
+        saved.resolve(undefined)
+        await operation
+        expect(b.calls.filter(call => call.startsWith('select:'))).toEqual([])
+      } finally {
+        saved.resolve(undefined)
+        await operation
+        await b.ctx.fiber.dispose()
+      }
+    },
+  )
+
   it('keeps the host Loader entry inert', () => {
     expect(hostApply).not.toThrow()
   })
 
   it('declares the services it uses', () => {
     expect(inject).toEqual([
-      'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms',
+      'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms', 'uiResponsive',
     ])
   })
 
-  it('registers dictionaries while hiding the settings section and General row', async () => {
+  it('registers the settings section and no General row', async () => {
     const { ctx, slots } = await bench()
     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
     declareRoot(slots)
 
     await ctx.plugin({ inject: [...inject], apply }).await()
 
+    // The default preset is edited in the section, where the roster is
+    // visible; a General row would duplicate the same settings field.
     expect(slots.entries('settings.general.item')).toHaveLength(0)
-    expect(slots.entries('settings.section')).toEqual([])
-    expect(slots.spec('settings.section')).toEqual({ kind: 'list', scope: 'root' })
-    expect(ctx.locale.bind('settings.agentPreset')('nav')).toBe('Agent 预设')
+    const section = slots.entries('settings.section')[0]!
+    expect(section.component).toBe(AgentPresetSection)
+    expect(section.options).toMatchObject({ id: 'agent-presets', order: 20 })
+    // The nav label is a locale-following thunk; owners resolve it at read time.
+    expect(resolveSlotLabel(section.options.label)).toBe('Agent 预设')
+  })
+
+  it('registers into a declaration that arrives after apply', async () => {
+    const { ctx, slots } = await bench()
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+
+    declareRoot(slots)
+
+    await vi.waitFor(() => { expect(slots.entries('settings.section')).toHaveLength(1) })
   })
 
   it('binds the Add plugin menu item to the roster and Creator flow and removes it with the feature', async () => {
     const { ctx, slots, setDeveloperTools } = await bench()
     try {
-      declareRoot(slots)
+      slots.register({
+        name: 'root',
+        children: {
+          'settings.section': { kind: 'list', scope: 'root' },
+          conversation: { kind: 'single', scope: 'root' },
+          'plugins.add.actions': { kind: 'list', scope: 'root' },
+        },
+      } as never, () => null)
       declareConversation(slots)
       ctx.provide('conversation', {} as never)
       ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
@@ -347,25 +444,50 @@ describe('ui-agent-preset apply', () => {
     }
   })
 
-  it('refreshes the roster and unbound seat when its namespace changes, and ignores others', async () => {
-    const { ctx, slots, remote, calls } = await bench()
+  it('hands the section its own store, live Coding Tools preference, and default write', async () => {
+    const { ctx, slots, setDeveloperTools } = await bench()
     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
     declareRoot(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
-    const before = calls.filter(call => call === 'list').length
+
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+
+    expect(section.hooks.developerTools).toBe(ctx.configForms.developerTools.enabled)
+    await setDeveloperTools(false)
+    expect(section.hooks.developerTools.getSnapshot()).toBe(false)
+    await section.load()
+    await section.makeDefault('standard')
+    expect(section.hooks.agentPresetSection.getSnapshot().rows)
+      .toEqual([{ id: 'standard', isDefault: true }])
+    await section.view('standard')
+    expect(section.hooks.agentPresetSection.getSnapshot().view)
+      .toEqual({ id: 'standard', title: 'standard', content: '# standard\n[]\n' })
+    section.closeView()
+    expect(section.hooks.agentPresetSection.getSnapshot().view).toBeNull()
+  })
+
+  it('refreshes a showing surface when its namespace changes, and ignores others', async () => {
+    const { ctx, slots, calls, remote } = await bench()
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    declareRoot(slots)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+    await section.load()
+    const before = calls.length
 
     remote.emit('settings/document-updated', ['agent-preset-registry', 1])
-    await vi.waitFor(() => {
-      expect(calls.filter(call => call === 'list').length).toBe(before + 2)
-    })
+    await vi.waitFor(() => { expect(calls.length).toBe(before + 3) })
     const afterRelevant = calls.length
 
     remote.emit('settings/document-updated', ['llm-deepseek', 1])
     await Promise.resolve()
+
+    // The directory, section, and unbound seat re-read on their own namespace; an unrelated one moves
+    // neither, so this rules out a blanket refresh on every settings write.
     expect(calls.length).toBe(afterRelevant)
   })
 
-  it('re-reads surfaces when the connection comes back', async () => {
+  it('re-reads both surfaces when the connection comes back', async () => {
     const { ctx, slots, calls } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -373,15 +495,33 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject], apply }).await()
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+    await section.load()
     const before = calls.length
 
     ctx.emit('connection/reset')
 
-    await vi.waitFor(() => { expect(calls.length).toBeGreaterThanOrEqual(before + 2) })
+    // A reconnect can land on a host whose roster changed under the browser.
+    await vi.waitFor(() => { expect(calls.length).toBe(before + 3) })
     conversation()
   })
 
-  it('registers the new-session chip and the header label, and drops both on disposal', async () => {
+  it('leaves the section alone until it has been opened once', async () => {
+    const { ctx, slots, calls, remote } = await bench()
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    declareRoot(slots)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const before = calls.length
+
+    remote.emit('settings/document-updated', ['agent-preset-registry', 1])
+    await vi.waitFor(() => { expect(calls.length).toBeGreaterThan(before) })
+
+    // The directory and unbound seat reload: a section nobody opened has
+    // nothing to converge, and reading the roster for it would be wasted.
+    expect(calls.length - before).toBe(2)
+  })
+
+  it('registers the new-session chip, the composer chip and the header label, and drops them on disposal', async () => {
     const { ctx, slots } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -393,11 +533,15 @@ describe('ui-agent-preset apply', () => {
 
     const chip = slots.entries('conversation.hero.agentPreset')[0]!
     expect(chip.component).toBe(AgentPresetSeat)
+    const composerChip = slots.entries('conversation.input.left')[0]!
+    expect(composerChip.component).toBe(AgentPresetComposerSeat)
+    expect(composerChip.options).toMatchObject({ id: 'agent-preset' })
     const label = slots.entries('conversation.session.header.actions')[0]!
     expect(label.component).toBe(AgentPresetLabel)
     expect(label.options).toMatchObject({ id: 'agent-preset', order: -10 })
     await fiber.dispose()
     expect(slots.entries('conversation.hero.agentPreset')).toHaveLength(0)
+    expect(slots.entries('conversation.input.left')).toHaveLength(0)
     expect(slots.entries('conversation.session.header.actions')).toHaveLength(0)
     expect(slots.entries('settings.section')).toHaveLength(0)
     conversation()
@@ -417,6 +561,12 @@ describe('ui-agent-preset apply', () => {
     await seat.load()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
 
+    // The chip opens on the deployment default, and the setting it comes from
+    // lives on another screen: without this the next session — the very one
+    // the setting governs — would be composed from the previous default until
+    // a reload.
+    // An unrelated namespace moves nothing: the chip re-reads on its own
+    // setting, not on every settings write in the process.
     moveDefault()
     remote.emit('settings/document-updated', ['llm-deepseek', 1])
     await Promise.resolve()
@@ -451,8 +601,8 @@ describe('ui-agent-preset apply', () => {
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected
-    const first = injectSeat(SessionId('s1'))
-    const same = injectSeat(SessionId('s1'))
+    const first = injectSeat(brandString<SessionId>('s1'))
+    const same = injectSeat(brandString<SessionId>('s1'))
     expect(same.hooks.agentPresetSeat).toBe(first.hooks.agentPresetSeat)
 
     await first.load()
@@ -489,7 +639,7 @@ describe('ui-agent-preset apply', () => {
       const feature = ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply })
       await feature.await()
       const seat = (slots.entries('conversation.hero.agentPreset')[0]!
-        .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(SessionId('s1'))
+        .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
       await seat.load()
       expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('')
 
@@ -521,6 +671,79 @@ describe('ui-agent-preset apply', () => {
     }
   })
 
+  it('does not sync a blank Session that is not retained by the main view', async () => {
+    const { ctx, slots, calls } = await bench()
+    declareRoot(slots)
+    declareConversation(slots)
+    ctx.provide('conversation', {} as never)
+    const sessions = sessionsDouble(ctx, {
+      byId: { s1: { id: 's1', blank: true, projectionValues: { agentPreset: 'standard' } } },
+    })
+    ctx.provide('sessions', sessions as never)
+    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+    const section = (slots.entries('settings.section')[0]!
+      .inject as unknown as () => AgentPresetSectionInjected)()
+    await section.load()
+
+    await section.makeDefault('minimal')
+
+    expect(calls).not.toContain('select:minimal')
+  })
+
+  it('aligns Settings defaults with the current blank Session, never a running one', async () => {
+    const { ctx, slots, calls } = await bench()
+    declareRoot(slots)
+    const conversation = declareConversation(slots)
+    ctx.provide('conversation', {} as never)
+    const sessionState = {
+      current: 's1',
+      byId: {
+        s1: { id: 's1', blank: true, projectionValues: { agentPreset: 'standard' } },
+      },
+    }
+    const sessions = sessionsDouble(ctx, sessionState)
+    ctx.provide('sessions', sessions as never)
+    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+    const section = (slots.entries('settings.section')[0]!
+      .inject as unknown as () => AgentPresetSectionInjected)()
+    const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+      .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
+    await Promise.all([section.load(), seat.load()])
+
+    await section.makeDefault('minimal')
+    expect(calls.filter(call => call.startsWith('select:'))).toEqual(['select:minimal'])
+    expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('minimal')
+    sessionState.byId.s1.projectionValues.agentPreset = 'minimal'
+
+    expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('minimal')
+
+    sessionState.byId.s1.blank = false
+    await section.makeDefault('standard')
+    expect(calls.filter(call => call.startsWith('select:'))).toEqual(['select:minimal'])
+    conversation()
+  })
+
+  it('reloads Host truth after a default save failure', async () => {
+    const { ctx, slots, calls } = await bench({ failSettingsUpdate: true })
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    declareRoot(slots)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const section = (slots.entries('settings.section')[0]!
+      .inject as unknown as () => AgentPresetSectionInjected)()
+    await section.load()
+    expect(section.hooks.agentPresetSection.getSnapshot().rows)
+      .toEqual([{ id: 'standard', isDefault: true }])
+
+    await section.makeDefault('minimal')
+
+    expect(calls.filter(call => call === 'list')).toHaveLength(2)
+    expect(section.hooks.agentPresetSection.getSnapshot()).toMatchObject({
+      saving: false, error: 'settings write disconnected',
+    })
+  })
+
   it('applies the staged choice to the blank session the flow lands on', async () => {
     const { ctx, slots, calls } = await bench()
     declareRoot(slots)
@@ -543,6 +766,7 @@ describe('ui-agent-preset apply', () => {
     const chip = injectSeat()
 
     await chip.load()
+    // Picked on the hero screen, where there is no session yet.
     await chip.select('minimal')
     expect(calls).not.toContain('select:minimal')
 
@@ -551,8 +775,10 @@ describe('ui-agent-preset apply', () => {
       id: 's1', blank: true, projectionValues: { agentPreset: 'standard' },
     }
     sessions.notify()
-    const bound = injectSeat(SessionId('s1'))
+    const bound = injectSeat(brandString<SessionId>('s1'))
     await bound.load()
+
+    // Connecting a workspace produced the session; the stage reaches it there.
     await vi.waitFor(() => { expect(calls).toContain('select:minimal') })
   })
 
@@ -569,11 +795,77 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const chip = (slots.entries('conversation.hero.agentPreset')[0]!
-      .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(SessionId('s1'))
+      .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
 
     await chip.load()
     await chip.select('minimal')
+
+    // A session created before the deployment composed presets records none;
+    // reading that as "already runs it" would drop the pick on the floor.
     expect(calls).toContain('select:minimal')
+  })
+
+  it('selects for a started Session that records no preset, through the composer chip', async () => {
+    const { ctx, slots, calls } = await bench({ composed: 'standard', presets: [
+      { id: 'standard', isDefault: true }, { id: 'chat', isDefault: false },
+    ] })
+    declareRoot(slots)
+    declareConversation(slots)
+    ctx.provide('conversation', {} as never)
+    const sessions = sessionsDouble(ctx, {
+      current: 'imported',
+      byId: { imported: { id: 'imported', blank: false, projectionValues: { agentPreset: null, agentPresetSelectable: true } } },
+    })
+    ctx.provide('sessions', sessions as never)
+    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+    const chip = slots.entries('conversation.input.left')[0]!.inject?.(brandString<SessionId>('imported') as never)
+    if (chip === undefined || !isSeatFace(chip)) throw new Error('the composer chip injects no seat face')
+
+    await chip.load()
+    // The log names no preset, so the chip shows the one the Host composed the Agent under.
+    expect(calls).toContain('composed:imported')
+    expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
+
+    await expect(chip.select('chat')).resolves.toBeUndefined()
+    expect(calls).toContain('select:chat')
+    expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe('chat')
+  })
+
+  it('shares one notice dismissal between the composer chips of every Session, and keeps stepping aside per Session', async () => {
+    const { ctx, slots } = await bench({ composed: 'standard', presets: [
+      { id: 'standard', isDefault: true }, { id: 'chat', isDefault: false },
+    ] })
+    declareRoot(slots)
+    declareConversation(slots)
+    ctx.provide('conversation', {} as never)
+    const imported = { blank: false, projectionValues: { agentPreset: null, agentPresetSelectable: true } }
+    ctx.provide('sessions', sessionsDouble(ctx, {
+      current: 'first',
+      byId: { first: { id: 'first', ...imported }, second: { id: 'second', ...imported } },
+    }) as never)
+    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+    const entry = slots.entries('conversation.input.left')[0]!
+    const first = entry.inject?.(brandString<SessionId>('first') as never)
+    const second = entry.inject?.(brandString<SessionId>('second') as never)
+    if (first === undefined || !isComposerSeatFace(first) || second === undefined || !isComposerSeatFace(second)) {
+      throw new Error('the composer chip injects no notice face')
+    }
+    expect(first.hooks.composerNoticeDismissed.getSnapshot()).toBe(false)
+    expect(second.hooks.composerNoticeDismissed.getSnapshot()).toBe(false)
+
+    // Stepping aside for the editor is remembered per Session and is not a dismissal.
+    first.yieldComposerNotice()
+    first.yieldComposerNotice()
+    expect(second.hooks.composerNoticeYielded.getSnapshot()).toEqual(['first'])
+    second.yieldComposerNotice()
+    expect(first.hooks.composerNoticeYielded.getSnapshot()).toEqual(['first', 'second'])
+    expect(first.hooks.composerNoticeDismissed.getSnapshot()).toBe(false)
+
+    first.dismissComposerNotice()
+
+    expect(second.hooks.composerNoticeDismissed.getSnapshot()).toBe(true)
   })
 
   it('forgets the stage once it has been spent', async () => {
@@ -592,13 +884,16 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
     const chip = (slots.entries('conversation.hero.agentPreset')[0]!
-      .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(SessionId('s1'))
+      .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(brandString<SessionId>('s1'))
 
     await chip.load()
     await chip.select('minimal')
     const spent = calls.filter(call => call === 'select:minimal').length
     sessions.notify()
     sessions.notify()
+
+    // Every later list movement would re-apply a stage that was not cleared,
+    // switching sessions the user never picked for.
     await Promise.resolve()
     expect(calls.filter(call => call === 'select:minimal')).toHaveLength(spent)
   })
@@ -625,7 +920,7 @@ describe('ui-agent-preset apply', () => {
       await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
       const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
         .inject as (sessionId?: SessionId) => AgentPresetSeatInjected & Record<string, unknown>
-      const chip = injectSeat(source === 'unbound' ? undefined : SessionId('s1'))
+      const chip = injectSeat(source === 'unbound' ? undefined : brandString<SessionId>('s1'))
       await chip.load()
       await chip.select(preset)
       await setDeveloperTools(false)
@@ -635,7 +930,7 @@ describe('ui-agent-preset apply', () => {
       expect(calls.filter(call => call.startsWith('select:'))).toEqual([])
 
       state.current = 's1'
-      const bound = injectSeat(SessionId('s1'))
+      const bound = injectSeat(brandString<SessionId>('s1'))
       sessions.notify()
       await bound.load()
       expect(calls.filter(call => call.startsWith('select:'))).toEqual([])
@@ -662,7 +957,7 @@ describe('ui-agent-preset apply', () => {
       b.ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       await b.ctx.plugin({ inject: [...inject], apply }).await()
       const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!
-        .inject as (sessionId: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(SessionId('s1'))
+        .inject as (sessionId: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(brandString<SessionId>('s1'))
       await chip.load()
       const selecting = chip.select('minimal')
       expect(chip.hooks.agentPresetSeat.getSnapshot().busy).toBe(true)
@@ -702,8 +997,11 @@ describe('ui-agent-preset apply', () => {
     declareRoot(b.slots)
     await b.ctx.plugin({ inject: [...inject], apply }).await()
     await vi.waitFor(() => { expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}']) })
+    const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+    await vi.waitFor(() => { expect(section.hooks.agentPresetSection.getSnapshot().rows.find(row => row.isDefault)?.id).toBe('standard') })
     await b.setDeveloperTools(true)
     expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}'])
+    expect(section.hooks.agentPresetSection.getSnapshot().rows.find(row => row.isDefault)?.id).toBe('standard')
     await b.ctx.fiber.dispose()
   })
 
@@ -716,8 +1014,11 @@ describe('ui-agent-preset apply', () => {
       b.ctx.provide('sessions', sessionsDouble(b.ctx, { byId: {} }) as never)
       declareRoot(b.slots)
       await b.ctx.plugin({ inject: [...inject], apply }).await()
+      const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+      await section.load()
       await Promise.resolve()
       expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual([])
+      expect(section.hooks.agentPresetSection.getSnapshot().rows.find(row => row.isDefault)?.id).toBe(id)
       await b.ctx.fiber.dispose()
     },
   )
@@ -749,6 +1050,8 @@ describe('ui-agent-preset apply', () => {
       .mockImplementationOnce(function (this: AgentPresetSectionController, shouldReset) {
         reconcile.mockRestore()
         const result = this.reconcileCodingTools(shouldReset)
+        // The real settings mirror publishes its already-answered read while
+        // the prior reconciliation's promise is settling.
         void result.then(() => { void b.setDeveloperTools(false).then(() => { disabled.resolve(undefined) }, disabled.reject) })
         return result
       })
@@ -777,7 +1080,7 @@ describe('ui-agent-preset apply', () => {
       }) as never)
       b.ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
       await b.ctx.plugin({ inject: [...inject], apply }).await()
-      const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!.inject as (id: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(SessionId('blank'))
+      const chip = (b.slots.entries('conversation.hero.agentPreset')[0]!.inject as (id: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(brandString<SessionId>('blank'))
       await chip.load()
       expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe(preset)
       await b.setDeveloperTools(false)
@@ -785,6 +1088,12 @@ describe('ui-agent-preset apply', () => {
       await chip.load()
       expect(b.calls.filter(call => call.startsWith('select:'))).toEqual([])
       expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe(preset)
+      if (blank) {
+        const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+        await section.makeDefault('cordis')
+        expect(b.calls.filter(call => call.startsWith('select:'))).toEqual(preset === 'cordis' ? [] : ['select:cordis'])
+        expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
+      }
       await b.ctx.fiber.dispose()
     },
   )
@@ -804,6 +1113,20 @@ describe('ui-agent-preset apply', () => {
     await b.ctx.fiber.dispose()
   })
 
+  it('exposes a refused correction without repeatedly writing the same default', async () => {
+    const b = await bench({ failSettingsUpdate: true, presets: ROSTER_MOVED.value.presets })
+    b.ctx.provide('sessions', sessionsDouble(b.ctx, { byId: {} }) as never)
+    declareRoot(b.slots)
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+    await b.setDeveloperTools(false)
+    await vi.waitFor(() => { expect(section.hooks.agentPresetSection.getSnapshot().error).toBe('settings write disconnected') })
+    expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}'])
+    expect(section.hooks.agentPresetSection.getSnapshot().rows.find(row => row.isDefault)?.id).toBe('minimal')
+    await b.ctx.fiber.dispose()
+  })
+
+
   it('loads the header label from the shared roster store', async () => {
     const { ctx, slots } = await bench()
     declareRoot(slots)
@@ -820,17 +1143,7 @@ describe('ui-agent-preset apply', () => {
     expect(label.hooks.agentPresets.getSnapshot().options).toEqual([{ id: 'standard' }])
   })
 
-  const creatorAction = (slots: SlotRegistry): CreatePluginMenuItemInjected => {
-    const entry = slots.entries('plugins.add.actions')[0]
-    if (entry?.inject === undefined) throw new Error('expected the Create plugin menu item')
-    const injected = entry.inject()
-    if (!isCreatePluginMenuItemInjected(injected)) {
-      throw new Error('expected the injected Create plugin actions')
-    }
-    return injected
-  }
-
-  it('stages the creator preset and starts a session from the action', async () => {
+  it('stages the creator preset and starts a session from the section', async () => {
     const { ctx, slots } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -839,16 +1152,23 @@ describe('ui-agent-preset apply', () => {
     const uiWorkspace = uiWorkspaceDouble()
     ctx.provide('uiWorkspace', uiWorkspace as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const action = creatorAction(slots)
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const seat = injectSeat()
 
-    action.startCreatorDraft()
+    await section.load()
+    section.startCreatorDraft?.()
 
+    // The pick is staged on the chip's own controller — the session the
+    // workspace start produces is what the stage lands on — and exactly one
+    // new-session flow began.
+    expect(section.startCreatorDraft).toBeDefined()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
     expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: { clearPreviousDraft: false, agentPreset: 'cordis' } }])
 
+    // A cross-screen stage carries the introduce cue; the chip acknowledges
+    // it once, and a repeat acknowledgement leaves the snapshot untouched.
     expect(seat.hooks.agentPresetSeat.getSnapshot().introduce).toBe(true)
     seat.introduced()
     const acknowledged = seat.hooks.agentPresetSeat.getSnapshot()
@@ -872,24 +1192,27 @@ describe('ui-agent-preset apply', () => {
     const uiWorkspace = uiWorkspaceDouble()
     ctx.provide('uiWorkspace', uiWorkspace as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const action = creatorAction(slots)
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
-    const seat = injectSeat(SessionId('s1'))
+    const seat = injectSeat(brandString<SessionId>('s1'))
 
     await seat.load()
-    action.startCreatorDraft()
+    await section.load()
+    section.startCreatorDraft?.()
     expect(uiWorkspace.starts).toEqual([{ workspaceId: undefined, options: { clearPreviousDraft: false, agentPreset: 'cordis' } }])
 
+    // Navigation opens another blank for Creator, so the Standard main blank is neither staged nor switched.
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
     sessions.notify()
     await Promise.resolve()
     expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('standard')
     expect(calls).not.toContain('select:cordis')
 
+    // A blank whose listed preset is already Creator is staged and follows its projection.
     state.byId.s1 = { id: 's1', blank: true, projectionValues: { agentPreset: 'cordis' } }
     sessions.notify()
-    action.startCreatorDraft()
+    section.startCreatorDraft?.()
     await vi.waitFor(() => { expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis') })
     expect(seat.hooks.agentPresetSeat.getSnapshot().introduce).toBe(true)
     expect(calls).not.toContain('select:cordis')
@@ -914,16 +1237,17 @@ describe('ui-agent-preset apply', () => {
     ctx.provide('sessions', sessions as never)
     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
-    const action = creatorAction(slots)
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
     const unboundSeat = injectSeat()
 
-    action.startCreatorDraft()
+    await section.load()
+    section.startCreatorDraft?.()
     state.current = 's1'
     state.byId['s1'] = { id: 's1', blank: true }
     sessions.notify()
-    const boundSeat = injectSeat(SessionId('s1'))
+    const boundSeat = injectSeat(brandString<SessionId>('s1'))
     const loading = boundSeat.load()
     await vi.waitFor(() => { expect(calls).toContain('select:cordis') })
     if (refused) selection.reject(new Error('Creator failed to mount'))
@@ -931,6 +1255,9 @@ describe('ui-agent-preset apply', () => {
     await loading
     await vi.waitFor(() => { expect(boundSeat.hooks.agentPresetSeat.getSnapshot().busy).toBe(false) })
 
+    // The chip mounts with the flow's session, so its roster load can land
+    // AFTER the stage was consumed; the session's own composition is what
+    // the display must keep — not the deployment default.
     state.byId['s1'] = {
       id: 's1', blank: true, projectionValues: { agentPreset: refused ? null : 'cordis' },
     }
@@ -946,15 +1273,17 @@ describe('ui-agent-preset apply', () => {
     conversation()
   })
 
-  it('offers no Creator action while the conversation scope is absent', async () => {
+  it('offers no creator draft while the conversation flow is absent', async () => {
     const { ctx, slots } = await bench()
     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
     declareRoot(slots)
 
     await ctx.plugin({ inject: [...inject], apply }).await()
 
-    expect(slots.entries('settings.section')).toEqual([])
-    expect(slots.entries('plugins.add.actions')).toEqual([])
+    // No conversation scope mounted: the face omits the affordance and the
+    // section hides its button rather than staging into nowhere.
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+    expect(section.startCreatorDraft).toBeUndefined()
   })
 })
 
@@ -992,7 +1321,7 @@ async function analyticsBench(
   await b.ctx.plugin({ inject: [...inject], apply }).await()
   const seat = (b.slots.entries('conversation.hero.agentPreset')[0]!.inject as
     (sessionId?: SessionId) => AgentPresetSeatInjected & Record<string, unknown>)(
-    bound === undefined ? undefined : SessionId('blank'))
+    bound === undefined ? undefined : brandString<SessionId>('blank'))
   await seat.load()
   return { ...b, seat, sessions, track }
 }
@@ -1093,6 +1422,17 @@ describe('agent preset switch analytics', () => {
     } finally { described.resolve(undefined); await b.ctx.fiber.dispose() }
   })
 
+  it('does not report a default change or its blank-Session synchronization', async () => {
+    const b = await analyticsBench({}, { preset: 'standard', blank: true })
+    try {
+      const section = (b.slots.entries('settings.section')[0]!.inject as
+        () => AgentPresetSectionInjected & Record<string, unknown>)()
+      await section.load()
+      await section.makeDefault('minimal')
+      expect(b.calls).toContain('select:minimal')
+      expect(b.track).not.toHaveBeenCalled()
+    } finally { await b.ctx.fiber.dispose() }
+  })
 })
 
 describe('AgentPresetSeatController reconciliation', () => {
@@ -1105,7 +1445,7 @@ describe('AgentPresetSeatController reconciliation', () => {
     const refusal = { ok: false as const, error: new RemoteError('gateway/internal', 'selection refused', {}) }
     type Outcome = { ok: true; value: string } | typeof refusal
     const requests: { preset: string; outcome: ReturnType<typeof Promise.withResolvers<Outcome>> }[] = []
-    const session = { id: SessionId('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
+    const session = { id: brandString<SessionId>('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
     const controller = new AgentPresetSeatController({
       ...developerTools(),
       remote: { agentPresets: { select: (_id: SessionId, preset: string) => {
@@ -1140,7 +1480,7 @@ describe('AgentPresetSeatController reconciliation', () => {
       ? firstReply.promise
       : Promise.resolve({ ok: true as const, value: preset }))
     const controller = new AgentPresetSeatController({ ...developerTools(), remote: { agentPresets: { select } } } as never,
-      () => ({ id: SessionId('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }))
+      () => ({ id: brandString<SessionId>('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }))
     const first = controller.select('minimal')
     controller.stage('cordis', true)
     await controller.apply()
@@ -1156,7 +1496,7 @@ describe('AgentPresetSeatController reconciliation', () => {
     const refusal = { ok: false as const, error: new RemoteError('gateway/internal', 'selection refused', {}) }
     type Outcome = { ok: true; value: string } | typeof refusal
     const requests: { preset: string; outcome: ReturnType<typeof Promise.withResolvers<Outcome>> }[] = []
-    const session = { id: SessionId('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
+    const session = { id: brandString<SessionId>('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
     const controller = new AgentPresetSeatController({
       ...developerTools(),
       remote: { agentPresets: { select: (_id: SessionId, preset: string) => {
@@ -1183,20 +1523,20 @@ describe('AgentPresetSeatController reconciliation', () => {
   it('does not apply a waiting Settings choice to a replacement binding', async () => {
     const reply = Promise.withResolvers<{ ok: true; value: string }>()
     const select = vi.fn(() => reply.promise)
-    let current = { id: SessionId('first'), blank: true, projectionValues: { agentPreset: 'standard' } }
+    let current = { id: brandString<SessionId>('first'), blank: true, projectionValues: { agentPreset: 'standard' } }
     const controller = new AgentPresetSeatController({ ...developerTools(), remote: { agentPresets: { select } } } as never, () => current)
     const first = controller.select('minimal')
     const settings = controller.syncBlankSession(current.id, 'cordis')
-    current = { ...current, id: SessionId('replacement') }
+    current = { ...current, id: brandString<SessionId>('replacement') }
     reply.resolve({ ok: true, value: 'minimal' })
     await Promise.all([first, settings])
     await controller.apply()
-    expect(select).toHaveBeenCalledExactlyOnceWith(SessionId('first'), 'minimal')
+    expect(select).toHaveBeenCalledExactlyOnceWith(brandString<SessionId>('first'), 'minimal')
   })
 
   it('does not capture a non-blank Session', () => {
     const controller = new AgentPresetSeatController({ ...developerTools() } as never, () => ({
-      id: SessionId('started'), blank: false,
+      id: brandString<SessionId>('started'), blank: false,
     }))
 
     expect(controller.blankSessionId()).toBeUndefined()
@@ -1205,7 +1545,7 @@ describe('AgentPresetSeatController reconciliation', () => {
   it('does not retarget a different blank Session after a Settings write', async () => {
     const select = vi.fn(() => Promise.resolve({ ok: true as const, value: 'minimal' }))
     let current = {
-      id: SessionId('first'), blank: true, projectionValues: { agentPreset: 'standard' },
+      id: brandString<SessionId>('first'), blank: true, projectionValues: { agentPreset: 'standard' },
     }
     const controller = new AgentPresetSeatController({
       ...developerTools(),
@@ -1214,7 +1554,7 @@ describe('AgentPresetSeatController reconciliation', () => {
     const captured = controller.blankSessionId()
     if (captured === undefined) throw new Error('expected a blank Session')
     current = {
-      id: SessionId('second'), blank: true, projectionValues: { agentPreset: 'standard' },
+      id: brandString<SessionId>('second'), blank: true, projectionValues: { agentPreset: 'standard' },
     }
 
     await controller.syncBlankSession(captured, 'minimal')
@@ -1237,7 +1577,7 @@ describe('AgentPresetSeatController reconciliation', () => {
     await controller.apply()
     expect(controller.store.getSnapshot().current).toBe('standard')
 
-    state.current = { id: SessionId('uncomposed'), blank: true }
+    state.current = { id: brandString<SessionId>('uncomposed'), blank: true }
     await controller.apply()
     expect(controller.store.getSnapshot().current).toBe('')
   })
@@ -1251,9 +1591,10 @@ describe('AgentPresetSeatController reconciliation', () => {
       ...developerTools(),
       remote: { agentPresets: {
         select,
+        composed: () => Promise.resolve({ ok: true, value: null }),
         list: () => Promise.resolve({ ok: true, value: { presets: [{ id: 'standard', isDefault: true }] } }),
       } },
-    } as never, () => ({ id: SessionId('uncomposed'), blank: true }))
+    } as never, () => ({ id: brandString<SessionId>('uncomposed'), blank: true }))
 
     await controller.select('minimal')
 
@@ -1282,7 +1623,7 @@ describe('AgentPresetSeatController reconciliation', () => {
           }),
         },
       },
-    } as never, () => ({ id: SessionId('uncomposed'), blank: true }))
+    } as never, () => ({ id: brandString<SessionId>('uncomposed'), blank: true }))
 
     // The surface reporting this names the preset itself, so carrying the
     // roster's own "preset X failed to mount" frame would say it twice.
@@ -1302,10 +1643,148 @@ describe('AgentPresetSeatController reconciliation', () => {
   })
 })
 
+describe('AgentPresetSeatController on a started Session', () => {
+  type StartedView = { id: SessionId; blank: false; projectionValues: { agentPreset?: string | null; agentPresetSelectable?: boolean } }
+  const imported: StartedView = { id: brandString<SessionId>('imported'), blank: false, projectionValues: { agentPreset: null, agentPresetSelectable: true } }
+
+  type ComposedReply = { ok: true; value: string | null } | { ok: false; error: RemoteError }
+
+  function seatOver(current: () => StartedView | undefined, composed: () => Promise<ComposedReply>) {
+    const select = vi.fn((_id: SessionId, preset: string) => Promise.resolve({ ok: true as const, value: preset }))
+    const controller = new AgentPresetSeatController({
+      ...developerTools(),
+      remote: { agentPresets: { select, composed, list: () => Promise.resolve(ROSTER_MOVED) } },
+    } as never, current)
+    return { controller, select }
+  }
+
+  it('shows the composed preset rather than the default while the log records none', async () => {
+    const { controller } = seatOver(() => imported, () => Promise.resolve({ ok: true, value: 'standard' }))
+
+    await controller.load()
+
+    // ROSTER_MOVED names `minimal` the default; the Agent was composed before that change.
+    expect(controller.store.getSnapshot().current).toBe('standard')
+  })
+
+  it('selects without staging, and keeps the pick shown until the log records it', async () => {
+    let current: StartedView | undefined = imported
+    const { controller, select } = seatOver(() => current, () => Promise.resolve({ ok: true, value: 'minimal' }))
+    await controller.load()
+
+    await expect(controller.select('standard')).resolves.toEqual({ kind: 'applied' })
+    expect(select).toHaveBeenCalledExactlyOnceWith(imported.id, 'standard')
+    await expect(controller.apply()).resolves.toEqual({ kind: 'unchanged' })
+    expect(controller.store.getSnapshot().current).toBe('standard')
+
+    // Nothing was staged, so a Session-less chip shows the default (`minimal`) next.
+    current = undefined
+    await controller.apply()
+    expect(controller.store.getSnapshot().current).toBe('minimal')
+    expect(select).toHaveBeenCalledOnce()
+  })
+
+  it('publishes only the newest of two overlapping roster reads', async () => {
+    const replies = [Promise.withResolvers<ComposedReply>(), Promise.withResolvers<ComposedReply>()]
+    let reads = 0
+    const { controller } = seatOver(() => imported, () => replies[reads++]!.promise)
+    const first = controller.load()
+    await vi.waitFor(() => { expect(reads).toBe(1) })
+    const second = controller.load()
+    await vi.waitFor(() => { expect(reads).toBe(2) })
+
+    replies[1]!.resolve({ ok: true, value: 'minimal' })
+    await second
+    replies[0]!.resolve({ ok: true, value: 'standard' })
+    await first
+
+    expect(controller.store.getSnapshot().current).toBe('minimal')
+  })
+
+  it('leaves a repeated pick and a Session whose preset is fixed unchanged', async () => {
+    let current: StartedView = imported
+    const { controller, select } = seatOver(() => current, () => Promise.resolve({ ok: true, value: 'standard' }))
+    await controller.load()
+
+    await expect(controller.select('standard')).resolves.toEqual({ kind: 'unchanged' })
+    current = { ...imported, projectionValues: { agentPreset: 'standard', agentPresetSelectable: false } }
+    await expect(controller.select('minimal')).resolves.toEqual({ kind: 'unchanged' })
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('never hands the next session\'s stage to a started Session', async () => {
+    const view: { current: StartedView | undefined } = { current: undefined }
+    const { controller, select } = seatOver(() => view.current, () => Promise.resolve({ ok: true, value: 'standard' }))
+    await expect(controller.select('minimal')).resolves.toEqual({ kind: 'staged' })
+
+    view.current = imported
+    await expect(controller.apply()).resolves.toEqual({ kind: 'unchanged' })
+
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'answers that no preset composes the Agent', composed: () => Promise.resolve({ ok: true as const, value: null }) },
+    { name: 'refuses the read', composed: () => Promise.resolve({ ok: false as const, error: new RemoteError('gateway/internal', 'read refused', {}) }) },
+    { name: 'is unreachable', composed: () => Promise.reject(new Error('connection lost')) },
+  ])('shows no preset when the Host $name', async ({ composed }) => {
+    const { controller } = seatOver(() => imported, composed)
+
+    await controller.load()
+
+    expect(controller.store.getSnapshot()).toMatchObject({ current: '', error: null })
+  })
+
+  it('restores the composed preset after a refused selection', async () => {
+    const controller = new AgentPresetSeatController({
+      ...developerTools(),
+      remote: { agentPresets: {
+        select: () => Promise.resolve({ ok: false as const, error: new RemoteError('agent-preset/locked', 'This session has already started', {
+          sessionId: imported.id, agentPreset: 'minimal',
+        }) }),
+        composed: () => Promise.resolve({ ok: true, value: 'standard' }),
+        list: () => Promise.resolve(ROSTER_MOVED),
+      } },
+    } as never, () => imported)
+    await controller.load()
+
+    await expect(controller.select('minimal')).resolves.toEqual({ kind: 'refused', reason: 'This session has already started' })
+
+    expect(controller.store.getSnapshot()).toMatchObject({ current: 'standard', busy: false, error: { preset: { id: 'minimal' } } })
+  })
+
+  it('keeps a refusal that arrives while a reload waits for the composed preset', async () => {
+    const reply = Promise.withResolvers<ComposedReply>()
+    let reads = 0
+    const controller = new AgentPresetSeatController({
+      ...developerTools(),
+      remote: { agentPresets: {
+        select: () => Promise.resolve({ ok: false as const, error: new RemoteError('agent-preset/locked', 'This session has already started', {
+          sessionId: imported.id, agentPreset: 'minimal',
+        }) }),
+        composed: () => (reads++ === 0 ? Promise.resolve({ ok: true as const, value: 'standard' }) : reply.promise),
+        list: () => Promise.resolve(ROSTER_MOVED),
+      } },
+    } as never, () => imported)
+    await controller.load()
+    // A settings update or a reconnect reloads every chip; this reload waits for the composed preset.
+    const reload = controller.load()
+    await vi.waitFor(() => { expect(reads).toBe(2) })
+
+    await controller.select('minimal')
+    const refusal = controller.store.getSnapshot().error
+    expect(controller.store.getSnapshot()).toMatchObject({ current: 'standard', error: { preset: { id: 'minimal' } } })
+    reply.resolve({ ok: true, value: 'standard' })
+    await reload
+
+    expect(controller.store.getSnapshot().error).toBe(refusal)
+  })
+})
+
 describe('AgentPresetSeatController apply outcomes', () => {
   type SessionView = { id: SessionId; blank: boolean; projectionValues?: { agentPreset?: string } }
   type SelectReply = { ok: true; value: string } | { ok: false; error: RemoteError }
-  const blankStandard: SessionView = { id: SessionId('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
+  const blankStandard: SessionView = { id: brandString<SessionId>('blank'), blank: true, projectionValues: { agentPreset: 'standard' } }
 
   function seatOver(current: () => SessionView | undefined, reply?: (preset: string) => Promise<SelectReply>) {
     const select = vi.fn((_id: SessionId, preset: string) => reply?.(preset) ?? Promise.resolve({ ok: true as const, value: preset }))
@@ -1334,7 +1813,7 @@ describe('AgentPresetSeatController apply outcomes', () => {
     let current: SessionView = session
     const { controller, select } = seatOver(() => current)
     await expect(controller.select(pick)).resolves.toEqual({ kind: 'unchanged' })
-    current = { ...blankStandard, id: SessionId('next') }
+    current = { ...blankStandard, id: brandString<SessionId>('next') }
     await expect(controller.apply()).resolves.toEqual({ kind: 'unchanged' })
     expect(select).not.toHaveBeenCalled()
   })
@@ -1342,7 +1821,7 @@ describe('AgentPresetSeatController apply outcomes', () => {
   it('is applied only when the Host commits the staged preset', async () => {
     const { controller, select } = seatOver(() => blankStandard)
     await expect(controller.select('minimal')).resolves.toEqual({ kind: 'applied' })
-    expect(select).toHaveBeenCalledExactlyOnceWith(SessionId('blank'), 'minimal')
+    expect(select).toHaveBeenCalledExactlyOnceWith(brandString<SessionId>('blank'), 'minimal')
     expect(controller.store.getSnapshot()).toMatchObject({ current: 'minimal', busy: false, error: null })
   })
 

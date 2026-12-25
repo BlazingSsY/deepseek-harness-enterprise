@@ -8,14 +8,13 @@ import { FiberState, type Context, type Plugin } from '@deepseek-ai/cordis'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
 import {
   boot, createRuntimeResolution, initProfile, loadProfileDirectory, PluginPackages, ProfileRuntimeResolution,
-  readProfileManifest, readProfilePatches, readSystemPolicy, type ProfileContext, type SystemPolicy,
+  readProfileManifest, readProfilePatches, type ProfileContext,
   ResolutionRestartRequired,
 } from '@deepseek-ai/dsh-app-boot'
 import Hmr from '@deepseek-ai/dsh-hmr'
 import type { ChokidarOptions } from 'chokidar'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import PluginManager, { type PluginInstallRequestId } from '../src/index.ts'
-import { pluginEntryId } from '@deepseek-ai/dsh-host-plugin-inventory'
 import * as operations from '../src/operations.ts'
 
 // Changes in these cases come only from GUI operations, never from file notifications.
@@ -82,13 +81,7 @@ function installOtherBundle(dir: string, shared = false): void {
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
 }
 
-async function fixture(options: {
-  live?: boolean
-  installed?: boolean
-  enabled?: boolean
-  shared?: boolean
-  systemPolicy?: SystemPolicy
-} = {}) {
+async function fixture(options: { live?: boolean; installed?: boolean; enabled?: boolean; shared?: boolean } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'manager-package-reload-')))
   let owner: Context | undefined
   onTestFinished(async () => {
@@ -105,21 +98,10 @@ async function fixture(options: {
   writeFileSync(join(core, 'package.json'), JSON.stringify({
     name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
   }))
-  const coreInsert: Record<string, unknown>[] = [
+  writeFileSync(join(core, 'cordis.patch.yml'), JSON.stringify([{ insert: [
     { id: 'manager', name: 'cordis:manager' },
     { id: 'sibling', name: './sibling.mjs' },
-  ]
-  if (options.systemPolicy !== undefined) {
-    // B1: the required system-prompt registry row must stay staged in every composition.
-    coreInsert.push({ id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' })
-    const systemPromptDir = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
-    mkdirSync(systemPromptDir, { recursive: true })
-    writeFileSync(join(systemPromptDir, 'package.json'), JSON.stringify({
-      name: '@deepseek-ai/dsh-system-prompt', version: '1.0.0', type: 'module', exports: './index.mjs',
-    }))
-    writeFileSync(join(systemPromptDir, 'index.mjs'), 'export function apply(ctx) { ctx.provide("systemPromptProbe", true) }\n')
-  }
-  writeFileSync(join(core, 'cordis.patch.yml'), JSON.stringify([{ insert: coreInsert }]))
+  ] }]))
   writeFileSync(join(core, 'sibling.mjs'), `
 export function apply(ctx) {
   ctx.get('packageReloadTrace').push('start:sibling');
@@ -141,15 +123,13 @@ export function apply(ctx) {
   const loaded = loadProfileDirectory('test', dir, installAnchor)
   const profile: ProfileContext = {
     name: 'test', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor, cwd: home, home,
-    startedBundles: loaded.layers.map(layer => layer.packageName), overlays: [], telemetryDisabledEnv: undefined,
-    ...(options.systemPolicy === undefined ? {} : { systemPolicy: options.systemPolicy }),
+    startedBundles: loaded.layers.map(layer => layer.packageName), overlayPaths: [], telemetryDisabledEnv: undefined,
   }
   const resolution = await createRuntimeResolution({ installAnchor, profile: loaded, home })
   const trace: string[] = []
   const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), async (host) => {
     owner = host
     host.provide('profileContext', profile)
-    if (options.systemPolicy !== undefined) host.provide('systemPolicy', options.systemPolicy)
     host.provide('appReady', { onReady(listener) { listener(); return () => {} } })
     host.provide('packageReloadTrace', trace)
     host.loader.builtins.manager = PluginManager
@@ -669,92 +649,4 @@ it('reports restart-required when a reinstallation cannot compare the loaded mod
   expect(result).toMatchObject({ application: 'restart-required', restartReason: 'module-comparison' })
   expect(ctx.get('addonVersion')).toBe(2)
   expect(warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'ENOTDIR' }))
-})
-
-it('app-boot-T50 keeps policy-locked plugins disabled while applying unlocked plugin toggles during concurrent HMR reconciliation', async () => {
-  const policyDir = mkdtempSync(join(tmpdir(), 'package-reload-policy-'))
-  onTestFinished(() => { rmSync(policyDir, { recursive: true, force: true }) })
-  const embeddedPath = join(policyDir, 'default-policy.yml')
-  writeFileSync(embeddedPath, [
-    '- id: deepseek-account',
-    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
-    '  disabled: true',
-    '',
-  ].join('\n'))
-  const systemPolicy = readSystemPolicy({ embeddedPath, overridePath: join(policyDir, 'missing-override.yml') })
-
-  const { ctx, dir, trace, manager } = await fixture({ systemPolicy })
-  mockPnpm(dir, trace, () => {
-    const bundleDir = join(dir, 'node_modules', 'addon')
-    const accountDir = join(bundleDir, 'node_modules', '@deepseek-ai', 'dsh-deepseek-account-platform')
-    const ordinaryDir = join(bundleDir, 'node_modules', 'ordinary-plugin')
-    mkdirSync(accountDir, { recursive: true })
-    mkdirSync(ordinaryDir, { recursive: true })
-    writeFileSync(join(bundleDir, 'package.json'), JSON.stringify({
-      name: 'addon', version: '1.0.0', type: 'module',
-      dependencies: {
-        '@deepseek-ai/dsh-deepseek-account-platform': '1.0.0',
-        'ordinary-plugin': '1.0.0',
-      },
-      dsh: { bundle: { patch: './cordis.patch.yml' } },
-    }))
-    writeFileSync(join(bundleDir, 'cordis.patch.yml'), JSON.stringify([
-      { insert: [
-        { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
-        { id: 'ordinary', name: 'ordinary-plugin', disabled: true },
-      ] },
-    ]))
-    writeFileSync(join(accountDir, 'package.json'), JSON.stringify({
-      name: '@deepseek-ai/dsh-deepseek-account-platform', version: '1.0.0', type: 'module', exports: './plugin.mjs',
-    }))
-    writeFileSync(join(accountDir, 'plugin.mjs'), [
-      'export function apply(ctx) {',
-      '  ctx.get("packageReloadTrace").push("start:deepseek-account");',
-      '  ctx.provide("deepseekAccountProbe", true);',
-      '}',
-      '',
-    ].join('\n'))
-    writeFileSync(join(ordinaryDir, 'package.json'), JSON.stringify({
-      name: 'ordinary-plugin', version: '1.0.0', type: 'module', exports: './plugin.mjs',
-    }))
-    writeFileSync(join(ordinaryDir, 'plugin.mjs'), [
-      'export function apply(ctx) {',
-      '  ctx.get("packageReloadTrace").push("start:ordinary");',
-      '  ctx.provide("ordinaryProbe", true);',
-      '}',
-      '',
-    ].join('\n'))
-    const manifest = readProfileManifest('test', dir)
-    manifest.dependencies = { ...manifest.dependencies, addon: '1.0.0' }
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  })
-
-  expect(await manager.installBundle('addon', { enabled: true })).toMatchObject({ application: 'applied', changed: true })
-  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
-  expect(ctx.get('ordinaryProbe')).toBeUndefined()
-
-  const [toggleResult, reconcileResult] = await Promise.all([
-    manager.setPluginEnabled(pluginEntryId('include:ordinary'), true),
-    ctx.hmr.runExclusive(() => ctx.hmr.reconcileProfile()),
-  ])
-  expect(toggleResult).toMatchObject({ changed: true, application: 'applied' })
-  expect(reconcileResult.warnings).toEqual([])
-  expect(ctx.get('ordinaryProbe')).toBe(true)
-  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
-  expect(trace).toContain('start:ordinary')
-  expect(trace).not.toContain('start:deepseek-account')
-
-  const rows = await manager.listPlugins()
-  expect(rows.find(row => row.entryId === 'include:ordinary')).toMatchObject({ enabled: true })
-  expect(rows.find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
-    enabled: false,
-    readOnlyReason: 'policy-locked',
-  })
-  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
-    changed: false,
-    application: 'failed',
-    error: { code: 'policy-locked' },
-  })
-  expect(ctx.get('ordinaryProbe')).toBe(true)
-  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
 })

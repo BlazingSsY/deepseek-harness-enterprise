@@ -17,6 +17,7 @@ function row(overrides: Partial<ProviderRow> = {}): ProviderRow {
     },
     configured: true,
     removable: false,
+    adapterNs: 'llm-deepseek',
     apiKeyEnv: 'DEEPSEEK_API_KEY',
     credential: missingCredential,
     ...overrides,
@@ -35,6 +36,7 @@ function otherRow(overrides: Partial<ProviderRow> = {}): ProviderRow {
     },
     configured: true,
     removable: true,
+    adapterNs: 'llm-pi-ai',
     apiKeyEnv: 'HFAI_API_KEY',
     credential: { configured: true, source: 'file', writable: true },
     ...overrides,
@@ -47,8 +49,6 @@ function state(overrides: Partial<ModelsSettingsState> = {}): ModelsSettingsStat
     error: null,
     credentialError: null,
     writable: true,
-    enterpriseMode: false,
-    enterpriseCatalog: null,
     rows: [row()],
     namespaces: new Map(),
     ...overrides,
@@ -65,14 +65,6 @@ describe('providerUsable', () => {
 
   it('treats a reference-free registered route as provider-native authentication', () => {
     expect(providerUsable(otherRow({ apiKeyEnv: undefined, credential: undefined }))).toBe(true)
-  })
-
-  it('treats a declared custom route as usable even without a stored key', () => {
-    const declared = otherRow({
-      entry: { ...otherRow().entry, declared: true },
-      credential: missingCredential,
-    })
-    expect(providerUsable(declared)).toBe(true)
   })
 })
 

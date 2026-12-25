@@ -241,17 +241,6 @@ describe('worktree-local Lefthook installer', { timeout: 90_000 }, () => {
     })
   }
 
-  it('ignores AppleDouble files beside registered worktree directories', async () => {
-    const fixture = createFixture()
-    const metadata = join(commonDirectory(fixture), 'worktrees', '._linked')
-    write(metadata, 'AppleDouble metadata\n')
-    const result = await runInstaller(fixture, fixture.linked)
-    expect(result.status, result.stderr).toBe(0)
-    expect(readFileSync(metadata, 'utf8')).toBe('AppleDouble metadata\n')
-    expect(readFileSync(join(hooksPath(fixture, fixture.linked), 'pre-push'), 'utf8'))
-      .toContain('# config=linked-worktree-config')
-  })
-
   it('isolates main and linked worktrees without changing legacy common hooks', async () => {
     const fixture = createFixture()
     const common = commonDirectory(fixture)

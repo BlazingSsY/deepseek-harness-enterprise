@@ -12,10 +12,7 @@
  * strings, and it models global+shadow named registries — this is a
  * per-session singleton with no global layer to merge.
  */
-import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -38,7 +35,7 @@ interface LiveState {
 
 /** The `ctx.modelDirectories` session model-selection service. */
 export class ModelDirectoryResolver extends Service {
-  static inject = ['sessions', 'remote', 'remote.session']
+  static inject = ['sessions', 'remote', 'remote.session', 'remote.models', 'remote.subagents']
 
   private readonly live: LiveState = { directories: new WeakMapWithValues() }
   private readonly catalog: ModelCatalogDirectory
@@ -51,49 +48,14 @@ export class ModelDirectoryResolver extends Service {
     this.catalog = new ModelCatalogDirectory(ctx)
     void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
     ctx.on('connection/reset', () => {
-      const previous = this.catalog.store.getSnapshot()
       this.catalog.resetGeneration()
-      if (
-        this.catalog.hasIntranetRemote()
-        && (
-          previous.status === 'error'
-          || previous.value === null
-          || previous.value.groups.length === 0
-          || (previous.value.catalogStatus !== undefined && previous.value.catalogStatus !== 'ok')
-        )
-      ) {
-        void this.catalog.refreshIntranet().catch(() => undefined)
-      }
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
-    ctx.remote.$on('llm/adapters-updated', () => { void this.catalog.refresh().catch(() => undefined) })
-    ctx.remote.$on('llm/models-updated', () => { void this.catalog.refresh().catch(() => undefined) })
-    ctx.remote.$on('settings/document-updated', () => { void this.catalog.refresh().catch(() => undefined) })
-    ctx.remote.$on('credentials/record-updated', () => { void this.catalog.refresh().catch(() => undefined) })
-    ctx.remote.$on('credentials/reference-updated', () => { void this.catalog.refresh().catch(() => undefined) })
-    ctx.remote.$on('enterprise-identity/signed-out', () => {
-      for (const directory of this.live.directories.values) directory.resetEnterpriseState()
-      this.catalog.resetGeneration()
-    })
-    ctx.on('locale/change', () => {
-      for (const directory of this.live.directories.values) directory.refreshLocale()
-    })
-  }
-
-  /**
-   * Read the latest Host-reported intranet catalog status when loaded.
-   * @returns the intranet synchronization status, or undefined before load or outside enterprise mode.
-   */
-  catalogStatus(): ModelCatalog['catalogStatus'] | undefined {
-    return this.catalog.store.getSnapshot().value?.catalogStatus
-  }
-
-  /**
-   * Trigger a manual intranet model refresh (when mounted) and update the shared catalog.
-   * @returns settles after the shared catalog reflects the refresh outcome.
-   */
-  refresh(): Promise<void> {
-    return this.catalog.refreshIntranet()
+    ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('llm/models-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('settings/document-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('credentials/record-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('credentials/reference-updated', () => { this.catalog.refresh() })
   }
 
   /**
@@ -111,16 +73,21 @@ export class ModelDirectoryResolver extends Service {
     if (binding === undefined) throw new Error(`ui-model-selection: session "${String(sessionId)}" resolved no binding`)
     const existing = live.directories.get(binding)
     if (existing !== undefined) return existing
-    const t = this.ctx.get('locale')?.bind('model')
     const directory = new ModelDirectory(
-      this.ctx.remote.session,
+      (selection) => {
+        const address = sessions.subagentAddress(sessionId)
+        return address === undefined
+          ? this.ctx.remote.session.selectModel({ sessionId, ...selection })
+          : this.ctx.remote.subagents.selectModelByUser({
+            childSessionId: sessionId, ...selection,
+          })
+      },
       sessionId,
-      () => sessions.subagentAddress(sessionId) === undefined,
+      () => sessions.subagentAddress(sessionId),
       this.catalog,
       binding.session.projections.faceOf('modelSelection'),
       () => binding.session.getSnapshot().blank,
       (name, attributes) => this.ctx.get('productAnalytics')?.track(name, attributes),
-      t === undefined ? undefined : model => t('notice.modelUnavailable', { model }),
     )
     live.directories.set(binding, directory)
     actx.effect(() => () => {

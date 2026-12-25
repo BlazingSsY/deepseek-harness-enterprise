@@ -1,2 +1,0 @@
-[已脱敏]/.config/@deepseek-ai/dsh-desktop/logs
-[已脱敏]/.config/DeepSeek Harness/logs

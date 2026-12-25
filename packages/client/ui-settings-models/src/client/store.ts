@@ -9,38 +9,49 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {
-  CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, ModelCatalog, SettingsNamespaceView,
+  CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 
-type IntranetModelsRemote = Partial<Pick<ClientContext['remote'], 'intranetModels'>>['intranetModels']
+/** Row id of the pi-ai adapter, whose `providers` dict holds the pi-ai routes that the page adds and edits. */
+export const PI_AI_ADAPTER_NS = 'llm-pi-ai'
 
-interface OptionalIntranetContext {
-  get?(name: 'remote.intranetModels'): IntranetModelsRemote
-  reflect?: Pick<ClientContext['reflect'], 'props'>
-  remote: Partial<Pick<ClientContext['remote'], 'intranetModels'>>
+/**
+ * Path of a route's profile in the pi-ai adapter's own form. Any route key
+ * walks a dict schema to the same profile node, so the path names one that
+ * cannot collide with a configured route.
+ */
+export const PI_AI_PROFILE_PATH: readonly string[] = ['providers', '\u0000probe']
+
+/** Field names of an object form node, in a fixed order. */
+function fieldsOf(node: unknown): string {
+  return Object.keys((node as { dict?: Record<string, unknown> } | undefined)?.dict ?? {}).toSorted().join('\n')
 }
 
 /**
- * Resolve the optional intranet models remote without requiring it in inject.
- * @param ctx - calling plugin context, which may provide the dotted service.
- * @returns the intranet models remote when mounted or present on a legacy mock.
+ * The namespace of the adapter that serves the routes of one settings
+ * namespace: it selects the editor layout, keys the provider-card extension
+ * seat, and is the namespace model discovery answers under. A namespace whose
+ * whole form is the pi-ai adapter's profile form is a pi-ai provider row, a
+ * plugin row beside the adapter's; every other route is configured in its
+ * adapter's own row.
+ * @param namespace - the view of the namespace that holds a route's profile.
+ * @param piAi - the pi-ai adapter's namespace view, when it is mounted.
+ * @param schema - settings schema operations.
+ * @returns the serving adapter's namespace.
  */
-function resolveIntranetModels(ctx: OptionalIntranetContext): IntranetModelsRemote {
-  const provided = ctx.get?.('remote.intranetModels')
-  if (provided !== undefined) return provided
-  if (ctx.reflect?.props['remote.intranetModels'] !== undefined) return undefined
-  return ctx.remote.intranetModels
+export function adapterNsOf(
+  namespace: SettingsNamespaceView,
+  piAi: SettingsNamespaceView | undefined,
+  schema: SettingsSchemaOperations,
+): string {
+  if (piAi === undefined || namespace.ns === piAi.ns) return namespace.ns
+  const profile = fieldsOf(schema.nodeAtPath(schema.rehydrate(piAi.schema), PI_AI_PROFILE_PATH))
+  return profile.length > 0 && fieldsOf(schema.rehydrate(namespace.schema)) === profile ? piAi.ns : namespace.ns
 }
-
-/**
- * Any route key walks a dict schema to the same profile node, so the lookup
- * names one that cannot collide with a configured route.
- */
-const PROBE_ROUTE = '\u0000probe'
 
 /** One provider row after joining the configurable directory with live routes. */
 export interface ProviderDirectoryEntry {
@@ -90,7 +101,7 @@ export function joinProviderDirectory(
       active: true,
     })
   }
-  return [...rows].sort((left, right) =>
+  return rows.toSorted((left, right) =>
     (left.provider === 'deepseek-account' ? 0 : left.provider === 'deepseek-official' ? 1 : 2)
       - (right.provider === 'deepseek-account' ? 0 : right.provider === 'deepseek-official' ? 1 : 2))
 }
@@ -105,6 +116,8 @@ export interface ProviderRow {
   configured: boolean
   /** Whether the user layer alone carries the profile (removal restores the base). */
   removable: boolean
+  /** Namespace of the adapter that serves the route (see {@link adapterNsOf}). */
+  adapterNs: string
   /** The credential reference the resolved profile names, when one does. */
   apiKeyEnv: string | undefined
   /** Credential state for {@link apiKeyEnv}, once described. */
@@ -129,10 +142,6 @@ export interface ModelsSettingsState {
   credentialError: string | null
   /** Whether the settings provider accepts writes. */
   writable: boolean
-  /** Whether the deployment runs in read-only enterprise intranet mode. */
-  enterpriseMode: boolean
-  /** Host-provided model catalog snapshot when running in enterprise mode. */
-  enterpriseCatalog: ModelCatalog | null
   /** Every configurable provider joined with its configured/credential state. */
   rows: readonly ProviderRow[]
   /** Namespace views by ns, for the editor's schema/layers/secrets. */
@@ -151,54 +160,44 @@ export function deriveKeyRef(provider: string): string {
 }
 
 /**
- * Whether a URL string is an absolute HTTPS endpoint.
- * @param value - URL string to parse and classify.
- * @returns true when the URL parses with the HTTPS protocol.
- */
-export function isHttpsUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-/**
  * The wire protocols a hand-declared route may name, read out of the owning
  * namespace's own schema. This stays a schema read rather than a wire field so
  * the choices the page offers cannot drift from the ones the adapter accepts:
  * both come from the same `Config`.
- * @param namespace - the namespace view whose schema declares the profile shape.
+ * @param namespace - the namespace view whose schema declares the profile fields.
+ * @param path - path from the namespace's root to the profile.
  * @param schema - settings schema operations.
  * @returns the protocol identifiers, or an empty list when the schema has none.
  */
 export function protocolChoices(
   namespace: SettingsNamespaceView | undefined,
+  path: readonly string[],
   schema: SettingsSchemaOperations,
 ): string[] {
   if (namespace === undefined) return []
-  const node = schema.nodeAtPath(schema.rehydrate(namespace.schema), ['providers', PROBE_ROUTE, 'api'])
+  const node = schema.nodeAtPath(schema.rehydrate(namespace.schema), [...path, 'api'])
   const list = (node as { type?: string; list?: readonly { value?: unknown }[] } | undefined)
   if (list?.type !== 'union' || list.list === undefined) return []
   return list.list.map(entry => entry.value).filter((value): value is string => typeof value === 'string')
 }
 
 /**
- * The reasoning levels a hand-declared route's models may declare, read out of
+ * The reasoning levels a pi-ai route's models may declare, read out of
  * the owning namespace's own schema for the same reason as
  * {@link protocolChoices}: the levels the page offers and the keys the
  * adapter accepts in `reasoningEfforts` come from the same `Config`.
- * @param namespace - the namespace view whose schema declares the profile shape.
+ * @param namespace - the namespace view whose schema declares the profile fields.
+ * @param path - path from the namespace's root to the profile.
  * @param schema - settings schema operations.
  * @returns the levels in the schema's escalation order, or an empty list when the schema has none.
  */
 export function reasoningLevelChoices(
   namespace: SettingsNamespaceView | undefined,
+  path: readonly string[],
   schema: SettingsSchemaOperations,
 ): string[] {
   if (namespace === undefined) return []
-  const path = ['providers', PROBE_ROUTE, 'models', '0', 'reasoningEfforts']
-  const node = schema.nodeAtPath(schema.rehydrate(namespace.schema), path)
+  const node = schema.nodeAtPath(schema.rehydrate(namespace.schema), [...path, 'models', '0', 'reasoningEfforts'])
   // `false | { [level]: value }`: the dict branch's key schema lists the levels.
   const branches = (node as { list?: readonly { type?: string; sKey?: unknown }[] } | undefined)?.list ?? []
   const keys = branches.find(branch => branch.type === 'dict')?.sKey as { list?: readonly { value?: unknown }[] } | undefined
@@ -221,7 +220,9 @@ function apiKeyEnvOf(
 /** The models settings page controller (one per settings surface). */
 export class ModelsSettingsStore {
   /** The snapshot the section renders from (uSES-safe store). */
-  readonly store: SnapshotStore<ModelsSettingsState>
+  readonly store: SnapshotStore<ModelsSettingsState> = createSnapshotStore<ModelsSettingsState>({
+    status: 'idle', error: null, credentialError: null, writable: false, rows: [], namespaces: new Map(),
+  })
 
   /** Latest load wins; an older response never overwrites a newer one. */
   private generation = 0
@@ -233,25 +234,12 @@ export class ModelsSettingsStore {
    * `remote.credentials` namespaces carry the directory and credential reads.
    * @param schema - settings-owned schema and immutable path operations.
    * @param describeFace - the shared mirror's describe face (namespace views and writability).
-   * @param enterpriseMode - whether the deployment runs in read-only enterprise intranet mode.
    */
   constructor(
     private readonly ctx: ClientContext,
     private readonly schema: SettingsSchemaOperations,
     private readonly describeFace: SettingsDescribeFace,
-    private readonly enterpriseMode = false,
-  ) {
-    this.store = createSnapshotStore<ModelsSettingsState>({
-      status: 'idle',
-      error: null,
-      credentialError: null,
-      writable: false,
-      enterpriseMode,
-      enterpriseCatalog: null,
-      rows: [],
-      namespaces: new Map(),
-    })
-  }
+  ) {}
 
   /**
    * Refresh the whole page snapshot: the provider directory and the mirror's
@@ -274,42 +262,15 @@ export class ModelsSettingsStore {
     return pending.promise
   }
 
-  /**
-   * Retry the enterprise catalog: ask the Host to re-fetch the intranet gateway's model
-   * list, then reload the session catalog either way. Non-enterprise mode reloads only.
-   * @returns resolution after the current snapshot is published.
-   */
-  async retryEnterpriseCatalog(): Promise<void> {
-    if (this.enterpriseMode) {
-      const intranetModels = resolveIntranetModels(this.ctx)
-      if (intranetModels !== undefined) {
-        try {
-          await intranetModels.refresh()
-        } catch {
-          /* 刷新失败仍继续重拉当前目录以呈现准确状态 */
-        }
-      }
-    }
-    await this.load()
-  }
-
   /** Publish one joined answer; stale answers leave the current refresh in charge. */
   private async read(generation: number): Promise<void> {
     this.store.update((s) => { s.status = 'loading'; s.error = null })
-    const enterpriseCatalogPromise = this.enterpriseMode ? this.ctx.remote.session.modelCatalog() : undefined
     const [registered, declared] = await Promise.all([
       this.ctx.remote.llm.listProviders(),
       this.ctx.remote.llm.listConfigurableProviders(),
       this.describeFace.ensure(),
     ])
     if (generation !== this.generation) return
-    let enterpriseCatalog: ModelCatalog | undefined
-    if (enterpriseCatalogPromise !== undefined) {
-      const catalog = await enterpriseCatalogPromise
-      if (generation !== this.generation) return
-      if (!catalog.ok) { this.failLoad(catalog.error.message); return }
-      enterpriseCatalog = catalog.value
-    }
     if (!registered.ok) { this.failLoad(registered.error.message); return }
     if (!declared.ok) { this.failLoad(declared.error.message); return }
     const mirrored = this.describeFace.getSnapshot()
@@ -335,14 +296,13 @@ export class ModelsSettingsStore {
         entry,
         configured,
         removable,
+        adapterNs: namespace === undefined ? entry.settingsNs : adapterNsOf(namespace, namespaces.get(PI_AI_ADAPTER_NS), this.schema),
         apiKeyEnv: entry.provider === 'deepseek-account' ? undefined : apiKeyEnvOf(namespace, entry.settingsPath, this.schema),
         credential: undefined,
       }
     })
     if (rows.some(row => row.entry.provider === 'deepseek-account')) {
-      const catalog = enterpriseCatalog !== undefined
-        ? { ok: true as const, value: enterpriseCatalog }
-        : await this.ctx.remote.session.modelCatalog()
+      const catalog = await this.ctx.remote.models.catalog()
       for (const row of rows) {
         if (row.entry.provider === 'deepseek-account') row.accountAvailable = catalog.ok
           && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
@@ -367,7 +327,6 @@ export class ModelsSettingsStore {
       s.error = null
       s.credentialError = credentialError
       s.writable = writable
-      if (enterpriseCatalog !== undefined) s.enterpriseCatalog = enterpriseCatalog
       s.rows = rows.filter(row => row.entry.provider !== 'deepseek-account' || row.accountAvailable === true).map((row) => {
         if (row.entry.provider === 'deepseek-account') return row
         const named = row.apiKeyEnv === undefined ? undefined : credentials[row.apiKeyEnv]
@@ -419,9 +378,6 @@ export class ModelsSettingsStore {
 export function providerUsable(row: ProviderRow): boolean {
   if (!row.entry.active) return false
   if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
-  // A hand-declared custom route may target a keyless intranet service, so a
-  // missing or empty credential never blocks it from serving requests.
-  if (row.entry.declared === true) return true
   if (row.apiKeyEnv === undefined) return true
   return row.credential?.configured === true
 }

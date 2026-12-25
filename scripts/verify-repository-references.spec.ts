@@ -177,34 +177,6 @@ describe('maintained repository reference policy', () => {
     ])
   })
 
-  it('retains archived Kylin release identifiers while checking maintained references', (test) => {
-    const fixture = repository(test)
-    fixture.write('releases/kylin/v0.2.1-alpha.2-kylin.2.json', JSON.stringify({ sourceCommit: fixture.commit }))
-    fixture.write('releases/kylin/tools/installer-icon-fix-1.0.0.json', JSON.stringify({ sourceCommit: fixture.commit }))
-    fixture.write('releases/kylin/dsh0.2.2-rc.1/v0.2.2-rc.1-kylin.1.json', JSON.stringify({ sourceCommit: fixture.commit }))
-    fixture.write('docs/release.md', fixture.commit)
-    fixture.write('scripts/current.json', JSON.stringify({ sourceCommit: fixture.commit }))
-    fixture.write('src/current.ts', `export const revision = '${fixture.commit}'\n`)
-
-    expect(scanRepositoryReferences(fixture.root)).toEqual([
-      { file: 'docs/release.md', line: 1, kind: 'commit-hash' },
-      { file: 'scripts/current.json', line: 1, kind: 'commit-hash' },
-      { file: 'src/current.ts', line: 1, kind: 'commit-hash' },
-    ])
-  })
-
-  it('keeps Kylin record exceptions within their directory and file type and still checks organization URLs', () => {
-    const commit = 'a'.repeat(40)
-    for (const file of ['releases/kylin/README.md', 'releases/kylin/current.ts', 'releases/kylin-notes/current.json', 'releases/kylin/dsh0.2.2-rc.1/README.md', 'releases/kylin/latest/current.json']) {
-      expect(findRepositoryReferences(file, commit, new Set([commit])))
-        .toEqual([{ file, line: 1, kind: 'commit-hash' }])
-    }
-    for (const file of ['releases/kylin/v0.2.1-alpha.2-kylin.2.json', 'releases/kylin/dsh0.2.1-alpha.2/v0.2.1-alpha.2-kylin.2.json']) {
-      expect(findRepositoryReferences(file, `${commit}\n${organizationUrl}`, new Set([commit])))
-        .toEqual([{ file, line: 2, kind: 'organization-url' }])
-    }
-  })
-
   it('does not fetch missing commits from a partial clone\'s promisor remote', (test) => {
     const remote = repository(test)
     remote.git(['config', 'uploadpack.allowFilter', 'true'])
@@ -260,13 +232,12 @@ describe('maintained repository reference policy', () => {
     expect(scanRepositoryReferences(fixture.root)).toEqual([])
   })
 
-  it('excludes only ignored new files, vendored sources, frozen notes, combo records, and deleted files', (test) => {
+  it('excludes only ignored new files, vendored sources, frozen notes, and deleted files', (test) => {
     const fixture = repository(test)
     fixture.write('.gitignore', 'ignored.md\ntracked-ignore.md\n')
     fixture.write('ignored.md', fixture.commit)
     fixture.write('vendor/project/file.md', `${fixture.commit}\n${organizationUrl}`)
     fixture.write('.agents/notes/archived/process/frozen.md', `${fixture.commit}\n${organizationUrl}`)
-    fixture.write('.combo/requirements/DRAFT-fixture/README.md', `${fixture.commit}\n${organizationUrl}`)
     fixture.write('tracked-ignore.md', fixture.commit)
     fixture.git(['add', '--force', 'tracked-ignore.md'])
     unlinkSync(join(fixture.root, 'tracked.md'))
@@ -306,16 +277,10 @@ describe('maintained repository reference policy', () => {
     )
   })
 
-  it('accepts distinct organization names and excludes the frozen, vendored, and combo paths', () => {
-    const recordedCommit = 'abc123def4567'
+  it('accepts distinct organization names and excludes the frozen and vendored paths', () => {
     expect(findRepositoryReferences('source.md', `${organizationUrl}-tools/project`, new Set())).toEqual([])
     expect(findRepositoryReferences('vendor/project/source.md', organizationUrl, new Set())).toEqual([])
     expect(findRepositoryReferences('.agents/notes/archived/process/frozen.md', organizationUrl, new Set())).toEqual([])
-    expect(findRepositoryReferences(
-      '.combo/requirements/DRAFT-fixture/README.md',
-      `${organizationUrl}\nbase_commit: ${recordedCommit}`,
-      new Set([recordedCommit]),
-    )).toEqual([])
     expect(findRepositoryReferences('.agents/notes/implemented/process/current.md', organizationUrl, new Set()))
       .toEqual([{ file: '.agents/notes/implemented/process/current.md', line: 1, kind: 'organization-url' }])
   })

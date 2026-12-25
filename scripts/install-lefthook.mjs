@@ -166,7 +166,6 @@ function registeredWorktreeConfigPaths(commonDirectory) {
     const entries = readdirSync(linkedDirectory, { withFileTypes: true })
       .sort((left, right) => left.name.localeCompare(right.name))
     for (const entry of entries) {
-      if (entry.isFile() && entry.name.startsWith('._')) continue
       paths.push(join(linkedDirectory, entry.name, 'config.worktree'))
     }
   } catch (error) {
@@ -411,11 +410,11 @@ async function acquireInstallLock(commonDirectory) {
         || !publishedStat.isFile()
         || publishedStat.isSymbolicLink()
         || publishedStat.dev !== ownedStat.dev
-        || (publishedStat.ino !== ownedStat.ino && readInstallLock(lockPath) !== ownedRecord)
+        || publishedStat.ino !== ownedStat.ino
       ) {
         throw lockOwnershipChangedError(lockPath)
       }
-      return () => releaseInstallLock(lockPath, ownedRecord, publishedStat)
+      return () => releaseInstallLock(lockPath, ownedRecord, ownedStat)
     } catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error
       const existingStat = await accessInstallLock(() => installLockStat(lockPath), deadline)
@@ -628,7 +627,7 @@ async function main() {
   if (probe.status !== 0) return
   const root = stripGitLineTerminator(probe.stdout)
   const isWindows = process.platform === 'win32'
-  const lefthook = join(process.cwd(), 'node_modules', '.bin', isWindows ? 'lefthook.cmd' : 'lefthook')
+  const lefthook = join(root, 'node_modules', '.bin', isWindows ? 'lefthook.cmd' : 'lefthook')
   if (!existsSync(lefthook)) return
 
   assertSupportedGit(root)

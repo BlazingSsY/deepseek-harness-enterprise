@@ -10,7 +10,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { inject } from '../src/client/index.ts'
 import type { SettingsRootInjected } from '../src/client/shell-contract.ts'
-import { createSettingsShellStore } from '../src/client/shell-store.ts'
 import { SettingsRoot } from '../src/client/SettingsRoot.tsx'
 import type { DesktopUpdatePresentation } from '../src/types.ts'
 
@@ -26,9 +25,10 @@ function injectedOf(c: TestClient): SettingsRootInjected {
   return (entry.inject as () => SettingsRootInjected)()
 }
 
-/** The shell's child declarations (chrome, actions, sections, and onboarding overlays). */
+/** The slots this package declares, through the shell or the `settings.section.view` Factory. */
 const CHILD_SPECS = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
@@ -39,15 +39,10 @@ const CHILD_SPECS = {
 } as const
 const CHILD_NAMES = Object.keys(CHILD_SPECS) as Array<keyof typeof CHILD_SPECS>
 
-/**
- * Section ids the web-app roster registers, in nav order: this package,
- * ui-settings-models, and ui-workspace's archived sessions.
- * A plugin adding a section changes this list.
- */
-const PRODUCT_SECTIONS: readonly string[] = ['general', 'models', 'archived-sessions']
-/** Onboarding steps the web-app roster registers, in coordinator order: ui-settings-account then ui-settings-models. */
+/** Sections the signed-out web-app roster registers, in navigation order. */
+const PRODUCT_SECTIONS: readonly string[] = ['general', 'models', 'agent-presets', 'remote-connection']
+/** Onboarding steps the web-app roster registers, in coordinator order; both come from ui-settings-models. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [
-  { id: 'enterprise-account', order: -1000 },
   { id: 'welcome-notice', order: -100 },
   { id: 'deepseek-official', order: 0 },
 ]
@@ -81,7 +76,7 @@ describe('ui-settings-general shell', () => {
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('declares its services', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
   it('occupies sidebar.settings, declared by ui-sidebar, and declares every child slot', async ({ start }) => {
@@ -93,30 +88,7 @@ describe('ui-settings-general shell', () => {
   withoutSettingsAccess('leaves sidebar.settings unoccupied while the current Peer may not read the settings description', async ({ start }) => {
     const c = await start()
     expect(c.ctx.slots.entries('sidebar.settings')).toEqual([])
-    expect(c.ctx.get('settingsNavigation')).toBeUndefined()
   }, COLD_BOOT_TIMEOUT_MS)
-
-  it('registers settingsNavigation to open registered sections including intranet and cleans up on unload or declarer reload', async ({ start }) => {
-    const c = await start()
-    const navigation = c.ctx.get('settingsNavigation')
-    expect(navigation).toBeDefined()
-    const shell = (c.ctx.slots.entries('sidebar.settings')[0]!.store as ReturnType<typeof createSettingsShellStore>).create()
-    expect(shell.getSnapshot()).toEqual({ open: false, activeId: undefined })
-    navigation!.openSection('intranet')
-    expect(shell.getSnapshot()).toEqual({ open: true, activeId: 'intranet' })
-
-    await c.reload(SIDEBAR)
-    await c.flush()
-    const reloadedNav = c.ctx.get('settingsNavigation')
-    expect(reloadedNav).toBeDefined()
-    const reloadedShell = (c.ctx.slots.entries('sidebar.settings')[0]!.store as ReturnType<typeof createSettingsShellStore>).create()
-    reloadedNav!.openSection('intranet')
-    expect(reloadedShell.getSnapshot()).toEqual({ open: true, activeId: 'intranet' })
-
-    await c.unload(SELF)
-    await c.flush()
-    expect(c.ctx.get('settingsNavigation')).toBeUndefined()
-  })
 
   it('projects the section ledger: product sections in order, defaults for bare rows, stable snapshots', async ({ start }) => {
     const c = await start()
@@ -146,24 +118,13 @@ describe('ui-settings-general shell', () => {
     const { sections } = injectedOf(c).hooks
     await c.mock.streams.opened('account/watch', 1)
     expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS)
-    const signedInView = {
-      status: 'signed-in',
-      attempt: null,
-      profile: {
-        userId: 'usr_0123456789abcdef0123456789abcdef',
-        username: 'u1001',
-        displayName: 'Fixture User',
-        company: 'Example Company',
-        department: 'Engineering',
-      },
-    }
-    c.mock.streams.push('account/watch', signedInView)
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'credential-stored', attempt: null } })
     await vi.waitFor(() => {
       expect(sections.getSnapshot().map(row => row.id)).toEqual(['account', ...PRODUCT_SECTIONS])
     })
-    c.mock.streams.push('account/watch', signedInView)
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'credential-stored', attempt: null } })
     await vi.waitFor(() => { expect(sections.getSnapshot().filter(row => row.id === 'account')).toHaveLength(1) })
-    c.mock.streams.push('account/watch', { status: 'signed-out', attempt: null, profile: null })
+    c.mock.streams.push('account/watch', { type: 'snapshot', state: { status: 'signed-out', attempt: null } })
     await vi.waitFor(() => { expect(sections.getSnapshot().map(row => row.id)).toEqual(PRODUCT_SECTIONS) })
   })
 
