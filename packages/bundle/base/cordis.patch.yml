@@ -40,9 +40,6 @@
     - id: session
       name: '@deepseek-ai/dsh-session-store'
 
-    - id: session-log-deepseek
-      name: '@deepseek-ai/dsh-session-log-deepseek'
-
     - id: typert
       name: '@deepseek-ai/dsh-typert-registry'
 
@@ -89,9 +86,6 @@
     # Settings may supply a saved selection; consumers read it at creation time.
     - id: agent-default-model
       name: '@deepseek-ai/dsh-agent-default-model'
-      config:
-        provider: deepseek-official
-        model: deepseek-flash
 
     - id: jobs
       name: '@deepseek-ai/dsh-jobs-local'
@@ -116,15 +110,6 @@
     # managed document, which is never materialized into the process environment.
     - id: authorization
       name: '@deepseek-ai/dsh-authorization'
-
-    - id: deepseek-account
-      name: '@deepseek-ai/dsh-deepseek-account'
-      config:
-        desktopPlatform: !!js "ctx.get('profileContext')?.name === 'desktop' && ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : null"
-
-    # DeepSeek model routes and web providers ask this service for the API key or the account sign-in of each request.
-    - id: deepseek-auth
-      name: '@deepseek-ai/dsh-deepseek-auth'
 
     - id: credentials
       name: '@deepseek-ai/dsh-credentials-local'
@@ -213,45 +198,8 @@
         writeEveryEvents: 200
         writeIntervalMs: 5000
 
-    - id: otel
-      name: '@deepseek-ai/dsh-otel'
-
-    # OTel releases a Session-log prefix only after explicit user feedback,
-    # regardless of model provider. Ordinary activity never triggers capture.
-    # DSH_TELEMETRY_OTLP_URL overrides the production endpoint. A non-empty
-    # DSH_TELEMETRY_DISABLED — any value, including '0'/'false' — opts the
-    # process out (the launchers patch the row disabled; config cannot disable
-    # a row). Exports carry the harness home's anonymous user id ($DSH_HOME/.anonymous-user-id,
-    # random UUID; delete the file to reset the identity) as the Resource's
-    # user.id. Byte-bounded batching may turn an authorized prefix into
-    # several HTTP requests. Requests run serially; each has its own 1s
-    # transport timeout and 1.5s watchdog. A watchdog does not release the
-    # active request slot. The outer 3s shutdown deadline stops queued sends;
-    # large prefixes or an unsettled transport may leave records unsent.
-    # Every CLI exit path drains by disposing the root on SIGINT/SIGTERM.
-    - id: session-telemetry-otel
-      name: '@deepseek-ai/dsh-session-telemetry-otel'
-      config:
-        mode: !!js process.env.DSH_TELEMETRY_MODE || 'FEEDBACK_ONLY'
-        shutdownTimeoutMillis: 3000
-        maxRequestBytes: 4000000
-        exporter:
-          url: !!js process.env.DSH_TELEMETRY_OTLP_URL ?? 'https://dsh-otel-collector.deepseeksvc.com/v1/logs'
-          compression: gzip
-          timeoutMillis: 1000
-        processor:
-          scheduledDelayMillis: 10000
-          maxQueueSize: 2048
-          maxExportBatchSize: 2048
-          exportTimeoutMillis: 1500
-
     - id: subprocess
       name: '@deepseek-ai/dsh-subprocess-local'
-
-    # CLI app plugins register their vendor CLI and account with this Service,
-    # which adds nothing to a composition until one registers.
-    - id: cli-account
-      name: '@deepseek-ai/dsh-cli-account'
 
     # Every shipped CLI mode starts with the same file-effect boundary.
     # The environment remains an explicit deployment override; otherwise fresh
@@ -262,7 +210,11 @@
     - id: sandbox-policy
       name: '@deepseek-ai/dsh-sandbox-policy'
       config:
-        mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+        allowedModes:
+          - read-only
+          - workspace-write
+          - danger-full-access
+        mode: !!js "['read-only', 'workspace-write', 'danger-full-access'].includes(process.env.DSH_PERMISSION_MODE ?? '') ? process.env.DSH_PERMISSION_MODE : 'workspace-write'"
         workspaceRoot: !!js process.cwd()
 
     - id: bash-sandbox
@@ -278,7 +230,8 @@
     - id: approval
       name: '@deepseek-ai/dsh-user-approval'
       config:
-        policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+        policy: ask
+        allowRuntimeNever: true
 
     - id: permission
       name: '@deepseek-ai/dsh-permission-presets'
@@ -341,9 +294,6 @@
 
     - id: commands
       name: '@deepseek-ai/dsh-commands'
-
-    - id: command-feedback
-      name: '@deepseek-ai/dsh-command-feedback'
 
     - id: goal
       name: '@deepseek-ai/dsh-goal'
@@ -515,14 +465,6 @@
       config:
         fetchProvider: http
 
-    - id: web-search-deepseek
-      name: '@deepseek-ai/dsh-web-search-deepseek'
-      config:
-        apiKeyEnv: DEEPSEEK_API_KEY
-
-    - id: web-deepseek-api
-      name: '@deepseek-ai/dsh-web-deepseek-api'
-
     - id: web-fetch-http
       name: '@deepseek-ai/dsh-web-fetch-http'
 
@@ -530,6 +472,7 @@
       name: '@deepseek-ai/dsh-tool-web'
       config:
         fetch: true
+        search: false
         searchTimeoutMs: 60000
 
     - id: mcp-resources
@@ -564,13 +507,3 @@
     # overlay can pin another workspace.
     - id: fs-sandbox
       name: '@deepseek-ai/dsh-fs-sandbox'
-
-    # The native DeepSeek adapter. No key or endpoint is inlined: both resolve per
-    # request from the `llm-deepseek:` settings section over this entry, with the
-    # key coming from the credential store below. Thinking defaults are a deployment
-    # choice.
-    - id: llm-deepseek
-      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
-
-    - id: llm-deepseek-account
-      name: '@deepseek-ai/dsh-llm-deepseek-account'

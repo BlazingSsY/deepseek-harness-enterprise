@@ -1,0 +1,32 @@
+# Verification-only compose overlay: adds the in-network mock upstream SSE
+# server and the bootstrap admin password for the isolated dsh-offline-verify
+# project. The base service definitions come from the exact exported bundle
+# docker-compose.yml (byte-identical copy in this directory).
+services:
+  enterprise-server:
+    environment:
+      DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: E2E-Verify-Bootstrap-BootTest123!
+
+  mock-upstream:
+    image: node:24-slim
+    pull_policy: never
+    command: ["node", "/mock/mock-upstream.mjs"]
+    volumes:
+      - ./mock:/mock:ro
+    networks:
+      - dsh-intranet
+    restart: unless-stopped
+
+  nginx:
+    networks:
+      - dsh-intranet
+      - dsh-verify-front
+
+networks:
+  # Air-gap simulation: the app tier (enterprise-server, mock-upstream, nginx
+  # backend side) gets an internal network with no outbound routing at all.
+  dsh-intranet:
+    internal: true
+  # Front network only exists so the published 443 port can reach nginx from
+  # the verification host (Docker cannot publish ports on internal networks).
+  dsh-verify-front: {}

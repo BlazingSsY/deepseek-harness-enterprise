@@ -26,29 +26,56 @@ describe('dsh-base bundle', () => {
     const rows = (parsed as { insert?: { id?: string; config?: Record<string, unknown>; disabled?: boolean }[] }[]).flatMap(
       patch => patch.insert ?? [],
     )
-    expect(rows.length).toBeGreaterThan(50)
+    expect(rows.length).toBeGreaterThan(45)
     expect(rows.some(row => row.id === 'agent-loop')).toBe(true)
-    expect(rows.find(row => row.id === 'session-telemetry-otel')?.disabled).toBeUndefined()
-    expect(rows.find(row => row.id === 'session-telemetry-otel')?.config?.['mode']).toEqual({
-      __jsExpr: "process.env.DSH_TELEMETRY_MODE || 'FEEDBACK_ONLY'",
-    })
+    for (const removedId of [
+      'session-log-deepseek',
+      'deepseek-account',
+      'deepseek-auth',
+      'cli-account',
+      'llm-deepseek',
+      'llm-deepseek-account',
+      'otel',
+      'session-telemetry-otel',
+      'command-feedback',
+      'web-search-deepseek',
+      'web-deepseek-api',
+    ]) {
+      expect(rows.filter(row => row.id === removedId), `${removedId} should be removed from base`).toHaveLength(0)
+    }
     expect(rows.find(row => row.id === 'hmr')).toMatchObject({
       config: { root: [] },
     })
     expect(rows.filter(row => row.id === 'subagent-codex')).toHaveLength(0)
     expect(rows.filter(row => row.id === 'subagent-claude-code')).toHaveLength(0)
     expect(rows.find(row => row.id === 'web')?.config).toEqual({ fetchProvider: 'http' })
-    expect(rows.find(row => row.id === 'web-deepseek-api')).toEqual({ id: 'web-deepseek-api', name: '@deepseek-ai/dsh-web-deepseek-api' })
     expect(rows.find(row => row.id === 'web-fetch-http')).toBeDefined()
-    expect(rows.find(row => row.id === 'web-search-deepseek')).toMatchObject({
-      name: '@deepseek-ai/dsh-web-search-deepseek', config: { apiKeyEnv: 'DEEPSEEK_API_KEY' },
-    })
-    expect(rows.find(row => row.id === 'tool-web')?.config).toMatchObject({ fetch: true })
+    expect(rows.find(row => row.id === 'tool-web')?.config).toEqual({ fetch: true, search: false, searchTimeoutMs: 60000 })
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-codex')
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-claude-code')
+    for (const removedPackage of [
+      '@deepseek-ai/dsh-cli-account',
+      '@deepseek-ai/dsh-command-feedback',
+      '@deepseek-ai/dsh-deepseek-account',
+      '@deepseek-ai/dsh-deepseek-auth',
+      '@deepseek-ai/dsh-llm-deepseek-api-key',
+      '@deepseek-ai/dsh-llm-deepseek-account',
+      '@deepseek-ai/dsh-otel',
+      '@deepseek-ai/dsh-session-log-deepseek',
+      '@deepseek-ai/dsh-session-telemetry-otel',
+      '@deepseek-ai/dsh-web-deepseek-api',
+      '@deepseek-ai/dsh-web-search-deepseek',
+    ]) {
+      expect(manifest.dependencies).not.toHaveProperty(removedPackage)
+    }
     expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-web-fetch-http')
-    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-web-deepseek-api')
-    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-web-search-deepseek')
+    const defaultModelRow = rows.find(row => row.id === 'agent-default-model')
+    expect(defaultModelRow).toBeDefined()
+    expect(defaultModelRow?.config).toBeUndefined()
+    for (const modelLiteral of ['deepseek-flash', 'deepseek-r1', 'deepseek-v3']) {
+      expect(JSON.stringify(rows)).not.toContain(modelLiteral)
+    }
+    expect(JSON.stringify(defaultModelRow)).not.toContain('deepseek-official')
   })
 
   it('gates each shell stack by platform with a symmetric disabled expression', () => {
@@ -80,5 +107,50 @@ describe('dsh-base bundle', () => {
     }
     // The platform layer folded into these rows: no separate patch file ships.
     expect(existsSync(resolve(root, 'windows.cordis.patch.yml'))).toBe(false)
+  })
+
+  it('exposes all three permission presets without forced per-command approval', () => {
+    const root = fileURLToPath(new URL('..', import.meta.url))
+    type PatchEntry = {
+      id?: string
+      config?: Record<string, unknown>
+      insert?: PatchEntry[]
+    }
+    const loadPatch = (filePath: string): PatchEntry[] => {
+      const parsed = parseEntryYaml(readFileSync(filePath, 'utf8'))
+      if (!Array.isArray(parsed)) throw new TypeError(`${filePath} must parse to a patch list`)
+      return parsed as PatchEntry[]
+    }
+    const flattenRows = (entries: PatchEntry[]): PatchEntry[] =>
+      entries.flatMap(entry => entry.insert ?? [entry])
+
+    const baseRows = flattenRows(loadPatch(resolve(root, 'cordis.patch.yml')))
+    const permissionRow = baseRows.find(row => row.id === 'permission')
+    const presets = permissionRow?.config?.['presets'] as Record<string, unknown> | undefined
+    expect(Object.keys(presets ?? {})).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+    expect(presets?.['danger-full-access']).toEqual({ sandbox: 'danger-full-access', approval: 'never' })
+
+    const baseApproval = baseRows.find(row => row.id === 'approval')
+    expect(baseApproval?.config).toEqual({ policy: 'ask', allowRuntimeNever: true })
+    expect(baseRows.find(row => row.id === 'tool-bash')?.config?.['requireApprovalPerCommand']).not.toBe(true)
+    expect(baseRows.find(row => row.id === 'tool-pwsh')?.config?.['requireApprovalPerCommand']).not.toBe(true)
+
+    const baseSandbox = baseRows.find(row => row.id === 'sandbox-policy')
+    expect(baseSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+
+    const headlessRows = flattenRows(loadPatch(resolve(root, '../headless/cordis.patch.yml')))
+    const headlessSandbox = headlessRows.find(row => row.id === 'sandbox-policy')
+    expect(headlessSandbox?.config?.['allowedModes']).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
+    expect(headlessRows.find(row => row.id === 'approval')?.config).toEqual({ policy: 'ask', allowRuntimeNever: true })
+
+    for (const row of [baseSandbox, headlessSandbox]) {
+      const modeExpr = (row?.config?.['mode'] as { __jsExpr?: string } | undefined)?.__jsExpr
+      expect(modeExpr).toBeDefined()
+      expect(evaluate({ process: { env: {} } }, modeExpr!)).toBe('workspace-write')
+      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'danger-full-access' } } }, modeExpr!)).toBe('danger-full-access')
+      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'unexpected-mode' } } }, modeExpr!)).toBe('workspace-write')
+      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'read-only' } } }, modeExpr!)).toBe('read-only')
+      expect(evaluate({ process: { env: { DSH_PERMISSION_MODE: 'workspace-write' } } }, modeExpr!)).toBe('workspace-write')
+    }
   })
 })

@@ -315,6 +315,11 @@
       "@deepseek-ai/dsh-agent/brand": ["./packages/core/agent/src/brand.ts"],
       "@deepseek-ai/dsh-headless/startup": ["./packages/bundle/headless/src/startup.ts"],
       "@deepseek-ai/dsh-web-app/startup": ["./packages/bundle/web-app/src/startup.ts"],
+      // The enterprise-server bundle is named after the host package plus a
+      // role suffix, so the generator cannot derive its directory; its startup
+      // subpath is mapped like the other app bundles'.
+      "@deepseek-ai/dsh-enterprise-server-bundle": ["./packages/bundle/enterprise-server/src"],
+      "@deepseek-ai/dsh-enterprise-server-bundle/startup": ["./packages/bundle/enterprise-server/src/startup.ts"],
       "@deepseek-ai/dsh-client-*/client": ["./packages/client/*/src/client"],
       // One wildcard maps every @deepseek-ai/dsh-<name> to its source. Package
       // dir names are unique across groups, so first-on-disk-wins resolution is
@@ -601,6 +606,7 @@
       "@deepseek-ai/dsh-deliverable-file-references": ["./packages/deliverables/deliverable-file-references/src"],
       "@deepseek-ai/dsh-deque": ["./packages/util/deque/src"],
       "@deepseek-ai/dsh-dingtalk": ["./packages/connector/dingtalk/src"],
+      "@deepseek-ai/dsh-enterprise-server": ["./packages/host/enterprise-server/src"],
       "@deepseek-ai/dsh-error": ["./packages/util/error/src"],
       "@deepseek-ai/dsh-exec-host": ["./packages/experimental/exec-host/src"],
       "@deepseek-ai/dsh-exec-host-local": ["./packages/experimental/exec-host-local/src"],

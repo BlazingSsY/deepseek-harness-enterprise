@@ -748,6 +748,7 @@ describe('auditStartupEntries', () => {
     'tool-registry-native',
     'tool-registry-ptc',
     'webserver',
+    'enterprise-server',
     'web-runtime',
     'modules',
     'connection',

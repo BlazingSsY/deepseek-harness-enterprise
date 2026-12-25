@@ -1073,6 +1073,7 @@ const requiredStartupEntryIds = new Set<string>([
   'tool-registry-native',
   'tool-registry-ptc',
   'webserver',
+  'enterprise-server',
   'web-runtime',
   'modules',
   'connection',

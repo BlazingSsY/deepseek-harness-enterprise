@@ -1,0 +1,133 @@
+# 机载Harness企业服务端（harness.jz）离线 Docker 部署包
+
+本目录包含与本次构建的麒麟桌面客户端（`.deb` / `.AppImage`）**一对一配对**的自建 HTTPS 证书链、内网 DNS 模板、客户端接入密钥注册脚本，以及**纯离线 Docker Compose 部署套件**（零联网安装、零 `npm install`、零镜像拉取）。
+
+客户端访问方式：
+
+- 认证地址：`https://harness.jz/auth`
+- 网关地址：`https://harness.jz/v1`
+- 标准 HTTPS 443 端口；内网 DNS 将 `harness.jz` 解析到部署服务器的内网 IP。
+
+## 1. 文件清单
+
+- `images/dsh-enterprise-server-{{SERVER_VERSION}}-amd64.tar`：企业服务端容器镜像（`dsh-enterprise-server:{{SERVER_VERSION}}-offline`，`linux/amd64`，基于 `node:24-slim` 按固定 digest 构建，内含编译后的服务端运行时 + Ant Design v5 管理后台静态资源，使用 Node 24 内置 `node:sqlite`，无原生插件）。
+- `images/nginx-stable-alpine-amd64.tar`：nginx 反向代理镜像（`nginx:stable-alpine`，`linux/amd64`）。
+- `IMAGES_MANIFEST.json`：两个镜像的精确 tag、digest（RepoDigests）、镜像 ID、`.tar` 大小与 SHA256 记录。
+- `SHA256SUMS.txt`：全部署包完整性清单（覆盖全部 `.tar` 与配置/证书/脚本文件），目标服务器上 `sha256sum -c SHA256SUMS.txt` 校验。
+- `docker-compose.yml`：离线编排（`pull_policy: never`，任何联网拉镜像都是硬错误）；服务端不直接暴露主机端口，nginx 在 443 终结 TLS。
+- `enterprise-server.env`：容器环境变量（`DSH_ENTERPRISE_HOST=auto` 由镜像入口脚本自动解析容器内网 IPv4；数据库落在 `./data` 卷；容器内监听启用原生 TLS）。
+- `nginx-harness.jz.conf`：nginx 443 TLS 终结 + 上游 `https://enterprise-server:18088`（`proxy_ssl_verify` 用 `ca.pem` 校验）+ SSE 无缓冲流式转发配置。
+- `load-and-deploy.sh`：Linux 一键离线部署脚本（前置拒绝根 CA 私钥（fail-closed）检查 → 校验 SHA256 → `docker load` → 环境与证书检查 → `docker compose up -d` → 等待 `/healthz` 健康 → 打印后续步骤）。
+- `register-client-key.mjs`：服务端首次建库后，将客户端安装包内置 `clientKey` 一键写入 SQLite 的零依赖脚本（Node 24 直接运行）。
+- `ca.pem`：自建根 CA 公钥证书（已内置进既有客户端安装包自动信任；根 CA 私钥 `ca.key` 已离线隔离保存，绝不随部署包分发）。
+- `server.crt` / `server.key`：`CN=harness.jz` 服务端 TLS 证书（`subjectAltName=DNS:harness.jz, IP:10.128.4.9`，10 年有效期），由上述根 CA 签发，nginx 与容器内监听共用。
+- `dnsmasq-harness.jz.conf` / `Corefile.harness.jz`：内网 DNS A 记录模板（`harness.jz -> 部署服务器IP`）。
+- `client-embed-metadata.json`：客户端包内嵌参数备案（含 `authBase`、`gatewayBase`、`clientKey` 明文与证书指纹）。
+- `downloads/`：门户下载页客户端安装包挂载目录（内含说明文件 `README.txt`；放入安装包后刷新门户自动识别，不参与 `SHA256SUMS.txt` 校验）。
+
+## 2. 前置条件（目标服务器，完全离线）
+
+- Linux + Docker（含 docker compose v2）+ `sha256sum`；
+- 将整个本目录复制到服务器（例如 `/opt/enterprise-server-deploy-harness.jz`）；
+- 内网 DNS 已将 `harness.jz` 指向本服务器 IP（或先在终端 hosts 过渡）。
+
+## 3. 一键离线部署
+
+```bash
+cd /opt/enterprise-server-deploy-harness.jz
+chmod +x load-and-deploy.sh
+
+# 首次启动（./data/enterprise.sqlite 尚不存在）——通过环境变量传入管理员初始密码：
+DSH_BOOTSTRAP_ADMIN_PASSWORD='<强密码，至少12位>' ./load-and-deploy.sh
+
+# 数据库初始化完成后的日常启动（无需再传密码）：
+./load-and-deploy.sh
+```
+
+> **注意**：请**不要**编辑 `enterprise-server.env` 来设置初始密码——先用 `sha256sum -c SHA256SUMS.txt` 校验整包，之后保持 `enterprise-server.env` 原样（校验持续有效），密码只通过 `DSH_BOOTSTRAP_ADMIN_PASSWORD` 环境变量传入容器，**不会写入磁盘任何文件**；密码中包含 `|`、`&`、`\`、引号等任意字符都安全。首次启动未提供密码时，脚本会以中文提示退出，不会启动半个栈。
+
+脚本依次完成：前置拒绝根 CA 私钥（fail-closed）检查 → `sha256sum -c SHA256SUMS.txt` 完整性校验 → `docker load -i images/*.tar`（零联网拉取）→ 首启密码前置检查（未提供则安全退出）→ 私钥/`.env` 权限收紧（`chmod 600`）→ `docker compose up -d` → 等待容器 healthcheck（`/healthz`，经 `docker inspect` 判定，兼容各版本 compose）转健康 → 输出后续步骤。
+
+### 部署拓扑（TLS 全链路）
+
+```
+客户端 ──HTTPS(443, server.crt)──> nginx(容器) ──HTTPS(18088, proxy_ssl_verify=ca.pem)──> enterprise-server(容器, 绑定容器内网 IPv4)
+```
+
+- 企业服务端自身**拒绝**在非回环地址上以明文 HTTP 监听，因此容器内监听同样启用原生 TLS（挂载同一对 `server.crt`/`server.key`），nginx 以 `https://enterprise-server:18088` 反代并用 `ca.pem` 校验上游证书（SNI `harness.jz`）。
+- `WebServer.Config` 拒绝 `0.0.0.0`/`::` 通配绑定，镜像入口脚本（`docker-entrypoint.mjs`）把 `DSH_ENTERPRISE_HOST=auto` 自动解析为容器非回环 IPv4（如 `172.x.x.x`）后启动。
+- 数据库与 Harness home 落在 `./data` 宿主目录（容器内 `/var/lib/dsh-enterprise`），升级镜像数据不丢。
+- `dsh-intranet` 为编排内私网，服务端监听不发布到主机；唯一入口是 nginx 发布的 443。
+
+### 首次初始化后的配对注册
+
+数据库首次建库完成后，注册客户端包内置接入密钥（幂等，可重复执行）：
+
+```bash
+docker compose exec enterprise-server node /app/register-client-key.mjs
+```
+
+## 4. 管理后台与账号
+
+浏览器访问 `https://harness.jz/admin`（信任 `ca.pem` 或导入根证书），使用 `DSH_ENTERPRISE_BOOTSTRAP_ADMIN_USERNAME`（默认 `admin`）与首次启动设置的初始密码登录，**首次登录会强制修改密码**；随后即可在网页端添加员工账号、配置内网大模型端点与 API Key。
+
+证书链自检（在本部署包目录内执行，服务器上同理）：
+
+```bash
+openssl verify -CAfile ca.pem server.crt
+openssl x509 -in server.crt -noout -ext subjectAltName   # 应显示 DNS:harness.jz, IP Address:10.128.4.9
+```
+
+## 5. SSE 流式验证
+
+`nginx-harness.jz.conf` 已内置无缓冲流式转发：
+
+```nginx
+proxy_buffering off;
+proxy_cache off;
+gzip off;
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_read_timeout 600s;
+proxy_send_timeout 600s;
+add_header X-Accel-Buffering "no" always;
+```
+
+验证方法（任一已配对账号 + 内置 clientKey，见 `client-embed-metadata.json`）：
+
+```bash
+curl -N --cacert ca.pem -H "Authorization: Bearer <访问令牌>" -H "X-DSH-Client-Key: <内置key>" \
+  -d '{"model":"<模型ID>","stream":true,"messages":[{"role":"user","content":"数到十"}]}' \
+  https://harness.jz/v1/chat/completions
+```
+
+`curl -N` 逐段输出 `data:` 事件即代表无缓冲；健康探活：`curl --cacert ca.pem https://harness.jz/healthz` 返回 `{"ok":true}`。
+
+## 6. 运维速查
+
+- 查看日志：`docker compose logs -f enterprise-server` / `docker compose logs -f nginx`
+- 重启/停止：`docker compose restart` / `docker compose down`（数据在 `./data`，不会丢失）
+- 升级镜像：用新 `.tar` 执行 `docker load -i images/<新tar>` 后 `docker compose up -d`
+- 备份：备份 `./data`（SQLite 单文件，建议先 `docker compose stop enterprise-server`）
+
+### 升级与热修注意事项
+
+- **插件精确宿主版本豁免说明**：常规符合 `0.2.x` 兼容基线的内网插件在客户端升级至 `{{SERVER_VERSION}}` 后直接可用、无需额外操作；仅当用户在旧版本中曾对某个超出兼容范围的插件手动点击过“强制豁免（绑定精确宿主版本）”时，升级至新版本后须在插件页重新确认一次豁免。
+- **固定 `-kylin` 命名下的同版本热修重打包说明**：采用固定 `-kylin` 命名（`revision=0`）后，日常迭代直接递增主版本号（如 `0.1.3`）即可；若极特殊情况下必须在同一主版本号下发布修复性热补丁重打包，构建（`DSH_KYLIN_REVISION`）与管理后台建版时均须显式填写正整数修订号（如 `1`，产出 `-kylin.1`），否则相同版本号与相同 `revision=0` 无法通过 `apt`/`dpkg` 或企业自动更新推送区分。
+
+## 7. 存量旧包客户端迁移（不重新打包）
+
+内嵌 `https://10.128.4.9:18088/...` 的旧客户端通过系统策略迁移到域名网关：在终端 `/etc/dsh-kylin/policy.yml` 顶层写入
+
+```yaml
+gatewayBase: https://harness.jz/v1
+```
+
+该值被提取为 `lockedGatewayBase`，模型列表与推理请求改发域名网关，且用户补丁改不回锁定值；迁移不要求重新登录。过渡期内 `server.crt` 的 SAN 同时含 `IP:10.128.4.9`，直连 IP 的旧客户端照常通过证书校验。
+
+## 8. 故障排查
+
+1. 容器不健康：`docker compose logs enterprise-server`；常见原因是 `./data` 权限（脚本会自动 `chmod 700`），或首次启动未通过 `DSH_BOOTSTRAP_ADMIN_PASSWORD` 提供初始密码（数据库未初始化时服务端会拒绝启动）。
+2. 终端"名称解析失败"：`nslookup harness.jz` 检查内网 DNS/hosts。
+3. 流式整段卡顿：确认 `nginx-harness.jz.conf` 保持无缓冲配置（默认已内置）。
+4. 502：确认 `server.crt`/`server.key`/`ca.pem` 三个挂载文件存在且与部署包一致（`sha256sum -c SHA256SUMS.txt`）。
