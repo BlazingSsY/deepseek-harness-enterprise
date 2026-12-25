@@ -4,11 +4,11 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { evaluatePluginCompatibility, getDshRuntimeVersion, pluginCompatibilityWarning } from '../src/plugin-compatibility.ts'
+import { evaluatePluginCompatibility, getDshRuntimeVersion, HOST_COMPAT_KERNEL_VERSIONS, pluginCompatibilityWarning } from '../src/plugin-compatibility.ts'
 
 const runtime = '0.1.7-alpha.1'
 const identity = { name: '@example/plugin', version: '2.0.0' }
-const incompatible = { ...identity, peerDependencies: { '@deepseek-ai/dsh': '^0.2.0' } }
+const incompatible = { ...identity, peerDependencies: { '@deepseek-ai/dsh': '^0.4.0' } }
 
 function check(peerDependencies: object) {
   return evaluatePluginCompatibility({ ...identity, peerDependencies }, {}, runtime)
@@ -65,18 +65,18 @@ describe('plugin compatibility', () => {
   it('checks the intersection of dsh requirements and returns only mismatches', () => {
     expect(check({
       '@deepseek-ai/dsh': '^0.1.0',
-      '@deepseek-ai/dsh-session': '>=0.2.0',
+      '@deepseek-ai/dsh-session': '>=0.4.0',
       '@deepseek-ai/dsh-tools': '<0.1.0',
       '@deepseek-ai/cordis': '^99.0.0',
     })).toEqual({
       ...identity,
       runtimeVersion: runtime,
-      requirements: { '@deepseek-ai/dsh-session': '>=0.2.0', '@deepseek-ai/dsh-tools': '<0.1.0' },
+      requirements: { '@deepseek-ai/dsh-session': '>=0.4.0', '@deepseek-ai/dsh-tools': '<0.1.0' },
       exempted: false,
     })
   })
 
-  it.each(['^0.2.0', '>=0.1.7', 'broken', '', ' ', 'workspace:>=0.2.0', 'file:../dsh', 'npm:dsh@*'])(
+  it.each(['^0.4.0', '>=0.4.0', 'broken', '', ' ', 'workspace:>=0.4.0', 'file:../dsh', 'npm:dsh@*'])(
     'fails closed for an incompatible or malformed range %j', (range) => {
       expect(check({ '@deepseek-ai/dsh': range })?.requirements).toEqual({ '@deepseek-ai/dsh': range })
     },
@@ -129,7 +129,7 @@ describe('plugin compatibility', () => {
 })
 
 describe('engines.dsh', () => {
-  const failingPeers = { '@deepseek-ai/dsh': '^0.2.0' }
+  const failingPeers = { '@deepseek-ai/dsh': '^0.4.0' }
   const passingPeers = { '@deepseek-ai/dsh': '*' }
   function engines(dsh: unknown, peerDependencies: object = {}) {
     return evaluatePluginCompatibility({ ...identity, engines: { dsh }, peerDependencies }, {}, runtime)
@@ -140,8 +140,8 @@ describe('engines.dsh', () => {
   })
 
   it('decides alone when unsatisfied, ignoring passing peers', () => {
-    expect(engines('^0.2.0', passingPeers)).toEqual({
-      ...identity, runtimeVersion: runtime, requirements: { 'engines.dsh': '^0.2.0' }, exempted: false,
+    expect(engines('^0.4.0', passingPeers)).toEqual({
+      ...identity, runtimeVersion: runtime, requirements: { 'engines.dsh': '^0.4.0' }, exempted: false,
     })
   })
 
@@ -164,13 +164,13 @@ describe('engines.dsh', () => {
         .toEqual(failingPeers)
       expect(evaluatePluginCompatibility({ ...identity, engines: value, peerDependencies: passingPeers }, {}, runtime)).toBeUndefined()
     }
-    expect(evaluatePluginCompatibility(Object.create({ engines: { dsh: '^0.2.0' } }) as object, {}, runtime)).toBeUndefined()
+    expect(evaluatePluginCompatibility(Object.create({ engines: { dsh: '^0.4.0' } }) as object, {}, runtime)).toBeUndefined()
   })
 
   it('applies exact-version exemptions to an engines mismatch', () => {
-    const manifest = { ...identity, engines: { dsh: '^0.2.0' } }
+    const manifest = { ...identity, engines: { dsh: '^0.4.0' } }
     expect(evaluatePluginCompatibility(manifest, { '@example/plugin@2.0.0': [runtime] }, runtime)).toMatchObject({
-      requirements: { 'engines.dsh': '^0.2.0' }, exempted: true,
+      requirements: { 'engines.dsh': '^0.4.0' }, exempted: true,
     })
   })
 })
@@ -221,5 +221,47 @@ describe('compatibility warning', () => {
       + 'with `dsh plugin allow-version` or the plugin manager, then retry the installation or restart dsh. '
       + `Exact-version exemption: ${exempted ? 'active' : 'not active'}.`,
     )
+  })
+})
+
+describe('dual-generation host compatibility kernel versions', () => {
+  const productRuntime = '0.2.1'
+
+  it('pins the full 10-version dual-generation compatibility list', () => {
+    expect(HOST_COMPAT_KERNEL_VERSIONS).toEqual([
+      '0.3.0',
+      '0.3.0-rc.5',
+      '0.3.0-rc.4',
+      '0.3.0-rc.3',
+      '0.3.0-rc.2',
+      '0.3.0-rc.1',
+      '0.2.3-alpha.4',
+      '0.2.2',
+      '0.2.2-rc.5',
+      '0.2.2-rc.1',
+    ])
+  })
+
+  it.each([
+    ['>=0.3.0-rc.4 <0.5.0-0'],
+    ['>=0.2.2 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'],
+    ['<0.4.0-0'],
+    ['>=0.2.2-rc.1 <0.3.0-0'],
+    ['^0.2.2'],
+  ])('accepts engines.dsh range %s via dual-generation compatibility', (range) => {
+    expect(evaluatePluginCompatibility({ ...identity, engines: { dsh: range } }, {}, productRuntime)).toBeUndefined()
+  })
+
+  it.each([
+    ['>=0.4.0'],
+    ['^0.4.0'],
+    ['>=0.4.0-rc.1 <0.5.0-0'],
+  ])('blocks engines.dsh range %s above the supported kernel ceiling', (range) => {
+    expect(evaluatePluginCompatibility({ ...identity, engines: { dsh: range } }, {}, productRuntime)).toEqual({
+      ...identity,
+      runtimeVersion: productRuntime,
+      requirements: { 'engines.dsh': range },
+      exempted: false,
+    })
   })
 })

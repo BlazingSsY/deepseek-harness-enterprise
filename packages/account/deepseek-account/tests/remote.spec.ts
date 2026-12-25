@@ -29,7 +29,7 @@ it('binds only client-safe operations to the existing account namespace', async 
   const { account } = await fixture()
   expect(account.typertRemote.service instanceof DeepSeekAccount).toBe(true)
   expect(account.typertRemote.serviceKey).toBe('deepseekAccount')
-  expect(account.typertRemote.namespace).toBe('account')
+  expect(account.typertRemote.namespace).toBe('deepseek-account-disabled')
   expect(remoteMethods(account).map(method => method.exportName ?? method.method).sort()).toEqual([
     'cancelSignIn', 'getBalance', 'getNotificationContent', 'getNotifications', 'getProfile', 'getState',
     'hasRunningAccountTasks', 'reportNotificationEvent', 'signOut', 'startSignIn', 'watch', 'watchExpiry',

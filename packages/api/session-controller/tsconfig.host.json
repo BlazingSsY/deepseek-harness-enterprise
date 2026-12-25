@@ -78,6 +78,9 @@
       "path": "../../llm/llm"
     },
     {
+      "path": "../../llm/dsh-llm-intranet-sync"
+    },
+    {
       "path": "../../util/deque"
     },
     {
@@ -124,6 +127,9 @@
     },
     {
       "path": "../../util/brand"
+    },
+    {
+      "path": "../../sandbox/sandbox"
     }
   ]
 }

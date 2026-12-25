@@ -107,6 +107,10 @@ export const workspaceWorld: RemoteTable = {
     }),
     'workspace/archiveSession': (request: WorkspaceArchiveSessionRequest): RemoteResult<WorkspaceArchiveValue> => ok({ archivedSessionIds: [request.sessionId] }),
     'workspace/archiveAllSessions': (_request: WorkspaceArchiveAllSessionsRequest): RemoteResult<WorkspaceArchiveAllSessionsValue> => ok({ archivedSessionIds: [], newlyArchivedSessionIds: [] }),
+    'workspace/listArchivedSessions': (): RemoteResult<WorkspaceArchivedSessionsValue> => ok({ items: [] }),
+    'workspace/deleteArchivedSessions': (request: WorkspaceDeleteArchivedSessionsRequest): RemoteResult<WorkspaceDeleteArchivedSessionsValue> => ok({
+      deletedSessionIds: request.sessionIds, archivedSessionIds: [],
+    }),
     'workspace/unarchiveSession': (_request: WorkspaceUnarchiveSessionRequest): RemoteResult<WorkspaceArchiveValue> => ok({ archivedSessionIds: [] }),
     'workspace/pinSession': (request: WorkspacePinSessionRequest): RemoteResult<WorkspacePinValue> => ok({ pinnedSessionIds: [request.sessionId] }),
     'workspace/unpinSession': (_request: WorkspaceUnpinSessionRequest): RemoteResult<WorkspacePinValue> => ok({ pinnedSessionIds: [] }),

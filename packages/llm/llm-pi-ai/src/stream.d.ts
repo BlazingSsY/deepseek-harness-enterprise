@@ -1,0 +1,61 @@
+/**
+ * pi-ai assistant event translation into the Harness streaming protocol.
+ *
+ * pi-ai tool-call arguments are parsed objects while the Harness keeps their
+ * raw JSON representation. pi-ai also reports failures as terminal stream
+ * events, which this module maps into Harness finish chunks.
+ *
+ * @module dsh-llm-pi-ai/stream
+ */
+import type { FinishReason, LlmFailure, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm';
+import type { AssistantMessage, AssistantMessageEvent, ProviderResponse, Usage as PiUsage } from '@earendil-works/pi-ai';
+/**
+ * Map pi-ai usage (reasoning folded into output by pi-ai).
+ * @param usage - cumulative usage from the terminal pi-ai event.
+ * @returns harness counts with pi-ai's exact total; cache fields appear only
+ *   when non-zero (pi-ai reports zeros, not absence).
+ */
+export declare function mapUsage(usage: PiUsage): TokenUsage;
+/**
+ * Classify one pi-ai failure.
+ * @param message - pi-ai's rendered error text.
+ * @param status - the HTTP status of the response that failed the call, when
+ *   pi-ai reported one; without it the status rules read the text.
+ * @param rawStopReason - the provider's terminal stream reason, when available.
+ * @returns the harness failure code.
+ */
+/** Canonical provider-neutral code when a provider rejects a model id as missing or not permitted. */
+export declare const MODEL_NOT_FOUND_CODE = "MODEL_NOT_FOUND";
+/**
+ * Map a terminal pi-ai event to the harness finish reason.
+ * @param message - the assistant message carried by the `done` or `error` event.
+ * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
+ * @param response - the last HTTP response pi-ai reported for the call. An error
+ *   response supplies the status the failure is classified by, with its retry
+ *   delay and request identifier; without one the error text is classified.
+ * @returns the mapped harness reason. Recognized error text, `stop` usage above
+ *   `contextWindow`, and zero-output `length` usage that fills the window map
+ *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
+ *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
+ *   to non-retryable `PI_AI_ERROR` failures.
+ */
+export declare function mapStopReason(message: AssistantMessage, contextWindow?: number, response?: ProviderResponse): FinishReason;
+/**
+ * Translate the pi-ai event stream into StreamChunks. pi-ai never throws
+ * mid-stream — failures arrive as `error` events, which become error/aborted
+ * `finish` chunks (the harness protocol's other error-delivery style).
+ * @param events - one assistant turn's pi-ai event stream.
+ * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
+ * @param callerSignal - caller cancellation state; an aborted caller makes any
+ *   in-band terminal error an aborted finish.
+ * @param requestedModel - request model identity recorded for durable replay.
+ * @param prefixDigest - request-context digest recorded for durable replay.
+ * @param lastResponse - reads the last HTTP response pi-ai reported for this
+ *   call when the stream ends in an error; see {@link mapStopReason}.
+ * @returns the harness chunks, ending with `usage` then `finish`; throws
+ *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event, or
+ *   `INVALID_TOOL_ARGUMENTS` when completed tool arguments are invalid. Length-limited
+ *   output retains its terminal reason so the assembler can discard incomplete calls.
+ */
+export declare function toStreamChunks(events: AsyncIterable<AssistantMessageEvent>, contextWindow?: number, callerSignal?: AbortSignal, requestedModel?: string, prefixDigest?: string, lastResponse?: () => ProviderResponse | undefined, providerFailure?: () => LlmFailure | undefined): AsyncGenerator<StreamChunk>;
+//# sourceMappingURL=stream.d.ts.map

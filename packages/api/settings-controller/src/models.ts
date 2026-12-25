@@ -64,7 +64,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
   const groups = catalog.flatMap(item => item.kind === 'group' ? [item.group] : [])
     .filter(group => group.models.length > 0)
   return {
-    default: { ...defaultSelection },
+    default: defaultSelection === undefined ? { provider: '', model: '' } : { ...defaultSelection },
     routableProviders: groups.map(group => group.id),
     groups,
     failures: catalog.flatMap(item => item.kind === 'failure' ? [item.failure] : []),
@@ -128,7 +128,7 @@ export class ModelController extends TypertRemoteService {
     if (model === undefined) throw new RemoteError('models/provider-models-unavailable',
       `provider "${provider}" has no available models`, { provider })
     const saved = this.ctx.agentDefaultModel.currentSelection()
-    if (saved.provider === provider && models.some(listed => listed.id === saved.model)) return
+    if (saved?.provider === provider && models.some(listed => listed.id === saved.model)) return
     const selection = { provider, model: model.id,
       ...model.reasoning?.defaultEffort === undefined ? {}
         : { reasoningEffort: brandString<ReasoningEffortId>(model.reasoning.defaultEffort) },

@@ -93,7 +93,13 @@
       "path": "../../host/plugin-inventory"
     },
     {
-      "path": "../../account/deepseek-account"
+      "path": "../account-controller"
+    },
+    {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
+      "path": "../../llm/dsh-llm-intranet-sync"
     },
     {
       "path": "../../web/web"

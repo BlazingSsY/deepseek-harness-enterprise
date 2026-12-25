@@ -374,6 +374,7 @@ describe('WorkspaceController', () => {
     await expect(controller.unarchiveSession(sid('session'))).resolves.toBeUndefined()
     await expect(controller.archiveAllSessions(wid('one'))).resolves.toEqual([])
     expect(mock.log.requests('workspace/archiveAllSessions')).toEqual([{ workspaceId: 'one' }])
+    await expect(controller.deleteArchivedSessions([sid('session')])).resolves.toBeUndefined()
     await expect(controller.pinSession(sid('session'))).resolves.toBeUndefined()
     await expect(controller.unpinSession(sid('session'))).resolves.toBeUndefined()
     await expect(controller.delete(wid('one'))).resolves.toBeUndefined()

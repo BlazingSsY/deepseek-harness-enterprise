@@ -7,7 +7,7 @@
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { canonicalPath, workspaceWritableRoots, writableRoots } from '@deepseek-ai/dsh-sandbox'
 
@@ -40,7 +40,7 @@ describe('workspaceWritableRoots', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
     const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-')))
     const alias = join(ws, 'alias')
-    symlinkSync(extra, alias, 'dir')
+    symlinkSync(extra, alias, process.platform === 'win32' ? 'junction' : 'dir')
     roots.push(ws, extra)
     const grants = workspaceWritableRoots({
       mode: 'workspace-write',
@@ -91,6 +91,14 @@ describe('workspaceWritableRoots', () => {
       expect(() => workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: '/workspace', additionalWritableRoots: ['/private'] }))
         .toThrow('cannot read the directory')
     } finally { inspect.mockRestore() }
+  })
+
+  it('rejects the filesystem root itself as an additional writable directory', () => {
+    const root = parse(process.cwd()).root
+    expect(() => workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: process.cwd(), additionalWritableRoots: [root] }))
+      .toThrow('filesystem root cannot be granted as an additional writable directory')
+    expect(() => writableRoots({ mode: 'workspace-write', workspaceRoot: process.cwd(), additionalWritableRoots: [root] }))
+      .toThrow('filesystem root cannot be granted as an additional writable directory')
   })
 
   it('read-only grants nothing even when extra roots are carried on the policy', () => {

@@ -28,6 +28,7 @@
   "files": [
     "lib/index.js",
     "lib/worker/profile-resolution-bootstrap.js",
+    "resources/**",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
     "lib/**/*.js.map",

@@ -4,7 +4,7 @@ import { createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHa
 import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 import { AUTO_PRESET, type PermissionPresetSetRequest } from '@deepseek-ai/dsh-permission-presets'
-import { type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { callResources } from '../../../api/gateway/src/access.ts'
@@ -27,6 +27,10 @@ async function mounted(): Promise<Context> {
     resolve() { throw new Error('resource tests do not execute shell commands') },
     run() { throw new Error('resource tests do not execute shell commands') },
     start() { throw new Error('resource tests do not execute shell commands') },
+  })
+  ctx.provide('sandboxPolicy', {
+    defaultMode: 'workspace-write',
+    allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
   })
   ctx.provide('approval', { config: { policy: 'ask' } })
   await ctx.plugin(PermissionPresetService, {})

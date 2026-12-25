@@ -9,7 +9,7 @@ import type {
 } from '@deepseek-ai/dsh-api-gateway'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { describe, expect, it } from 'vitest'
-import { apply, inject } from '../src/index.ts'
+import { API_REMOTE_FORWARDED_EVENTS, apply, inject } from '../src/index.ts'
 
 interface GatewayProbe {
   source: TypertRemoteEventSource | undefined
@@ -162,6 +162,31 @@ describe('Remote event Host source', () => {
     expect(gateway.source).toBeUndefined()
     expect(gateway.removals).toBe(1)
     await ctx.fiber.dispose()
+  })
+
+  it.each([
+    { event: 'enterprise-identity/signed-out', args: ['user', 'u1'] },
+    { event: 'enterprise-identity/session-expired', args: [] },
+    { event: 'llm/models-updated', args: ['intranet'] },
+  ])('forwards $event once to the Client stream', async ({ event, args }) => {
+    const { ctx, gateway } = await setup()
+    const abort = new AbortController()
+    const stream = sourceOf(gateway)(abort.signal)[Symbol.asyncIterator]()
+
+    try {
+      emitRaw(ctx, event, args)
+      emitRaw(ctx, 'commands/change', [])
+      await expect(stream.next()).resolves.toEqual({ done: false, value: { event, args } })
+      await expect(stream.next()).resolves.toEqual({
+        done: false,
+        value: { event: 'commands/change', args: [] },
+      })
+      expect(API_REMOTE_FORWARDED_EVENTS).toContainEqual({ event, mode: 'emit' })
+    } finally {
+      abort.abort()
+      await stream.return?.()
+      await ctx.fiber.dispose()
+    }
   })
 
   it('attaches each declared resource reader to its forwarded notification', async () => {

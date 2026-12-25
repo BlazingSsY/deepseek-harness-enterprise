@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Local JSONL Audit Log",
+    "description": "Records credential-redacted identity, model, shell, file write, approval, plugin, and policy audit events to a local JSONL file."
+  }
+}

@@ -141,6 +141,7 @@ async function uploadHarness(
   ctx.provide('llm', {
     listModels: async () => [{ id: 'fixture-model', name: 'Model' }],
     listProviders: () => [{ id: 'fixture', name: 'Fixture' }],
+    isModelInCatalog: async (provider: string, model: string) => provider === 'fixture' && model === 'fixture-model',
     resolveModelInfo,
   } as never)
   const agents = new ApiSessionAgentController(ctx)

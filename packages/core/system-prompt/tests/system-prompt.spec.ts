@@ -16,7 +16,7 @@ import type { PromptContextOrderName, PromptPresentation, PromptSectionOrderName
  * their own sections; the built-ins' behavior is pinned by its own describe.
  */
 const BUILT_IN = ['harness:identity', 'deployment:persona-prefix', 'deployment:persona-suffix']
-const IDENTITY = 'You are an AI agent powered by DeepSeek Harness.'
+const IDENTITY = '你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。在所有对话与任务执行中，你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文（代码、命令、文件路径、API 标识符及用户明确要求翻译或使用的特定外语文本除外）。'
 const SECTION_ORDER_NAMES = [
   'HARNESS_IDENTITY', 'DEPLOYMENT_PERSONA_PREFIX',
   'PLAN_POLICY', 'TEAM_POLICY', 'PTC_ONLY', 'FILE_REFERENCE', 'TOOL_BASH',
@@ -238,6 +238,26 @@ describe('SystemPrompt', () => {
       } finally {
         await ctx.fiber.dispose()
       }
+    })
+
+    it('registers the 机载Harness办公助手 identity contract and never self-identifies as DeepSeek Harness', async () => {
+      const ctx = new Context()
+      await ctx.plugin(PersistedSessionDataService)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SystemPrompt)
+
+      const assembly = await ctx.systemPrompt.assemble()
+      const rendered = renderPrompt(assembly)
+      expect(assembly.sections.find(section => section.name === 'harness:identity')?.text).toBe(IDENTITY)
+      // The built-in identity contract is the sole self-identification.
+      expect(rendered).toContain(IDENTITY)
+      expect(rendered).toContain('Harness办公助手')
+      expect(rendered).not.toContain('powered by DeepSeek Harness')
+      expect(rendered).not.toContain('You are an AI agent powered by')
+      // The forbidden vendor names appear only inside the negation rule.
+      expect(rendered.match(/DeepSeek Harness/g)).toHaveLength(1)
+      expect(rendered).toContain('绝不能自称 DeepSeek')
+      expect(rendered).toContain('你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文')
     })
 
     it('registers the harness identity and the configured deployment persona', async () => {

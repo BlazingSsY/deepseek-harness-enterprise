@@ -14,9 +14,12 @@ import type {
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
   WorkspaceArchiveAllSessionsValue,
+  WorkspaceArchivedSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
+  WorkspaceDeleteArchivedSessionsRequest,
+  WorkspaceDeleteArchivedSessionsValue,
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
@@ -185,6 +188,25 @@ export class WorkspaceController extends TypertRemoteService {
     request: WorkspaceArchiveAllSessionsRequest,
   ): Promise<WorkspaceArchiveAllSessionsValue> {
     return this.commands.archiveAllSessions(request)
+  }
+
+  /**
+   * List every archived Session with its title, last activity, and live Workspace ownership.
+   * @returns complete archived Session list.
+   */
+  @Remote('listArchivedSessions')
+  listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue> {
+    return this.commands.listArchivedSessions()
+  }
+
+  /**
+   * Permanently delete archived Sessions from indexes and physical storage.
+   * @param request - Archived Session identities to delete.
+   * @returns deleted ids and the complete resulting archive set.
+   */
+  @Remote('deleteArchivedSessions')
+  deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue> {
+    return this.commands.deleteArchivedSessions(request)
   }
 
   /**

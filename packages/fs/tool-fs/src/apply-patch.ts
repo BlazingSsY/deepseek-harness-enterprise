@@ -1,6 +1,9 @@
 /** Multi-file patch tool over the guarded patch executor. */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
+import type { FsTarget } from '@deepseek-ai/dsh-fs'
+import { parsePatch } from '@deepseek-ai/dsh-fs-patch'
 import { executePatch } from './patch/index.ts'
 import { patchOutputSchema, patchToolValue, renderPatch, patchPresentationMeta } from './apply-patch-output.ts'
 import { presentPatchCall, presentPatchResult } from './apply-patch-presentation.ts'
@@ -45,8 +48,18 @@ export function applyApplyPatchTool(ctx: Context, sandbox: FsSandboxController, 
     },
     host: 'bound',
     async execute(args: ApplyPatchArgs, exec) {
-      const policy = await sandbox.resolvePolicy('apply_patch', args, exec)
       const files = await selection.files(exec)
+      let hostedTargets: FsTarget[] | undefined
+      if (hostedWorkspaceRoot() !== undefined
+        && (args.sandbox_permissions !== undefined || args.justification !== undefined)) {
+        const paths = new Set<string>()
+        for (const operation of parsePatch(args.input)) {
+          paths.add(operation.path)
+          if (operation.kind === 'update' && operation.moveTo !== undefined) paths.add(operation.moveTo)
+        }
+        hostedTargets = await Promise.all([...paths].map(path => files.fs.resolve(path, files.resolveOptions)))
+      }
+      const policy = await sandbox.resolvePolicy('apply_patch', args, exec, hostedTargets)
       return patchToolValue(await executePatch(ctx, files, sandbox, exec, { patch: args.input, policy }))
     },
     presentCall: args => presentPatchCall(args.input),

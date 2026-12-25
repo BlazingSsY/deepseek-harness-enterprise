@@ -7,7 +7,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { scheduler } from 'node:timers/promises'
-import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -2882,6 +2882,45 @@ describe('JsonlSessionPersistence: edge cases', () => {
     const handle = await ctx.sessionPersistence.create(meta('exists-fault', cwd))
     await expectCode(handle.append([{ type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } }]), ['EEXIST', 'ENOTDIR'])
     await handle.close()
+  })
+
+  it('permanently deletes a materialized session directory and is idempotent', async () => {
+    const m = meta('delete-me', '/delete-project')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    await writeFile(join(dir, 'attachment.bin'), 'payload')
+    expect((await stat(join(dir, generationLogFilename(SESSION_FORMAT_VERSION, 'none')))).isFile()).toBe(true)
+
+    await ctx.sessionPersistence.delete(m.id)
+    await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await ctx.sessionPersistence.list()).map(item => item.header.id)).not.toContain(m.id)
+    // Repeated deletion of an absent artifact is an idempotent no-op.
+    await expect(ctx.sessionPersistence.delete(m.id)).resolves.toBeUndefined()
+  })
+
+  it('closes an active write handle before deleting the session', async () => {
+    const m = meta('delete-live', '/delete-live')
+    const handle = await ctx.sessionPersistence.create(m)
+    await handle.append(oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    expect((await stat(dir)).isDirectory()).toBe(true)
+
+    await ctx.sessionPersistence.delete(m.id)
+    await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(handle.append([{ type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }]))
+      .rejects.toThrow(/closed handle/)
+    await handle.close()
+  })
+
+  it('rejects path traversal and control characters in session ids before touching disk', async () => {
+    const m = meta('safe-victim', '/delete-safe')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const dir = sessionDir(root, m.cwd, m.id)
+    for (const raw of ['../safe-victim', 'nested/child', 'nested\\child', '..', '.', '', 'bad\u0000id', 'bad\nid']) {
+      await expect(ctx.sessionPersistence.delete(SessionId(raw)))
+        .rejects.toMatchObject({ name: 'SessionPersistenceInvalidSessionIdError' })
+    }
+    expect((await stat(dir)).isDirectory()).toBe(true)
   })
 
   it('backend teardown closes handles left open and fails later operations loudly', async () => {

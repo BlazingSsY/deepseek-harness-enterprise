@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { EnterpriseConfig } from '@deepseek-ai/dsh-app-boot'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import { remoteErrorOf, remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import CredentialsController from '../src/credentials.ts'
@@ -135,5 +136,71 @@ describe('the credentials Remote namespace a configuration surface calls', () =>
     const controller = await boot({}, LiteralRejectingCredentials)
     const failure = await controller.set('DEEPSEEK_API_KEY', 'sk-live').catch((error: unknown) => error)
     expect(remoteErrorOf(failure)?.message).toBe('the store refused')
+  })
+})
+
+const TEST_ENTERPRISE_CONFIG: EnterpriseConfig = {
+  authBase: 'https://sso.intra.test/auth',
+  gatewayBase: 'https://gw.intra.test/v1',
+  clientKey: 'k-test-client',
+  models: [],
+}
+
+describe('enterprise mode credential write protection (model-access-T30)', () => {
+  async function bootEnterprise(seed: Record<string, string> = {}) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.provide('enterpriseConfig', TEST_ENTERPRISE_CONFIG)
+    await ctx.plugin(MemoryCredentials, seed)
+    await ctx.plugin(CredentialsController)
+    return { ctx, controller: ctx.credentialsController }
+  }
+
+  it('allows custom model credentials while rejecting the reserved intranet reference without logging secrets', async () => {
+    const { ctx, controller } = await bootEnterprise({ EXISTING_KEY: 'sk-existing' })
+    const warnSpy = vi.spyOn(ctx.logger, 'warn')
+    const customSecret = 'sk-custom-provider-secret'
+
+    await controller.set('CUSTOM_MODEL_API_KEY', customSecret)
+    const described = await controller.describe(['EXISTING_KEY', 'CUSTOM_MODEL_API_KEY', 'INTRANET_API_KEY'])
+    expect(described).toEqual({
+      EXISTING_KEY: { configured: true, source: 'memory', writable: true },
+      CUSTOM_MODEL_API_KEY: { configured: true, source: 'memory', writable: true },
+      INTRANET_API_KEY: { configured: false, writable: true },
+    })
+    expect(JSON.stringify(described)).not.toContain(customSecret)
+    await controller.unset('CUSTOM_MODEL_API_KEY')
+    expect((await controller.describe(['CUSTOM_MODEL_API_KEY'])).CUSTOM_MODEL_API_KEY?.configured).toBe(false)
+
+    const setFailure = await controller.set('INTRANET_API_KEY', 'sk-rogue-secret-value').catch((error: unknown) => error)
+    expect(remoteErrorOf(setFailure)).toMatchObject({
+      code: 'credential/rejected',
+      message: 'Credential reference is reserved by the enterprise deployment',
+      details: { ref: 'INTRANET_API_KEY' },
+    })
+    const unsetFailure = await controller.unset('INTRANET_API_KEY').catch((error: unknown) => error)
+    expect(remoteErrorOf(unsetFailure)).toMatchObject({
+      code: 'credential/rejected',
+      details: { ref: 'INTRANET_API_KEY' },
+    })
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+    for (const args of warnSpy.mock.calls) {
+      const logged = args.map(String).join(' ')
+      expect(logged).toContain('model.config.write_rejected')
+      expect(logged).not.toContain('sk-rogue-secret-value')
+      expect(logged).not.toContain('sk-existing')
+    }
+  })
+
+  it('still rejects invalid credential references and empty values as bad-request in enterprise mode', async () => {
+    const { controller } = await bootEnterprise()
+    for (const call of [
+      () => controller.set('not a var', 'sk-live'),
+      () => controller.set('DEEPSEEK_API_KEY', ''),
+      () => controller.unset('not a var'),
+    ]) {
+      const failure = await call().catch((error: unknown) => error)
+      expect(remoteErrorOf(failure)?.code).toBe('gateway/bad-request')
+    }
   })
 })

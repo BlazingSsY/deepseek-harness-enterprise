@@ -6,7 +6,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-account/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-read-aloud/remote'
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
@@ -40,7 +39,11 @@ function registerUi(ctx: Context): void {
   ctx.effect(() => () => { reader.dispose() })
   // The account UI provides sign-in only while the current Peer may watch the account.
   const accountSignIn = createSnapshotStore(false)
-  ctx.inject(['accountSignIn'], (scope: Context) => {
+  const optionalAccountCtx = ctx as unknown as {
+    inject(deps: readonly ['accountSignIn'], callback: (scope: Context) => void): void
+    get(name: 'accountSignIn'): { open(): void } | undefined
+  }
+  optionalAccountCtx.inject(['accountSignIn'], (scope: Context) => {
     scope.effect(() => {
       accountSignIn.set(true)
       return () => { accountSignIn.set(false) }
@@ -64,7 +67,7 @@ function registerUi(ctx: Context): void {
   // One set of verbs for every rendering of the details, so the section's exit effect runs once per mount.
   const settings: ReadAloudSettingsInjected = {
     hooks: { readAloudStatus: status.state, reader: reader.state, accountSignIn },
-    signIn: () => { ctx.get('accountSignIn')?.open() },
+    signIn: () => { optionalAccountCtx.get('accountSignIn')?.open() },
     configure: async (voice) => {
       const result = await ctx.remote.readAloud.configure({ voice })
       if (!result.ok) throw result.error

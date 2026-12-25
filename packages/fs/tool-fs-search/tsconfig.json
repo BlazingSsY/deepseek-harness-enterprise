@@ -49,6 +49,9 @@
     },
     {
       "path": "../../experimental/exec-host"
+    },
+    {
+      "path": "../../sandbox/sandbox"
     }
   ]
 }

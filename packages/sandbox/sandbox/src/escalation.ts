@@ -18,6 +18,7 @@
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { hostedWorkspaceRoot } from './hosted-fence.ts'
 import { escalationDisplayReason } from './locales.ts'
 import type { SandboxMode } from './index.ts'
 
@@ -116,9 +117,17 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
  * description.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
+ * @param allowedTargets - permitted escalation targets in this composition
+ *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the hint line, exactly as the model sees it.
  */
-export function escalationHintMarker(subject: string): string {
+export function escalationHintMarker(
+  subject: string,
+  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
+): string {
+  if (allowedTargets.length === 0) {
+    return `[sandbox: escalation unavailable — no wider sandbox mode is permitted for this ${subject} in this composition]`
+  }
   return `[sandbox: escalation available — retry this exact ${subject} once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`
 }
 
@@ -127,9 +136,20 @@ export function escalationHintMarker(subject: string): string {
  * the escalation rules for every enforcing family.
  * @param subject - the family's noun for the denied action (`command` for
  *   bash, `operation` for a filesystem mutation).
+ * @param allowedTargets - permitted escalation targets in this composition
+ *   (defaults to {@link ESCALATION_TARGETS}).
  * @returns the parameter description, exactly as the model sees it.
  */
-export function sandboxPermissionsDescription(subject: string): string {
+export function sandboxPermissionsDescription(
+  subject: string,
+  allowedTargets: readonly SandboxMode[] = ESCALATION_TARGETS,
+): string {
+  if (allowedTargets.length === 0) {
+    return `No wider sandbox mode is permitted for a one-shot retry of this ${subject}.`
+  }
+  if (!allowedTargets.includes('danger-full-access')) {
+    return `The narrowest wider permitted sandbox mode (${allowedTargets.join(', ')}) for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
+  }
   return `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
 }
 
@@ -181,6 +201,8 @@ export interface EscalationApproval<A = object, C = string> {
   toolName: string
   /** The tool-execution abort signal the approval request rides, when present. */
   signal?: AbortSignal
+  /** Optional structured logger for recording rejected escalation attempts. */
+  logger?: { warn(message: string): void } | undefined
 }
 
 /** The execution host an escalated call runs on, as the approval prompt names it. */
@@ -206,6 +228,8 @@ export interface EscalationRequest {
    * host. The approval is asked on this host either way, before the call reaches that machine.
    */
   host?: EscalationHost
+  /** Permitted escalation targets for this composition (defaults to {@link ESCALATION_TARGETS}). */
+  allowedTargets?: readonly SandboxMode[] | undefined
 }
 
 /**
@@ -221,7 +245,14 @@ export interface EscalationRequest {
  * @returns the granted mode, consumed by the one call that asked.
  */
 export async function approveEscalation<A, C>(request: EscalationRequest, approval: EscalationApproval<A, C>): Promise<SandboxMode> {
-  const { requestedMode: mode, effectiveMode, justification, subject, host } = request
+  const {
+    requestedMode: mode,
+    effectiveMode,
+    justification,
+    subject,
+    host,
+    allowedTargets = ESCALATION_TARGETS,
+  } = request
   if (mode === effectiveMode || (WIDER_MODES[mode] ?? []).includes(effectiveMode)) return effectiveMode
   // Widening is an EXECUTION check against the call's effective mode —
   // deliberately not a schema constraint (the enum is the closed target
@@ -229,6 +260,27 @@ export async function approveEscalation<A, C>(request: EscalationRequest, approv
   if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode as SandboxMode)) {
     throw new SandboxEscalationError(
       `unsupported sandbox escalation from "${effectiveMode}" to "${mode}"`,
+      'SANDBOX_ESCALATION_INVALID_ARGUMENT',
+    )
+  }
+  if (!allowedTargets.includes(mode as SandboxMode)) {
+    const detail = allowedTargets.length === 0
+      ? 'no escalation targets are permitted in this composition'
+      : `allowed targets: ${allowedTargets.join(', ')}`
+    approval.logger?.warn(
+      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify(`sandbox escalation to "${mode}" is disallowed (${detail})`)}`,
+    )
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${mode}" is disallowed in this composition (${detail})`,
+      'SANDBOX_ESCALATION_INVALID_ARGUMENT',
+    )
+  }
+  if (mode === 'danger-full-access' && hostedWorkspaceRoot() !== undefined) {
+    approval.logger?.warn(
+      `permission.preset.rejected preset=${JSON.stringify(mode)} source=escalation reason=${JSON.stringify('hosted workspaces cannot escalate to danger-full-access')}`,
+    )
+    throw new SandboxEscalationError(
+      'sandbox escalation to "danger-full-access" is disallowed in hosted workspaces',
       'SANDBOX_ESCALATION_INVALID_ARGUMENT',
     )
   }

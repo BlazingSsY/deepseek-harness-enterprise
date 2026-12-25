@@ -39,12 +39,12 @@ type BoundStreamOpener = (
 /** Convert an invocation or carrier failure to a stable wire value. */
 export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
 
-const MAX_MISSED_HEARTBEATS = 2
-
 /** Carrier options for {@link RemoteStreamMuxServer}. */
 export interface RemoteStreamMuxServerOptions {
   /** Interval between WebSocket Ping control frames. */
   readonly heartbeatIntervalMs: number
+  /** Activity deadline from the first unanswered Ping; Host scheduling delays are excluded. */
+  readonly heartbeatTimeoutMs: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails. */
   readonly streamInboxBytes: number
   /** Queued, unwritten downlink bytes one connection may hold before its streams pause reading their sources. */
@@ -57,17 +57,18 @@ export interface RemoteStreamMuxServerOptions {
 export class RemoteStreamMuxServer {
   private readonly server: WebSocketServer
   private readonly heartbeatIntervalMs: number
+  private readonly heartbeatTimeoutMs: number
   private readonly streamInboxBytes: number
   private readonly streamOutboxBytes: number
   private readonly compression: boolean
   private readonly connections = new Set<Promise<void>>()
-  private readonly missedHeartbeats = new WeakMap<WebSocket, number>()
+  private readonly pendingHeartbeats = new WeakMap<WebSocket, number>()
   private heartbeatTimer: NodeJS.Timeout | undefined
 
   /**
    * @param open - Gateway stream dispatcher.
    * @param failure - Gateway error-to-wire mapper.
-   * @param options - heartbeat interval, uplink inbox bound, downlink backlog bound, and compression setting for accepted connections.
+   * @param options - heartbeat interval and timeout, uplink inbox bound, downlink backlog bound, and compression setting for accepted connections.
    */
   constructor(
     private readonly open: RemoteStreamOpener,
@@ -75,6 +76,7 @@ export class RemoteStreamMuxServer {
     options: RemoteStreamMuxServerOptions,
   ) {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs
     this.streamInboxBytes = options.streamInboxBytes
     this.streamOutboxBytes = options.streamOutboxBytes
     this.compression = options.compression
@@ -99,8 +101,7 @@ export class RemoteStreamMuxServer {
     this.server.handleUpgrade(req, socket, head, (websocket) => {
       const release = bindPeer(websocket, peer)
       if (release === undefined) return
-      const alive = (): void => { this.missedHeartbeats.set(websocket, 0) }
-      alive()
+      const alive = (): void => { this.pendingHeartbeats.delete(websocket) }
       this.startHeartbeat()
       const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
         this.open(endpoint, payload, uplink, peer, control, window)
@@ -134,19 +135,29 @@ export class RemoteStreamMuxServer {
   /** Start one `unref()` timer after the first upgrade; it spans empty-client periods until close(). */
   private startHeartbeat(): void {
     if (this.heartbeatTimer !== undefined) return
+    let lastHeartbeatAt = performance.now()
+    let heartbeatTime = 0
     this.heartbeatTimer = setInterval(() => {
+      const now = performance.now()
+      // A suspended or blocked Host cannot observe replies. Charge at most one
+      // scheduled interval on resume, preserving the peer's remaining allowance.
+      heartbeatTime += Math.min(now - lastHeartbeatAt, this.heartbeatIntervalMs)
+      lastHeartbeatAt = now
       for (const socket of this.server.clients) {
         if (socket.readyState !== WebSocket.OPEN) continue
-        const missed = this.missedHeartbeats.get(socket) as number
-        if (missed >= MAX_MISSED_HEARTBEATS) {
+        const pendingSince = this.pendingHeartbeats.get(socket)
+        if (pendingSince !== undefined && heartbeatTime - pendingSince >= this.heartbeatTimeoutMs) {
           setImmediate(() => {
-            if ((this.missedHeartbeats.get(socket) as number) >= MAX_MISSED_HEARTBEATS) {
+            const stillPendingSince = this.pendingHeartbeats.get(socket)
+            if (socket.readyState === WebSocket.OPEN && stillPendingSince !== undefined
+              && heartbeatTime - stillPendingSince >= this.heartbeatTimeoutMs) {
+              console.warn(`[api-gateway] WebSocket heartbeat timed out after ${String(this.heartbeatTimeoutMs)}ms without peer activity`)
               socket.terminate()
             }
           })
           continue
         }
-        this.missedHeartbeats.set(socket, missed + 1)
+        if (pendingSince === undefined) this.pendingHeartbeats.set(socket, heartbeatTime)
         socket.ping()
       }
     }, this.heartbeatIntervalMs)

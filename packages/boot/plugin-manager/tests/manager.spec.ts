@@ -12,10 +12,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
 import {
   boot, composeEntries, initProfile, loadProfileDirectory, readProfilePatches, readProfileManifest,
-  reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion,
-  type ProfileContext, type RuntimeResolution,
+  readSystemPolicy, reconcileProfilePatches, PluginPackages, readPluginMeta, getDshRuntimeVersion,
+  type ProfileContext, type RuntimeResolution, type SystemPolicy,
 } from '@deepseek-ai/dsh-app-boot'
-import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG } from '@deepseek-ai/dsh-official-bundles'
+import { CONNECTOR_BUNDLES, OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, ON_DEMAND_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
+import { pluginEntryId } from '@deepseek-ai/dsh-host-plugin-inventory'
 import PluginManager, { type Config, type PluginChange, type PluginInstallLogChunk, type PluginInstallProgress, type PluginInstallRequestId } from '../src/index.ts'
 import type { PluginEntryId, PluginOperation } from '../src/types.ts'
 import Hmr from '@deepseek-ai/dsh-hmr'
@@ -47,7 +48,16 @@ let restoreGitCommandLineConfig: () => void
 beforeAll(() => { restoreGitCommandLineConfig = isolateGitCommandLineConfig() })
 afterAll(() => { restoreGitCommandLineConfig() })
 
-async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, prepare?: (ctx: Context) => void, config: Config = {}, packageManager?: ProfileContext['packageManager'], prepareFiles?: (dir: string) => void, sourceInstallation = false) {
+async function fixture(
+  reload: 'live' | 'startup' = 'live',
+  overlay = false,
+  prepare?: (ctx: Context) => void,
+  config: Config = {},
+  packageManager?: ProfileContext['packageManager'],
+  prepareFiles?: (dir: string) => void,
+  sourceInstallation = false,
+  systemPolicy?: { policy: SystemPolicy; provideService?: boolean },
+) {
   const temporaryHome = mkdtempSync(join(tmpdir(), 'plugin-manager-'))
   let owner: Context | undefined
   onTestFinished(async () => { await owner?.fiber.dispose(); rmSync(temporaryHome, { recursive: true, force: true }) })
@@ -85,10 +95,14 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
     startedBundles: loadProfileDirectory('test', dir, anchor).layers.map(layer => layer.packageName),
     dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home,
     overlayPaths: [overlayPath], telemetryDisabledEnv: undefined,
+    ...(systemPolicy === undefined ? {} : { systemPolicy: systemPolicy.policy }),
   }
   const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (ctx) => {
     owner = ctx
     ctx.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
+    if (systemPolicy !== undefined && systemPolicy.provideService !== false) {
+      ctx.provide('systemPolicy', systemPolicy.policy)
+    }
     prepare?.(ctx)
     ctx.provide('profileContext', profile)
     ctx.loader.builtins.manager = PluginManager
@@ -97,7 +111,8 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
   const registry = vi.spyOn(operations, 'readProfileRegistry').mockResolvedValue('https://registry.npmjs.org/')
   const connection = vi.spyOn(githubConnection, 'checkGithubConnection').mockResolvedValue(undefined)
   const gitConnection = vi.spyOn(githubConnection, 'checkGitConnection').mockResolvedValue(undefined)
-  onTestFinished(() => { registry.mockRestore(); connection.mockRestore(); gitConnection.mockRestore() })
+  const transport = vi.spyOn(gitTransport, 'chooseGitTransport').mockImplementation(async spec => spec.spec)
+  onTestFinished(() => { registry.mockRestore(); connection.mockRestore(); gitConnection.mockRestore(); transport.mockRestore() })
   let stopHmr = async () => {}
   if (reload === 'live') {
     await ctx.plugin(Timer)
@@ -233,7 +248,7 @@ it('installs the spec the Git transport probe chooses with the profile Git envir
   onTestFinished(() => { transport.mockRestore(); pnpm.mockRestore() })
   expect((await manager.installBundle(spec)).application).toBe('failed')
   expect(transport).toHaveBeenCalledWith(expect.objectContaining({ kind: 'git', spec }), dir, expect.objectContaining({ timeoutMs: 7000, env }))
-  expect(pnpm.mock.calls[0]?.[1]).toEqual(['add', 'git+ssh://git@git.example/team/sub/plugin.git#main'])
+  expect(pnpm.mock.calls[0]?.[1]).toEqual(['add', 'git+ssh://git@git.example/team/sub/plugin.git#main', operations.STRICT_PEER_DEPENDENCIES_ARG])
 })
 
 it('attributes a failure to the host of the SSH spec the probe chose, which carries no HTTPS port', async () => {
@@ -1281,13 +1296,13 @@ it('streams pnpm output, reports the installation phases, and names the installe
   onTestFinished(() => { install.mockRestore() })
   const requestId = 'f2340b6d-40bb-46b7-8b94-217bdf5010bd' as PluginInstallRequestId
   expect(await manager.installBundle('streamed', { enabled: false, requestId })).toMatchObject({ application: 'applied', changed: true, bundle: 'streamed' })
-  expect(install).toHaveBeenCalledWith(expect.objectContaining({ profile: 'test' }), ['add', 'streamed'],
+  expect(install).toHaveBeenCalledWith(expect.objectContaining({ profile: 'test' }), ['add', 'streamed', operations.STRICT_PEER_DEPENDENCIES_ARG],
     expect.objectContaining({ command: 'pnpm', execution: 'service' }))
   const jobId = chunks[0]?.jobId
   expect(chunks).toEqual([
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stdout', text: 'Progress: resolved 1\n' },
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stderr', text: 'warning\n' },
-    { requestId, jobId, argv: ['pnpm', 'add', 'streamed'], cwd: dir, stream: 'stdout', text: '', exitCode: 0 },
+    { requestId, jobId, argv: ['pnpm', 'add', 'streamed', operations.STRICT_PEER_DEPENDENCIES_ARG], cwd: dir, stream: 'stdout', text: 'Progress: resolved 1\n' },
+    { requestId, jobId, argv: ['pnpm', 'add', 'streamed', operations.STRICT_PEER_DEPENDENCIES_ARG], cwd: dir, stream: 'stderr', text: 'warning\n' },
+    { requestId, jobId, argv: ['pnpm', 'add', 'streamed', operations.STRICT_PEER_DEPENDENCIES_ARG], cwd: dir, stream: 'stdout', text: '', exitCode: 0 },
   ])
   expect(phases).toEqual([{ requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } }, { requestId, phase: 'applying' }])
   expect(changes).toEqual([{ reason: 'install' }])
@@ -1684,7 +1699,7 @@ it('installs from the next registry after one is unreachable, restoring the file
   const result = await manager.installBundle('fallen', { enabled: false, requestId })
   expect(result).toMatchObject({ application: 'applied', bundle: 'fallen', registries: [null, MIRROR], packageResult: { exitCode: 0 } })
   expect(result.failedAt).toBeUndefined()
-  expect(install.mock.calls.map(call => call[1])).toEqual([['add', 'fallen'], ['add', 'fallen', `--registry=${MIRROR}`]])
+  expect(install.mock.calls.map(call => call[1])).toEqual([['add', 'fallen', operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'fallen', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(phases).toEqual([
     { requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } },
     { requestId, phase: 'installing', attempt: { registry: MIRROR, index: 2, total: 2 } },
@@ -1692,7 +1707,7 @@ it('installs from the next registry after one is unreachable, restoring the file
   ])
   // Each attempt streams as its own run, the command line naming the registry it asked.
   expect(new Set(chunks.map(chunk => chunk.jobId)).size).toBe(2)
-  expect(chunks.at(-1)).toMatchObject({ requestId, argv: ['pnpm', 'add', 'fallen', `--registry=${MIRROR}`], exitCode: 0 })
+  expect(chunks.at(-1)).toMatchObject({ requestId, argv: ['pnpm', 'add', 'fallen', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], exitCode: 0 })
 })
 
 it('does not ask the next registry after the manager terminated a silent run', async () => {
@@ -1752,7 +1767,7 @@ it('stops at a failure no registry changes, at a host the spec itself is fetched
     application: 'failed', registries: ['https://npm.corp.example/'], failedAt: 'registry', packageResult: { kind: 'network' },
   })
   expect(install).toHaveBeenCalledTimes(3)
-  expect(install).toHaveBeenLastCalledWith(expect.anything(), ['add', 'dsh-x', '--registry=https://npm.corp.example/'], expect.anything())
+  expect(install).toHaveBeenLastCalledWith(expect.anything(), ['add', 'dsh-x', '--registry=https://npm.corp.example/', operations.STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
   // Every configured registry unreachable: the failure is the last attempt's, and all of them are named.
   install.mockResolvedValue(failing('ERR_PNPM_META_FETCH_FAIL  GET https://registry/dsh-x: ETIMEDOUT'))
   expect(await manager.installBundle('dsh-x')).toMatchObject({ application: 'failed', registries: [null, MIRROR], failedAt: 'registry', packageResult: { kind: 'network' } })
@@ -1867,27 +1882,20 @@ it.each([false, true])('rechecks installed bundle peers before accepting a disab
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['core', 'extra'])
 })
 
-it('lists absent Official entries offline without resolving their packages or consulting registries', async () => {
+it('hides absent Official on-demand catalog entries without resolving their packages or consulting registries (F10)', async () => {
   const { manager } = await fixture()
   const resolve = vi.spyOn(operations, 'bundleManifest')
   const registry = vi.spyOn(operations, 'viewProfilePackage')
   onTestFinished(() => { resolve.mockRestore(); registry.mockRestore() })
   const bundles = await manager.listBundles()
   for (const entry of OFFICIAL_ON_DEMAND_CATALOG) {
-    expect(bundles.filter(bundle => bundle.name === entry.packageName)).toHaveLength(1)
-    expect(bundles.filter(bundle => bundle.name === entry.packageName)).toMatchObject([{
-      name: entry.packageName, official: true, availability: 'missing', enabled: false, installed: false, optional: false,
-      removable: false, rows: [], overrides: [], meta: entry.meta,
-      ...entry.platforms !== undefined && !entry.platforms.includes(process.platform)
-        ? { listedByDefault: false, error: { code: 'unsupported-platform', platforms: [...entry.platforms] } } : {},
-      installTarget: { spec: `${entry.packageName}@${getDshRuntimeVersion()}`, version: getDshRuntimeVersion() },
-    }])
+    expect(bundles.filter(bundle => bundle.name === entry.packageName)).toEqual([])
     expect(resolve.mock.calls.some(([name]) => name === entry.packageName)).toBe(false)
   }
   expect(registry).not.toHaveBeenCalled()
 })
 
-it.each([false, true])('applies offline platform admission to an uninstalled Official bundle (selected=%s)', async (selected) => {
+it.each([false, true])('keeps an Official on-demand bundle hidden from listBundles even when unsupported (selected=%s) (F10)', async (selected) => {
   const entry = OFFICIAL_ON_DEMAND_CATALOG[0]!
   const previous = Object.getOwnPropertyDescriptor(entry, 'platforms')
   onTestFinished(() => {
@@ -1901,17 +1909,14 @@ it.each([false, true])('applies offline platform admission to an uninstalled Off
     manifest.dsh!.profile!.bundles!.push(entry.packageName)
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
   }
-  expect((await manager.listBundles()).find(bundle => bundle.name === entry.packageName)).toMatchObject({
-    installed: false, availability: 'missing', enabled: selected, listedByDefault: false,
-    error: { code: 'unsupported-platform', platforms: [process.platform === 'darwin' ? 'linux' : 'darwin'] },
-  })
+  expect((await manager.listBundles()).find(bundle => bundle.name === entry.packageName)).toBeUndefined()
   if (selected) {
     expect(await manager.setBundleEnabled(entry.packageName, false)).toMatchObject({ changed: true, enabled: false })
     expect(readProfileManifest('test', dir).dsh?.profile?.bundles).not.toContain(entry.packageName)
   }
 })
 
-it('distinguishes an unreadable profile dependency from an absent catalog selection', async () => {
+it('keeps an unreadable Official on-demand profile dependency hidden from listBundles (F10)', async () => {
   const { manager, dir, profile } = await fixture()
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   const manifest = readProfileManifest('test', dir)
@@ -1920,13 +1925,10 @@ it('distinguishes an unreadable profile dependency from an absent catalog select
   const broken = join(profile.home, 'node_modules', name)
   mkdirSync(broken, { recursive: true })
   writeFileSync(join(broken, 'package.json'), '{')
-  expect((await manager.listBundles()).find(bundle => bundle.name === name)).toMatchObject({
-    official: true, installed: true, availability: 'missing', enabled: false, removable: true,
-    source: `${name}@1.0.0`, error: { code: 'operation-error' },
-  })
+  expect((await manager.listBundles()).find(bundle => bundle.name === name)).toBeUndefined()
 })
 
-it('uses the generic exact installer and keeps an Official entry through on, off, and removal', async () => {
+it('uses the generic exact installer while keeping an Official on-demand entry hidden from listBundles (F10)', async () => {
   const { manager, dir, bundle, profile } = await fixture()
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   const version = getDshRuntimeVersion()
@@ -1948,12 +1950,11 @@ it('uses the generic exact installer and keeps an Official entry through on, off
   onTestFinished(() => { pnpm.mockRestore() })
   expect(await manager.installBundle(`${name}@${version}`, { saveExact: true })).toMatchObject({ application: 'applied', enabled: true })
   expect(pnpm.mock.calls[0]?.[1]).toContain('--save-exact')
-  expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({ official: true, availability: 'profile', enabled: true, version })
+  expect((await manager.listBundles()).find(item => item.name === name)).toBeUndefined()
   expect(await manager.setBundleEnabled(name, false)).toMatchObject({ application: 'applied' })
   expect(readProfileManifest('test', dir).dependencies?.[name]).toBe(version)
-  expect(await manager.removeBundle(name)).toMatchObject({ application: 'applied' })
-  expect((await manager.listBundles()).filter(item => item.name === name)).toHaveLength(1)
-  expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({ official: true, availability: 'missing', enabled: false, installed: false })
+  expect(await manager.removeBundle(name)).toMatchObject({ application: 'failed', error: { code: 'not-removable' } })
+  expect((await manager.listBundles()).find(item => item.name === name)).toBeUndefined()
 })
 
 it('restores dependency and selection after an exact version is unavailable', async () => {
@@ -1990,38 +1991,34 @@ it('retains a successful installation and saved selection when Official activati
   expect(readProfileManifest('test', dir).dependencies?.[name]).toBe(getDshRuntimeVersion())
 })
 
-it('reports and removes a saved Official selection whose dependency is absent', async () => {
+it('keeps a saved Official on-demand selection hidden from listBundles and removable only via setBundleEnabled (F10)', async () => {
   const { manager, dir } = await fixture()
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   const manifest = readProfileManifest('test', dir)
   manifest.dsh!.profile!.bundles!.push(name)
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-  expect((await manager.listBundles()).find(bundle => bundle.name === name)).toMatchObject({
-    official: true, installed: false, availability: 'missing', enabled: true, removable: true, error: { code: 'not-bundle' },
-  })
+  expect((await manager.listBundles()).find(bundle => bundle.name === name)).toBeUndefined()
   const pnpm = vi.spyOn(operations, 'runProfilePnpm')
   onTestFinished(() => { pnpm.mockRestore() })
-  expect(await manager.removeBundle(name)).toMatchObject({ application: 'applied' })
+  expect(await manager.removeBundle(name)).toMatchObject({ application: 'failed', error: { code: 'not-removable' } })
+  expect(await manager.setBundleEnabled(name, false)).toMatchObject({ application: 'applied' })
   expect(pnpm).not.toHaveBeenCalled()
-  expect((await manager.listBundles()).find(bundle => bundle.name === name)).toMatchObject({ availability: 'missing', enabled: false })
+  expect(readProfileManifest('test', dir).dsh?.profile?.bundles).not.toContain(name)
 })
 
 
-it('keeps a broken installation-carried catalog entry visible with offline metadata', async () => {
+it('keeps a broken installation-carried Official on-demand catalog entry hidden from listBundles (F10)', async () => {
   const { manager, profile } = await fixture()
   const entry = OFFICIAL_ON_DEMAND_CATALOG[0]!
   writeFileSync(profile.installAnchor, JSON.stringify({ name: 'installation', dependencies: { [entry.packageName]: '1.0.0' } }))
   const broken = join(profile.home, 'node_modules', entry.packageName)
   mkdirSync(broken, { recursive: true })
   writeFileSync(join(broken, 'package.json'), '{')
-  expect((await manager.listBundles()).find(bundle => bundle.name === entry.packageName)).toMatchObject({
-    official: true, availability: 'missing', enabled: false, installed: false, optional: false, removable: false,
-    meta: entry.meta, installTarget: { version: getDshRuntimeVersion() }, error: { code: 'operation-error' },
-  })
+  expect((await manager.listBundles()).find(bundle => bundle.name === entry.packageName)).toBeUndefined()
 })
 
 
-it('offers checkout links beside stale registry and other-checkout dependencies at the same version', async () => {
+it('keeps source-checkout Official on-demand entries hidden from listBundles (F10)', async () => {
   const { manager, dir, bundle, profile } = await fixture('live', false, undefined, {}, undefined, undefined, true)
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   const version = getDshRuntimeVersion()
@@ -2033,19 +2030,16 @@ it('offers checkout links beside stale registry and other-checkout dependencies 
   bundle(name, [], profile.home)
   const installedManifest = join(profile.home, 'node_modules', name, 'package.json')
   writeFileSync(installedManifest, JSON.stringify({ ...JSON.parse(readFileSync(installedManifest, 'utf8')), version }))
-  const target = { spec: `link:${source}`, version }
-  expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({ availability: 'missing', installTarget: target })
+  expect((await manager.listBundles()).find(item => item.name === name)).toBeUndefined()
   for (const spec of [version, 'link:../other-checkout/native', `link:${source}`]) {
     const manifest = readProfileManifest('test', dir)
     manifest.dependencies = { ...manifest.dependencies, [name]: spec }
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
-    const listed = (await manager.listBundles()).find(item => item.name === name)
-    expect(listed).toMatchObject({ version, official: true, availability: 'profile', installTarget: target })
-    expect(listed?.source === listed?.installTarget?.spec).toBe(spec === `link:${source}`)
+    expect((await manager.listBundles()).find(item => item.name === name)).toBeUndefined()
   }
 })
 
-it.each(['absent', 'bundle', 'not-bundle', 'unreadable'])('keeps a missing source bundle visible when its installed copy is %s', async (state) => {
+it.each(['absent', 'bundle', 'not-bundle', 'unreadable'])('keeps a missing Official on-demand source bundle hidden when its installed copy is %s (F10)', async (state) => {
   const { manager, dir, bundle, profile } = await fixture('live', false, undefined, {}, undefined, undefined, true)
   const name = OFFICIAL_ON_DEMAND_CATALOG[0]!.packageName
   if (state !== 'absent') {
@@ -2057,11 +2051,7 @@ it.each(['absent', 'bundle', 'not-bundle', 'unreadable'])('keeps a missing sourc
     if (state === 'not-bundle') writeFileSync(file, JSON.stringify({ name, version: '1.0.0' }))
     if (state === 'unreadable') writeFileSync(file, '{')
   }
-  expect((await manager.listBundles()).find(item => item.name === name)).toMatchObject({
-    official: true, error: { code: 'operation-error' },
-  })
-  expect((await manager.listBundles()).find(item => item.name === name)?.error?.diagnostic).toContain('restore the checkout')
-  expect((await manager.listBundles()).find(item => item.name === name)?.installTarget).toBeUndefined()
+  expect((await manager.listBundles()).find(item => item.name === name)).toBeUndefined()
 })
 
 /** A `pnpm view` stand-in answering by spec and printed fields. */
@@ -2212,7 +2202,7 @@ it('updates a registry bundle by removing it and installing the exact newer vers
   expect(updated).toMatchObject({ from: '1.0.0', to: '1.2.0', step: 'install', result: { application: 'applied', version: '1.2.0', enabled: true } })
   expect(updated.restore).toBeUndefined()
   expect(steps).toEqual(['checking', 'removing', 'installing'])
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   // The run itself is undone unless it installs this package at this version.
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.2.0' } })
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.2.0')
@@ -2234,8 +2224,8 @@ it('installs the removed version again when the target fails to install', async 
   expect(pnpm.mock.calls.map(call => call[1])).toEqual([
     // The update starts at the registry the package came from; a 404 there may be a mirror not yet synced, so pnpm's
     // own registry is asked too before the installation gives up.
-    ['remove', 'extra', `--config.registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact'],
-    ['add', 'extra@1.1.0', '--save-exact', `--registry=${MIRROR}`],
+    ['remove', 'extra', `--config.registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'extra@1.2.0', '--save-exact', operations.STRICT_PEER_DEPENDENCIES_ARG],
+    ['add', 'extra@1.1.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG],
   ])
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.1.0')
 })
@@ -2339,7 +2329,7 @@ it('installs over the running version without HMR and reports the restart', asyn
     step: 'install', result: { application: 'restart-required', restartReason: 'no-hmr', version: '1.2.0' },
   })
   expect(steps).toEqual(['checking', 'installing'])
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', 'extra@1.2.0', '--save-exact']])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', 'extra@1.2.0', '--save-exact', operations.STRICT_PEER_DEPENDENCIES_ARG]])
 })
 
 it.each(['extra@^1.0.0', ' extra@1.0.0 ', 'https://user:secret@example.com/pkg'])('omits invalid exemption identity for %s', async (input) => {
@@ -2471,7 +2461,7 @@ it('updates a Git copy by removing it and installing the expected package from a
   expect(updated.restore).toBeUndefined()
   expect(steps).toEqual(['checking', 'removing', 'installing'])
   // The Git target names its own commit, so nothing is viewed on a registry and the save is not exact.
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.1.0' } })
   expect(view).not.toHaveBeenCalled()
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe(GIT_B)
@@ -2493,7 +2483,7 @@ it.each([
       packageResult: { unmet: 'unexpected-package', output: expect.stringContaining(`${installed.name}@${installed.version} is installed`) as string },
     },
   })
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B], ['add', GIT_A]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', GIT_A, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(readProfileManifest('test', dir).dependencies).toEqual({ extra: GIT_A })
 })
 
@@ -2578,7 +2568,7 @@ it('installs a Git target over the running version without HMR and reports the r
   expect(await manager.updateBundle('extra', '1.1.0', { spec: GIT_B })).toMatchObject({
     step: 'install', result: { application: 'restart-required', restartReason: 'no-hmr', version: '1.1.0' },
   })
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', GIT_B]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   // Without HMR nothing is removed, so the repository is left to the installation.
   expect(gitConnection).not.toHaveBeenCalled()
 })
@@ -2696,17 +2686,17 @@ it('lists each named bundle exactly as the full listing records it', async () =>
   expect(all.find(bundle => bundle.name === 'core')).toMatchObject({ readOnlyReason: 'management-required' })
   expect(all.find(bundle => bundle.name === 'extra')).toMatchObject({ source: GIT_A, update: 'git' })
   expect(all.find(bundle => bundle.name === 'plain')).toMatchObject({ enabled: true, error: { code: 'not-bundle' } })
-  expect(all.find(bundle => bundle.availability === 'missing' && bundle.installTarget !== undefined)).toBeDefined()
+  expect(all.find(bundle => bundle.availability === 'missing' && bundle.installTarget !== undefined)).toBeUndefined()
   for (const bundle of all) expect(await manager.listBundles({ names: [bundle.name] })).toEqual([bundle])
 })
 
 it('describes each cited bundle from its full-listing record', async () => {
   const { ctx, profile, manager } = await fixture('startup')
   const all = await manager.listBundles()
-  // Every branch the full listing produces, cited alone: protected, catalog-only, and errored records included.
+  // Every branch the full listing produces, cited alone: protected and installed records included; public catalog is hidden (F10).
   expect(all.map(bundle => bundle.name)).toEqual(expect.arrayContaining(['core', 'extra']))
   expect(all.some(bundle => bundle.readOnlyReason !== undefined)).toBe(true)
-  expect(all.some(bundle => bundle.availability === 'missing')).toBe(true)
+  expect(all.some(bundle => bundle.availability === 'missing')).toBe(false)
   const id = SessionId('cited-plugin-records')
   const session: SessionInterface = await createUnpublishedSession(await memoryFixtureContext(), {
     id, header: { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd: profile.cwd },
@@ -2805,5 +2795,339 @@ it('expands a cited installed bundle into model context before the step', async 
     }],
     profileDir: dir,
     patchPath: join(dir, 'cordis.patch.yml'),
+  })
+})
+
+it('hides public on-demand and connector catalog bundles from listBundles (F10)', async () => {
+  const { manager } = await fixture()
+  const names = new Set((await manager.listBundles()).map(bundle => bundle.name))
+  for (const name of [...CONNECTOR_BUNDLES, ...ON_DEMAND_BUNDLES]) {
+    expect(names.has(name)).toBe(false)
+  }
+  for (const entry of OFFICIAL_ON_DEMAND_CATALOG) {
+    expect(names.has(entry.packageName)).toBe(false)
+  }
+})
+
+function createTestPolicy(rulesYaml: string): SystemPolicy {
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-manager-policy-'))
+  onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+  const embeddedPath = join(dir, 'default-policy.yml')
+  writeFileSync(embeddedPath, rulesYaml)
+  return readSystemPolicy({ embeddedPath, overridePath: join(dir, 'missing-override.yml') })
+}
+
+function writePolicyPluginPackage(dir: string, packageName: string, serviceName: string): void {
+  const pkgDir = join(dir, 'node_modules', ...packageName.split('/'))
+  mkdirSync(pkgDir, { recursive: true })
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+    name: packageName, version: '1.0.0', type: 'module', exports: './index.mjs',
+  }))
+  writeFileSync(join(pkgDir, 'index.mjs'), `export function apply(ctx) { ctx.provide(${JSON.stringify(serviceName)}, true) }\n`)
+}
+
+function writePolicyBundle(dir: string, name: string, rows: unknown[], select = true): void {
+  const bundleDir = join(dir, 'node_modules', name)
+  mkdirSync(bundleDir, { recursive: true })
+  writeFileSync(join(bundleDir, 'package.json'), JSON.stringify({
+    name, version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  writeFileSync(join(bundleDir, 'cordis.patch.yml'), JSON.stringify([{ insert: rows }]))
+  writeFileSync(join(bundleDir, 'plugin.mjs'), 'export function apply(ctx, config) { ctx.provide(config?.service ?? "managedProbe", true) }\n')
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
+  if (select) {
+    manifest.dsh = { profile: { bundles: [...(manifest.dsh?.profile?.bundles ?? []), name] } }
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+}
+
+/** Stage the unconditionally required `system-prompt` registry row (B1) with a minimal fake package. */
+function stageRequiredSystemPrompt(dir: string): void {
+  writePolicyPluginPackage(dir, '@deepseek-ai/dsh-system-prompt', 'systemPromptProbe')
+  const corePatchPath = join(dir, 'node_modules', 'core', 'cordis.patch.yml')
+  const rows = JSON.parse(readFileSync(corePatchPath, 'utf8')) as { insert: Record<string, unknown>[] }[]
+  rows[0]!.insert.push({ id: 'system-prompt', name: '@deepseek-ai/dsh-system-prompt' })
+  writeFileSync(corePatchPath, JSON.stringify(rows))
+}
+
+it('app-boot-T46 refuses enabling a policy-locked disabled plugin and preserves cordis.patch.yml', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const originalPatch = '# keep comment intact\n- id: deepseek-account\n  disabled: false\n'
+  const { ctx, dir, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ])
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), originalPatch)
+  }, false, { policy })
+
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  const listed = (await manager.listPlugins()).find(row => row.entryId === 'include:deepseek-account')
+  expect(listed).toMatchObject({
+    entryId: 'include:deepseek-account',
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(listed?.patchId).toBeUndefined()
+
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'include:deepseek-account',
+    error: { code: 'policy-locked' },
+  })
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(originalPatch)
+  expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toBe(originalPatch)
+})
+
+it('app-boot-T46 marks a policy-locked direct cordis.yml entry without a patch candidate as policy-locked', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writeFileSync(join(profileDir, 'cordis.yml'), '- id: direct-account\n  name: "@deepseek-ai/dsh-deepseek-account-platform"\n  disabled: true\n')
+  }, false, { policy })
+
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  expect(ctx.get('systemPromptProbe')).toBe(true)
+  const listed = (await manager.listPlugins()).find(row => row.moduleName === '@deepseek-ai/dsh-deepseek-account-platform')
+  expect(listed).toBeDefined()
+  expect(listed).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(await manager.setPluginEnabled(listed!.entryId, true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+})
+
+it('falls back to profile.systemPolicy when the systemPolicy service is not registered', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ])
+  }, false, { policy, provideService: false })
+
+  expect(ctx.get('systemPolicy')).toBeUndefined()
+  expect(ctx.get('systemPromptProbe')).toBe(true)
+  expect((await manager.listPlugins()).find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+  expect(await manager.setPluginEnabled(pluginEntryId('include:deepseek-account'), true)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'policy-locked' },
+  })
+})
+
+it('app-boot-T47 activates unlocked plugins in a bundle while leaving policy-locked disabled plugins off', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+  }, false, { policy })
+
+  bundle('mixed-pack', [
+    { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    { id: 'sibling', name: './plugin.mjs', config: { service: 'mixedSiblingProbe' } },
+  ])
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { ...manifest.dependencies, 'mixed-pack': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+
+  expect(await manager.setBundleEnabled('mixed-pack', true)).toMatchObject({
+    changed: true,
+    application: 'applied',
+  })
+  expect(ctx.get('mixedSiblingProbe')).toBe(true)
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+  const rows = await manager.listPlugins()
+  expect(rows.find(row => row.entryId === 'include:sibling')).toMatchObject({ enabled: true })
+  expect(rows.find(row => row.entryId === 'include:deepseek-account')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+  })
+})
+
+it('app-boot-T48 refuses disabling a policy-locked required plugin and preserves cordis.patch.yml', async () => {
+  const policy = createTestPolicy([
+    '- id: llm-intranet-sync',
+    '  name: "@deepseek-ai/dsh-llm-intranet-sync"',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const originalPatch = '# keep intranet sync enabled\n- id: managed\n  disabled: false\n'
+  const { ctx, manager, profile } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
+    writePolicyBundle(profileDir, 'intranet-pack', [
+      { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
+    ])
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), originalPatch)
+  }, false, { policy })
+
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect((await manager.listPlugins()).find(row => row.entryId === 'include:llm-intranet-sync')).toMatchObject({
+    enabled: true,
+    readOnlyReason: 'policy-locked',
+  })
+
+  expect(await manager.setPluginEnabled(pluginEntryId('include:llm-intranet-sync'), false)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'include:llm-intranet-sync',
+    error: { code: 'policy-locked' },
+  })
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(originalPatch)
+})
+
+it('refuses disabling a bundle with a policy-locked required plugin before changing package.json and marks listBundles', async () => {
+  const policy = createTestPolicy([
+    '- id: llm-intranet-sync',
+    '  name: "@deepseek-ai/dsh-llm-intranet-sync"',
+    '  disabled: false',
+    '- id: manager',
+    '  name: "cordis:manager"',
+    '  disabled: false',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-llm-intranet-sync', 'intranetSyncProbe')
+    writePolicyBundle(profileDir, 'intranet-pack', [
+      { id: 'llm-intranet-sync', name: '@deepseek-ai/dsh-llm-intranet-sync' },
+      { id: 'intranet-extra', name: './plugin.mjs', config: { service: 'intranetExtraProbe' } },
+    ])
+  }, false, { policy })
+
+  const bundles = await manager.listBundles()
+  expect(bundles.find(bundle => bundle.name === 'core')).toMatchObject({
+    readOnlyReason: 'management-required',
+    removable: false,
+  })
+  expect(bundles.find(bundle => bundle.name === 'intranet-pack')).toMatchObject({
+    enabled: true,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+  })
+
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  expect(await manager.setBundleEnabled('intranet-pack', false)).toMatchObject({
+    changed: false,
+    application: 'failed',
+    stage: 'enable',
+    target: 'intranet-pack',
+    enabled: false,
+    error: { code: 'policy-locked' },
+  })
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  expect(ctx.get('intranetSyncProbe')).toBe(true)
+  expect(ctx.get('intranetExtraProbe')).toBe(true)
+
+  expect(await manager.removeBundle('intranet-pack')).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'not-removable' },
+  })
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+})
+
+it('refuses enabling a fully policy-disabled bundle before changing package.json while listing disabled locked bundles', async () => {
+  const policy = createTestPolicy([
+    '- id: deepseek-account',
+    '  name: "@deepseek-ai/dsh-deepseek-account-platform"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const { ctx, dir, manager, bundle } = await fixture('live', false, undefined, {}, undefined, (profileDir) => {
+    stageRequiredSystemPrompt(profileDir)
+    writePolicyPluginPackage(profileDir, '@deepseek-ai/dsh-deepseek-account-platform', 'deepseekAccountProbe')
+    writePolicyBundle(profileDir, 'account-pack', [
+      { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ], false)
+    writePolicyBundle(profileDir, 'anon-account-pack', [
+      { name: '@deepseek-ai/dsh-deepseek-account-platform' },
+    ], false)
+    writePolicyBundle(profileDir, 'grouped-account-pack', [
+      { id: 'account-group', name: 'cordis:group', group: true, config: [
+        { id: 'deepseek-account', name: '@deepseek-ai/dsh-deepseek-account-platform' },
+      ] },
+    ], false)
+  }, false, { policy })
+  bundle('empty-pack', [])
+  const withEmpty = readProfileManifest('test', dir)
+  withEmpty.dependencies = { ...withEmpty.dependencies, 'empty-pack': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(withEmpty))
+
+  const listed = await manager.listBundles()
+  expect(listed.find(item => item.name === 'account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+  })
+  expect(listed.find(item => item.name === 'anon-account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+  })
+  expect(listed.find(item => item.name === 'grouped-account-pack')).toMatchObject({
+    enabled: false,
+    readOnlyReason: 'policy-locked',
+    removable: false,
+  })
+
+  const manifestBefore = readFileSync(join(dir, 'package.json'), 'utf8')
+  for (const name of ['account-pack', 'anon-account-pack', 'grouped-account-pack']) {
+    expect(await manager.setBundleEnabled(name, true)).toMatchObject({
+      changed: false,
+      application: 'failed',
+      stage: 'enable',
+      target: name,
+      enabled: true,
+      error: { code: 'policy-locked' },
+    })
+    expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
+  }
+  expect(ctx.get('deepseekAccountProbe')).toBeUndefined()
+
+  expect(await manager.setBundleEnabled('empty-pack', true)).toMatchObject({
+    changed: true,
+    application: 'applied',
+  })
+  expect(await manager.setBundleEnabled('empty-pack', false)).toMatchObject({
+    changed: true,
+    application: 'applied',
   })
 })

@@ -25,11 +25,11 @@ import {
   getDshRuntimeVersion, ResolutionRestartRequired,
   assertBundlePlatform, UnsupportedBundlePlatformError,
 } from '@deepseek-ai/dsh-app-boot'
-import { OPTIONAL_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
+import { CONNECTOR_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES, PROTECTED_PLUGINS } from '@deepseek-ai/dsh-official-bundles'
 import type {} from '@deepseek-ai/dsh-hmr'
-import type { ProfileContext, ProfileManifest, RuntimeResolution } from '@deepseek-ai/dsh-app-boot'
+import type { LockedPluginRule, ProfileContext, ProfileManifest, RuntimeResolution, SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
-import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage } from './operations.ts'
+import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage, withPeerCompatibility } from './operations.ts'
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
 import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
@@ -48,7 +48,7 @@ import type {
   PackageResult, PluginChange, PluginEntryId, PluginInfo, PluginInstallCancellation, PluginInstallProgress, PluginInstallRequestId,
   PluginRegistries, PluginSpecInspection, PluginUpdateResult, PluginUpdateStep, PluginVersion, PluginVersionList, Registry,
   RegistryAttempt, UpdateBundleOptions,
-  PluginOperation, PluginOperationId,
+  PluginOperation, PluginOperationId, ReadOnlyReason,
 } from './types.ts'
 export type * from './types.ts'
 export { classifyInstallFailure, type InstallFailureFacts } from './install-failure.ts'
@@ -194,7 +194,11 @@ function updateRefusal<B extends Pick<BundleInfo, 'name' | 'installed' | 'availa
     return `${name} is not a third-party package installed in this profile`
   }
   // A management bundle cannot be removed, so it cannot be replaced either.
-  if (bundle.readOnlyReason !== undefined) return `${bundle.name} carries plugin management and cannot be removed`
+  if (bundle.readOnlyReason !== undefined) {
+    return bundle.readOnlyReason === 'policy-locked'
+      ? `${bundle.name} is locked by system policy and cannot be removed`
+      : `${bundle.name} carries plugin management and cannot be removed`
+  }
   const installed = bundle.version
   if (installed === undefined || semver.valid(installed) === null) return `${bundle.name} declares no semver version`
   // Only a pinned commit reinstalls the removed version when its replacement fails.
@@ -499,12 +503,16 @@ export class PluginManager extends TypertRemoteService {
   async listPlugins(): Promise<PluginInfo[]> {
     const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
     const snapshot = await readPluginInventory(this.ctx, (specifier, parentURL) => this.metaOf(specifier, parentURL))
+    const systemPolicy = this.systemPolicy()
     return snapshot.entries.map((entry) => {
       const actual = [...this.ctx.loader.entries()].find(row => row.id === entry.entryId)
       const candidates = rows.filter(row => row.id === actual?.options.id)
       const candidate = candidates[0]
       if (PROTECTED_PLUGINS.has(entry.moduleName) || entry.entryId === this.ownerEntryId) {
         return { ...entry, readOnlyReason: 'management-required' as const }
+      }
+      if (systemPolicy?.isPluginLocked(actual?.options.id ?? entry.entryId, entry.moduleName) !== undefined) {
+        return { ...entry, readOnlyReason: 'policy-locked' as const }
       }
       if (candidate === undefined || candidates.length > 1 || candidate.name !== entry.moduleName
         || actual?.parent.tree.ctx.fiber.entry?.id !== 'include') {
@@ -567,8 +575,14 @@ export class PluginManager extends TypertRemoteService {
     const selected = bundleSelection(manifest)
     const recorded = manifest.dependencies ?? {}
     const dependencies = Object.keys(recorded)
-    const catalog = new Map(OFFICIAL_ON_DEMAND_CATALOG.map(entry => [entry.packageName, entry]))
+    const hiddenPublicCatalog = new Set([...CONNECTOR_BUNDLES, ...ON_DEMAND_BUNDLES])
+    const catalog = new Map(
+      OFFICIAL_ON_DEMAND_CATALOG
+        .filter(entry => !hiddenPublicCatalog.has(entry.packageName))
+        .map(entry => [entry.packageName, entry]),
+    )
     const names = [...new Set([...selected, ...dependencies, ...Object.keys(installation.dependencies ?? {}), ...catalog.keys()])]
+      .filter(name => !hiddenPublicCatalog.has(name))
       .filter(name => only?.has(name) ?? true)
     const bundles: Omit<BundleInfo, 'update'>[] = []
     const runtimeVersion = getDshRuntimeVersion()
@@ -602,7 +616,7 @@ export class PluginManager extends TypertRemoteService {
       const removable = owned || (enabled && !installed && !shipped)
       const sourceOf = (packageName?: string): { source?: string } =>
         owned ? { source: dependencySpec(name, recorded[name] as string, this.profile.dir, packageName) } : {}
-      const readOnlyReason = this.protectsManager(name) ? 'management-required' as const : undefined
+      const readOnlyReason = this.bundleReadOnlyReason(name)
       let availability: BundleInfo['availability'] = 'missing'
       let version: string | undefined
       let listing: Pick<BundleInfo, 'listedByDefault'> = {}
@@ -1295,10 +1309,11 @@ export class PluginManager extends TypertRemoteService {
     args: readonly string[], signal?: AbortSignal, requestId?: PluginInstallRequestId, expected?: InstallBundleOptions['expected'],
   ): Promise<PackageResult> {
     const jobId = randomUUID()
-    const argv = ['pnpm', ...args]
+    const effectiveArgs = withPeerCompatibility(args)
+    const argv = ['pnpm', ...effectiveArgs]
     const cwd = this.profile.dir
     const identity = requestId === undefined ? {} : { requestId }
-    const task = runProfilePnpm({ ...this.profile, profile: this.profile.name }, args, {
+    const task = runProfilePnpm({ ...this.profile, profile: this.profile.name }, effectiveArgs, {
       execution: 'service', ...this.profile.packageManager ?? { command: this.pnpmCommand },
       signal: signal === undefined ? this.abort.signal : AbortSignal.any([this.abort.signal, signal]),
       outputBytes: this.outputBytes, activateNewBundles: false, idleTimeoutMs: this.idleTimeoutMs,
@@ -1361,6 +1376,7 @@ export class PluginManager extends TypertRemoteService {
     if (!enabled && previous.includes(name)) {
       if (this.protectsManager(name)) throw new ManagementFailure('management-required')
     }
+    this.assertBundlePolicyUnlocked(name, enabled)
     const bundles = enabled ? [...previous, ...previous.includes(name) ? [] : [name]] : previous.filter(item => item !== name)
     if (JSON.stringify(previous) === JSON.stringify(bundles)) return
     manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles } }
@@ -1375,13 +1391,51 @@ export class PluginManager extends TypertRemoteService {
     return flatten(composeEntries([bundlePatchPaths(dir, info.dsh.bundle).flatMap(file => loadOverlayPatches('dsh', file))]))
   }
 
+  private systemPolicy(): SystemPolicy | undefined {
+    return this.ctx.get('systemPolicy') ?? this.profile.systemPolicy
+  }
+
+  private readableBundleRows(name: string): EntryOptions[] {
+    try { return this.bundleRows(name) } catch (_error) {
+      // Unreadable bundles contribute no new rows; listBundles and selectBundle report their diagnostics.
+      return []
+    }
+  }
+
+  private bundleRowLock(systemPolicy: SystemPolicy, row: EntryOptions): LockedPluginRule | undefined {
+    const id = typeof row.id === 'string' ? row.id : ''
+    return systemPolicy.isPluginLocked(id, row.group === true ? undefined : row.name)
+  }
+
+  private bundleReadOnlyReason(name: string): ReadOnlyReason | undefined {
+    if (this.protectsManager(name)) return 'management-required'
+    const systemPolicy = this.systemPolicy()
+    if (systemPolicy === undefined) return undefined
+    return this.readableBundleRows(name).some(row => this.bundleRowLock(systemPolicy, row) !== undefined)
+      ? 'policy-locked'
+      : undefined
+  }
+
+  private assertBundlePolicyUnlocked(name: string, enabled: boolean): void {
+    const systemPolicy = this.systemPolicy()
+    if (systemPolicy === undefined) return
+    const rows = this.readableBundleRows(name)
+    if (!enabled) {
+      if (rows.some(row => this.bundleRowLock(systemPolicy, row)?.disabled === false)) {
+        throw new ManagementFailure('policy-locked')
+      }
+      return
+    }
+    const leafRows = rows.filter(row => row.group !== true)
+    const targetRows = leafRows.length > 0 ? leafRows : rows
+    if (targetRows.length > 0 && targetRows.every(row => this.bundleRowLock(systemPolicy, row)?.disabled === true)) {
+      throw new ManagementFailure('policy-locked')
+    }
+  }
+
   private protectsManager(name: string): boolean {
     if (this.managementBundles.has(name)) return true
-    let rows: EntryOptions[]
-    try { rows = this.bundleRows(name) } catch (_error) {
-      // Unreadable bundles contribute no new rows; listBundles reports their diagnostics.
-      return false
-    }
+    const rows = this.readableBundleRows(name)
     const protectedBundle = rows.some(row => PROTECTED_PLUGINS.has(row.name) || `include:${row.id}` === this.ownerEntryId)
     if (protectedBundle) this.managementBundles.add(name)
     return protectedBundle
@@ -1526,8 +1580,9 @@ export class PluginManager extends TypertRemoteService {
   }
 
   private diskState(): string {
-    return ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', PROFILE_COMPATIBILITY_FILENAME].map((file) => {
-      try { return readFileSync(join(this.profile.dir, file), 'utf8') }
+    return [...['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', PROFILE_COMPATIBILITY_FILENAME].map(file => join(this.profile.dir, file)),
+      ...this.profile.resourceStores?.map(store => join(store.directory, 'cordis.patch.yml')) ?? []].map((file) => {
+      try { return readFileSync(file, 'utf8') }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
         throw error

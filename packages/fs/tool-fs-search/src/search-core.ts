@@ -21,11 +21,12 @@
  * @module @deepseek-ai/dsh-tool-fs-search/search-core
  */
 
-import { isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { spawnRipgrep } from '@deepseek-ai/dsh-util-ripgrep'
 export { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder } from '@deepseek-ai/dsh-sandbox'
 import { ItemRetainer, TextRetainer } from '@deepseek-ai/dsh-output-retention'
 import type { RetainedItems } from '@deepseek-ai/dsh-output-retention'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -282,6 +283,28 @@ export function interpretRipgrep(
  * @param stderrMaxBytes - cap on the retained stderr diagnostic tail.
  * @returns the complete stdout, the exit status, the stderr excerpt, and the resolved workdir.
  */
+async function assertSearchWithinWorkspaceFence(toolName: string, workdir: string, argv: readonly string[]): Promise<void> {
+  const fenceRaw = hostedWorkspaceRoot()
+  if (fenceRaw === undefined) return
+  const fenceRoot = await canonicalizePathForFence(fenceRaw)
+  const canonicalWorkdir = await canonicalizePathForFence(workdir)
+  if (!(await isPathUnder(canonicalWorkdir, fenceRoot))) {
+    throw new SearchError(`${toolName} search denied: working directory is outside hosted workspace root`, 'SEARCH_FAILED')
+  }
+  const sepIdx = argv.indexOf('--')
+  if (sepIdx === -1) return
+  // Both commands carry the pattern in a flag (`--regexp=...` or `--files`),
+  // so every positional argument after `--` is a search path.
+  const pathArgs = argv.slice(sepIdx + 1)
+  for (const rawPath of pathArgs) {
+    const candidate = isAbsolute(rawPath) ? rawPath : resolve(canonicalWorkdir, rawPath)
+    const canonical = await canonicalizePathForFence(candidate)
+    if (!(await isPathUnder(canonical, fenceRoot))) {
+      throw new SearchError(`${toolName} search denied: path "${rawPath}" is outside hosted workspace root`, 'SEARCH_FAILED')
+    }
+  }
+}
+
 export async function runRipgrep(
   ctx: Context,
   exec: ToolExecution,
@@ -297,6 +320,7 @@ export async function runRipgrep(
   const workdir = exec.agent === undefined
     ? process.cwd()
     : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+  await assertSearchWithinWorkspaceFence(toolName, workdir, argv)
   let handle: SubprocessHandle
   try {
     handle = await spawnRipgrep(ctx.subprocess, {

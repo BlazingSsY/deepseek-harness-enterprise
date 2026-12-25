@@ -786,6 +786,25 @@ export class SessionStore extends Service implements SessionStoreInterface {
     return this.store.get(id)?.session
   }
 
+  /**
+   * Remove one live session from the store by id. An announced session emits
+   * its paired `session/disposed` event; a session whose creation dispatch or
+   * append is still unwinding defers removal until that synchronous boundary
+   * completes, matching the detach capability returned by `enter`.
+   * @param id - the session id to remove.
+   * @returns true when a live session with that id existed, false otherwise.
+   */
+  remove(id: SessionId): boolean {
+    const entry = this.store.get(id)
+    if (entry === undefined) return false
+    if (entry.announcement === 'dispatching' || entry.appending) {
+      entry.detachRequested = true
+      return true
+    }
+    entry.detach()
+    return true
+  }
+
   list(): SessionInterface[] {
     return [...this.store.values()].map(entry => entry.session)
   }

@@ -1,8 +1,7 @@
 /** Notification extension rendered in the sidebar row above the account menu. */
 import { useCallback, useEffect, useRef, type CSSProperties, type MouseEvent } from 'react'
 import { Button, IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-account/client'
+import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AccountNotificationId } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { AccountNotice } from './notification-controller.ts'
 import type { NotificationKey } from './locales.ts'
@@ -20,8 +19,14 @@ export interface AccountNotificationsInjected {
   dismiss: (id: AccountNotice['id']) => void
 }
 
+/** Narrow runtime props supplied by the account launcher slot without global SlotMap coupling. */
+export interface AccountNotificationsSlotProps {
+  active: boolean
+  openAccount: () => void
+}
+
 /** Notification component props derived from its parent-owned slot. */
-export type AccountNotificationsProps = PropsRuntime<'settings.launcher.notifications'>
+export type AccountNotificationsProps = AccountNotificationsSlotProps
   & InjectFace<AccountNotificationsInjected> & PropsLocale<'account.notifications'>
 
 /** @param props - account availability and notification content. @returns the notification stack. */

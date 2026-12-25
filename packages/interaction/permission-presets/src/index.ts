@@ -27,9 +27,6 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { SANDBOX_MODES, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-// Side-effect type import: declaration-merges `ctx.shell` (the capability fact
-// `sandboxMode` this service reads), without a value dependency on the seam.
-import type {} from '@deepseek-ai/dsh-shell'
 import type { ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { APPROVAL_POLICIES, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 // Type-only: resolves the required projection service and optional settings/command children.
@@ -173,6 +170,12 @@ export interface Config {
   defaultPreset: Volatile<string | undefined>
 }
 
+interface SystemPolicyPresetView {
+  readonly allowedPermissionPresets?: readonly string[]
+  readonly lockedApprovalPolicy?: ApprovalPolicy
+  isConfigPathLocked?(pluginId: string, configPath: readonly string[]): boolean
+}
+
 /**
  * Render a failed switch for the Remote caller. `emit()` aggregates listener
  * failures, so prefer their messages over the wrapper text; a fence or
@@ -191,9 +194,11 @@ function failureMessage(error: unknown): string {
 
 /**
  * Owns the deployment's configured permission presets, the fixed Auto
- * integration hook, and their write path. Requires a confining `ctx.shell` executor and
- * `ctx.approval`; unmatched knob values are reported as
- * {@link CUSTOM_PRESET}, not an error.
+ * integration hook, and their write path. Requires the shared `ctx.sandboxPolicy`,
+ * `ctx.approval`, and Agent registry; an optional confining `ctx.shell` executor
+ * supplies the boot-time default sandbox mode when present, otherwise the
+ * policy service's deployment default is used. Unmatched knob values are
+ * reported as {@link CUSTOM_PRESET}, not an error.
  */
 export class PermissionPresetService extends TypertRemoteService {
   // Inline schema call: the config catalog walks `static Config` statically.
@@ -216,9 +221,10 @@ export class PermissionPresetService extends TypertRemoteService {
     defaultPreset: z.string().volatile(),
   })
 
-  static inject = ['shell', 'approval', 'sessions', 'agents', 'sessionProjections']
+  static inject = ['sandboxPolicy', 'approval', 'sessions', 'agents', 'sessionProjections']
 
   private readonly presets: Record<string, PresetSpec>
+  private readonly warnedRejectedDefaults = new Set<string>()
   private autoAdmit: (() => void) | undefined
   private defaultSettings: () => PermissionSettings
 
@@ -236,20 +242,59 @@ export class PermissionPresetService extends TypertRemoteService {
     if (AUTO_PRESET in this.presets) {
       throw new Error(`permission: "${AUTO_PRESET}" is reserved and cannot name a configured preset`)
     }
-    if (ctx.shell.sandboxMode === undefined) {
-      throw new Error('permission: the mounted bash executor does not confine (no sandboxMode) — presets bundle a sandbox mode, so composing this plugin over an unconfined executor is a misconfiguration')
+    const defaultSandbox = this.defaultSandboxMode()
+    const defaultApproval = ctx.approval.config.policy ?? 'ask'
+    const inferredDefault = Object.entries(this.presets).find(
+      ([, spec]) => spec.sandbox === defaultSandbox && spec.approval === defaultApproval,
+    )?.[0] ?? CUSTOM_PRESET
+    const resolveFallbackDefault = (): string => {
+      const allowedNames = this.allowedTableEntries().map(([name]) => name)
+      if (allowedNames.includes('workspace-write')) return 'workspace-write'
+      if (inferredDefault !== CUSTOM_PRESET && allowedNames.includes(inferredDefault)) return inferredDefault
+      return allowedNames[0] ?? CUSTOM_PRESET
     }
-    const inferredDefault = this.derive(EMPTY_KNOBS)
-    const defaultPreset = config.defaultPreset.get() ?? inferredDefault
-    if (defaultPreset === CUSTOM_PRESET) {
-      throw new Error('permission: composed sandbox and approval defaults match no preset; configure defaultPreset explicitly')
+    const resolveDefaultSettings = (): PermissionSettings => {
+      const configured = config.defaultPreset.get()
+      const allowedNames = this.allowedTableEntries().map(([name]) => name)
+      if (configured === undefined) {
+        if (inferredDefault === CUSTOM_PRESET) {
+          throw new Error('permission: composed sandbox and approval defaults match no preset; configure defaultPreset explicitly')
+        }
+        if (allowedNames.includes(inferredDefault)) {
+          return { defaultPreset: inferredDefault }
+        }
+        const fallback = resolveFallbackDefault()
+        if (fallback === CUSTOM_PRESET) {
+          throw new Error('permission: composed sandbox and approval defaults match no preset; configure defaultPreset explicitly')
+        }
+        this.warnRejectedPresetOnce(
+          inferredDefault,
+          'patch',
+          `inferred default preset "${inferredDefault}" is disallowed by system policy or allowed sandbox modes; falling back to "${fallback}"`,
+          fallback,
+        )
+        return { defaultPreset: fallback }
+      }
+      if (configured === AUTO_PRESET || configured === CUSTOM_PRESET) {
+        throw new Error(`permission: unknown default preset "${configured}"`)
+      }
+      if (allowedNames.includes(configured)) {
+        return { defaultPreset: configured }
+      }
+      const fallback = resolveFallbackDefault()
+      if (fallback === CUSTOM_PRESET) {
+        throw new Error(`permission: unknown default preset "${configured}"`)
+      }
+      this.warnRejectedPresetOnce(
+        configured,
+        'patch',
+        `configured default preset "${configured}" is unavailable in this composition or disallowed by system policy; falling back to "${fallback}"`,
+        fallback,
+      )
+      return { defaultPreset: fallback }
     }
-    this.resolve(defaultPreset)
-    this.defaultSettings = () => {
-      const defaultPreset = config.defaultPreset.get() ?? inferredDefault
-      if (!Object.hasOwn(this.presets, defaultPreset)) throw new Error(`permission: unknown default preset "${defaultPreset}"`)
-      return { defaultPreset }
-    }
+    resolveDefaultSettings()
+    this.defaultSettings = resolveDefaultSettings
   }
 
   protected async [Service.init](): Promise<void> {
@@ -290,6 +335,7 @@ export class PermissionPresetService extends TypertRemoteService {
             return { kind: 'success', text: `current preset ${this.current(agent.session)} (available: ${this.names.join(', ')})` }
           }
           if (!this.names.includes(name)) {
+            this.warnRejectedPreset(name, 'command', `preset "${name}" is unavailable (available: ${this.names.join(', ')})`)
             return { kind: 'error', text: `unknown preset "${name}" (available: ${this.names.join(', ')})` }
           }
           try {
@@ -307,12 +353,15 @@ export class PermissionPresetService extends TypertRemoteService {
   }
 
   /**
-   * The advertised preset names: configured entries in declaration order,
-   * followed by Auto while its integration is live.
+   * The advertised preset names: allowed configured entries in declaration
+   * order, followed by Auto while its integration is live and permitted.
    * @returns every switchable preset name.
    */
   get names(): readonly string[] {
-    return [...Object.keys(this.presets), ...(this.autoAdmit === undefined ? [] : [AUTO_PRESET])]
+    return [
+      ...this.allowedTableEntries().map(([name]) => name),
+      ...(this.autoAdmit !== undefined && this.isAutoAllowed() ? [AUTO_PRESET] : []),
+    ]
   }
 
   /**
@@ -321,10 +370,16 @@ export class PermissionPresetService extends TypertRemoteService {
    */
   @Remote('catalog')
   catalog(): PermissionCatalog {
+    const defaultOptions = this.allowedTableEntries().map(([name]) => this.optionOf(name))
+    const policy = this.systemPolicy()
+    const hasPolicyPresets = policy?.allowedPermissionPresets !== undefined
+    const defaultLocked = policy?.isConfigPathLocked?.('permission', ['defaultPreset']) === true
+    const lockedByPolicy = hasPolicyPresets && (defaultOptions.length <= 1 || defaultLocked)
     return {
       options: this.names.map(name => this.optionOf(name)),
-      defaultOptions: Object.keys(this.presets).map(name => this.optionOf(name)),
+      defaultOptions,
       defaultPreset: this.defaultSettings().defaultPreset,
+      ...lockedByPolicy ? { lockedByPolicy: true } : {},
     }
   }
 
@@ -397,6 +452,14 @@ export class PermissionPresetService extends TypertRemoteService {
    * @returns the async effect disposer that removes Auto.
    */
   registerAuto(admit: () => void): () => Promise<void> {
+    if (!this.isAutoAllowed()) {
+      this.warnRejectedPreset(
+        AUTO_PRESET,
+        'patch',
+        'preset "auto" cannot be registered because "danger-full-access" is unavailable in this composition or disallowed by system policy',
+      )
+      throw new Error('permission: preset "auto" is disallowed because "danger-full-access" is unavailable or blocked by system policy')
+    }
     return this.ctx.effect(() => {
       if (this.autoAdmit !== undefined) throw new Error('permission: preset "auto" is already registered')
       this.autoAdmit = admit
@@ -415,6 +478,12 @@ export class PermissionPresetService extends TypertRemoteService {
    */
   get defaultPreset(): string {
     return this.defaultSettings().defaultPreset
+  }
+
+  /** Resolve the boot-time default sandbox mode from the optional shell executor or shared policy. */
+  private defaultSandboxMode(): SandboxMode {
+    const shell = this.ctx.get('shell') as { sandboxMode?: SandboxMode } | undefined
+    return shell?.sandboxMode ?? this.ctx.sandboxPolicy.defaultMode
   }
 
   private permissionState(session: Session): PermissionProjectionState {
@@ -439,7 +508,7 @@ export class PermissionPresetService extends TypertRemoteService {
 
   /** Resolve the preset for one folded knob state (the shared mathematics of `current` and the projection unit). */
   private derive(state: KnobState): string {
-    const sandbox = state.sandbox ?? this.ctx.shell.sandboxMode
+    const sandbox = state.sandbox ?? this.defaultSandboxMode()
     const approval = state.approval ?? this.ctx.approval.config.policy ?? 'ask'
     const matches = (spec: PresetSpec): boolean => spec.sandbox === sandbox && spec.approval === approval
     if (state.preset !== null) {
@@ -447,7 +516,7 @@ export class PermissionPresetService extends TypertRemoteService {
       if (spec !== undefined && matches(spec)) return state.preset
       if (state.preset === AUTO_PRESET && spec?.sandbox === sandbox && approval === 'never') return AUTO_PRESET
     }
-    for (const [name, spec] of Object.entries(this.presets)) {
+    for (const [name, spec] of this.allowedTableEntries()) {
       if (matches(spec)) return name
     }
     return CUSTOM_PRESET
@@ -499,7 +568,7 @@ export class PermissionPresetService extends TypertRemoteService {
     const current = this.current(session)
     const knobs = this.permissionState(session)
     const updateKnobs = (): void => {
-      if (spec.sandbox !== (knobs.sandbox ?? this.ctx.shell.sandboxMode)) {
+      if (spec.sandbox !== (knobs.sandbox ?? this.defaultSandboxMode())) {
         setSandboxMode(session, spec.sandbox)
       }
       if (spec.approval !== (knobs.approval ?? this.ctx.approval.config.policy ?? 'ask')) {
@@ -542,7 +611,7 @@ export class PermissionPresetService extends TypertRemoteService {
       session.append('permission/preset', { preset: effective })
     }
     if (sandbox === null) {
-      setSandboxMode(session, this.ctx.shell.sandboxMode as SandboxMode)
+      setSandboxMode(session, this.defaultSandboxMode())
     }
     if (approval === null) {
       setApprovalPolicy(session, this.ctx.approval.config.policy ?? 'ask')
@@ -565,10 +634,62 @@ export class PermissionPresetService extends TypertRemoteService {
     }
   }
 
+  /** Read the optional systemPolicy service without depending on app-boot. */
+  private systemPolicy(): SystemPolicyPresetView | undefined {
+    return this.ctx.get('systemPolicy') as SystemPolicyPresetView | undefined
+  }
+
+  /** Read the injected sandboxPolicy allowlist. */
+  private allowedSandboxModes(): readonly SandboxMode[] {
+    return this.ctx.sandboxPolicy.allowedModes()
+  }
+
+  /** Return configured presets filtered by system policy and sandboxPolicy allowlists. */
+  private allowedTableEntries(): Array<[string, PresetSpec]> {
+    const allowedPresets = this.systemPolicy()?.allowedPermissionPresets
+    const allowedModes = this.allowedSandboxModes()
+    return Object.entries(this.presets).filter(([name, spec]) =>
+      (allowedPresets === undefined || allowedPresets.includes(name))
+      && allowedModes.includes(spec.sandbox),
+    )
+  }
+
+  /** Determine whether the fixed Auto preset (`danger-full-access`) is permitted. */
+  private isAutoAllowed(): boolean {
+    const allowedPresets = this.systemPolicy()?.allowedPermissionPresets
+    if (allowedPresets !== undefined && !allowedPresets.includes(AUTO_PRESET)) return false
+    const allowedModes = this.allowedSandboxModes()
+    if (!allowedModes.includes('danger-full-access')) return false
+    return true
+  }
+
+  /** Emit a structured `permission.preset.rejected` warning log. */
+  private warnRejectedPreset(preset: string, source: string, reason: string): void {
+    this.ctx.logger.warn(
+      `permission.preset.rejected preset=${JSON.stringify(preset)} source=${source} reason=${JSON.stringify(reason)}`,
+    )
+  }
+
+  /** Emit `permission.preset.rejected` at most once per distinct rejected default -> fallback pair. */
+  private warnRejectedPresetOnce(preset: string, source: string, reason: string, fallback: string): void {
+    const key = `${preset}->${fallback}`
+    if (this.warnedRejectedDefaults.has(key)) return
+    this.warnedRejectedDefaults.add(key)
+    this.warnRejectedPreset(preset, source, reason)
+  }
+
   /** Resolve one configured or currently live fixed preset without throwing. */
   private specOf(name: string): PresetSpec | undefined {
-    return this.presets[name]
-      ?? (name === AUTO_PRESET && this.autoAdmit !== undefined ? AUTO_PRESET_SPEC : undefined)
+    if (name === AUTO_PRESET) {
+      return this.autoAdmit !== undefined && this.isAutoAllowed() ? AUTO_PRESET_SPEC : undefined
+    }
+    const allowedPresets = this.systemPolicy()?.allowedPermissionPresets
+    if (allowedPresets !== undefined && !allowedPresets.includes(name)) return undefined
+    const spec = Object.hasOwn(this.presets, name) ? this.presets[name] : undefined
+    if (spec === undefined) return undefined
+    const allowedModes = this.allowedSandboxModes()
+    if (!allowedModes.includes(spec.sandbox)) return undefined
+    return spec
   }
 }
 

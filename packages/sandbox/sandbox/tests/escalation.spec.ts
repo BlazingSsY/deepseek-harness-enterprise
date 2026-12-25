@@ -80,6 +80,11 @@ describe('the model-facing markers', () => {
   it('the hint marker names the family subject', () => {
     expect(escalationHintMarker('command')).toContain('retry this exact command once with sandbox_permissions')
     expect(escalationHintMarker('operation')).toContain('retry this exact operation once with sandbox_permissions')
+    expect(escalationHintMarker('command', ['workspace-write'])).not.toContain('danger-full-access')
+    expect(escalationHintMarker('command', [])).toContain('escalation unavailable')
+    expect(sandboxPermissionsDescription('command', ['workspace-write'])).toContain('workspace-write')
+    expect(sandboxPermissionsDescription('command', ['workspace-write'])).not.toContain('danger-full-access')
+    expect(sandboxPermissionsDescription('operation', [])).toContain('No wider sandbox mode is permitted')
   })
 })
 
@@ -101,6 +106,48 @@ describe('approveEscalation', () => {
     callId: 'call-1',
     toolName: 'bash',
     ...over,
+  })
+
+  it('rejects escalation to danger-full-access before prompting when allowedTargets omits it (T16)', async () => {
+    const seen: unknown[] = []
+    const warnings: string[] = []
+    const spy = ingredients({
+      approver: approver('allowed-once', r => seen.push(r)),
+      logger: { warn: message => warnings.push(message) },
+    })
+
+    const rejected = approveEscalation(
+      req({ requestedMode: 'danger-full-access', effectiveMode: 'workspace-write', allowedTargets: ['workspace-write'] }),
+      spy,
+    )
+    await expect(rejected).rejects.toThrow('disallowed in this composition (allowed targets: workspace-write)')
+    await expect(rejected).rejects.not.toThrow(/switch.*danger-full-access/i)
+
+    await expect(approveEscalation(
+      req({ requestedMode: 'workspace-write', effectiveMode: 'read-only', allowedTargets: [] }),
+      ingredients({ approver: approver('allowed-once', r => seen.push(r)) }),
+    )).rejects.toThrow('no escalation targets are permitted')
+
+    expect(seen).toEqual([])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('permission.preset.rejected')
+    expect(warnings[0]).toContain('source=escalation')
+    expect(warnings[0]).toContain('preset="danger-full-access"')
+  })
+
+  it('still prompts and grants other wider allowedTargets such as workspace-write from read-only (T17)', async () => {
+    const seen: unknown[] = []
+    const warnings: string[] = []
+    const granted = await approveEscalation(
+      req({ requestedMode: 'workspace-write', effectiveMode: 'read-only', allowedTargets: ['workspace-write'] }),
+      ingredients({
+        approver: approver('allowed-once', r => seen.push(r)),
+        logger: { warn: message => warnings.push(message) },
+      }),
+    )
+    expect(granted).toBe('workspace-write')
+    expect(seen).toHaveLength(1)
+    expect(warnings).toEqual([])
   })
 
   it('grants: returns the requested mode, asking through the approver with the audit reason', async () => {
@@ -207,6 +254,28 @@ describe('approveEscalation', () => {
 
   it('an outcome outside the closed union trips the exhaustiveness guard (defensive)', async () => {
     await expect(approveEscalation(req(), ingredients({ approver: approver('bogus' as never) }))).rejects.toThrow()
+  })
+
+  it('rejects hosted danger-full-access escalation before prompting even when allowedTargets includes it', async () => {
+    const previous = process.env['DSH_WORKSPACE_ROOT']
+    process.env['DSH_WORKSPACE_ROOT'] = '/var/lib/dsh-enterprise/users/u1/workspace'
+    try {
+      const seen: unknown[] = []
+      const warnings: string[] = []
+      await expect(approveEscalation(
+        req({ requestedMode: 'danger-full-access', effectiveMode: 'workspace-write' }),
+        ingredients({
+          approver: approver('allowed-once', r => seen.push(r)),
+          logger: { warn: message => warnings.push(message) },
+        }),
+      )).rejects.toThrow('disallowed in hosted workspaces')
+      expect(seen).toEqual([])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('hosted workspaces')
+    } finally {
+      if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+      else process.env['DSH_WORKSPACE_ROOT'] = previous
+    }
   })
 })
 

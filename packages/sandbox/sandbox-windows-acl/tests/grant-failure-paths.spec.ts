@@ -93,7 +93,7 @@ describe('AclWriteGrant failure paths', () => {
     grant.add('C:\\granted')
     expect(grant.paths).toEqual(['C:\\granted'])
     failReads()
-    expect(() =>{  grant.dispose() }).toThrow(AggregateError)
+    expect(() => { grant.dispose() }).toThrow(AggregateError)
   })
 
   it('dispose aggregates a failing SID free into an AggregateError', () => {
@@ -109,7 +109,7 @@ describe('AclWriteGrant failure paths', () => {
       formatMessageW: vi.fn(() => 0),
     })
     const grant = AclWriteGrant.create('S-1-4-42-42', api)
-    expect(() =>{  grant.dispose() }).toThrow(AggregateError)
+    expect(() => { grant.dispose() }).toThrow(AggregateError)
   })
 
   it('create fails closed when the Low label SID cannot be created', () => {

@@ -66,3 +66,13 @@ describe('SandboxPreparationError', () => {
     expect(SANDBOX_PREPARATION_ERROR_CODES).toEqual(['SANDBOX_PREPARATION_FAILED', 'SANDBOX_INVALID_TEMP_ROOT'])
   })
 })
+
+describe('SandboxProvider#activeBackend', () => {
+  it('defaults to unavailable and respects an already-aborted signal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(BareProvider)
+    await expect(ctx.sandbox.activeBackend()).resolves.toBe('unavailable')
+    await expect(ctx.sandbox.activeBackend(AbortSignal.abort(new Error('aborted')))).rejects.toThrow('aborted')
+    await ctx.fiber.dispose()
+  })
+})

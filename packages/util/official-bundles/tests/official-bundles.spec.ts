@@ -50,7 +50,22 @@ describe('Shipped profile templates', () => {
       'sdk-preset': { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', '@deepseek-ai/dsh-sdk-preset'] },
       'sdk-minimal': { bundles: ['@deepseek-ai/dsh-sdk-minimal'] },
       'cua-mcp': { bundles: ['@deepseek-ai/dsh-cua-mcp'] },
+      'enterprise-server': { bundles: ['@deepseek-ai/dsh-enterprise-server-bundle'] },
     })
+  })
+
+  it('keeps enterprise, connector, read-aloud, and on-demand public bundles hidden and retains prompt-enhance as optional', () => {
+    expect(OPTIONAL_BUNDLES).toContain('@deepseek-ai/dsh-experimental-prompt-enhance-bundle')
+    for (const name of [
+      '@deepseek-ai/dsh-enterprise-server-bundle',
+      '@deepseek-ai/enterprise-style',
+      '@deepseek-ai/dsh-client-ui-connectors',
+      '@deepseek-ai/dsh-read-aloud-bundle',
+      ...CONNECTOR_BUNDLES,
+      ...ON_DEMAND_BUNDLES,
+    ]) {
+      expect(HIDDEN_BUNDLES.has(name)).toBe(true)
+    }
   })
 
   it('keep every template bundle off the plugin manager page and out of the optional list', () => {

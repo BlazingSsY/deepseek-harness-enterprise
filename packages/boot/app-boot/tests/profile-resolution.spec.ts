@@ -2038,14 +2038,19 @@ describe('runtime resolution', { concurrent: false }, () => {
     },
   )
 
-  it('excludes profile symlinks to files from linked roots', async () => {
+  it('excludes profile symlinks to files from linked roots', async (context) => {
     const f = fixture()
     const modules = join(f.profile.dir, 'node_modules')
     const target = join(f.root, 'work', 'file.cjs')
     file(target, 'module.exports = { marker: 5 }\n')
     mkdirSync(join(modules, '@scope'), { recursive: true })
-    symlinkSync(target, join(modules, 'file-link'), 'file')
-    symlinkSync(target, join(modules, '@scope', 'file-link'), 'file')
+    try {
+      symlinkSync(target, join(modules, 'file-link'), 'file')
+      symlinkSync(target, join(modules, '@scope', 'file-link'), 'file')
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') context.skip()
+      throw error
+    }
 
     const resolution = await resolutionOf(f)
     expect(resolution.linkedRoots).toEqual([])

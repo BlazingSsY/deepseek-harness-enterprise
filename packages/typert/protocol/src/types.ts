@@ -107,6 +107,14 @@ export interface RemoteErrorDetailsMap {
   'gateway/cancelled': {}
   /** Carrier, dispatch, or unclassified Host failure. */
   'gateway/internal': {}
+  /** Intranet model catalog refresh requires an active enterprise sign-in session. */
+  'intranet/not-signed-in': {}
+  /** Intranet model catalog refresh failed. */
+  'intranet/refresh-failed': { readonly reason?: 'unavailable' | 'invalid-client-config' | 'superseded' }
+  /** Restoring or permanently deleting a Session that is not archived. */
+  'workspace/session-not-archived': { readonly sessionId: string }
+  /** Permanent deletion named a Session id unsafe for physical storage paths. */
+  'workspace/invalid-session-id': { readonly sessionId: string }
 }
 
 /** Every declared Remote failure code. */

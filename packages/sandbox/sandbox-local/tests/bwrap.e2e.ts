@@ -150,4 +150,21 @@ describe.skipIf(!bwrapUsable)('sandbox-local: real bwrap confinement', () => {
     expect(result.stdout).toBe('tmp-ok')
     expect(existsSync(target)).toBe(false)
   })
+
+  it('T26: reports activeBackend() as bwrap and denies HOME writes while allowing /tmp writes under workspace-write', async () => {
+    const workdir = await tempDir(homedir())
+    const outsideHome = await tempDir(homedir())
+    const sandbox = await provider()
+    expect(await sandbox.activeBackend()).toBe('bwrap')
+
+    const homeDenied = await runConfined(sandbox, `touch ${outsideHome}/x.txt`, { mode: 'workspace-write', workspaceRoot: workdir })
+    expect(homeDenied.result.status).not.toBe(0)
+    expect(existsSync(join(outsideHome, 'x.txt'))).toBe(false)
+
+    const tmpTarget = `/tmp/dsh-bwrap-t26-${process.pid}.txt`
+    tempFiles.push(tmpTarget)
+    const tmpAllowed = await runConfined(sandbox, `touch ${tmpTarget} && test -f ${tmpTarget}`, { mode: 'workspace-write', workspaceRoot: workdir })
+    expect(tmpAllowed.result.status).toBe(0)
+    expect(existsSync(tmpTarget)).toBe(false)
+  })
 })

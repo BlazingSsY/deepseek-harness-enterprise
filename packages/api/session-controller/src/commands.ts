@@ -7,7 +7,8 @@ import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import { modelSelectionProjectionDefinition, type Agent, type ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import { UserSelectionSaveError } from '@deepseek-ai/dsh-agent-default-model'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart,
@@ -31,6 +32,7 @@ import {
   ApiSessionPresetConflict,
   ApiSessionSubagentOwnership,
   apiSessionSubagentOwnershipError,
+  assertHostedSessionCwd,
   hasApiSessionSubagentOwner,
   type ApiSessionCreated,
 } from './agent.ts'
@@ -83,6 +85,20 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
   return boundary
 }
 
+/** Host-managed per-session offline model-clear state enforced across Session commands. */
+export interface SessionModelPolicy {
+  /** Whether the Session's stored model was cleared after going offline and awaits reselection. */
+  readonly isOfflineCleared: (sessionId: SessionId) => boolean
+  /** Clear any offline lock once the Session explicitly selects an available model. */
+  readonly onModelSelected: (sessionId: SessionId) => void
+  /** Track an asynchronous default-model save so offline checks inspect settled state. */
+  readonly trackDefaultSave?: (task: Promise<void>) => void
+  /** Record a Session as offline-cleared when forked from an unavailable/cleared source model. */
+  readonly markOfflineCleared?: (sessionId: SessionId, selection: Pick<AgentModelSelection, 'provider' | 'model'>) => void
+  /** Notify the Host that an active Session encountered an unavailable model while online. */
+  readonly onUnavailableModelDetected?: (sessionId: SessionId) => void
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
@@ -103,11 +119,13 @@ export class SessionCommandController {
    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
    * @param agents - sole owner of create, resume, and Agent composition.
    * @param defaultCwd - project directory used when create names neither a Workspace nor a cwd.
+   * @param sessionModelPolicy - optional host-level tracking for offline-cleared Sessions.
    */
   constructor(
     private readonly ctx: Context,
     private readonly agents: ApiSessionAgentController,
     private readonly defaultCwd: string,
+    private readonly sessionModelPolicy?: SessionModelPolicy,
   ) {}
 
   /**
@@ -129,7 +147,8 @@ export class SessionCommandController {
         })
       }
     }
-    const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    let cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    cwd = await assertHostedSessionCwd(cwd)
     let created: ApiSessionCreated
     try {
       created = await this.agents.createSession({
@@ -176,11 +195,19 @@ export class SessionCommandController {
         }
         await this.ctx.llm.resolveCallConfig(selected)
         agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+        this.sessionModelPolicy?.onModelSelected(agent.id)
+        const saveTask = this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+          if (error instanceof UserSelectionSaveError) {
+            this.ctx.logger.warn(
+              `model.selection.save_failed user=${error.userDigest} provider=${error.provider} model=${error.model} code=${error.code}`,
+            )
+            return
+          }
           this.ctx.logger.warn(
             `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
           )
         })
+        this.sessionModelPolicy?.trackDefaultSave?.(saveTask)
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -298,7 +325,19 @@ export class SessionCommandController {
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
-      const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
+      let modelState = modelSelectionProjectionDefinition.init(source.header, source.inheritedEventCount)
+      for (const event of source.events.slice(0, boundary + 1)) {
+        modelState = modelSelectionProjectionDefinition.apply(modelState, event)
+      }
+      const sourceModel = modelState.pending ?? modelState.lastUsed
+      const sourceCleared = this.sessionModelPolicy?.isOfflineCleared(request.sessionId) === true
+        || (
+          sourceModel !== null
+          && this.ctx.get('intranetModels')?.catalogStatus() === 'ok'
+          && !await modelAvailable(this.ctx, sourceModel)
+        )
+      const selected = (sourceCleared ? undefined : sourceModel)
+        ?? this.ctx.agentDefaultModel.currentSelection()
       const agents = this.ctx.agents
       const child = await source.data.fork(childId, {
         at: boundary,
@@ -312,9 +351,19 @@ export class SessionCommandController {
       })
       await agents.createFromData(child, {
         mode: 'create',
-        agentOptions: { provider, model },
+        agentOptions: selected === undefined ? {} : { ...selected },
         setup: composition.setup,
       })
+      if (sourceCleared && sourceModel !== null) {
+        if (selected !== undefined) {
+          this.ctx.agents.get(childId)?.model.select(selected)
+        } else {
+          this.sessionModelPolicy?.markOfflineCleared?.(childId, {
+            provider: sourceModel.provider,
+            model: sourceModel.model,
+          })
+        }
+      }
     } catch (error) {
       throw new RemoteError(
         'gateway/internal',
@@ -372,17 +421,32 @@ export class SessionCommandController {
     const admit = async (): Promise<SessionPromptValue> => {
       try {
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        if (hasImage) {
-          const current = agent.model.current()
-          if (current !== undefined) {
-            const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
-            if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
-              throw new RemoteError(
-                'session/attachment-invalid',
-                `Model "${current.model}" does not support image input.`,
-                { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
-              )
+        const offlineCleared = this.sessionModelPolicy?.isOfflineCleared(agent.id) === true
+        const intranetOnline = this.ctx.get('intranetModels')?.catalogStatus() === 'ok'
+        let current: AgentModelSelection | undefined
+        if (offlineCleared) {
+          current = await this.requireModel(undefined)
+        } else if (intranetOnline) {
+          const candidate = agent.model.current()
+          try {
+            current = await this.requireModel(candidate)
+          } catch (error) {
+            if (candidate !== undefined && remoteErrorOf(error)?.code === 'session/model-unavailable') {
+              this.sessionModelPolicy?.onUnavailableModelDetected?.(agent.id)
             }
+            throw error
+          }
+        } else {
+          current = agent.model.current()
+        }
+        if (hasImage && current !== undefined) {
+          const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+          if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
+            throw new RemoteError(
+              'session/attachment-invalid',
+              `Model "${current.model}" does not support image input.`,
+              { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
+            )
           }
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
@@ -439,11 +503,17 @@ export class SessionCommandController {
     return receipts.requests.has(requestId)
   }
 
-  private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {
-    if (!await modelAvailable(this.ctx, selection)) {
-      throw new RemoteError('session/model-unavailable', 'Select an available model before sending a message.',
-        { provider: selection.provider, model: selection.model })
+  private async requireModel<T extends Pick<AgentModelSelection, 'provider' | 'model'>>(
+    selection: T | undefined,
+  ): Promise<T> {
+    if (selection === undefined || !await modelAvailable(this.ctx, selection)) {
+      throw new RemoteError(
+        'session/model-unavailable',
+        'Select an available model before sending a message.',
+        selection === undefined ? {} : { provider: selection.provider, model: selection.model },
+      )
     }
+    return selection
   }
 
   /**

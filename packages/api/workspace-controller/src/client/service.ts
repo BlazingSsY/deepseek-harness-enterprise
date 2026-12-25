@@ -32,6 +32,16 @@ export class WorkspaceArchiveError extends Error {
   }
 }
 
+/** Permanent deletion of archived Sessions failed on the Host. */
+export class WorkspaceSessionDeleteError extends Error {
+  override readonly name = 'WorkspaceSessionDeleteError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace archived session delete failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
 /** Bare observable source for the Workspace Controller snapshot. */
 export interface WorkspaceSource {
   /** Read the identity-stable current snapshot. */
@@ -188,6 +198,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async unpinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.unpinSession(sessionId)
     if (!result.ok) throw commandError('session unpin', result.error)
+  }
+
+  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
+    const result = await this.model.deleteArchivedSessions(sessionIds)
+    if (!result.ok) throw new WorkspaceSessionDeleteError(result.error)
   }
 
   async insertSessionBefore(

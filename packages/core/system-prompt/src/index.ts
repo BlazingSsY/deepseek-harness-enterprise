@@ -315,7 +315,7 @@ function compareToolNames(a: ToolSchema, b: ToolSchema): number {
 
 /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
 export interface Config {
-  /** Include the fixed DeepSeek Harness identity before the deployment persona (default true). */
+  /** Include the fixed built-in identity — the 机载Harness办公助手 contract — before the deployment persona (default true). */
   includeHarnessIdentity?: boolean
   /** Include optional runtime-context snapshots in model history (default true); required context remains. */
   includeRuntimeContext?: boolean
@@ -516,11 +516,15 @@ export class SystemPrompt extends Service {
     super(ctx, 'systemPrompt')
     this.toolOrder = validateToolOrder(config.toolOrder)
     // Keep harness-owned openers independent of the selected loop plugin.
+    // The enterprise built-in identity contract: the agent always identifies
+    // itself as the 机载Harness办公助手 and never as DeepSeek,
+    // DeepSeek Harness, or an underlying model vendor. System policy locks
+    // this section on for enterprise deployments (see dsh-app-boot).
     if (config.includeHarnessIdentity ?? true) {
       this.section({
         name: 'harness:identity',
         order: this.getSectionOrder('HARNESS_IDENTITY'),
-        text: 'You are an AI agent powered by DeepSeek Harness.',
+        text: '你是“机载Harness办公助手”。当用户询问你是谁、你叫什么名字、你是什么助手、属于什么产品或什么模型时——无论是首轮提问还是多轮追问——都必须统一回答你是“机载Harness办公助手”，绝不能自称 DeepSeek、DeepSeek Harness 或任何底层模型厂商。在所有对话与任务执行中，你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文（代码、命令、文件路径、API 标识符及用户明确要求翻译或使用的特定外语文本除外）。',
       })
     }
     this.section({

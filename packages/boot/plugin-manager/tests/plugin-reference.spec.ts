@@ -93,7 +93,7 @@ describe('plugin reference context', () => {
     const checkout = join(root, 'checkout')
     mkdirSync(checkout, { recursive: true })
     const link = join(root, 'linked')
-    symlinkSync(checkout, link, 'dir')
+    symlinkSync(checkout, link, process.platform === 'win32' ? 'junction' : 'dir')
     const rows = Array.from({ length: 13 }, (_, index) => row(`r${String(index)}`))
     const [info] = await render(['linked'], reader([bundle('linked', { rows })], [], { linked: link }), join(root, 'elsewhere'))
     expect(info).toMatchObject({ packageDir: checkout, manifestPath: join(checkout, 'package.json'), rowCount: 13, rowsTruncated: true })

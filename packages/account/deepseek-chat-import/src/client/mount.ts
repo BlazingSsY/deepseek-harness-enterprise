@@ -6,7 +6,6 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-account/client'
 import type {} from '@deepseek-ai/dsh-deepseek-chat-import/remote'
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import { ImportSessionsRow } from './ImportSessions.tsx'
@@ -21,12 +20,39 @@ import type { UploadAnswer } from './upload.ts'
 /** Services the browser half reads. */
 export const inject = ['remote', 'slots', 'locale', 'sessions']
 
+/** Narrow local views of the disabled public account services and Remote namespace. */
+interface LegacyAccountUiService {
+  clientMetadata(locale: string): unknown
+  getSnapshot(): { readonly view?: { readonly status?: string } | null }
+}
+interface LegacyAccountSignInService {
+  open(): void
+}
+interface LegacyAccountProfileResult {
+  readonly ok: boolean
+  readonly value?: {
+    readonly status?: string
+    readonly value?: { readonly name: string; readonly contact: string; readonly avatarUrl?: string | null }
+  }
+}
+interface LegacyAccountContext {
+  get(name: 'accountUi'): LegacyAccountUiService | undefined
+  get(name: 'accountSignIn'): LegacyAccountSignInService | undefined
+  on(event: 'account-ui/change', listener: (state: unknown, reset: boolean) => void): () => void
+  inject(deps: readonly string[], callback: (scope: Context) => void): void
+}
+interface LegacyAccountScope {
+  accountUi: LegacyAccountUiService
+  remote: { account: { getProfile(client: unknown): Promise<LegacyAccountProfileResult> } }
+}
+
 /**
  * Register the dictionaries and the `settings.general.group.data.item` row, which General settings shows in its Data management
  * group; order 92 places it after the Session-log upload row (order 90).
  * @param ctx - Context injecting the mounted `deepseekChatImport` Remote namespace.
  */
 function registerUi(ctx: Context): void {
+  const legacyCtx = ctx as unknown as LegacyAccountContext
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'deepseek-chat-import: dictionaries')
   const lifetime = new AbortController()
   ctx.effect(() => () => { lifetime.abort() }, 'deepseek-chat-import: account source lifetime')
@@ -40,11 +66,12 @@ function registerUi(ctx: Context): void {
   // account. Each is read only inside the scope that injects it.
   const present = { accountUi: false, accountSignIn: false }
   let readProfile: (() => Promise<DeepseekChatImportAccount | null>) | undefined
-  ctx.inject(['accountUi', 'remote.account'], (scope: Context) => {
+  legacyCtx.inject(['accountUi', 'remote.account'], (scope: Context) => {
+    const legacyScope = scope as unknown as LegacyAccountScope
     scope.effect(() => {
       readProfile = async () => {
-        const profile = await scope.remote.account.getProfile(scope.accountUi.clientMetadata(ctx.locale.getSnapshot().active))
-        if (!profile.ok || profile.value?.status !== 'ready') return null
+        const profile = await legacyScope.remote.account.getProfile(legacyScope.accountUi.clientMetadata(ctx.locale.getSnapshot().active))
+        if (!profile.ok || profile.value?.status !== 'ready' || profile.value.value === undefined) return null
         const { name, contact, avatarUrl } = profile.value.value
         return { name, contact, avatarUrl: avatarUrl ?? null }
       }
@@ -53,7 +80,7 @@ function registerUi(ctx: Context): void {
   })
   let revision = 0
   const publish = (): void => {
-    const accountUi = present.accountUi ? ctx.get('accountUi') : undefined
+    const accountUi = present.accountUi ? legacyCtx.get('accountUi') : undefined
     accountSource.set({
       offered: hostHasAccount && accountUi !== undefined,
       signedIn: accountUi?.getSnapshot().view?.status === 'credential-stored',
@@ -62,7 +89,7 @@ function registerUi(ctx: Context): void {
     })
   }
   for (const service of ['accountUi', 'accountSignIn'] as const) {
-    ctx.inject([service], (scope: Context) => {
+    legacyCtx.inject([service], (scope: Context) => {
       scope.effect(() => {
         present[service] = true
         publish()
@@ -73,7 +100,7 @@ function registerUi(ctx: Context): void {
       }, `deepseek-chat-import: ${service} presence`)
     })
   }
-  ctx.on('account-ui/change', (_state, reset) => {
+  legacyCtx.on('account-ui/change', (_state, reset) => {
     // A reset can replace the stored account while the status stays signed in, so the dialog reads the profile again.
     if (reset) revision += 1
     publish()
@@ -122,13 +149,13 @@ function registerUi(ctx: Context): void {
         return null
       }
     },
-    signIn: () => { ctx.get('accountSignIn')?.open() },
+    signIn: () => { legacyCtx.get('accountSignIn')?.open() },
     formatTime: time => new Intl.DateTimeFormat(ctx.locale.getSnapshot().active, { dateStyle: 'medium', timeStyle: 'short' }).format(time),
     importAccount: async (workspaceId, onProgress, signal): Promise<DeepseekChatImportOutcome> => {
-      const accountUi = present.accountUi ? ctx.get('accountUi') : undefined
+      const accountUi = present.accountUi ? legacyCtx.get('accountUi') : undefined
       if (accountUi === undefined) return { ok: false, reason: 'signed-out', message: 'the account UI is not mounted' }
       try {
-        const client = accountUi.clientMetadata(ctx.locale.getSnapshot().active)
+        const client = accountUi.clientMetadata(ctx.locale.getSnapshot().active) as Parameters<typeof importFromAccount>[1]
         return outcomeOf(await importFromAccount(workspaceId, client, onProgress, signal), 'request-failed')
       } finally {
         await refreshSessions()

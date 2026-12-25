@@ -153,6 +153,19 @@ describe('viewer model seat', () => {
     await waitFor(() => { expect(container.querySelector('[data-liveshare-viewer-seat="model"]')).toBeNull() })
     expect(container.textContent).toBe('')
   })
+
+  it('states no model when the Host catalog default is null and the Session states none', async () => {
+    const { container } = render(
+      <ViewerModelSeat t={t}
+        locked
+        selection={observed({ lastUsed: null, next: null })}
+        catalog={() => Promise.resolve({ default: null, groups: [] })}
+      />,
+    )
+
+    await waitFor(() => { expect(container.querySelector('[data-liveshare-viewer-seat="model"]')).toBeNull() })
+    expect(container.textContent).toBe('')
+  })
 })
 
 describe('viewer permission seat', () => {

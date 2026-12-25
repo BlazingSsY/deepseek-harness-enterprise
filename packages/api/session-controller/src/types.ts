@@ -125,11 +125,13 @@ export const SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS = 240
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
+    /** A Session working directory lies outside the hosted workspace root. */
+    'workspace/invalid-path': { readonly path: string }
     /** A wait observation ended before a stopping state; the caller should reread. */
     'session/observation-ended': Record<string, never>
     /** No state arrived before the deadline; a timeout after a state returns its value instead. */
     'session/wait-timeout': Record<string, never>
-    'session/model-unavailable': { readonly provider: string; readonly model: string }
+    'session/model-unavailable': { readonly provider?: string; readonly model?: string }
     'session/conflict': {
       readonly sessionId: SessionId
       readonly requestedCwd: string

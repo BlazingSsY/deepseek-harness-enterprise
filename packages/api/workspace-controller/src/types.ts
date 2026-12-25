@@ -139,6 +139,8 @@ export interface WorkspaceArchiveSessionRequest {
 /** Session requested for restoration from the archived Session list. */
 export interface WorkspaceUnarchiveSessionRequest {
   readonly sessionId: SessionId
+  /** Optional live Workspace for orphaned archives. */
+  readonly targetWorkspaceId?: string
 }
 
 /** Complete archived Session set after a mutation. */
@@ -155,6 +157,34 @@ export interface WorkspaceArchiveAllSessionsRequest {
 export interface WorkspaceArchiveAllSessionsValue extends WorkspaceArchiveValue {
   /** Sessions this call archived, in Workspace order; empty when every member was already archived. */
   readonly newlyArchivedSessionIds: readonly SessionId[]
+}
+
+/** One archived Session with metadata and live Workspace ownership facts. */
+export interface ArchivedSessionView {
+  readonly sessionId: SessionId
+  readonly title: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly workspaceId?: WorkspaceId
+  readonly workspaceTitle?: string
+  readonly workspacePath?: string
+  readonly workspaceExists: boolean
+}
+
+/** Complete archived Session list requested for the settings management panel. */
+export interface WorkspaceArchivedSessionsValue {
+  readonly items: readonly ArchivedSessionView[]
+}
+
+/** Archived Sessions requested for permanent deletion. */
+export interface WorkspaceDeleteArchivedSessionsRequest {
+  readonly sessionIds: readonly SessionId[]
+}
+
+/** Receipt after archived Sessions are permanently deleted. */
+export interface WorkspaceDeleteArchivedSessionsValue {
+  readonly deletedSessionIds: readonly SessionId[]
+  readonly archivedSessionIds: readonly SessionId[]
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */

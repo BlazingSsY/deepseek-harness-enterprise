@@ -19,14 +19,88 @@ interface RunningMux {
 const running = new Set<RunningMux>()
 
 afterEach(async () => {
-  await Promise.all([...running].map(async (entry) => {
-    running.delete(entry)
-    await entry.mux.close().catch(() => undefined)
-    await closeHttp(entry.http)
-  }))
+  try {
+    await Promise.all([...running].map(async (entry) => {
+      running.delete(entry)
+      await entry.mux.close().catch(() => undefined)
+      await closeHttp(entry.http)
+    }))
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 describe('Remote stream mux server carrier lifecycle', () => {
+  it('gives a live peer time to answer after the Host heartbeat scheduler was suspended', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let now = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) =>
+        waitForAbort(control.signal), 2_000, 262_144, true, undefined, 1_048_576, 30_000)
+      const client = await connect(entry.url, false)
+      const server = acceptedSocket(entry.mux)
+      const terminated = vi.spyOn(server, 'terminate')
+      let ping = once(client, 'ping')
+      now = 2_000
+      vi.advanceTimersByTime(2_000)
+      await ping
+
+      // A suspended event loop resumes one interval callback, not every missed tick.
+      now += 60_000
+      vi.advanceTimersByTime(2_000)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(terminated).not.toHaveBeenCalled()
+      expect(client.readyState).toBe(WebSocket.OPEN)
+      const pong = once(server, 'pong')
+      client.pong()
+      await pong
+
+      for (let interval = 0; interval < 15; interval++) {
+        ping = once(client, 'ping')
+        now += 2_000
+        vi.advanceTimersByTime(2_000)
+        await ping
+      }
+      expect(terminated).not.toHaveBeenCalled()
+      const closed = once(client, 'close')
+      now += 2_000
+      vi.advanceTimersByTime(2_000)
+      await closed
+      expect(terminated).toHaveBeenCalledOnce()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('accepts delayed Pong without replacing a live carrier and still expires a silent peer', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+    const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) =>
+      waitForAbort(control.signal), 2_000, 262_144, true, undefined, 1_048_576, 30_000)
+    const client = await connect(entry.url, false)
+    const server = acceptedSocket(entry.mux)
+    const terminated = vi.spyOn(server, 'terminate')
+    for (let interval = 0; interval < 5; interval++) {
+      const ping = once(client, 'ping')
+      vi.advanceTimersByTime(2_000)
+      await ping
+    }
+    expect(terminated).not.toHaveBeenCalled()
+    const receivedPong = once(server, 'pong')
+    client.pong()
+    await receivedPong
+    // The Pong clears the old deadline; the next Ping starts a full new allowance.
+    for (let interval = 0; interval < 15; interval++) {
+      const ping = once(client, 'ping')
+      vi.advanceTimersByTime(2_000)
+      await ping
+    }
+    expect(terminated).not.toHaveBeenCalled()
+    const closed = once(client, 'close')
+    vi.advanceTimersByTime(2_000)
+    await closed
+    expect(terminated).toHaveBeenCalledOnce()
+  })
   it('sends WebSocket Ping control frames without application messages', async () => {
     const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20)
     const client = await connect(entry.url)
@@ -854,10 +928,12 @@ async function startMux(
   compression = true,
   peer?: PeerScope,
   streamOutboxBytes = 1_048_576,
+  heartbeatTimeoutMs = heartbeatIntervalMs * 2,
 ): Promise<RunningMux> {
   const admitted = peer ?? await fixturePeer()
   const mux = new RemoteStreamMuxServer(open, mapFailure, {
     heartbeatIntervalMs,
+    heartbeatTimeoutMs,
     streamInboxBytes,
     streamOutboxBytes,
     compression,

@@ -20,9 +20,25 @@ import Include, { applyEntryPatches, parseEntryYaml, stringifyEntryYaml, type Pa
 import Group from '@deepseek-ai/cordis-plugin-group'
 import { dshHomePath, dshPath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { createLaunchEnvironmentSnapshot, type LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
-export { readBundlePatches, readProfilePatches, resolveTelemetryPatch, type ProfileContext, type ProfilePnpmInvocation } from './profile-context.ts'
+export { readBundlePatches, readProfilePatches, readProfileResourcePatches, resolveTelemetryPatch, type ProfileContext, type ProfilePnpmInvocation, type ProfileResourceStore } from './profile-context.ts'
 export { sanitizeProfile } from './profile-sanitize.ts'
-export { getDshRuntimeVersion, evaluatePluginCompatibility, pluginCompatibilityWarning, type PluginCompatibility } from './plugin-compatibility.ts'
+export {
+  applySystemPolicyToEnterpriseConfig, EnterpriseConfigError, readEnterpriseConfig,
+  type EnterpriseConfig, type EnterpriseConfigErrorCode, type EnterpriseModelCapability,
+} from './enterprise-config.ts'
+export type {
+  LockedPluginRule, SystemPolicy, SystemPolicySource,
+} from './system-policy-types.ts'
+export {
+  buildSystemPolicyPatchLayer,
+  DEFAULT_SYSTEM_POLICY_OVERRIDE_PATH,
+  PolicyLockedError,
+  readSystemPolicy,
+  resolveDefaultEmbeddedPolicyPath,
+  SystemPolicyError,
+  type SystemPolicyErrorReason,
+} from './system-policy.ts'
+export { getDshRuntimeVersion, HOST_COMPAT_KERNEL_VERSIONS, evaluatePluginCompatibility, pluginCompatibilityWarning, type PluginCompatibility } from './plugin-compatibility.ts'
 export {
   PROFILE_COMPATIBILITY_FILENAME, readProfileCompatibility, readProfileVersionExemptions,
   setProfileVersionExemption, validatePluginVersionExemption, type ProfileCompatibility,
@@ -571,7 +587,9 @@ function anchorInsertedPluginNames(patches: PatchOptions[], file: string): Patch
     }
     if (entry.group && Array.isArray(entry.config)) entry.config.forEach(visit)
   }
-  for (const patch of patches) patch.insert?.forEach(visit)
+  for (const patch of patches) {
+    if (Array.isArray(patch.insert)) patch.insert.forEach(visit)
+  }
   return patches
 }
 /**

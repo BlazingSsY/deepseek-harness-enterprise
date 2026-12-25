@@ -140,7 +140,7 @@ export class DeepSeekAccount extends TypertRemoteService {
 
   /** @param ctx - Host with authorization and credentials services. @param config - deployment options. */
   constructor(ctx: Context, config: Config = {}) {
-    super(ctx, 'deepseekAccount', { namespace: 'account' })
+    super(ctx, 'deepseekAccount', { namespace: 'deepseek-account-disabled' })
     const resolved = Config(config)
     this.embeddedPageDist = resolved.embeddedPageDist
     this.origin = platformOrigin(resolved.platformOrigin, resolved.allowLoopbackHttp, 'platformOrigin')

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Registro de auditoría JSONL local",
+    "description": "Registra eventos de identidad, modelo, consola, escritura de archivos, aprobaciones, complementos y políticas sin credenciales en un archivo JSONL local."
+  }
+}

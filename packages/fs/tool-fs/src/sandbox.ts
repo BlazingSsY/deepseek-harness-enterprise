@@ -16,9 +16,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { ESCALATION_TARGETS, approveEscalation, escalationHintMarker, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
+import { ESCALATION_TARGETS, WIDER_MODES, approveEscalation, canonicalizePathForFence, escalationHintMarker, hostedWorkspaceRoot, isPathUnder, sandboxDenialMarker, sandboxPermissionsDescription, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
-import { FsError } from '@deepseek-ai/dsh-fs'
+import { FsError, type FsTarget } from '@deepseek-ai/dsh-fs'
 import type { CallFileSelection } from './exec-host.ts'
 
 /** The two escalation arguments a mutating tool may carry (advertised only under a confining backend). */
@@ -41,31 +41,42 @@ export interface EscalationSchemaFields {
 export class FsSandboxController {
   /** The escalation targets this composition advertises (`[]` when no confining backend is mounted). */
   readonly escalationModes: readonly SandboxMode[]
+  /** Whether the mounted filesystem confines mutations. */
+  private readonly hasSandbox: boolean
   /** Shared per-session policy resolver, required by a confining backend. */
   private readonly policy: SandboxPolicyService | undefined
 
   constructor(private readonly ctx: Context, private readonly selection: CallFileSelection) {
     const defaultMode = ctx.fs.sandboxMode
-    this.escalationModes = defaultMode === undefined ? [] : ESCALATION_TARGETS
+    this.hasSandbox = defaultMode !== undefined
     this.policy = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
     if (defaultMode !== undefined && this.policy === undefined) {
       throw new Error('tool-fs: the mounted filesystem confines but ctx.sandboxPolicy is missing')
     }
+    this.escalationModes = this.allowedTargets()
+  }
+
+  /** Compute permitted escalation targets from `sandboxPolicy.allowedModes()` and `ESCALATION_TARGETS`. */
+  private allowedTargets(): SandboxMode[] {
+    if (this.policy === undefined) return []
+    const permitted = this.policy.allowedModes()
+    return ESCALATION_TARGETS.filter(mode => permitted.includes(mode))
   }
 
   /**
    * The escalation schema fields for a mutating tool's `parameters`. Call it
    * only under a confining backend (guard on {@link escalationModes}); the
-   * enum pins the closed target vocabulary, the strict-wider check happens per
-   * call at execution.
+   * enum pins the composition-permitted target vocabulary, the strict-wider
+   * check happens per call at execution.
    * @returns the two escalation parameter specs.
    */
   schemaFields(): EscalationSchemaFields {
+    const targets = this.allowedTargets()
     return {
       sandbox_permissions: {
         type: 'string',
-        enum: [...this.escalationModes],
-        description: sandboxPermissionsDescription('operation'),
+        enum: [...targets],
+        description: sandboxPermissionsDescription('operation', targets),
       },
       justification: {
         type: 'string',
@@ -93,18 +104,23 @@ export class FsSandboxController {
    * @param toolName - the mutating tool's name, for the approval audit trail.
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal).
+   * @param targets - resolved mutation targets when the caller has them; used
+   *   to refuse a hosted-workspace escalation before any approval prompt.
    * @returns the policy, or undefined under an unsandboxed backend.
    */
   async resolvePolicy(
-    toolName: string, args: FsEscalationArgs, exec: ToolExecution,
+    toolName: string,
+    args: FsEscalationArgs,
+    exec: ToolExecution,
+    targets?: readonly FsTarget[],
   ): Promise<SandboxExecutionPolicy | undefined> {
     // The schema omits both fields without a sandboxing filesystem; reject them before pairing checks.
-    if (this.escalationModes.length === 0 && (args.sandbox_permissions !== undefined || (args.justification ?? '').trim() !== '')) {
+    if (!this.hasSandbox && (args.sandbox_permissions !== undefined || (args.justification ?? '').trim() !== '')) {
       throw new ToolArgsError(['sandbox_permissions and justification are not available in this composition (no sandboxing filesystem to escalate)'])
     }
     const target = exec.host
     const standingPolicy = this.policy?.resolve({ ...exec.agent ? { session: exec.agent.session } : {} })
-    const mode = await this.approvedMode(toolName, args, exec, standingPolicy)
+    const mode = await this.approvedMode(toolName, args, exec, standingPolicy, targets)
     const policy = mode === undefined ? standingPolicy : { ...standingPolicy as SandboxExecutionPolicy, mode }
     return target === undefined ? policy : await this.selection.sandbox(exec, target, policy)
   }
@@ -116,10 +132,15 @@ export class FsSandboxController {
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal, host).
    * @param standingPolicy - the Session's standing policy, or undefined under an unsandboxed backend.
+   * @param targets - resolved mutation targets when the caller has them.
    * @returns the granted mode, or undefined when the call asks for none beyond its standing mode.
    */
   private async approvedMode(
-    toolName: string, args: FsEscalationArgs, exec: ToolExecution, standingPolicy: SandboxExecutionPolicy | undefined,
+    toolName: string,
+    args: FsEscalationArgs,
+    exec: ToolExecution,
+    standingPolicy: SandboxExecutionPolicy | undefined,
+    targets?: readonly FsTarget[],
   ): Promise<SandboxMode | undefined> {
     if (args.sandbox_permissions !== undefined && args.sandbox_permissions === standingPolicy?.mode) return undefined
     const justification = args.sandbox_permissions === undefined && args.justification?.trim() === ''
@@ -127,6 +148,19 @@ export class FsSandboxController {
       : args.justification
     validateEscalationArgs(args.sandbox_permissions, justification)
     if (args.sandbox_permissions === undefined || args.justification === undefined) return undefined
+    const hostedRoot = hostedWorkspaceRoot()
+    if (targets !== undefined && hostedRoot !== undefined) {
+      const root = await canonicalizePathForFence(hostedRoot)
+      for (const candidate of targets) {
+        const physical = await canonicalizePathForFence(candidate.displayPath)
+        if (!(await isPathUnder(physical, root))) {
+          throw new FsError(
+            `cannot escalate sandbox for "${candidate.displayPath}": file access denied outside hosted workspace root`,
+            'FS_SANDBOX_DENIED',
+          )
+        }
+      }
+    }
     const target = exec.host
     return approveEscalation(
       {
@@ -134,6 +168,7 @@ export class FsSandboxController {
         justification: args.justification,
         effectiveMode: (standingPolicy as SandboxExecutionPolicy).mode,
         subject: 'operation',
+        allowedTargets: this.allowedTargets(),
         ...target === undefined ? {} : { host: await this.selection.escalationHost(exec, target) },
       },
       {
@@ -142,6 +177,7 @@ export class FsSandboxController {
         callId: exec.callId,
         toolName,
         signal: exec.signal,
+        logger: this.ctx.logger,
       },
     )
   }
@@ -173,7 +209,11 @@ export class FsSandboxController {
     if (!(error instanceof FsError) || error.code !== 'FS_SANDBOX_DENIED') return error
     // A denial only arises under a policy, which every mutating call resolves before it executes, and only a confining
     // composition resolves one, which always advertises escalation.
-    const marker = sandboxDenialMarker((policy as SandboxExecutionPolicy).mode)
-    return new FsError(`${marker}\n${escalationHintMarker('operation')}`, 'FS_SANDBOX_DENIED', { cause: error })
+    const mode = (policy as SandboxExecutionPolicy).mode
+    const wider = WIDER_MODES[mode]?.filter(target => this.allowedTargets().includes(target))
+    const body = wider !== undefined && wider.length > 0
+      ? `${sandboxDenialMarker(mode)}\n${escalationHintMarker('operation', wider)}`
+      : sandboxDenialMarker(mode)
+    return new FsError(body, 'FS_SANDBOX_DENIED', { cause: error })
   }
 }

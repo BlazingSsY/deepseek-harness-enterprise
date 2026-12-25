@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/api/account-controller/README.md
+/:
+  en: 4f05abecbaa17134
+  zh: 16fc61bd2c0f4a3d
+/deepseek-ai-dsh-api-account-controller:
+  en: 8a461bd0ed327ba1
+  zh: 456b7cea744b1f3a
+/deepseek-ai-dsh-api-account-controller/summary:
+  en: 1e838e18497c35dc
+  zh: 066e6a2806e2d32b
+/deepseek-ai-dsh-api-account-controller/table-of-contents:
+  en: 7d1fcea122001e0e
+  zh: 3e9d9dfda6f1fb7c
+/deepseek-ai-dsh-api-account-controller/use-this-package:
+  en: c08ba645aab11728
+  zh: 00610835ad6537eb
+/deepseek-ai-dsh-api-account-controller/understand-the-implementation:
+  en: 3f39c0784b2d8b24
+  zh: 1d3dde20c72971c8
+/deepseek-ai-dsh-api-account-controller/further-exploration:
+  en: 1e7274f16398ddf5
+  zh: 7ad4295acc27188d
+/deepseek-ai-dsh-api-account-controller/model-experience:
+  en: 58cf4a738580c624
+  zh: fc57b56a563ac134
+/deepseek-ai-dsh-api-account-controller/model-experience/kv-cache-effect:
+  en: 764145eedd65b7f7
+  zh: 573c7cd119ca8687
+/deepseek-ai-dsh-api-account-controller/known-limitations-and-deferred-work:
+  en: 79a53589d205a73f
+  zh: 6875ec63a1c85007
+/deepseek-ai-dsh-api-account-controller/known-limitations-and-deferred-work/dev-note:
+  en: 20a09dfcf1326840
+  zh: b5ab52301474f919

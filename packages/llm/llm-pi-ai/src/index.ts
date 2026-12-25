@@ -83,16 +83,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import type { ApiKeyRejection } from '@deepseek-ai/dsh-credentials'
-import { INVALID_CREDENTIAL_CODE, LlmError, resolveImageAttachmentAccess } from '@deepseek-ai/dsh-llm'
+import { INVALID_CREDENTIAL_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { AdapterRegistrationHandle, DirectoryRegistrationHandle, LlmConfigurableProvider } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-fs'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
-import { PiAiAdapter } from './adapter.ts'
+import { createContextAdapter } from './context-adapter.ts'
 import { authContextFrom, credentialStoreFrom } from './auth.ts'
 import { catalogProvider, catalogProviderIds } from './catalog.ts'
 import { assertServiceable, Config, resolveProfiles } from './config.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
-import { discoverModels } from './discovery.ts'
+import { decodeDiscoveryProvider, discoverModels } from './discovery.ts'
 import type { StoredModelDiscoveryProfile } from './discovery.ts'
 import { registerPiAiFlows } from './login.ts'
 import { providerDefaultsOf } from './provider-data.ts'
@@ -118,6 +118,7 @@ export type {
 } from './config.ts'
 export type { PiAiProviderRegistration, PiAiProviders } from './registry.ts'
 export { supportedProtocols } from './provider.ts'
+export { MODEL_NOT_FOUND_CODE } from './stream.ts'
 
 export const name = 'llm-pi-ai'
 export const inject = ['llm']
@@ -281,6 +282,12 @@ export function apply(ctx: Context, config: Config): void {
       }
       throw new LlmError(`llm-pi-ai: the API key resolved from ${ref} ${defect[checked.reason]}`, INVALID_CREDENTIAL_CODE)
     }
+    // A hand-declared custom route may target a keyless intranet service
+    // (Ollama, vLLM, SGLang): a missing or empty credential is not a blocking
+    // fault there, and the request transport omits the auth header entirely.
+    // Catalog routes keep their fail-loud reference semantics so an empty
+    // named reference can never fall back to an unrelated ambient key.
+    if (catalogProvider(provider) === undefined) return undefined
     throw new LlmError(
       `llm-pi-ai: no credential for provider route "${provider}"; its profile resolves ${ref}, which is not`
       + ` set — store ${ref} through the credentials service (the web Models page writes it) or export it,`
@@ -293,27 +300,13 @@ export function apply(ctx: Context, config: Config): void {
   // through `ctx` per call, so they stay correct across the collection rebuilds
   // a configuration change causes, and a sign-in survives one.
   const auth = { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) }
-  const adapter = new PiAiAdapter({
+  const adapter = createContextAdapter(ctx, {
     profiles,
     resolveApiKey,
-    auth,
-    prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
-    resolveAttachments: () => ctx.get('attachments'),
-    resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
-      attachments,
-      hostPath => ctx.get('fs')?.processPathFromHostPath(hostPath),
-      ref,
-    ),
-    onReplayDegrade: ({ provider, model, reason }) => {
-      ctx.logger.warn(
-        `llm-pi-ai: unusable replay state on assistant history for route "${provider}/${model}";`
-        + ` sending that message as provider-neutral content (${reason})`,
-      )
-    },
     onThinkingOmitted: ({ provider, model, count }) => {
       ctx.logger.debug(`llm-pi-ai: omitted stale thinking from ${count} assistant message(s) for route "${provider}/${model}"`)
     },
-  })
+  }, auth)
   // Independent of the route set: signing in is what makes a route worth
   // adding, so the flows are offered before any profile names their provider.
   // Scoped to the authorization seam rather than injected outright, because a
@@ -352,6 +345,7 @@ export function apply(ctx: Context, config: Config): void {
     return {
       headers: profile.headers,
       resolveApiKey: () => resolveApiKey(provider, profile),
+      tlsInsecureSkipVerify: profile.tlsInsecureSkipVerify,
     }
   }
   // Interrogating an endpoint is a configuration-time action over a draft, so
@@ -362,7 +356,7 @@ export function apply(ctx: Context, config: Config): void {
   // Host rather than widening the discovery request.
   ctx.llm.registerModelDiscovery(settingsNs, (request, signal) => discoverModels(
     { ...request, ...signal === undefined ? {} : { signal } },
-    () => storedDiscoveryProfile(request.provider),
+    () => storedDiscoveryProfile(decodeDiscoveryProvider(request.provider).provider),
   ))
   // Route effects bind to this apply fiber via the stable `ctx` reference,
   // even when a provider row's registration causes the swap. A bare

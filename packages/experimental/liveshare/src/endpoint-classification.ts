@@ -103,14 +103,17 @@ export const VIEWER_ENDPOINT_CLASSES = {
   // No reader role names these, so the conservative class is owner-only. A share's method policy
   // decides whether one installed plugin's method reaches its viewers; this table only decides what
   // the core share roles grant.
+  // restored in S4 when ui-settings-intranet is mounted in packages/api/remotes
+  // 'intranetDiagnostics/report': 'owner-only', // local deployment facts and configured intranet probes
+  'intranetModels/refresh': 'owner-only', // owner triggers manual intranet model discovery
   'account/cancelSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/getBalance': 'owner-only', // owner account and sign-in; the served page never reads it
+  'account/changePassword': 'owner-only',
   'account/getProfile': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/getState': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/getNotificationContent': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/getNotifications': 'owner-only', // owner account and sign-in; the served page never reads it
-  'account/reportNotificationEvent': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/hasRunningAccountTasks': 'owner-only', // owner account and sign-in; the served page never reads it
+  'account/listNotifications': 'owner-only', // owner account notifications; the served page never reads it
+  'account/refreshCompanies': 'owner-only', // owner account and company catalog; the served page never reads it
+  'account/retryStartupRefresh': 'owner-only',
   'account/signOut': 'owner-only', // owner account and sign-in; the served page never reads it
   'userQuestions/watchTimeout': 'owner-only', // only owners receive blocking questions
   'userQuestions/holdTimeout': 'owner-only', // only owners can disable expiry
@@ -153,8 +156,10 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'workspace/archiveAllSessions': 'owner-only', // owner archives a Workspace's Sessions
   'workspace/create': 'owner-only', // owner creates a Workspace
   'workspace/delete': 'owner-only', // owner deletes a Workspace
+  'workspace/deleteArchivedSessions': 'owner-only', // owner permanently deletes archived Sessions
   'workspace/initializeDefault': 'owner-only', // owner initializes the default Workspace
   'workspace/insertBefore': 'owner-only', // owner reorders Workspaces
+  'workspace/listArchivedSessions': 'owner-only', // owner lists archived Sessions
   'workspace/insertSessionBefore': 'owner-only', // owner reorders Sessions
   'workspace/pinSession': 'owner-only', // owner pins a Session
   'workspace/rename': 'owner-only', // owner renames a Workspace

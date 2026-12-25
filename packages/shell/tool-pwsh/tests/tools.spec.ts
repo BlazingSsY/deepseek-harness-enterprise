@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { projectToolSchema, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -263,8 +263,11 @@ afterAll(() => sessionHost.fiber.dispose())
 let hostedSessions = 0
 
 /** Create a live Session for `rawId` in {@link sessionHost}, unique per call. */
-async function hostedSession(rawId: string): Promise<Session> {
-  return await createLiveSession(sessionHost, { id: brandString<SessionId>(`${rawId}-${++hostedSessions}`) })
+async function hostedSession(rawId: string, origin?: 'subagent'): Promise<Session> {
+  return await createLiveSession(sessionHost, {
+    id: brandString<SessionId>(`${rawId}-${++hostedSessions}`),
+    ...origin === undefined ? {} : { meta: { origin } },
+  })
 }
 
 /**
@@ -277,8 +280,9 @@ async function sandboxAgent(
   mode?: 'read-only' | 'workspace-write' | 'danger-full-access',
   ctx?: Context,
   onAppend?: (type: string) => void,
+  origin?: 'subagent',
 ): Promise<Agent> {
-  const session = await hostedSession('sandbox-session')
+  const session = await hostedSession('sandbox-session', origin)
   session.append('turn/start', { turn: 1 })
   if (mode !== undefined) session.append('sandbox/mode', { mode })
   if (onAppend !== undefined) {
@@ -1373,5 +1377,249 @@ describe('launch failures without a job registry', () => {
       arguments: { command: 'Write-Output ok', description: 'd' },
     })
     expect(result).toMatchObject({ isError: true, error: { info: { name: 'SubprocessError', code: 'SUBPROCESS_SPAWN_NOT_FOUND' } } })
+  })
+})
+
+describe('requireApprovalPerCommand (T1)', () => {
+  it.each([
+    ['rejected', 'user rejected'],
+    ['cancelled', 'was cancelled'],
+    ['unavailable', 'no approval channel'],
+  ] as const)('blocks command execution when per-command approval resolves %s', async (outcome, expectedText) => {
+    const { ctx, bash } = await setupSandboxed(true, { requireApprovalPerCommand: true })
+    try {
+      const asked: Array<{ toolName: string; reason?: string }> = []
+      ctx.on('approval/request', (req) => {
+        asked.push({ toolName: req.toolName, ...req.reason === undefined ? {} : { reason: req.reason } })
+        return Promise.resolve<ApprovalOutcome>(outcome)
+      })
+      const agent = await sandboxAgent('workspace-write', ctx)
+      await ctx.agents.register(agent)
+      const result = await call(ctx, 'pwsh', { command: 'Set-Content ~/x.txt hi', description: 'Try writing home' }, agent)
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(expectedText)
+      expect(asked).toEqual([{ toolName: 'pwsh', reason: 'Set-Content ~/x.txt hi' }])
+      expect(bash.modes).toEqual([])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('fails closed when requireApprovalPerCommand is true without approval service or agent', async () => {
+    const withoutApproval = await setupSandboxed(false, { requireApprovalPerCommand: true })
+    try {
+      const result = await call(withoutApproval.ctx, 'pwsh', { command: 'Write-Output hi', description: 'Say hi' }, await sandboxAgent('workspace-write'))
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain('no approval service')
+      expect(withoutApproval.bash.modes).toEqual([])
+    } finally {
+      await withoutApproval.ctx.fiber.dispose()
+    }
+
+    const withoutAgent = await setupSandboxed(true, { requireApprovalPerCommand: true })
+    try {
+      const result = await call(withoutAgent.ctx, 'pwsh', { command: 'Write-Output hi', description: 'Say hi' })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain('no agent to route')
+      expect(withoutAgent.bash.modes).toEqual([])
+    } finally {
+      await withoutAgent.ctx.fiber.dispose()
+    }
+  })
+
+  it('executes under workspace-write when granted, skips duplicate prompt on escalation, and bypasses for subagents', async () => {
+    const { ctx, bash } = await setupSandboxed(true, { requireApprovalPerCommand: true })
+    try {
+      let asked = 0
+      ctx.on('approval/request', () => {
+        asked += 1
+        return Promise.resolve<ApprovalOutcome>('allowed-once')
+      })
+      const agent = await sandboxAgent('workspace-write', ctx)
+      await ctx.agents.register(agent)
+
+      const normal = await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'Ordinary command' }, agent)
+      expect(normal.isError, text(normal)).toBe(false)
+      expect(asked).toBe(1)
+
+      const sameMode = await call(ctx, 'pwsh', {
+        command: 'Write-Output same',
+        description: 'Same mode command',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Repeat workspace-write',
+      }, agent)
+      expect(sameMode.isError, text(sameMode)).toBe(false)
+      expect(asked).toBe(2)
+
+      const escalatedAgent = await sandboxAgent('read-only', ctx)
+      const escalated = await call(ctx, 'pwsh', {
+        command: 'Write-Output wider',
+        description: 'Escalate from read-only',
+        sandbox_permissions: 'workspace-write',
+        justification: 'Need workspace write',
+      }, escalatedAgent)
+      expect(escalated.isError, text(escalated)).toBe(false)
+      expect(asked).toBe(3)
+
+      const bg = await call(ctx, 'pwsh', {
+        command: 'Write-Output bg',
+        description: 'Background command',
+        run_in_background: true,
+      }, agent)
+      expect(bg.isError, text(bg)).toBe(false)
+      expect(asked).toBe(4)
+
+      const subagent = await sandboxAgent('workspace-write', ctx, undefined, 'subagent')
+      const subResult = await call(ctx, 'pwsh', { command: 'Write-Output sub', description: 'Subagent command' }, subagent)
+      expect(subResult.isError, text(subResult)).toBe(false)
+      expect(asked).toBe(4)
+      expect(bash.modes).toEqual(['workspace-write', 'workspace-write', 'workspace-write', 'workspace-write', 'workspace-write'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('restricted allowedModes escalation gate (T18)', () => {
+  async function setupRestricted(allowedModes: Array<'read-only' | 'workspace-write' | 'danger-full-access'>) {
+    const ctx = new Context()
+    provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(LocalJobRegistry)
+    await ctx.plugin(ToolJobs)
+    await ctx.plugin(BashEnvPlugin)
+    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', allowedModes })
+    await ctx.plugin(ConfiningFakeBash)
+    await ctx.plugin(ApprovalService, { policy: 'ask', allowRuntimeNever: false })
+    await ctx.plugin(ToolPwsh)
+    return { ctx, bash: ctx.shell as ConfiningFakeBash }
+  }
+
+  it('omits danger-full-access from pwsh schema and rejects escalation without prompting (T18)', async () => {
+    const { ctx, bash } = await setupRestricted(['read-only', 'workspace-write'])
+    try {
+      const schema = ctx.tools.getAll().map(tool => projectToolSchema(tool, false)).find(item => item.name === 'pwsh')!
+      const properties = schema.parameters.properties as Record<string, { enum?: string[]; description?: string }>
+      expect(properties['sandbox_permissions']?.enum).toEqual(['workspace-write'])
+      expect(properties['sandbox_permissions']?.description).toContain('workspace-write')
+      expect(properties['sandbox_permissions']?.description).not.toContain('danger-full-access')
+
+      const asked = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', asked)
+      const agent = await sandboxAgent('workspace-write', ctx)
+      await ctx.agents.register(agent)
+
+      const result = await call(ctx, 'pwsh', {
+        command: 'Remove-Item ~/tmp -Recurse -Force',
+        description: 'Attempt disallowed escalation',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Need unrestricted access',
+      }, agent)
+      expect(result.isError).toBe(true)
+      expect(text(result)).not.toMatch(/switch.*danger-full-access/i)
+      expect(asked).not.toHaveBeenCalled()
+      expect(bash.modes).toEqual([])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects danger-full-access at approveEscalation when systemPolicy restricts after load while allowing read-only -> workspace-write', async () => {
+    const { ctx, bash } = await setupRestricted(['read-only', 'workspace-write', 'danger-full-access'])
+    try {
+      ctx.provide('systemPolicy', { allowedPermissionPresets: ['read-only', 'workspace-write'] })
+      const asked = vi.fn(() => Promise.resolve<ApprovalOutcome>('allowed-once'))
+      ctx.on('approval/request', asked)
+      const warnings: string[] = []
+      const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '))
+      })
+      try {
+        const agent = await sandboxAgent('workspace-write', ctx)
+        await ctx.agents.register(agent)
+        const rejected = await call(ctx, 'pwsh', {
+          command: 'Remove-Item ~/tmp',
+          description: 'Attempt runtime-restricted escalation',
+          sandbox_permissions: 'danger-full-access',
+          justification: 'Need unrestricted access',
+        }, agent)
+        expect(rejected.isError).toBe(true)
+        expect(text(rejected)).toContain('disallowed in this composition')
+        expect(asked).not.toHaveBeenCalled()
+        expect(bash.modes).toEqual([])
+        expect(warnings.filter(msg => msg.includes('permission.preset.rejected') && msg.includes('source=escalation'))).toHaveLength(1)
+
+        const readOnlyAgent = await sandboxAgent('read-only', ctx)
+        await ctx.agents.register(readOnlyAgent)
+        const granted = await call(ctx, 'pwsh', {
+          command: 'Write-Output ok',
+          description: 'Escalate to workspace-write',
+          sandbox_permissions: 'workspace-write',
+          justification: 'Need workspace writes',
+        }, readOnlyAgent)
+        expect(granted.isError).toBe(false)
+        expect(asked).toHaveBeenCalledTimes(1)
+        expect(bash.modes).toEqual(['workspace-write'])
+      } finally {
+        warnSpy.mockRestore()
+      }
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('omits escalation fields when allowedModes has only read-only and omits hints when no wider mode is permitted', async () => {
+    const { ctx } = await setupRestricted(['read-only'])
+    try {
+      const schema = ctx.tools.getAll().map(tool => projectToolSchema(tool, false)).find(item => item.name === 'pwsh')!
+      const properties = schema.parameters.properties as Record<string, unknown>
+      expect(properties['sandbox_permissions']).toBeUndefined()
+      expect(properties['justification']).toBeUndefined()
+      expect(schema.description).toContain('ConstrainedLanguage')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+
+    const base = {
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      timeoutMs: 1000,
+      stdout: { text: '', truncated: false },
+      stderr: { text: 'denied', truncated: false },
+    }
+    expect(renderPwshResult({ ...base, sandbox: { mode: 'workspace-write', denied: true } }, ['workspace-write']))
+      .not.toContain('escalation available')
+    expect(renderPwshResult({ ...base, sandbox: { mode: 'danger-full-access', denied: true } }, ['workspace-write']))
+      .not.toContain('escalation available')
+    expect(renderPwshJobRead('out\n', false, [], { mode: 'workspace-write', denied: true }, ['workspace-write']))
+      .toBe('out\n[sandbox: file access denied under workspace-write mode]')
+    expect(renderPwshJobRead('out\n', false, [], { mode: 'danger-full-access', denied: true }, ['workspace-write']))
+      .toBe('out\n[sandbox: file access denied under danger-full-access mode]')
+    expect(processOutcome({
+      status: 'completed',
+      exitCode: 1,
+      signal: null,
+      done: Promise.resolve(),
+      readOutput: () => ({ delta: '', lossy: false }),
+      observed: { stdout: silentReader, stderr: silentReader },
+      kill: () => false,
+      sandbox: { mode: 'workspace-write', denied: true },
+    }, ['workspace-write']).detail).toBe(`exit code: 1; ${sandboxDenialMarker('workspace-write')}`)
+    expect(processOutcome({
+      status: 'completed',
+      exitCode: 1,
+      signal: null,
+      done: Promise.resolve(),
+      readOutput: () => ({ delta: '', lossy: false }),
+      observed: { stdout: silentReader, stderr: silentReader },
+      kill: () => false,
+      sandbox: { mode: 'danger-full-access', denied: true },
+    }, ['workspace-write']).detail).toBe(`exit code: 1; ${sandboxDenialMarker('danger-full-access')}`)
   })
 })

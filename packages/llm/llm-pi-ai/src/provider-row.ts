@@ -29,7 +29,7 @@ import type { Context } from '@deepseek-ai/cordis'
 
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-settings'
-import { ProviderConfig, resolveProfiles, rowProfile } from './config.ts'
+import { ProviderConfig, RESERVED_PROVIDER_ROUTE, resolveProfiles, rowProfile } from './config.ts'
 import type { ProviderRowConfig } from './config.ts'
 import type {} from './registry.ts'
 
@@ -37,13 +37,31 @@ export const name = 'llm-pi-ai-provider'
 export const inject = ['piAiProviders']
 export const Config = ProviderConfig
 
+function assertAllowedProviderRow(config: ProviderRowConfig): void {
+  if (config.provider.trim().toLowerCase() === RESERVED_PROVIDER_ROUTE) {
+    throw new Error(
+      `llm-pi-ai: provider "${config.provider}" is reserved for the enterprise catalog and cannot be configured as a provider row`,
+    )
+  }
+  const raw = config as unknown as Record<string, unknown>
+  if ('allowLocalBridge' in raw || 'trustedDirectOrigin' in raw) {
+    throw new Error(
+      `llm-pi-ai: provider "${config.provider}" cannot bypass the Hosted-Web local LLM bridge`,
+    )
+  }
+}
+
 /** Register this row's provider route and keep it current with the row's config. */
 export function apply(ctx: Context, config: ProviderRowConfig): void {
+  assertAllowedProviderRow(config)
   // Outermost, so the candidate arrives parsed. A config that is written must be serviceable: the row starts
   // with catalog diagnostics that a stored file carries from an upgrade, and refuses them in an added or edited one.
   ctx.on('internal/config', (fiber, next) => {
     const candidate = next() as ProviderRowConfig
-    if (fiber === ctx.fiber) resolveProfiles({ [candidate.provider]: structuredClone(rowProfile(candidate)) })
+    if (fiber === ctx.fiber) {
+      assertAllowedProviderRow(candidate)
+      resolveProfiles({ [candidate.provider]: structuredClone(rowProfile(candidate)) })
+    }
     return candidate
   }, { prepend: true })
   const registration = ctx.piAiProviders.register(config.provider, rowProfile(config))

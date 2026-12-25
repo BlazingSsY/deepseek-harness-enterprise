@@ -10,10 +10,21 @@ import { boot, initProfile, readProfilePatches, type ProfileContext } from '@dee
 import ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import Hmr from '@deepseek-ai/dsh-hmr'
 import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
+import type { SystemPolicy } from '@deepseek-ai/dsh-app-boot'
+import type { EntryOptions } from '@deepseek-ai/cordis-plugin-include'
 import Settings from '../src/index.ts'
 
 export async function configurationFixture(
-  options: { schema?: z; apply?: (ctx: Context, config: unknown) => void; hmr?: boolean; overlay?: string } = {},
+  options: {
+    schema?: z
+    apply?: (ctx: Context, config: unknown) => void
+    hmr?: boolean
+    overlay?: string
+    systemPolicy?: SystemPolicy
+    extraEntries?: EntryOptions[]
+    extraBuiltins?: Record<string, unknown>
+    extraPackages?: Record<string, { main: string }>
+  } = {},
 ) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'settings-config-')))
   const dir = join(home, 'profiles', 'test')
@@ -29,14 +40,24 @@ export async function configurationFixture(
     { id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'original' } },
     { id: 'first', name: 'cordis:probe', config: { ordinary: 'fixed', token: 'private' } },
     { id: 'second', name: 'cordis:probe', config: { ordinary: 'second' } },
+    ...(options.extraEntries ?? []),
   ] }]))
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  for (const [packageName, pkg] of Object.entries(options.extraPackages ?? {})) {
+    const pkgDir = join(dir, 'node_modules', ...packageName.split('/'))
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+      name: packageName, version: '1.0.0', type: 'module', exports: './index.mjs',
+    }))
+    writeFileSync(join(pkgDir, 'index.mjs'), pkg.main)
+  }
   const overlayPath = join(home, 'overlay.patch.yml')
   if (options.overlay !== undefined) writeFileSync(overlayPath, options.overlay)
   const profile: ProfileContext = {
     name: 'test', startedBundles: ['test-bundle'], dir, patchPath: join(dir, 'cordis.patch.yml'),
     installAnchor: join(home, 'package.json'), cwd: home, home,
     overlayPaths: options.overlay === undefined ? [] : [overlayPath], telemetryDisabledEnv: undefined,
+    ...(options.systemPolicy === undefined ? {} : { systemPolicy: options.systemPolicy }),
   }
   const Probe = {
     Config: options.schema ?? z.object({ ordinary: z.string().required(), count: z.number().min(1).default(2).volatile(), token: z.string().role('secret').volatile(), list: z.array(z.object({ name: z.string().required(), token: z.string().role('secret') })).volatile() }),
@@ -48,6 +69,7 @@ export async function configurationFixture(
       ctx.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
       Object.assign(ctx.loader.builtins, {
         editor: ConfigEditor, settings: Settings, model: DefaultModel, probe: Probe,
+        ...(options.extraBuiltins ?? {}),
       })
     })
     onTestFinished(async () => { await ctx.fiber.dispose() })

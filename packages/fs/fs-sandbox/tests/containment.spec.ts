@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
+import { canonicalizePathForFence } from '@deepseek-ai/dsh-sandbox'
 import { isPathUnder } from '../src/containment.ts'
+
+const linkDirectory = (target: string, path: string): Promise<void> =>
+  process.platform === 'win32' ? symlink(target, path, 'junction') : symlink(target, path, 'dir')
 
 let base: string
 
@@ -34,7 +38,7 @@ describe('filesystem sandbox containment', () => {
     const realRoot = join(base, 'real')
     const aliasRoot = join(base, 'alias')
     await mkdir(realRoot)
-    await symlink(realRoot, aliasRoot)
+    await linkDirectory(realRoot, aliasRoot)
     expect(await isPathUnder(join(await realpath(realRoot), 'missing', 'file.txt'), aliasRoot)).toBe(true)
   })
 
@@ -47,6 +51,22 @@ describe('filesystem sandbox containment', () => {
     expect(await isPathUnder(join(outside, 'file.txt'), join(base, 'missing-root'))).toBe(false)
   })
 
+  it('canonicalizes symlinked ancestors and dangling symlink targets', async () => {
+    const realRoot = join(base, 'real-target')
+    const aliasRoot = join(base, 'alias-link')
+    await mkdir(realRoot)
+    await linkDirectory(realRoot, aliasRoot)
+    expect(await canonicalizePathForFence(join(aliasRoot, 'missing', 'file.txt')))
+      .toBe(join(await realpath(realRoot), 'missing', 'file.txt'))
+
+    if (process.platform !== 'win32') {
+      const dangling = join(base, 'dangling')
+      const outsideTarget = join(base, 'outside-dangling.txt')
+      await symlink(outsideTarget, dangling)
+      expect(await canonicalizePathForFence(dangling)).toBe(outsideTarget)
+    }
+  })
+
   it('treats a regular-file path segment as a missing target, not containment', async () => {
     const allowed = join(base, 'allowed')
     const blocker = join(base, 'blocker')
@@ -55,7 +75,7 @@ describe('filesystem sandbox containment', () => {
     expect(await isPathUnder(join(blocker, 'child.txt'), allowed)).toBe(false)
   })
 
-  it('classifies an ancestor inspection fault as a filesystem error', async () => {
+  it.runIf(process.platform !== 'win32')('classifies an ancestor inspection fault as a filesystem error', async () => {
     const root = join(base, 'root')
     const loop = join(base, 'loop')
     await mkdir(root)

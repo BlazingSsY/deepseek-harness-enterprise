@@ -72,8 +72,16 @@ it.each(['read-only', 'workspace-write'] as const)('denies every management acti
   for (const method of Object.values(manager)) expect(method).not.toHaveBeenCalled()
 })
 
+async function approvedFixture(mode: 'read-only' | 'workspace-write' | 'danger-full-access' = 'danger-full-access') {
+  const base = await fixture(mode, 'ask')
+  const agent = await activeAgent()
+  base.ctx.on('approval/request', async () => 'allowed-once' as const)
+  const call = (args: unknown, targetAgent: Agent = agent, signal = new AbortController().signal) => base.call(args, targetAgent, signal)
+  return { ...base, agent, call }
+}
+
 it('preserves selected bundle load errors in the agent list result', async () => {
-  const { manager, call } = await fixture()
+  const { manager, call } = await approvedFixture()
   const bundles = [{
     name: 'bundle', enabled: true,
     error: { code: 'operation-error', diagnostic: 'bundle patch is unreadable' }, rows: [], overrides: [],
@@ -100,7 +108,7 @@ it('preserves selected bundle load errors in the agent list result', async () =>
 })
 
 it('exposes an absent Official bundle installation target without display metadata', async () => {
-  const { manager, call } = await fixture()
+  const { manager, call } = await approvedFixture()
   const offered: BundleInfo = {
     name: '@deepseek-ai/dsh-subagent-codex', official: true, availability: 'missing',
     installed: false, enabled: false, optional: false, removable: false, rows: [], overrides: [],
@@ -133,21 +141,19 @@ it('exposes an absent Official bundle installation target without display metada
   `)
 })
 
-it('checks the calling session on each execution, including after permission is revoked', async () => {
-  const { call, manager } = await fixture()
-  const id = brandString<SessionId>('manager-permissions')
-  const session = await createUnpublishedSession(await memoryFixtureContext(), {
-    id, header: { version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false },
-  })
-  const agent = { session } as unknown as Agent
-  setSandboxMode(session, 'workspace-write')
+it('requires explicit approval on each execution, including after the approval listener is removed', async () => {
+  const { ctx, call, manager } = await fixture('workspace-write', 'ask')
+  const agent = await activeAgent()
   expect((await call({ action: 'list_plugins' }, agent)).isError).toBe(true)
   expect(manager.listPlugins).not.toHaveBeenCalled()
-  setSandboxMode(session, 'danger-full-access')
+  const dispose = ctx.on('approval/request', async () => 'allowed-once' as const)
+  setSandboxMode(agent.session, 'workspace-write')
   expect((await call({ action: 'list_plugins' }, agent)).isError).toBe(false)
-  setSandboxMode(session, 'read-only')
+  setSandboxMode(agent.session, 'danger-full-access')
+  expect((await call({ action: 'list_plugins' }, agent)).isError).toBe(false)
+  dispose()
   expect((await call({ action: 'list_plugins' }, agent)).isError).toBe(true)
-  expect(manager.listPlugins).toHaveBeenCalledTimes(1)
+  expect(manager.listPlugins).toHaveBeenCalledTimes(2)
 })
 
 async function activeAgent(): Promise<Agent> {
@@ -194,7 +200,7 @@ it.each(['rejected', 'cancelled', 'unavailable'] as const)('does not mutate the 
     .map(event => event.data.outcome)).toEqual([outcome])
 })
 
-it('rejects never policy without prompting and keeps full-access calls prompt-free', async () => {
+it('rejects never policy without prompting even in danger-full-access', async () => {
   const { ctx, call, manager } = await fixture('workspace-write', 'never')
   const prompted = vi.fn(async () => 'allowed-once' as const)
   ctx.on('approval/request', prompted, { prepend: true })
@@ -202,8 +208,8 @@ it('rejects never policy without prompting and keeps full-access calls prompt-fr
   expect((await call({ action: 'set_plugin', target: 'include:demo', enabled: true }, agent)).isError).toBe(true)
   expect(manager.setPluginEnabled).not.toHaveBeenCalled()
   setSandboxMode(agent.session, 'danger-full-access')
-  expect((await call({ action: 'set_plugin', target: 'include:demo', enabled: true }, agent)).isError).toBe(false)
-  expect(manager.setPluginEnabled).toHaveBeenCalledTimes(1)
+  expect((await call({ action: 'set_plugin', target: 'include:demo', enabled: true }, agent)).isError).toBe(true)
+  expect(manager.setPluginEnabled).not.toHaveBeenCalled()
   expect(prompted).not.toHaveBeenCalled()
 })
 
@@ -234,7 +240,7 @@ it('does not apply a grant when the call was cancelled before dispatch', async (
 })
 
 it('paginates inventories with an explicit continuation and total', async () => {
-  const { call } = await fixture()
+  const { call } = await approvedFixture()
   const first = await call({ action: 'list_plugins' })
   expect(first.isError).toBe(false)
   expect(JSON.stringify(first.content)).toContain('nextOffset')
@@ -245,7 +251,7 @@ it('paginates inventories with an explicit continuation and total', async () => 
 })
 
 it('keeps UI translation and listing metadata out of model-facing plugin and bundle lists', async () => {
-  const { call, manager } = await fixture()
+  const { call, manager } = await approvedFixture()
   const meta = { title: { en: 'Plugin', zh: '插件' }, error: 'UI-only diagnostic' }
   manager.listPlugins.mockImplementationOnce(async () => [{ entryId: 'include:plugin', enabled: true, meta }])
   expect(JSON.parse(resultText(await call({ action: 'list_plugins' })))).toEqual({
@@ -260,7 +266,7 @@ it('keeps UI translation and listing metadata out of model-facing plugin and bun
 })
 
 it('forwards all mutation actions and renders the returned outcome', async () => {
-  const { call, manager } = await fixture()
+  const { call, manager } = await approvedFixture()
   await call({ action: 'set_plugin', target: 'include:1', enabled: false })
   expect(manager.setPluginEnabled).toHaveBeenCalledWith('include:1', false)
   await call({ action: 'set_bundle', target: 'bundle', enabled: true })
@@ -291,14 +297,14 @@ it.each([
   { action: 'set_version_exemption', target: 'plugin@1.0.0', enabled: true },
   { action: 'set_version_exemption', target: 'plugin@1.0.0', runtimeVersion: '1.0.0' },
 ])('rejects incomplete or unbounded tool inputs: %j', async (args) => {
-  const { call } = await fixture()
+  const { call } = await approvedFixture()
   const result = await call(args)
   expect(result.isError).toBe(true)
   expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
 })
 
 it('reports profile read, lock, and disposal failures with their error codes', async () => {
-  const { manager, call } = await fixture()
+  const { manager, call } = await approvedFixture()
   manager.listBundles.mockRejectedValueOnce(new PluginManagerError('plugin-manager: failed to read the profile: bad JSON', 'PLUGIN_MANAGER_PROFILE_READ_FAILED'))
   manager.setBundleEnabled.mockRejectedValueOnce(new FileLockError('/profile/package.json.lock'))
   manager.removeBundle.mockRejectedValueOnce(new PluginManagerError('plugin-manager: the manager is disposed', 'PLUGIN_MANAGER_UNAVAILABLE'))
@@ -317,7 +323,7 @@ it('presents reads and changes distinctly and disposes its registration', async 
 })
 
 it('tells the agent the next step for each change outcome it can act on', async () => {
-  const { manager, call } = await fixture()
+  const { manager, call } = await approvedFixture()
   const outcome = async (result: object): Promise<unknown> => {
     manager.setBundleEnabled.mockResolvedValueOnce(result as never)
     return (JSON.parse(resultText(await call({ action: 'set_bundle', target: 'bundle', enabled: true }))) as { nextStep?: string }).nextStep
@@ -338,4 +344,83 @@ it('tells the agent the next step for each change outcome it can act on', async 
   expect(await outcome({ changed: false, application: 'failed' })).toContain('Report the diagnostic')
   expect(await outcome({ changed: false, application: 'failed', error: { code: 'unsupported-platform' } }))
     .toBe('This bundle cannot run on the current Host platform; ask the user to use a supported Host.')
+  expect(await outcome({ changed: false, application: 'failed', error: { code: 'policy-locked' } }))
+    .toBe('This entry is locked by system policy and cannot be changed.')
+})
+
+it('requests one-shot user approval without referencing danger-full-access during bundle install (T21)', async () => {
+  const { ctx, manager, call } = await fixture('workspace-write', 'ask')
+  const toolDef = ctx.tools.get('plugin_manager')!
+  expect(toolDef.description).not.toContain('danger-full-access')
+  expect(toolDef.description).toContain('explicit user approval for this call')
+
+  const agent = await activeAgent()
+  const requests: Array<{ toolName: string; reason?: string; displayReason?: unknown }> = []
+  let decision: ApprovalOutcome = 'rejected'
+  ctx.on('approval/request', (req) => {
+    requests.push({
+      toolName: req.toolName,
+      ...req.reason === undefined ? {} : { reason: req.reason },
+      ...req.displayReason === undefined ? {} : { displayReason: req.displayReason },
+    })
+    return Promise.resolve(decision)
+  })
+
+  const denied = await call({ action: 'install_bundle', target: '@deepseek-ai/demo-plugin' }, agent)
+  expect(denied.isError).toBe(true)
+  expect(manager.installBundle).not.toHaveBeenCalled()
+
+  decision = 'allowed-once'
+  const installed = await call({ action: 'install_bundle', target: '@deepseek-ai/demo-plugin' }, agent)
+  expect(installed.isError).toBe(false)
+  expect(manager.installBundle).toHaveBeenCalledExactlyOnceWith('@deepseek-ai/demo-plugin', {})
+  expect(ctx.sandboxPolicy.resolve({ session: agent.session }).mode).toBe('workspace-write')
+  expect(requests).toHaveLength(2)
+  for (const req of requests) {
+    expect(req.toolName).toBe('plugin_manager')
+    expect(req.reason).not.toContain('danger-full-access')
+    expect(req.displayReason).toBeUndefined()
+  }
+})
+
+it('handles repeated bundle installs via ctx.approval without danger-full-access and preserves already-installed result (T24)', async () => {
+  const { ctx, manager, call } = await fixture('workspace-write', 'ask')
+  const agent = await activeAgent()
+  const requests: Array<{ toolName: string; reason?: string }> = []
+  ctx.on('approval/request', (req) => {
+    requests.push({ toolName: req.toolName, ...req.reason === undefined ? {} : { reason: req.reason } })
+    return Promise.resolve<ApprovalOutcome>('allowed-once')
+  })
+
+  vi.spyOn(ctx.pluginManager, 'installBundle')
+    .mockResolvedValueOnce({
+      stage: 'install',
+      target: 'demo-bundle',
+      changed: true,
+      application: 'restart-required',
+    })
+    .mockResolvedValueOnce({
+      stage: 'install',
+      target: 'demo-bundle',
+      changed: false,
+      application: 'failed',
+      error: { code: 'already-installed' },
+    })
+
+  const first = await call({ action: 'install_bundle', target: 'demo-bundle' }, agent)
+  expect(first.isError).toBe(false)
+  expect(JSON.parse(resultText(first))).toMatchObject({ changed: true, application: 'restart-required' })
+
+  const second = await call({ action: 'install_bundle', target: 'demo-bundle' }, agent)
+  expect(second.isError).toBe(false)
+  expect(JSON.parse(resultText(second))).toMatchObject({
+    changed: false,
+    application: 'failed',
+    error: { code: 'already-installed' },
+    nextStep: 'The package is already installed. To reload its files after an in-place change, call set_plugin with enabled true on its entry from list_plugins; to install another version, call remove_bundle first, then install_bundle again.',
+  })
+
+  expect(manager.installBundle).toHaveBeenCalledTimes(2)
+  expect(requests).toHaveLength(2)
+  expect(requests.every(req => req.toolName === 'plugin_manager' && !(req.reason ?? '').includes('danger-full-access'))).toBe(true)
 })

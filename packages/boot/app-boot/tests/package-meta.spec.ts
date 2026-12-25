@@ -273,16 +273,23 @@ describe('plugin locale display metadata', () => {
     }
   })
 
-  it.each(['manifest', 'export'])('refuses a %s icon file symlink owned by another package', (source) => {
-    manifest({ './package.json': './package.json', './icon': './icon.svg' }, source === 'manifest' ? { icon: './icon.svg' } : {})
-    const foreign = join(root, 'foreign-package', 'icon.svg')
-    file(foreign, '<svg/>')
-    file(join(root, 'foreign-package', 'package.json'), '{"name":"foreign-package"}')
-    symlinkSync(foreign, join(dir, 'icon.svg'), 'file')
-    const meta = readPluginMeta('localized', parentURL)
-    expect(meta?.icon).toBeUndefined()
-    expect(meta?.error).toContain(source === 'manifest' ? 'icon must remain inside its manifest directory' : 'icon must remain inside its package directory')
-  })
+  for (const source of ['manifest', 'export'] as const) {
+    it(`refuses a ${source} icon file symlink owned by another package`, (context) => {
+      manifest({ './package.json': './package.json', './icon': './icon.svg' }, source === 'manifest' ? { icon: './icon.svg' } : {})
+      const foreign = join(root, 'foreign-package', 'icon.svg')
+      file(foreign, '<svg/>')
+      file(join(root, 'foreign-package', 'package.json'), '{"name":"foreign-package"}')
+      try {
+        symlinkSync(foreign, join(dir, 'icon.svg'), 'file')
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') context.skip()
+        throw error
+      }
+      const meta = readPluginMeta('localized', parentURL)
+      expect(meta?.icon).toBeUndefined()
+      expect(meta?.error).toContain(source === 'manifest' ? 'icon must remain inside its manifest directory' : 'icon must remain inside its package directory')
+    })
+  }
 
   it.each([
     ['svg', 'image/svg+xml'], ['png', 'image/png'], ['jpg', 'image/jpeg'],

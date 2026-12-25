@@ -29,6 +29,7 @@ export type {
   SandboxEscalationErrorCode,
 } from './escalation.ts'
 export { canonicalPath, workspaceWritableRoots, writableRoots, SandboxInvalidRootError } from './roots.ts'
+export { canonicalizePathForFence, hostedWorkspaceRoot, isPathUnder } from './hosted-fence.ts'
 export { remoteSandboxPolicy } from './remote-policy.ts'
 
 /**
@@ -47,6 +48,9 @@ export const SANDBOX_RUNNERS = ['bwrap', 'landlock', 'seatbelt', 'windows-acl'] 
 
 /** Confinement runner a provider selects. */
 export type SandboxRunner = typeof SANDBOX_RUNNERS[number]
+
+/** Active backend identifier reported by {@link SandboxProvider.activeBackend}. */
+export type SandboxBackendName = SandboxRunner | 'custom' | 'unavailable'
 
 /**
  * The complete file-effect policy resolved for one capability call. The root
@@ -251,6 +255,21 @@ export abstract class SandboxProvider extends Service {
       signal?.throwIfAborted()
       return undefined
     })
+  }
+
+  /**
+   * Report the confinement backend currently active on this host, or
+   * `'unavailable'` when no usable backend exists.
+   * @param signal - cancellation while resolving or inspecting the active backend.
+   * @returns the active backend identifier, defaulting to `'unavailable'`.
+   */
+  activeBackend(signal?: AbortSignal): Promise<SandboxBackendName> {
+    try {
+      signal?.throwIfAborted()
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    return Promise.resolve('unavailable')
   }
 }
 

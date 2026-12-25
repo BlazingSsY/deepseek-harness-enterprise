@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createDetachedSession, createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PermissionPresetService, { AUTO_PRESET } from '@deepseek-ai/dsh-permission-presets'
-import { type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -24,6 +24,10 @@ async function setup() {
     resolve() { throw new Error('permission admission tests do not execute shell commands') },
     run() { throw new Error('permission admission tests do not execute shell commands') },
     start() { throw new Error('permission admission tests do not execute shell commands') },
+  })
+  ctx.provide('sandboxPolicy', {
+    defaultMode: 'workspace-write',
+    allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
   })
   const register = ctx.sessionProjections.register.bind(ctx.sessionProjections)
   const spy = vi.spyOn(ctx.sessionProjections, 'register').mockImplementation(async (definition) => {
@@ -97,5 +101,47 @@ describe('permission admission during activation', () => {
       expect(ctx.approval.overrideOf(agent.session)).toBe('ask')
     }
     expect(published).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to workspace-write with a warning when configured defaultPreset is unavailable or disallowed (T3)', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(ApprovalService, { policy: 'ask' })
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('permission initialization test does not execute shell commands') },
+      run() { throw new Error('permission initialization test does not execute shell commands') },
+      start() { throw new Error('permission initialization test does not execute shell commands') },
+    })
+    ctx.provide('sandboxPolicy', {
+      defaultMode: 'workspace-write',
+      allowedModes: () => ['read-only', 'workspace-write', 'danger-full-access'],
+    })
+    ctx.provide('systemPolicy', {
+      allowedPermissionPresets: ['read-only', 'workspace-write'],
+    })
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      await ctx.plugin(PermissionPresetService, {
+        presets: {
+          'read-only': { sandbox: 'read-only', approval: 'ask' },
+          'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        },
+        defaultPreset: 'danger-full-access',
+      })
+      expect(ctx.permissionPresets.defaultPreset).toBe('workspace-write')
+      expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('danger-full-access'))).toBe(true)
+
+      const { agent } = await ctx.agents.create({ sessionId: SessionId('fallback-default-agent') })
+      expect(ctx.permissionPresets.current(agent.session)).toBe('workspace-write')
+      expect(ctx.approval.overrideOf(agent.session)).toBe('ask')
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
@@ -22,9 +22,18 @@ import type { ToolExecHostService } from '@deepseek-ai/dsh-tool-exec-host'
 import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
-async function mounted(config: { mode?: 'read-only' | 'workspace-write' | 'danger-full-access'; workspaceRoot?: string; additionalWritableRoots?: string[] } = {}) {
+async function mounted(
+  config: {
+    mode?: 'read-only' | 'workspace-write' | 'danger-full-access'
+    allowedModes?: Array<'read-only' | 'workspace-write' | 'danger-full-access'>
+    workspaceRoot?: string
+    additionalWritableRoots?: string[]
+  } = {},
+  options: { systemPolicy?: Record<string, unknown> } = {},
+) {
   const ctx = new Context()
   await ctx.plugin(PersistedSessionDataService)
+  if (options.systemPolicy !== undefined) ctx.provide('systemPolicy', options.systemPolicy)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SandboxPolicyService, config)
   return ctx
@@ -424,5 +433,114 @@ describe('the sandbox/mode session kit', () => {
     const modeEvents = session.snapshotEvents().filter(e => e.type === 'sandbox/mode')
     expect(modeEvents).toHaveLength(1)
     expect(modeEvents[0]?.data).toEqual({ mode: 'danger-full-access' })
+  })
+})
+
+describe('allowedModes, systemPolicy intersection, and hosted workspace cap', () => {
+  it('clamps legacy danger-full-access overrides without mutating the session log', async () => {
+    const ctx = await mounted({
+      mode: 'workspace-write',
+      allowedModes: ['read-only', 'workspace-write'],
+      workspaceRoot: '/fallback',
+    })
+    const warnings: string[] = []
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    try {
+      const legacy = await session(fixtureCtx, 'sess-legacy-danger', '/projects/current')
+      setSandboxMode(legacy, 'danger-full-access')
+      const snapshotBefore = legacy.snapshotEvents()
+
+      expect(ctx.sandboxPolicy.resolve({ session: legacy })).toMatchObject({
+        mode: 'workspace-write',
+        workspaceRoot: '/projects/current',
+      })
+      expect(ctx.sandboxPolicy.resolve({ session: legacy, mode: 'danger-full-access' })).toMatchObject({
+        mode: 'workspace-write',
+      })
+      expect(ctx.sandboxPolicy.overrideOf(legacy)).toBe('danger-full-access')
+      expect(legacy.snapshotEvents()).toEqual(snapshotBefore)
+      expect(warnings.some(msg => msg.includes('permission.preset.rejected') && msg.includes('source=session-log'))).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('intersects allowedModes with systemPolicy allowedPermissionPresets', async () => {
+    const ctx = await mounted(
+      { mode: 'workspace-write', allowedModes: ['read-only', 'workspace-write'], workspaceRoot: '/fallback' },
+      {
+        systemPolicy: {
+          allowedPermissionPresets: ['read-only'],
+          patches: [
+            {
+              id: 'permission',
+              config: { presets: { 'read-only': { sandbox: 'read-only', approval: 'ask' } } },
+            },
+          ],
+        },
+      },
+    )
+    try {
+      expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only'])
+      const active = await session(fixtureCtx, 'sess-policy-readonly', '/projects/current')
+      setSandboxMode(active, 'workspace-write')
+      expect(ctx.sandboxPolicy.resolve({ session: active }).mode).toBe('read-only')
+      expect(ctx.sandboxPolicy.overrideOf(active)).toBe('workspace-write')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('derives allowed sandbox modes when systemPolicy specifies preset mode names without patches', async () => {
+    const ctx = await mounted(
+      { allowedModes: ['read-only', 'workspace-write'] },
+      { systemPolicy: { allowedPermissionPresets: ['read-only'] } },
+    )
+    try {
+      expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only'])
+      expect(ctx.sandboxPolicy.resolve().mode).toBe('read-only')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('caps hosted workspaces at workspace-write whenever DSH_WORKSPACE_ROOT is set', async () => {
+    const previous = process.env['DSH_WORKSPACE_ROOT']
+    process.env['DSH_WORKSPACE_ROOT'] = '/var/lib/dsh-enterprise/users/u1/workspace'
+    try {
+      const ctx = await mounted({
+        mode: 'danger-full-access',
+        allowedModes: ['read-only', 'workspace-write', 'danger-full-access'],
+        workspaceRoot: '/var/lib/dsh-enterprise/users/u1/workspace',
+      })
+      const warnings: string[] = []
+      const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '))
+      })
+      try {
+        expect(ctx.sandboxPolicy.allowedModes()).toEqual(['read-only', 'workspace-write'])
+        const active = await session(fixtureCtx, 'sess-hosted-danger', '/var/lib/dsh-enterprise/users/u1/workspace')
+        setSandboxMode(active, 'danger-full-access')
+        expect(ctx.sandboxPolicy.resolve({ session: active }).mode).toBe('workspace-write')
+        expect(ctx.sandboxPolicy.resolve({ mode: 'danger-full-access' }).mode).toBe('workspace-write')
+        expect(warnings.filter(msg => msg.includes('permission.preset.rejected'))).toHaveLength(2)
+      } finally {
+        warnSpy.mockRestore()
+        await ctx.fiber.dispose()
+      }
+
+      const dangerOnly = await mounted({ allowedModes: ['danger-full-access'], workspaceRoot: '/ws' })
+      try {
+        expect(dangerOnly.sandboxPolicy.allowedModes()).toEqual(['workspace-write'])
+      } finally {
+        await dangerOnly.fiber.dispose()
+      }
+    } finally {
+      if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+      else process.env['DSH_WORKSPACE_ROOT'] = previous
+    }
   })
 })

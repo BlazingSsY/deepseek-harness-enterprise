@@ -29,6 +29,9 @@ export const PROFILE_TEMPLATES: Record<string, ProfileTemplate> = {
   'cua-mcp': {
     bundles: ['@deepseek-ai/dsh-cua-mcp'],
   },
+  'enterprise-server': {
+    bundles: ['@deepseek-ai/dsh-enterprise-server-bundle'],
+  },
 }
 
 /**
@@ -81,6 +84,7 @@ export const OPTIONAL_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
   '@deepseek-ai/dsh-experimental-tool-worktree',
   '@deepseek-ai/dsh-experimental-forge-bundle',
+  '@deepseek-ai/dsh-experimental-prompt-enhance-bundle',
   '@deepseek-ai/dsh-session-auto-resume',
   '@deepseek-ai/dsh-client-ui-connectors',
   '@deepseek-ai/dsh-client-ui-exec-host',

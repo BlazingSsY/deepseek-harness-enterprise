@@ -170,6 +170,13 @@ export interface PiAiProviderProfile {
   reasoning?: ModelThinkingLevel
   /** Token budgets used by reasoning providers that support them. */
   thinkingBudgets?: ThinkingBudgets
+  /**
+   * Skip TLS certificate verification for this provider's HTTPS requests only
+   * (default false). Intended for a trusted intranet self-signed endpoint; the
+   * process-wide TLS validation is never changed. Applies per provider/request
+   * through the custom fetch transport.
+   */
+  tlsInsecureSkipVerify?: boolean
   /** Prompt-cache retention preference. */
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
@@ -217,13 +224,15 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes'> {
+  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'requestImageMaxBytes' | 'tlsInsecureSkipVerify'> {
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
   displayName: string
   /** Validated credential reference, when one is configured. */
   apiKeyEnv?: CredentialRef
+  /** Whether this route skips TLS certificate verification on its own HTTPS requests. */
+  tlsInsecureSkipVerify: boolean
   /** Positive finite provider-idle interval after defaulting. */
   streamIdleTimeoutMs: number
   /** Positive request-level base64 image payload bound after defaulting. */
@@ -370,12 +379,13 @@ const modelFields = {
   compat: compatProfile,
 }
 
-const modelProfile: z<PiAiModelProfile> = z.object({
+/** Shared model capability schema for configured and discovered pi-ai routes. */
+export const ModelProfileConfig: z<PiAiModelProfile> = z.object({
   id: z.string().required(),
   ...modelFields,
 })
 
-/** A {@link modelProfile} whose id lives in the `modelOverrides` dict key. */
+/** A model profile whose id lives in the `modelOverrides` dict key. */
 const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 
 const profile = z.object({
@@ -383,7 +393,7 @@ const profile = z.object({
   displayName: z.string(),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
-  models: z.array(modelProfile),
+  models: z.array(ModelProfileConfig),
   modelOverrides: z.dict(modelOverride),
   compat: compatProfile,
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),
@@ -392,6 +402,7 @@ const profile = z.object({
   headers: z.dict(z.string()),
   reasoning: z.union(THINKING_LEVELS),
   thinkingBudgets,
+  tlsInsecureSkipVerify: z.boolean().default(false),
   cacheRetention: z.union(['none', 'short', 'long']),
   transport: z.union(['sse', 'websocket', 'websocket-cached', 'auto']),
   timeoutMs: z.natural(),
@@ -484,17 +495,26 @@ function assertValidHeaders(provider: string, headers: Readonly<Record<string, s
   }
 }
 
+export const RESERVED_PROVIDER_ROUTE = 'intranet'
+
+export interface ResolveProfilesOptions {
+  /** Allow the enterprise catalog owner (`dsh-llm-intranet-sync`) to register the reserved `intranet` route. */
+  readonly allowReservedProviders?: boolean
+}
+
 /**
  * Resolve scalar defaults and materialize each route's serviceable models.
  * Deferred catalog validation retains diagnostics without deleting configured
  * routes. An omitted dict resolves to the empty, dormant route set.
  * @param providers - configured provider profiles keyed by route.
  * @param validation - writes require a complete catalog; stored reads retain catalog diagnostics.
+ * @param options - internal options; callers outside enterprise sync must never reserve `intranet`.
  * @returns validated profiles in configuration order.
  */
 export function resolveProfiles(
   providers: Readonly<Record<string, PiAiProviderProfile>> | undefined,
   validation: 'strict' | 'deferred' = 'strict',
+  options?: ResolveProfilesOptions,
 ): Map<string, ResolvedPiAiProviderProfile> {
   if (Array.isArray(providers)) {
     throw new Error('llm-pi-ai: providers is now a dict keyed by provider route, not an array of profiles')
@@ -503,6 +523,16 @@ export function resolveProfiles(
   const resolved = new Map<string, ResolvedPiAiProviderProfile>()
   for (const [provider, source] of entries) {
     rejectRemovedFields(provider, source)
+    if (options?.allowReservedProviders !== true && provider.trim().toLowerCase() === RESERVED_PROVIDER_ROUTE) {
+      throw new Error(
+        `llm-pi-ai: provider "${provider}" is reserved for the enterprise catalog and cannot be configured directly`,
+      )
+    }
+    if ('allowLocalBridge' in source || 'trustedDirectOrigin' in source) {
+      throw new Error(
+        `llm-pi-ai: provider "${provider}" cannot configure allowLocalBridge or trustedDirectOrigin`,
+      )
+    }
     if ('imageTargetBytes' in source) {
       throw new Error('llm-pi-ai: imageTargetBytes is not configurable; pi uses the effective per-image cap as the target')
     }
@@ -517,6 +547,10 @@ export function resolveProfiles(
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
     }
     assertValidHeaders(provider, source.headers)
+    if (source.tlsInsecureSkipVerify !== undefined && typeof source.tlsInsecureSkipVerify !== 'boolean') {
+      throw new Error(`llm-pi-ai: provider "${provider}" tlsInsecureSkipVerify must be a boolean`)
+    }
+    const tlsInsecureSkipVerify = source.tlsInsecureSkipVerify ?? false
     const streamIdleTimeoutMs = source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
     if (!Number.isFinite(streamIdleTimeoutMs)
       || streamIdleTimeoutMs <= 0
@@ -602,6 +636,7 @@ export function resolveProfiles(
       provider,
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
+      tlsInsecureSkipVerify,
       streamIdleTimeoutMs,
       maxRequestImageBytes,
       maxRequestImages,

@@ -506,15 +506,27 @@ describe('probe key format', () => {
   })
 
   it('reports a blank probe key as a credential fault too', async () => {
-    // The Models page omits `apiKey` entirely for a cleared field rather than
-    // sending '', so this pins the contract for every other caller: a supplied
-    // key is judged, and only an absent one probes unauthenticated. '' means
-    // "I have a key" and is answered as the empty key it is.
     await expect(discoverModels({
       baseURL: 'https://acme.test',
       api: 'openai-completions',
-      apiKey: '',
+      apiKey: '   ',
     })).rejects.toMatchObject({ code: 'INVALID_CREDENTIAL' })
+  })
+
+  it('treats an empty probe key as unauthenticated rather than a credential fault', async () => {
+    const requests: RequestInit[] = []
+    vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
+      requests.push(init ?? {})
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    await discoverModels({ baseURL: 'https://acme.test', api: 'openai-completions', apiKey: '' })
+
+    const headers = new Headers(requests[0]?.headers)
+    expect(headers.has('authorization')).toBe(false)
   })
 
   it('leaves a probe with no key unauthenticated', async () => {

@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { DiffCallView, DiffResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-fs'
+import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
 import { computeHunkDiffs, diffsFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
@@ -119,9 +120,12 @@ export function applyEditTool(ctx: Context, sandbox: FsSandboxController, select
       const input = parseEditArgs(args)
       // Resolve the per-call sandbox policy (approved mode > session override
       // > backend default, plus the session cwd root) BEFORE anything executes.
-      const policy = await sandbox.resolvePolicy('edit', args, exec)
       const files = await selection.files(exec)
-      const target = await files.fs.resolve(input.filePath, files.resolveOptions)
+      const needsHostedFence = hostedWorkspaceRoot() !== undefined
+        && (args.sandbox_permissions !== undefined || args.justification !== undefined)
+      const earlyTarget = needsHostedFence ? await files.fs.resolve(input.filePath, files.resolveOptions) : undefined
+      const policy = await sandbox.resolvePolicy('edit', args, exec, earlyTarget === undefined ? undefined : [earlyTarget])
+      const target = earlyTarget ?? await files.fs.resolve(input.filePath, files.resolveOptions)
       // Single-slot decision: the policy plugin returns { version: vObserved } or
       // throws FS_NOT_OBSERVED; the bare default is undefined (unconditional edit).
       // No stat — the bare default never manufactures a version basis. The intent

@@ -22,6 +22,8 @@ import { HistoryController } from './history/controller.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
 import { ApiSessionList } from './list.ts'
+import { modelAvailable } from './catalog.ts'
+import type {} from '@deepseek-ai/dsh-llm-intranet-sync'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
@@ -109,6 +111,13 @@ export class SessionController extends TypertRemoteService {
   private listState!: ApiSessionList
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
+  private readonly offlineClearedSessionModels = new Map<SessionId, { readonly provider: string; readonly model: string }>()
+  private readonly evictingSessions = new Set<SessionId>()
+  private readonly pendingDefaultSaves = new Set<Promise<void>>()
+  private activeEnterpriseUserId: string | undefined
+  private authEpoch = 0
+  private selectionEpoch = 0
+  private offlineChecks: Promise<void> = Promise.resolve()
 
   /**
    * @param ctx - Host context containing the Session capability assembly.
@@ -124,7 +133,36 @@ export class SessionController extends TypertRemoteService {
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
     this.agents = new ApiSessionAgentController(ctx)
     this.agents.initialize()
-    this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
+    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), {
+      isOfflineCleared: sessionId => this.offlineClearedSessionModels.has(sessionId),
+      onModelSelected: (sessionId) => {
+        this.selectionEpoch += 1
+        this.offlineClearedSessionModels.delete(sessionId)
+      },
+      trackDefaultSave: (task) => {
+        this.pendingDefaultSaves.add(task)
+        void task.finally(() => {
+          this.pendingDefaultSaves.delete(task)
+        })
+      },
+      markOfflineCleared: (sessionId, selection) => {
+        this.offlineClearedSessionModels.set(sessionId, {
+          provider: selection.provider,
+          model: selection.model,
+        })
+      },
+      onUnavailableModelDetected: (sessionId) => {
+        if (this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
+        const current = this.ctx.agents.get(sessionId)?.model.current()
+        if (current !== undefined) {
+          this.offlineClearedSessionModels.set(sessionId, {
+            provider: current.provider,
+            model: current.model,
+          })
+        }
+        this.scheduleOfflineModelCheck()
+      },
+    })
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error
@@ -157,8 +195,46 @@ export class SessionController extends TypertRemoteService {
       ctx.emit('api-session/added', this.listState.summaryFor(session))
     })
     ctx.on('session/disposed', (session) => {
+      this.offlineClearedSessionModels.delete(session.id)
+      if (this.evictingSessions.has(session.id)) return
       ctx.emit('api-session/removed', session.id)
     })
+    ctx.on('workspace/session-evict', async ({ sessionId }) => {
+      await this.evictSession(sessionId)
+    })
+    ctx.on('agent/created', ({ agent }) => {
+      if (ctx.get('intranetModels')?.catalogStatus() === 'ok' && agent.model.current() !== undefined) {
+        this.scheduleOfflineModelCheck()
+      }
+    })
+    ctx.on('llm/models-updated', () => {
+      this.scheduleOfflineModelCheck()
+    })
+    ctx.on('enterprise-identity/signed-out', () => {
+      this.authEpoch += 1
+      this.selectionEpoch += 1
+      this.activeEnterpriseUserId = undefined
+      this.offlineClearedSessionModels.clear()
+      this.pendingDefaultSaves.clear()
+    })
+    ctx.on('enterprise-identity/signed-in', (profile) => {
+      if (this.activeEnterpriseUserId !== profile.userId) {
+        this.authEpoch += 1
+        this.selectionEpoch += 1
+        this.activeEnterpriseUserId = profile.userId
+        this.offlineClearedSessionModels.clear()
+        this.pendingDefaultSaves.clear()
+      }
+    })
+    ctx.effect(() => () => {
+      this.authEpoch += 1
+      this.selectionEpoch += 1
+      this.offlineClearedSessionModels.clear()
+      this.pendingDefaultSaves.clear()
+    }, 'session-controller: offline model state reset')
+    if (ctx.get('intranetModels')?.catalogStatus() === 'ok') {
+      this.scheduleOfflineModelCheck()
+    }
     const publishAgentAvailability = ({ agent }: { agent: Agent }): undefined => {
       if (ctx.sessions.get(agent.id) === agent.session) {
         ctx.emit('api-session/added', this.listState.summaryFor(agent.session))
@@ -176,6 +252,116 @@ export class SessionController extends TypertRemoteService {
       if (event.type !== 'user/message' || event.data.source.kind !== 'user') return
       ctx.emit('api-session/activity', session.id, event.time)
     })
+  }
+
+  /**
+   * Release every resident Agent, Session, and derived cache for one Session
+   * and its live subagent descendants, then broadcast one `api-session/removed`
+   * event per released identity so connected Clients drop the rows instead of
+   * reclassifying them as Ungrouped.
+   * @param sessionId - Session identity being permanently deleted.
+   * @returns resolution after all resident state is released and announced.
+   */
+  async evictSession(sessionId: SessionId): Promise<void> {
+    const ids = new Set<SessionId>([sessionId])
+    let added = true
+    while (added) {
+      added = false
+      for (const session of this.ctx.sessions.list()) {
+        if (ids.has(session.id)) continue
+        const parent = session.header.parentSession
+        if (parent !== undefined && ids.has(parent)) {
+          ids.add(session.id)
+          added = true
+        }
+      }
+      for (const agent of this.ctx.agents.list()) {
+        if (ids.has(agent.id)) continue
+        const parent = agent.session.header.parentSession
+        if (parent !== undefined && ids.has(parent)) {
+          ids.add(agent.id)
+          added = true
+        }
+      }
+    }
+    for (const id of ids) this.evictingSessions.add(id)
+    const failures: unknown[] = []
+    try {
+      for (const id of ids) {
+        try {
+          await this.agents.evictSession(id)
+        } catch (error: unknown) {
+          failures.push(error)
+        }
+      }
+      for (const id of ids) {
+        if (this.ctx.sessions.get(id) === undefined && this.ctx.agents.get(id) === undefined) {
+          this.offlineClearedSessionModels.delete(id)
+          this.ctx.emit('api-session/removed', id)
+        }
+      }
+    } finally {
+      for (const id of ids) this.evictingSessions.delete(id)
+    }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `session-controller: evicting session "${sessionId}" failed`)
+    }
+  }
+
+  private scheduleOfflineModelCheck(): void {
+    const task = this.offlineChecks.then(
+      () => this.reconcileOfflineModels(),
+      () => this.reconcileOfflineModels(),
+    )
+    this.offlineChecks = task.catch((error: unknown) => {
+      this.ctx.logger.warn(`session-controller: offline model check failed: ${String(error)}`)
+    })
+  }
+
+  private async reconcileOfflineModels(): Promise<void> {
+    if (this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
+    const epoch = this.authEpoch
+    const selEpoch = this.selectionEpoch
+
+    const inFlight = [...this.pendingDefaultSaves]
+    if (inFlight.length > 0) {
+      await Promise.allSettled(inFlight)
+      if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
+    }
+
+    const saved = this.ctx.agentDefaultModel.currentSelection()
+    if (saved !== undefined && !await modelAvailable(this.ctx, saved)) {
+      if (
+        epoch !== this.authEpoch
+        || selEpoch !== this.selectionEpoch
+        || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok'
+      ) return
+      const currentSaved = this.ctx.agentDefaultModel.currentSelection()
+      if (currentSaved !== undefined
+        && currentSaved.provider === saved.provider
+        && currentSaved.model === saved.model) {
+        await this.ctx.agentDefaultModel.clearSelection()
+        if (epoch !== this.authEpoch || selEpoch !== this.selectionEpoch) return
+        this.ctx.logger.info(
+          `model.selection.cleared_offline provider=${saved.provider} model=${saved.model} reason=offline`,
+        )
+      }
+    }
+
+    for (const agent of this.ctx.agents.list()) {
+      if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
+      if (this.offlineClearedSessionModels.has(agent.id)) continue
+      const current = agent.model.current()
+      if (current === undefined) continue
+      if (!await modelAvailable(this.ctx, current)) {
+        if (epoch !== this.authEpoch || this.ctx.get('intranetModels')?.catalogStatus() !== 'ok') return
+        this.offlineClearedSessionModels.set(agent.id, {
+          provider: current.provider,
+          model: current.model,
+        })
+      }
+    }
   }
 
   /**

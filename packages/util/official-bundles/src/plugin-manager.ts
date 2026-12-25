@@ -1,4 +1,5 @@
 /** The package names the plugin manager protects, hides, orders, or marks experimental. */
+import { CONNECTOR_BUNDLES, ON_DEMAND_BUNDLES } from './bundles.ts'
 
 /**
  * Plugin packages the plugin manager refuses to disable or remove, because management itself needs them; a bundle that
@@ -34,6 +35,12 @@ export const HIDDEN_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-cua-mcp',
   '@deepseek-ai/dsh-experimental-tool-worktree',
   '@deepseek-ai/dsh-client-ui-exec-host',
+  '@deepseek-ai/dsh-enterprise-server-bundle',
+  '@deepseek-ai/enterprise-style',
+  '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-read-aloud-bundle',
+  ...CONNECTOR_BUNDLES,
+  ...ON_DEMAND_BUNDLES,
 ])
 
 /** Bundles whose plugin manager cards and details require the Desktop renderer. */
@@ -80,6 +87,7 @@ export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-experimental-auto-review',
   '@deepseek-ai/dsh-experimental-inspector-profile',
   '@deepseek-ai/dsh-experimental-forge-bundle',
+  '@deepseek-ai/dsh-experimental-prompt-enhance-bundle',
   '@deepseek-ai/dsh-experimental-tool-worktree',
   '@deepseek-ai/dsh-experimental-cot-translation-bundle',
   '@deepseek-ai/dsh-experimental-session-search',

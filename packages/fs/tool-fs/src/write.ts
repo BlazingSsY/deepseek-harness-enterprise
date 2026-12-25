@@ -10,6 +10,7 @@ import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { DiffCallView, DiffResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type { FsWriteOutcome } from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-fs'
+import { hostedWorkspaceRoot } from '@deepseek-ai/dsh-sandbox'
 import { computeHunkDiffs, diffsFromMeta, pathFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
 import { mutationResult } from './mutation-result.ts'
@@ -112,9 +113,12 @@ export function applyWriteTool(ctx: Context, sandbox: FsSandboxController, withE
       // Resolve the per-call sandbox policy (approved mode > session override
       // > backend default, plus the session cwd root) BEFORE anything executes;
       // an escalating call throws its distinct text on any non-grant.
-      const policy = await sandbox.resolvePolicy('write', args, exec)
       const files = await selection.files(exec)
-      const target = await files.fs.resolve(input.filePath, files.resolveOptions)
+      const needsHostedFence = hostedWorkspaceRoot() !== undefined
+        && (args.sandbox_permissions !== undefined || args.justification !== undefined)
+      const earlyTarget = needsHostedFence ? await files.fs.resolve(input.filePath, files.resolveOptions) : undefined
+      const policy = await sandbox.resolvePolicy('write', args, exec, earlyTarget === undefined ? undefined : [earlyTarget])
+      const target = earlyTarget ?? await files.fs.resolve(input.filePath, files.resolveOptions)
       // Single-slot decision: the policy plugin produces createIfAbsent/
       // replaceIfVersion; the bare default is undefined (unconditional). No stat.
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined)

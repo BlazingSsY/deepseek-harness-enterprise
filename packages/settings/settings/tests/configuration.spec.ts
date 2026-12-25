@@ -49,11 +49,11 @@ it('edits the home patch when it overrides the entry and leaves the profile patc
   writeFileSync(homeFile, '# home comment\n- id: second\n  disabled: true\n- id: default-model\n  name: cordis:model\n  config: { provider: test, model: home }\n')
   if (linked) symlinkSync(homeFile, homePatch)
   const ctx = await start()
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('home')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('home')
   const before = readFileSync(profile.patchPath, 'utf8')
   expect(ctx.settings.describe().find(row => row.ns === 'default-model')).toMatchObject({ base: { model: 'profile' }, user: { model: 'home' } })
   await ctx.settings.update('default-model', { model: 'edited' })
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('edited')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('edited')
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
   expect(readFileSync(homePatch, 'utf8')).toContain('# home comment')
   expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([
@@ -61,10 +61,10 @@ it('edits the home patch when it overrides the entry and leaves the profile patc
   ])
   await ctx.fiber.dispose()
   const restored = await start()
-  expect(restored.agentDefaultModel.currentSelection().model).toBe('edited')
+  expect(restored.agentDefaultModel.currentSelection()?.model).toBe('edited')
   await restored.settings.replace('default-model', {})
   expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([{ id: 'second', disabled: true }])
-  expect(restored.agentDefaultModel.currentSelection().model).toBe('profile')
+  expect(restored.agentDefaultModel.currentSelection()?.model).toBe('profile')
   expect(lstatSync(homePatch).isSymbolicLink()).toBe(linked)
 }, 15_000)
 
@@ -76,7 +76,7 @@ it('edits the profile patch when the home row names another plugin', async () =>
   await ctx.settings.update('default-model', { model: 'profile' })
   expect(readFileSync(homePatch, 'utf8')).toBe(before)
   expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({ id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'profile' } })
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('profile')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('profile')
 })
 
 it('resets an override whose plugin name is a YAML alias', async () => {
@@ -86,7 +86,7 @@ it('resets an override whose plugin name is a YAML alias', async () => {
     + '  config: { provider: test, model: home }\n')
   await ctx.settings.replace('default-model', {})
   expect(parse(readFileSync(homePatch, 'utf8'))).toEqual([{ id: 'absent', name: 'cordis:model' }])
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('original')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('original')
 })
 
 it('preserves an inserted relative plugin and refuses to edit its config even when the home patch overrides it', async () => {
@@ -110,7 +110,7 @@ it('preserves an inserted relative plugin and refuses to edit its config even wh
   expect(parse(readFileSync(homePatch, 'utf8'))).toContainEqual({ insert: [{ id: 'inserted', name: './inserted.mjs' }] })
   expect(entry.options.name).toBe(name)
   expect(entry.options.config).toEqual({ value: 1 })
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('edited')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('edited')
 })
 
 it('refuses a home patch edit shadowed by a command-line overlay', async () => {
@@ -122,7 +122,7 @@ it('refuses a home patch edit shadowed by a command-line overlay', async () => {
   await expect(ctx.settings.update('default-model', { model: 'edited' })).rejects.toThrow('overridden')
   await expect(ctx.settings.update('default-model', { model: 'overlay' })).rejects.toThrow('overridden')
   expect(readFileSync(homePatch, 'utf8')).toBe(before)
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('overlay')
 }, 15_000)
 
 it('does not overwrite an external home patch change made during a config edit', async () => {
@@ -161,11 +161,11 @@ it('reads current overlay files for edits in a startup-only profile', async () =
   const before = readFileSync(profile.patchPath, 'utf8')
   await expect(ctx.settings.update('default-model', { model: 'profile' })).rejects.toThrow('overridden')
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('overlay')
   rmSync(overlayPath)
   await expect(ctx.settings.update('default-model', { model: 'profile' })).rejects.toThrow(`failed to read overlay ${overlayPath}`)
   expect(readFileSync(profile.patchPath, 'utf8')).toBe(before)
-  expect(ctx.agentDefaultModel.currentSelection().model).toBe('overlay')
+  expect(ctx.agentDefaultModel.currentSelection()?.model).toBe('overlay')
 }, 15_000)
 
 it('serializes concurrent writes and refuses stale revisions after external changes', async () => {
@@ -460,7 +460,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const legacy = join(home, 'settings.yaml')
   writeFileSync(legacy, 'default-model:\n  model: legacy\nfirst:\n  ordinary: rejected\nmissing:\n  count: 1\n')
   const restored = await start()
-  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection().model).toBe('legacy') })
+  await vi.waitFor(() => { expect(restored.agentDefaultModel.currentSelection()?.model).toBe('legacy') })
   expect(parse(readFileSync(profile.patchPath, 'utf8'))).toContainEqual({ id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'legacy' } })
   expect(restored.settings.describe({ redactSecrets: true }).find(row => row.ns === 'first')!.value).toEqual({ count: 2, list: [] })
   expect(existsSync(legacy)).toBe(false)
@@ -478,7 +478,7 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   const failures = (): unknown[] => blocked.logger.buffer.filter(message => message.type === 'error').map((message): unknown => message.args[0])
   // The rename fails with EISDIR on POSIX and EPERM on Windows; the reported error names the rename either way.
   await vi.waitFor(() => { expect(failures().some(failure => failure instanceof Error && failure.message.includes('rename'))).toBe(true) })
-  expect(blocked.agentDefaultModel.currentSelection().model).toBe('legacy')
+  expect(blocked.agentDefaultModel.currentSelection()?.model).toBe('legacy')
 })
 
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {

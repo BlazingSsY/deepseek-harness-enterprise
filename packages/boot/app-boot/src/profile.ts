@@ -467,7 +467,9 @@ function insertedPackageNames(patches: readonly PatchOptions[]): Set<string> {
     const rows = group ? config : (config as { plugins?: unknown } | null | undefined)?.plugins
     if (Array.isArray(rows)) rows.forEach(visit)
   }
-  for (const patch of patches) patch.insert?.forEach(visit)
+  for (const patch of patches) {
+    if (Array.isArray(patch.insert)) patch.insert.forEach(visit)
+  }
   return names
 }
 

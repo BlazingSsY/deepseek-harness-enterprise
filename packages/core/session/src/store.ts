@@ -82,6 +82,16 @@ export interface SessionStore {
   get(id: SessionId): Session | undefined
 
   /**
+   * Remove one live session from the store by id. An announced session emits
+   * its paired `session/disposed` event; a session whose creation dispatch or
+   * append is still unwinding defers removal until that synchronous boundary
+   * completes, matching the detach capability returned by `enter`.
+   * @param id - the session id to remove.
+   * @returns true when a live session with that id existed, false otherwise.
+   */
+  remove(id: SessionId): boolean
+
+  /**
    * All live sessions, in creation order.
    * @returns a fresh array; mutating it does not affect the store.
    */

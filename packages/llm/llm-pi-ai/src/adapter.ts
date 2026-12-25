@@ -64,10 +64,13 @@ import type {
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
+import { catalogProvider } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
+import { createCustomProviderFetch, KEYLESS_API_KEY_PLACEHOLDER } from './custom-fetch.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
+import { observeOpenAIErrors } from './provider-error.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
@@ -105,6 +108,10 @@ export interface PiAiAdapterOptions {
    * `MISSING_CREDENTIAL` rather than falling back.
    */
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  /** Authorize attempts against one frozen route when a provider owns credential renewal. */
+  withStreamCredential?: (
+    send: (apiKey: string) => AsyncIterable<StreamChunk>, signal?: AbortSignal,
+  ) => AsyncIterable<StreamChunk>
   /**
    * How every collection this adapter builds resolves auth the request-level
    * `apiKey` override does not cover. Required rather than optional: a
@@ -130,6 +137,13 @@ export interface PiAiAdapterOptions {
   resolveAttachments?: () => AttachmentStore | undefined
   /** Bridge one attachment reference into the current model-tool execution world. */
   resolveImageAccess?: (attachments: AttachmentStore, ref: ImageAttachmentRef) => ImageAttachmentAccess | undefined
+  /**
+   * Whether this adapter may forward requests through a desktop loopback local
+   * LLM bridge when the environment advertises one. Defaults to `true` for
+   * user-configured routes; enterprise-managed routes pass `false`, which is
+   * the sole switch that disables the loopback bridge.
+   */
+  allowLocalBridge?: boolean
   /**
    * Observe one assistant history message degrading to provider-neutral
    * conversion because its stored replay state is unusable by this build.
@@ -442,17 +456,23 @@ export class PiAiAdapter extends LlmAdapter {
     const snapshot = this.current()
     return Promise.resolve({
       model: this.modelInfo(snapshot, provider, model),
-      stream: options => this.streamWithSnapshot(options, snapshot),
+      stream: options => this.authorizedStream(options, snapshot),
     })
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithSnapshot(options, this.current())
+    return this.authorizedStream(options, this.current())
+  }
+
+  private authorizedStream(options: GenerateOptions, snapshot: PiAiSnapshot): AsyncIterable<StreamChunk> {
+    const send = (apiKey?: string) => this.streamWithSnapshot(options, snapshot, apiKey)
+    return this.config.withStreamCredential?.(send, options.signal) ?? send()
   }
 
   private async * streamWithSnapshot(
     options: GenerateOptions,
     snapshot: PiAiSnapshot,
+    credential?: string,
   ): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
@@ -478,7 +498,21 @@ export class PiAiAdapter extends LlmAdapter {
       model,
       options.reasoningEffort ?? profile.reasoning,
     )
-    const apiKey = await this.config.resolveApiKey(options.provider, profile)
+    const apiKey = credential ?? await this.config.resolveApiKey(options.provider, profile)
+    const hasApiKey = apiKey !== undefined && apiKey.length > 0
+    // Only a hand-declared route (one pi-ai's catalog does not ship) may be
+    // keyless. SDKs for the three protocols insist on a non-empty key to build
+    // their client, so hand them a placeholder that the custom fetch strips
+    // before transmission. Catalog routes keep their own auth semantics.
+    const keylessCustomRoute = catalogProvider(options.provider) === undefined && !hasApiKey
+    const requestApiKey = keylessCustomRoute ? KEYLESS_API_KEY_PLACEHOLDER : apiKey
+    const isEnterpriseDirectRoute = this.config.allowLocalBridge === false
+    const customFetch = createCustomProviderFetch({
+      tlsInsecureSkipVerify: profile.tlsInsecureSkipVerify,
+      stripAuthHeaders: keylessCustomRoute,
+      allowLocalBridge: !isEnterpriseDirectRoute,
+      ...isEnterpriseDirectRoute ? { trustedDirectOrigin: new URL(model.baseUrl).origin } : {},
+    })
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined
@@ -518,8 +552,15 @@ export class PiAiAdapter extends LlmAdapter {
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
+      const providerErrors = model.api === 'openai-completions'
+        ? observeOpenAIErrors(credential !== undefined, customFetch)
+        : undefined
       const events = snapshot.models.streamSimple(model, context, {
-        ...profileOptions(profile, reasoning, apiKey),
+        ...profileOptions(profile, reasoning, requestApiKey),
+        fetch: providerErrors === undefined ? customFetch : providerErrors.fetch,
+        ...providerErrors === undefined ? {} : {
+          onProviderStreamEvent: (frame: unknown) => { providerErrors.onProviderStreamEvent(frame) },
+        },
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
@@ -527,7 +568,8 @@ export class PiAiAdapter extends LlmAdapter {
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
-      const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
+      const failureOf = () => providerErrors?.failure
+      const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse, failureOf)
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
       try {
@@ -558,6 +600,7 @@ export class PiAiAdapter extends LlmAdapter {
       throw error
     } finally {
       consumer.abort('pi-ai stream consumer stopped')
+      customFetch.close()
     }
   }
 }

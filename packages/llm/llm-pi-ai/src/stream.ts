@@ -73,7 +73,13 @@ function transportCode(message: string): Extract<BuiltinLlmFailureCode, 'TIMEOUT
  * @param rawStopReason - the provider's terminal stream reason, when available.
  * @returns the harness failure code.
  */
-function classifyPiAiError(message: string, status?: number, rawStopReason?: string): BuiltinLlmFailureCode {
+/** Canonical provider-neutral code when a provider rejects a model id as missing or not permitted. */
+export const MODEL_NOT_FOUND_CODE = 'MODEL_NOT_FOUND'
+
+const MODEL_NOT_FOUND_PATTERN = /\bmodel_not_(?:permitted|found)\b|\bmodel\b[^.\n]{0,40}\bdoes not exist\b/i
+
+function classifyPiAiError(message: string, status?: number, rawStopReason?: string): string {
+  if (MODEL_NOT_FOUND_PATTERN.test(message)) return MODEL_NOT_FOUND_CODE
   // Not every protocol leads its text with the status: `openai-responses`
   // renders `<provider> API error (<status>): <body>` and Gemini renders the
   // JSON body alone, so a reported status replaces the scan of quoted bodies.
@@ -253,6 +259,7 @@ export async function* toStreamChunks(
   requestedModel?: string,
   prefixDigest?: string,
   lastResponse?: () => ProviderResponse | undefined,
+  providerFailure?: () => LlmFailure | undefined,
 ): AsyncGenerator<StreamChunk> {
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
@@ -330,19 +337,21 @@ export async function* toStreamChunks(
           replayState: toPiReplayState(event.message, requestedModel, prefixDigest),
         }
         return
-      case 'error':
+      case 'error': {
         // In-stream error delivery (pi-ai's style) → error finish chunk
         // (the harness's other sanctioned error path besides throwing).
         yield { type: 'usage', usage: mapUsage(event.error.usage) }
+        const failure = callerSignal?.aborted ? undefined : providerFailure?.()
         yield {
           type: 'finish',
-          reason: mapStopReason(
+          reason: failure !== undefined ? { kind: 'error', failure } : mapStopReason(
             callerSignal?.aborted ? { ...event.error, stopReason: 'aborted' } : event.error,
             contextWindow,
             lastResponse?.(),
           ),
         }
         return
+      }
       // no default: AssistantMessageEvent is pi-ai's closed union; a new
       // event type should fail compilation here via tsc's exhaustiveness
       // when one is added (switch covers all current variants).
