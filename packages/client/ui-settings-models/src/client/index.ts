@@ -18,8 +18,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the ctx.remote merge and the forwarded-event key face
 // (settings/credentials invalidations ride the allowlist) into this program.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/cordis'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { ModelsSection } from './ModelsSection.tsx'
-import type { ModelsSectionInjected } from './ModelsSection.tsx'
+import type { CustomModelRequestState, ModelsSectionInjected } from './ModelsSection.tsx'
 import { DeepSeekOnboardingDialog } from './DeepSeekOnboardingDialog.tsx'
 import type { DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from './WelcomeNotice.tsx'
@@ -32,7 +34,7 @@ import { en, ja, es, fr, de, ru, pt, zh, type ModelsKey } from './locales.ts'
 import { WELCOME_NOTICE_SETTINGS_NAMESPACE } from '../onboarding-copy.ts'
 import type { ModelsConfig } from '../types.ts'
 
-export type { ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
+export type { CustomModelRequestState, ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
 export type { ModelsFooterOwnerProps, ProviderCardExtrasOwnerProps } from './slot-contract.ts'
 export type { ModelsKey } from './locales.ts'
 
@@ -40,6 +42,15 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The Models page + product-onboarding copy. */
     'settings.models': ModelsKey
+  }
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Request the Models section open and focus its custom-model creation editor.
+     * @mode emit
+     */
+    'settings/models-custom-request'(): void
   }
 }
 
@@ -83,9 +94,10 @@ export const inject = [
  */
 export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): void {
   const nativeShell = 'dshDesktop' in globalThis
-  // Whether the official-DeepSeek step opens on its own; the native shell owns its own onboarding.
+  const enterpriseMode = config.enterpriseMode?.get() === true
+  // Whether the official-DeepSeek step opens on its own; disabled completely in enterprise or native shells.
   const automatic: ObservableSnapshot<boolean> = {
-    getSnapshot: () => !nativeShell && (config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING),
+    getSnapshot: () => !enterpriseMode && !nativeShell && (config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING),
     subscribe: listener => config.credentialOnboarding.subscribe(listener),
   }
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-models: copy dictionaries')
@@ -94,31 +106,26 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
   // Bound once here, where the Remote namespaces are declared in this plugin's
   // own `inject`; the cards receive callbacks and never a context.
   const operations = createModelsOperations(ctx)
-  const controller = new ModelsSettingsStore(ctx, schema, ctx.configForms.describe())
+  const controller = new ModelsSettingsStore(ctx, schema, ctx.configForms.describe(), enterpriseMode)
   // Registration-time text (the nav label thunk) and the inject faces share
   // one bound translate; copy freshness rides the locale revision.
   const t = ctx.locale.bind(NS) as ModelsSectionInjected['t']
+  const customModelRequests = createSnapshotStore<CustomModelRequestState>({ pending: false })
   const injected = (): ModelsSectionInjected => ({
     controller,
     hooks: { snapshot: controller.store },
     operations,
     schema,
     t,
+    resolveText: text => ctx.locale.resolveText(text),
+    customModelRequests,
+    consumeCustomModelRequest: () => {
+      customModelRequests.update((state) => { state.pending = false })
+    },
   })
-  const deepSeekOnboardingInjected = (): DeepSeekOnboardingInjected => ({
-    track: (name, attributes) => ctx.get('productAnalytics')?.track(name, attributes),
-    controller,
-    hooks: { models: controller.store, automatic },
-    operations,
-    schema,
-    t,
-  })
-  const welcomeController = new WelcomeNoticeStore(ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE))
-  const welcomeInjected = (): WelcomeNoticeInjected => ({
-    controller: welcomeController,
-    hooks: { welcome: welcomeController.store },
-    t,
-  })
+  const welcomeController = !enterpriseMode && !nativeShell
+    ? new WelcomeNoticeStore(ctx.configForms.get<Record<string, unknown>>(WELCOME_NOTICE_SETTINGS_NAMESPACE))
+    : undefined
 
   // Pushed invalidations converge every open surface without polling. The
   // configForms injection makes ui-settings activate first, and remote
@@ -132,10 +139,15 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       ctx.remote.$on('credentials/record-updated', refreshModels),
       ctx.remote.$on('credentials/reference-updated', refreshModels),
       ctx.remote.$on('llm/adapters-updated', refreshModels),
+      ctx.remote.$on('llm/models-updated', () => { refreshModels() }),
+      ctx.remote.$on('enterprise-identity/signed-out', () => { refreshModels() }),
       ctx.on('connection/reset', refreshModels),
+      ctx.on('settings/models-custom-request', () => {
+        customModelRequests.update((state) => { state.pending = true })
+      }),
     ]
     return () => {
-      welcomeController.dispose()
+      welcomeController?.dispose()
       for (const dispose of disposers) dispose()
     }
   }, 'ui-settings-models: pushed invalidations')
@@ -151,17 +163,34 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       'settings.models.footer': { kind: 'list', scope: 'root' },
     },
   }, ModelsSection))
-  if (!nativeShell) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
-    name: 'settings.onboarding',
-    id: 'welcome-notice',
-    order: -100,
-    inject: welcomeInjected,
-  }, WelcomeNotice))
-  ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
-    name: 'settings.onboarding',
-    id: 'deepseek-official',
-    children: { 'settings.models.sign-in': { kind: 'single', scope: 'root' } },
-    order: 0,
-    inject: deepSeekOnboardingInjected,
-  }, DeepSeekOnboardingDialog))
+  if (welcomeController !== undefined) {
+    const welcomeInjected = (): WelcomeNoticeInjected => ({
+      controller: welcomeController,
+      hooks: { welcome: welcomeController.store },
+      t,
+    })
+    ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+      name: 'settings.onboarding',
+      id: 'welcome-notice',
+      order: -100,
+      inject: welcomeInjected,
+    }, WelcomeNotice))
+  }
+  if (!enterpriseMode) {
+    const deepSeekOnboardingInjected = (): DeepSeekOnboardingInjected => ({
+      track: (name, attributes) => ctx.get('productAnalytics')?.track(name, attributes),
+      controller,
+      hooks: { models: controller.store, automatic },
+      operations,
+      schema,
+      t,
+    })
+    ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+      name: 'settings.onboarding',
+      id: 'deepseek-official',
+      children: { 'settings.models.sign-in': { kind: 'single', scope: 'root' } },
+      order: 0,
+      inject: deepSeekOnboardingInjected,
+    }, DeepSeekOnboardingDialog))
+  }
 }

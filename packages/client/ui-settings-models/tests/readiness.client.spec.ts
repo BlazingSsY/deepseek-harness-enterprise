@@ -49,6 +49,8 @@ function state(overrides: Partial<ModelsSettingsState> = {}): ModelsSettingsStat
     error: null,
     credentialError: null,
     writable: true,
+    enterpriseMode: false,
+    enterpriseCatalog: null,
     rows: [row()],
     namespaces: new Map(),
     ...overrides,

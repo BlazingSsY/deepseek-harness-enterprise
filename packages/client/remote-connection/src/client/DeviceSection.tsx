@@ -67,7 +67,7 @@ export function DeviceSection({ useResource, useDeviceLogout, logoutDevice, useL
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   }), [locale])
   const currentId = list?.currentDeviceId
-  const devices = useMemo(() => list?.devices.toSorted((a, b) =>
+  const devices = useMemo(() => list === undefined ? undefined : [...list.devices].sort((a, b) =>
     Number(b.id === currentId) - Number(a.id === currentId) ||
     (b.lastLoginAt ?? -Infinity) - (a.lastLoginAt ?? -Infinity)), [list, currentId])
   const heading = useRef<HTMLHeadingElement>(null)

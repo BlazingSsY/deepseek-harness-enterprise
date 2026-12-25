@@ -8,6 +8,7 @@ import { menuIconColumns, MenuRow, renderMenuDecoration } from './MenuRow.tsx'
 import { IconChevronLeftOutlineRegular } from './icons/index.tsx'
 import type { MenuItem } from './Menu.tsx'
 import { MenuSurface } from './MenuSurface.tsx'
+import { c108TargetProps } from './c108-anchor.ts'
 import css from './Menu.module.css'
 
 /** Name the parent card anchor, and hide the child card until its layout is known. */
@@ -59,6 +60,7 @@ export function SubmenuPanel({ entry, submenu, compact, dense, contextual, backL
   return createPortal(<MenuSurface ref={submenu.panelRef} compact={compact}
     className={clsx(css.submenu, css.scrollable, dense && css.denseList, compact && css.compactList)}
     style={anchors(submenu, submenu.hidden)}
+    {...c108TargetProps(submenu.parentAnchor, 'right-start')}
     data-submenu-layout={submenu.measured ? submenu.page ? 'page' : 'side' : undefined}
     data-contextual={contextual ? '' : undefined} role="menu" onPointerEnter={submenu.cancelClose}
     onPointerLeave={onPanelPointerLeave}

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import { clientBuildEnvironmentDefines } from '../../scripts/client-build-environment.ts'
+import { addChromium108CssFallbacks } from '../../packages/client/chromium108-css.ts'
 import { productWebBundleIsolation } from './product-isolation.ts'
 import { katexWoff2Fonts } from './katex-fonts.ts'
 import { rejectShellReact } from './reject-react.ts'
@@ -12,7 +13,7 @@ const src = (rel: string): string => fileURLToPath(new URL(rel, import.meta.url)
 const STANDALONE_ERROR = 'apps/web is not a standalone application: bare Vite cannot inject window.__DSH_BOOT__. '
   + 'From a repository checkout, run `pnpm dsh web`; an installed package uses `dsh web`. '
   + 'For client-plugin HMR, run `pnpm run dev:web`, which starts `dsh web` and the rebuild watchers together.'
-const DEFAULT_CLIENT_TITLE = 'DSH Local Build'
+const DEFAULT_CLIENT_TITLE = '机载Harness办公助手'
 
 /** Escape build-time text before placing it in the HTML title element. */
 function escapeHtmlText(value: string): string {
@@ -25,7 +26,7 @@ function clientDocumentTitle(): Plugin {
   return {
     name: 'dsh-client-document-title',
     transformIndexHtml(html) {
-      return html.replace('<title>DSH Local Build</title>', `<title>${title}</title>`)
+      return html.replace('<title>机载Harness办公助手</title>', `<title>${title}</title>`)
     },
   }
 }
@@ -159,6 +160,37 @@ function npmPackageOf(id: string): string | undefined {
   return first
 }
 
+/** Inject Chromium 108 fallbacks (color-mix, light-dark, anchor positioning, safe align, subgrid, nth-of) before CSS Modules and minification. */
+function chromium108CssCompat(): Plugin {
+  return {
+    name: 'dsh-chromium108-css-compat',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?', 1)[0]
+      if (cleanId === undefined || !cleanId.endsWith('.css')) return null
+      const transformed = addChromium108CssFallbacks(code)
+      return transformed === code ? null : { code: transformed, map: null }
+    },
+  }
+}
+
+/** Prepend Chromium 108 polyfills to every bundled Web Worker entry (e.g. preview host worker). */
+function chromium108WorkerPolyfill(): Plugin {
+  const polyfillEntry = src('./src/chromium108-polyfills.ts')
+  return {
+    name: 'dsh-chromium108-worker-polyfill',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?', 1)[0]
+      if (cleanId === undefined) return null
+      if (!cleanId.endsWith('/worker.js') && !cleanId.endsWith('\\worker.js')
+        && !cleanId.endsWith('/worker.ts') && !cleanId.endsWith('\\worker.ts')) return null
+      if (code.includes('chromium108-polyfills')) return null
+      return { code: `import ${JSON.stringify(polyfillEntry)};\n${code}`, map: null }
+    },
+  }
+}
+
 export default defineConfig({
   // Relative asset URLs: preview.html mounts the same output under any base
   // directory, and the served index resolves identically from the site root.
@@ -167,13 +199,15 @@ export default defineConfig({
     // React reaches the page only through the module table, from the ui-react
     // Client row; a `react` or `react-dom` import anywhere in the shell graph
     // fails the build.
-    rejectStandaloneServe(), clientDocumentTitle(), brandFontLicense(), katexWoff2Fonts(), rejectShellReact(), emitPreviewPage(),
+    rejectStandaloneServe(), clientDocumentTitle(), brandFontLicense(), katexWoff2Fonts(), chromium108CssCompat(), rejectShellReact(), emitPreviewPage(),
     productWebBundleIsolation(src('../..'), src('.')),
   ],
   build: {
     // The worker bootstrap holds its page at top-level await; Vite's default
     // `modules` target (es2020-era) rejects that syntax.
     target: 'es2022',
+    // Preserve Chromium 108 fallback declarations ahead of modern CSS syntax.
+    cssTarget: 'chrome108',
     sourcemap: true,
     rollupOptions: {
       input: {
@@ -222,8 +256,8 @@ export default defineConfig({
     },
   },
   worker: {
-    // Worker bundles take their own plugin list; the React rule covers them too.
-    plugins: () => [rejectShellReact()],
+    // Worker bundles take their own plugin list; the React rule and C108 polyfill cover them too.
+    plugins: () => [chromium108WorkerPolyfill(), rejectShellReact()],
     // The preview worker rides dist/preview/ with the rest of that surface.
     rollupOptions: { output: { entryFileNames: 'preview/[name]-[hash].js' } },
   },

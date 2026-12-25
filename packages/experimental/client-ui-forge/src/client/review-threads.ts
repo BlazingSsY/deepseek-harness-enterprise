@@ -111,7 +111,7 @@ export function inFileOrder<Item extends { readonly place: ThreadPlace }>(items:
     }
   }
   const keyed = items.map(item => [rank(item), item] as const)
-  return keyed.toSorted(([a], [b]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(([, item]) => item)
+  return [...keyed].sort(([a], [b]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(([, item]) => item)
 }
 
 /**
@@ -158,7 +158,7 @@ export function hunkExcerpt(hunk: string, side: 'L' | 'R', lines: number): { rea
   const other = side === 'L' ? '+' : '-'
   const kept: string[] = []
   let wanted = lines + EXCERPT_CONTEXT
-  for (const line of body.toReversed()) {
+  for (const line of [...body].reverse()) {
     if (wanted === 0) break
     kept.push(line)
     if (!line.startsWith(other)) wanted -= 1

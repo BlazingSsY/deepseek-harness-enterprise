@@ -85,7 +85,7 @@ export function TypeFilter({ value, suggest, apply, t, Portal }: InspectorTypeFi
       && !anchor.current?.contains(event.relatedTarget)) close(false)
   }, [close])
   return <>
-    <button ref={anchor} style={{ anchorName }} type="button" className={css.typeFilterButton} aria-label={t('filter.title')}
+    <button ref={anchor} style={{ anchorName }} data-c108-anchor={anchorName} type="button" className={css.typeFilterButton} aria-label={t('filter.title')}
       title={value === '' ? t('filter.title') : `${t('filter.title')}: *${value}*`}
       aria-haspopup="dialog" aria-expanded={open} aria-pressed={value !== ''}
       onClick={() => {
@@ -98,6 +98,8 @@ export function TypeFilter({ value, suggest, apply, t, Portal }: InspectorTypeFi
     </button>
     {open && <Portal><MenuSurface compact ref={panel} className={css.typeFilterPanel} role="dialog" aria-label={t('filter.title')}
       style={{ positionAnchor: anchorName }}
+      data-c108-anchor-target={anchorName}
+      data-c108-placement="bottom-start"
       onKeyDown={dismissOnEscape}
       onBlur={dismissOnBlur}>
       <div>

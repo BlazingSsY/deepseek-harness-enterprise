@@ -95,7 +95,7 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
   const segments = parts.filter(part => part.width > 0)
 
   return (
-    <span ref={rootRef} style={{ anchorName }} className={css.root}>
+    <span ref={rootRef} style={{ anchorName }} data-c108-anchor={anchorName} className={css.root}>
       <Tooltip label={t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open} portal>
         <button
           type="button"
@@ -125,6 +125,8 @@ export function ContextMeter({ useProjection, t, Portal }: ContextMeterProps) {
           ref={panelRef}
           className={css.panel}
           style={{ positionAnchor: anchorName }}
+          data-c108-anchor-target={anchorName}
+          data-c108-placement="top-start"
           role="dialog"
           aria-label={t('context.used')}
         >

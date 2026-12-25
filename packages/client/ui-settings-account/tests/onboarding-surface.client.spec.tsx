@@ -24,9 +24,11 @@ afterEach(() => {
 })
 
 describe('OnboardingSurface', () => {
-  it('renders the overlay chrome around its content for the owner to portal', () => {
+  it('portals the overlay chrome to document.body around its content', () => {
     const view = render(<OnboardingSurface><p>step content</p></OnboardingSurface>)
-    const overlay = view.container.querySelector('[class*="onboardingOverlay"]')
+    // Portaled: the overlay is a body child, not inside the render container.
+    expect(view.container.querySelector('[class*="onboardingOverlay"]')).toBeNull()
+    const overlay = document.body.querySelector('[class*="onboardingOverlay"]')
     expect(overlay).not.toBeNull()
     expect(overlay!.firstElementChild).toBe(overlay!.querySelector('[class*="dragBand"]'))
     const stage = overlay!.querySelector('[class*="onboardingStage"]')
@@ -57,6 +59,16 @@ describe('OnboardingSurface', () => {
     const view = render(<OnboardingSurface>x</OnboardingSurface>)
     expect(document.body.querySelector('[class*="onboardingStage"]')!.textContent).toBe('x')
     view.unmount()
+  })
+
+  it('marks the active overlay for desktop preloads and drops the marker when exit starts', () => {
+    const view = render(<OnboardingSurface variant="enterprise-login">x</OnboardingSurface>)
+    const overlay = document.body.querySelector('[class*="onboardingOverlay"]')!
+    expect(overlay.hasAttribute('data-onboarding-overlay')).toBe(true)
+    view.rerender(<OnboardingSurface variant="enterprise-login" exiting>x</OnboardingSurface>)
+    expect(overlay.hasAttribute('data-onboarding-overlay')).toBe(false)
+    view.unmount()
+    expect(document.body.querySelector('[data-onboarding-overlay]')).toBeNull()
   })
 
   it('reveals the root during exit but keeps it inert until unmount', () => {

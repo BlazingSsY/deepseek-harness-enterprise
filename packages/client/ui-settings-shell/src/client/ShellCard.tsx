@@ -36,6 +36,7 @@ export function ShellCard(props: ShellCardProps) {
         overriddenLabel={t('overridden')}
         resetLabel={t('reset')}
         invalidLabel={t('invalidNumber')}
+        lockedLabel={t('configuredByAdmin')}
         numeric
         disabled={disabled}
         {...state.timeoutMs}
@@ -49,6 +50,7 @@ export function ShellCard(props: ShellCardProps) {
         overriddenLabel={t('overridden')}
         resetLabel={t('reset')}
         invalidLabel={t('invalidNumber')}
+        lockedLabel={t('configuredByAdmin')}
         numeric
         disabled={disabled}
         {...state.maxOutputBytes}

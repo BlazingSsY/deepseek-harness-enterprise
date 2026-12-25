@@ -1314,8 +1314,9 @@ describe('hand-declared providers', () => {
     mountCard()
     fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
     // The two names of the route come first, then the protocol beside the
-    // endpoint whose example it decides.
-    expect(shownFields()).toEqual([en.customRoute, en.customDisplayName, en.customApi, en.baseUrl, en.keyInput])
+    // endpoint whose example it decides, followed by the intranet TLS checkbox
+    // (labelled by its wrapping <label>, so it carries no aria-label).
+    expect(shownFields()).toEqual([en.customRoute, en.customDisplayName, en.customApi, en.baseUrl, null, en.keyInput])
     cleanup()
 
     // A shipped route's models each carry their own protocol, so its editor
@@ -1332,7 +1333,7 @@ describe('hand-declared providers', () => {
       declaredRoutes: ['acme-gateway'],
     })
     openEditor('acme-gateway')
-    expect(shownFields()).toEqual([en.keyInput, en.customDisplayName, en.baseUrl, en.customApi])
+    expect(shownFields()).toEqual([en.keyInput, en.customDisplayName, en.baseUrl, en.customApi, null])
   })
 
   it('requires a key before a keyless declared route switches to the Gemini protocol', async () => {
@@ -2027,16 +2028,16 @@ describe('hand-declared providers', () => {
     const baseUrl = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
     const protocol = screen.getByLabelText(en.customApi)
 
-    expect(baseUrl.placeholder).toBe('https://gateway.example/v1')
+    expect(baseUrl.placeholder).toBe('https://api.internal/v1')
     fireEvent.change(protocol, { target: { value: 'openai-responses' } })
-    expect(baseUrl.placeholder).toBe('https://gateway.example/v1')
+    expect(baseUrl.placeholder).toBe('https://api.internal/v1')
     fireEvent.change(protocol, { target: { value: 'google-generative-ai' } })
-    expect(baseUrl.placeholder).toBe('https://gateway.example/v1beta')
+    expect(baseUrl.placeholder).toBe('https://api.internal/v1beta')
 
     fireEvent.change(screen.getByLabelText(en.customRoute), { target: { value: 'acme' } })
     fireEvent.change(baseUrl, { target: { value: 'https://acme.test/anthropic' } })
     fireEvent.change(protocol, { target: { value: 'anthropic-messages' } })
-    expect(baseUrl.placeholder).toBe('https://gateway.example')
+    expect(baseUrl.placeholder).toBe('https://api.internal')
     expect(baseUrl.value).toBe('https://acme.test/anthropic')
     fireEvent.click(screen.getByRole('button', { name: en.addModel }))
     fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'm' } })

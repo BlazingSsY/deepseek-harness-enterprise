@@ -3,7 +3,12 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SettingsFormScope, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { SettingsFormScope, SettingsFormScopeSnapshot, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
+
+function isScopeFieldLocked<T>(snapshot: SettingsFormScopeSnapshot<T>, field: string): boolean {
+  const locked = snapshot.lockedFields
+  return locked !== undefined && Object.hasOwn(locked, field)
+}
 
 /** Namespace of the Host-owned subagent model-selection preference. */
 export const SUBAGENT_MODEL_SELECTION_NS = 'subagent-model-selection-settings'
@@ -54,6 +59,12 @@ export interface SubagentModelSelectionCardState extends SettingsFormShell {
   catalogPartial: boolean
   /** Whether a newer Host revision invalidated the current draft. */
   conflicted: boolean
+  /** True when system policy locks the `enabled` switch read-only. */
+  enabledLocked?: boolean | undefined
+  /** True when system policy locks `allowedModels` read-only. */
+  allowedModelsLocked?: boolean | undefined
+  /** True when system policy locks `defaultModel` read-only. */
+  defaultModelLocked?: boolean | undefined
 }
 
 /** Registration-side face for the subagent model-selection card. */
@@ -148,6 +159,9 @@ export class SubagentModelSelectionCardController {
   private draftRevision: number | undefined
   private saving = false
   private failed = false
+  private policyLocked = false
+  private policyLockedMessage: string | undefined
+  private lastScopePolicyError: string | undefined
   private conflicted = false
   private disposed = false
   private saveGeneration = 0
@@ -164,13 +178,21 @@ export class SubagentModelSelectionCardController {
     private readonly scope: SettingsFormScope<SubagentModelSelectionSettings>,
     private readonly ctx: ClientContext,
   ) {
+    this.syncPolicyError(scope.getSnapshot())
     this.store = createSnapshotStore(this.projection())
     this.unsubscribe = scope.subscribe(() => {
-      if (!this.saving && this.draftRoutes !== undefined
-        && this.scope.getSnapshot().revision !== this.draftRevision) {
+      const snapshot = this.scope.getSnapshot()
+      if (isScopeFieldLocked(snapshot, 'enabled')) this.draftEnabled = undefined
+      if (isScopeFieldLocked(snapshot, 'allowedModels')) this.draftRoutes = undefined
+      if (isScopeFieldLocked(snapshot, 'defaultModel')) this.draftDefault = undefined
+      if (this.draftEnabled === undefined && this.draftRoutes === undefined && this.draftDefault === undefined) {
+        this.draftRevision = undefined
+      }
+      if (!this.saving && this.draftRoutes !== undefined && snapshot.revision !== this.draftRevision) {
         if (this.matchesHost()) this.clearDraft()
         else this.conflicted = true
       }
+      this.syncPolicyError(snapshot)
       if (this.catalogWanted()) void this.loadCatalog()
       this.publish()
     })
@@ -252,32 +274,39 @@ export class SubagentModelSelectionCardController {
 
   private toggleEnabled(): void {
     const snapshot = this.scope.getSnapshot()
-    if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving) return
+    if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving || isScopeFieldLocked(snapshot, 'enabled')) return
     this.beginDraft()
     this.draftEnabled = !this.draftEnabled
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.publish()
   }
 
   private selectDefault(key: string | undefined): void {
     const snapshot = this.scope.getSnapshot()
-    if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving) return
+    if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving || isScopeFieldLocked(snapshot, 'defaultModel')) return
     const candidate = key === undefined ? undefined : this.defaultCandidates().find(candidate => candidate.key === key)
     if (key !== undefined && candidate === undefined) return
     this.beginDraft()
     this.draftDefault = candidate === undefined ? undefined : { provider: candidate.provider, model: candidate.model }
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.publish()
   }
 
   private toggleModel(key: string): void {
-    if (!this.enabled() || this.saving || !this.scope.getSnapshot().writable) return
+    const snapshot = this.scope.getSnapshot()
+    if (!this.enabled() || this.saving || !snapshot.writable || isScopeFieldLocked(snapshot, 'allowedModels')) return
     const candidate = this.candidates().find(candidate => candidate.key === key)
     if (candidate === undefined) return
     const routes = this.beginDraft()
     if (routes.has(key)) routes.delete(key)
     else routes.set(key, { provider: candidate.provider, model: candidate.model })
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.publish()
   }
 
@@ -287,6 +316,8 @@ export class SubagentModelSelectionCardController {
     this.draftDefault = undefined
     this.draftRevision = undefined
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.conflicted = false
   }
 
@@ -318,11 +349,16 @@ export class SubagentModelSelectionCardController {
 
   private async save(): Promise<void> {
     const snapshot = this.scope.getSnapshot()
-    const desiredEnabled = this.enabled()
-    const desired = this.desiredRoutes()
-    const desiredDefault = this.desiredDefault()
+    const enabledLocked = isScopeFieldLocked(snapshot, 'enabled')
+    const allowedModelsLocked = isScopeFieldLocked(snapshot, 'allowedModels')
+    const defaultModelLocked = isScopeFieldLocked(snapshot, 'defaultModel')
+    if (enabledLocked && allowedModelsLocked && defaultModelLocked) return
+    const desiredEnabled = enabledLocked ? this.currentEnabled() : this.enabled()
+    const desired = allowedModelsLocked ? this.currentRoutes() : this.desiredRoutes()
+    const desiredDefault = defaultModelLocked ? this.currentDefault() : this.desiredDefault()
     if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving
-      || this.matchesHost() || (desiredEnabled && desired.length === 0)) return
+      || (this.currentEnabled() === desiredEnabled && sameRoutes(this.currentRoutes(), desired) && sameDefault(this.currentDefault(), desiredDefault))
+      || (desiredEnabled && desired.length === 0)) return
     if (this.draftRoutes !== undefined && snapshot.revision !== this.draftRevision) {
       this.conflicted = true
       this.publish()
@@ -331,26 +367,42 @@ export class SubagentModelSelectionCardController {
     const generation = this.saveGeneration
     this.saving = true
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.conflicted = false
     this.publish()
-    await this.scope.mutate([
-      { op: 'set', path: ['enabled'], value: desiredEnabled },
-      {
-        op: 'set',
-        path: ['allowedModels'],
-        value: desired.map(route => ({ provider: route.provider, model: route.model })),
-      },
-      ...sameDefault(this.currentDefault(), desiredDefault)
+    const ops = [
+      ...enabledLocked ? [] : [{ op: 'set' as const, path: ['enabled'], value: desiredEnabled }],
+      ...allowedModelsLocked
+        ? []
+        : [{
+          op: 'set' as const,
+          path: ['allowedModels'],
+          value: desired.map(route => ({ provider: route.provider, model: route.model })),
+        }],
+      ...defaultModelLocked || sameDefault(this.currentDefault(), desiredDefault)
         ? []
         : [desiredDefault === undefined
           ? { op: 'unset' as const, path: ['defaultModel'] }
           : { op: 'set' as const, path: ['defaultModel'], value: { ...desiredDefault } }],
-    ], this.draftRevision)
+    ]
+    await this.scope.mutate(ops, this.draftRevision)
     if (generation !== this.saveGeneration) return
-    const landed = this.matchesHost()
+    const latest = this.scope.getSnapshot()
+    const landed = this.currentEnabled() === desiredEnabled
+      && sameRoutes(this.currentRoutes(), desired)
+      && sameDefault(this.currentDefault(), desiredDefault)
     this.saving = false
-    this.failed = !landed
-    if (landed) this.clearDraft()
+    if (landed) {
+      this.clearDraft()
+    } else if (typeof latest.policyLockedError === 'string' && latest.policyLockedError.length > 0) {
+      this.clearDraft()
+      this.failed = true
+      this.policyLocked = true
+      this.policyLockedMessage = latest.policyLockedError
+    } else {
+      this.failed = true
+    }
     this.publish()
   }
 
@@ -394,16 +446,31 @@ export class SubagentModelSelectionCardController {
 
   private projection(): SubagentModelSelectionCardState {
     const snapshot = this.scope.getSnapshot()
-    const desired = this.desiredRoutes()
-    const desiredDefault = this.desiredDefault()
-    const enabled = this.enabled()
+    const enabledLocked = isScopeFieldLocked(snapshot, 'enabled')
+    const allowedModelsLocked = isScopeFieldLocked(snapshot, 'allowedModels')
+    const defaultModelLocked = isScopeFieldLocked(snapshot, 'defaultModel')
+    const allLocked = snapshot.status === 'ready' && enabledLocked && allowedModelsLocked && defaultModelLocked
+    const desired = allowedModelsLocked ? this.currentRoutes() : this.desiredRoutes()
+    const desiredDefault = defaultModelLocked ? this.currentDefault() : this.desiredDefault()
+    const enabled = enabledLocked ? this.currentEnabled() : this.enabled()
+    const dirty = !allLocked && (
+      this.currentEnabled() !== enabled
+      || !sameRoutes(this.currentRoutes(), desired)
+      || !sameDefault(this.currentDefault(), desiredDefault)
+    )
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
-      dirty: !this.matchesHost(),
+      dirty,
       invalid: enabled && desired.length === 0,
       saving: this.saving,
       failed: this.failed,
+      allLocked,
+      ...this.policyLocked ? { policyLocked: true } : {},
+      ...this.policyLockedMessage === undefined ? {} : { policyLockedMessage: this.policyLockedMessage },
+      ...enabledLocked ? { enabledLocked: true } : {},
+      ...allowedModelsLocked ? { allowedModelsLocked: true } : {},
+      ...defaultModelLocked ? { defaultModelLocked: true } : {},
       enabled,
       candidates: this.candidates(),
       defaultCandidates: this.defaultCandidates(),
@@ -412,6 +479,15 @@ export class SubagentModelSelectionCardController {
       catalogPartial: this.catalogPartial,
       conflicted: this.conflicted,
     }
+  }
+
+  private syncPolicyError(snapshot: SettingsFormScopeSnapshot<SubagentModelSelectionSettings>): void {
+    const raw = snapshot.policyLockedError
+    const next = typeof raw === 'string' && raw.length > 0 ? raw : undefined
+    if (next === this.lastScopePolicyError) return
+    this.lastScopePolicyError = next
+    this.policyLocked = next !== undefined
+    this.policyLockedMessage = next
   }
 
   private publish(): void {

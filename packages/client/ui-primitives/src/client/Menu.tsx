@@ -14,6 +14,7 @@ import { focusWithoutRing } from './focus.ts'
 import { touchModality } from './input-modality.ts'
 import { MenuSurface } from './MenuSurface.tsx'
 import { SearchField } from './SearchField.tsx'
+import { c108AnchorProps, c108TargetProps, syncC108AnchorAttr } from './c108-anchor.ts'
 import css from './Menu.module.css'
 
 /** Selectable row (optionally with a nested submenu). */
@@ -351,7 +352,11 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
     const previous = element.style.getPropertyValue('anchor-name')
     const priority = element.style.getPropertyPriority('anchor-name')
     element.style.setProperty('anchor-name', anchorName)
-    return () => { element.style.setProperty('anchor-name', previous, priority) }
+    const cleanupC108 = syncC108AnchorAttr(element, anchorName)
+    return () => {
+      cleanupC108()
+      element.style.setProperty('anchor-name', previous, priority)
+    }
   })
   useEffect(() => {
     if (!open || !portal || exiting !== undefined) return
@@ -625,6 +630,7 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
       ref={listRef}
       className={clsx(css.list, listClassName, dense && css.denseList, compact && css.compactList, css.scrollable, submenu.page && css.parentPage, portal && css.portal, side === 'top' && !portal && css.sideTop, align === 'end' && !portal && css.alignEnd)}
       style={cardStyle}
+      {...c108TargetProps(portal ? anchorName : undefined, `${side}-${align}`)}
       data-anchor-side={portal ? side : undefined}
       data-anchor-align={portal ? align : undefined}
       data-match-anchor-width={portal && minWidthFromAnchor ? '' : undefined}
@@ -645,7 +651,7 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
       onFocus={submenu.collapseFrom}
     >
       {/* Child cards anchor to this unscrolled box, which matches the card itself. */}
-      {submenu.entry !== undefined && <span aria-hidden="true" className={css.submenuAnchor} style={{ anchorName: submenu.parentAnchor }} />}
+      {submenu.entry !== undefined && <span aria-hidden="true" className={css.submenuAnchor} style={{ anchorName: submenu.parentAnchor }} {...c108AnchorProps(submenu.parentAnchor)} />}
       {search === undefined ? rows : <>
         <SearchField
           inputRef={searchRef}
@@ -676,6 +682,7 @@ export function Menu({ open, anchor, items = [], children, submenuBackLabel, sel
       style={{ anchorName: anchorRef === undefined ? anchorName : undefined, ...(point === undefined ? {} : {
         position: 'fixed', left: point.x, top: point.y, width: 0, height: 0,
       }) }}
+      {...c108AnchorProps(anchorRef === undefined ? anchorName : undefined)}
       onPointerEnter={closeOnPointerLeave ? cancelClose : undefined}
       onPointerLeave={closeOnPointerLeave ? (event) => { if (open && menuHoverAllowed(event)) armClose() } : undefined}
     >

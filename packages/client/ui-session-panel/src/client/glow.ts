@@ -182,7 +182,7 @@ export function glowBeadSpecs(perimeter: number, minSide: number): readonly Glow
     lag += radius * GLOW_TAIL_STEP_RATIO
   }
 
-  const backToFront = tails.toReversed()
+  const backToFront = [...tails].reverse()
   for (let iter = 0; iter < GLOW_TAIL_OPACITY_FIT_STEPS; iter += 1) {
     for (const [index, bead] of tails.entries()) {
       if (index === 0) continue

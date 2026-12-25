@@ -11,10 +11,52 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {
   CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
+
+/** Intranet catalog synchronization status reported by the Host when enterprise sync is active. */
+export type EnterpriseCatalogStatus = 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
+
+/** Model catalog view carrying optional enterprise synchronization and modality metadata. */
+export type ModelCatalogView = Omit<ModelCatalog, 'groups'> & {
+  readonly catalogStatus?: EnterpriseCatalogStatus
+  readonly groups: readonly (Omit<ModelCatalog['groups'][number], 'models'> & {
+    readonly models: readonly (ModelCatalog['groups'][number]['models'][number] & {
+      readonly inputModalities?: readonly string[]
+    })[]
+  })[]
+}
+
+interface IntranetModelsRemote {
+  refresh(): Promise<RemoteResult<{ modelCount: number }>>
+}
+
+interface OptionalIntranetContext {
+  get?(name: string): unknown
+  reflect?: Pick<ClientContext['reflect'], 'props'>
+  remote: ClientContext['remote'] & { intranetModels?: IntranetModelsRemote }
+}
+
+function isIntranetModelsRemote(value: unknown): value is IntranetModelsRemote {
+  return typeof value === 'object' && value !== null && 'refresh' in value
+    && typeof (value as { refresh?: unknown }).refresh === 'function'
+}
+
+/**
+ * Resolve the optional intranet models remote without requiring it in inject.
+ * @param ctx - calling plugin context, which may provide the dotted service.
+ * @returns the intranet models remote when mounted or present on a legacy mock.
+ */
+function resolveIntranetModels(ctx: OptionalIntranetContext): IntranetModelsRemote | undefined {
+  const provided = ctx.get?.('remote.intranetModels')
+  if (isIntranetModelsRemote(provided)) return provided
+  if (ctx.reflect?.props['remote.intranetModels'] !== undefined) return undefined
+  return ctx.remote.intranetModels
+}
 
 /** Row id of the pi-ai adapter, whose `providers` dict holds the pi-ai routes that the page adds and edits. */
 export const PI_AI_ADAPTER_NS = 'llm-pi-ai'
@@ -28,7 +70,7 @@ export const PI_AI_PROFILE_PATH: readonly string[] = ['providers', '\u0000probe'
 
 /** Field names of an object form node, in a fixed order. */
 function fieldsOf(node: unknown): string {
-  return Object.keys((node as { dict?: Record<string, unknown> } | undefined)?.dict ?? {}).toSorted().join('\n')
+  return Object.keys((node as { dict?: Record<string, unknown> } | undefined)?.dict ?? {}).sort().join('\n')
 }
 
 /**
@@ -101,7 +143,7 @@ export function joinProviderDirectory(
       active: true,
     })
   }
-  return rows.toSorted((left, right) =>
+  return [...rows].sort((left, right) =>
     (left.provider === 'deepseek-account' ? 0 : left.provider === 'deepseek-official' ? 1 : 2)
       - (right.provider === 'deepseek-account' ? 0 : right.provider === 'deepseek-official' ? 1 : 2))
 }
@@ -142,6 +184,10 @@ export interface ModelsSettingsState {
   credentialError: string | null
   /** Whether the settings provider accepts writes. */
   writable: boolean
+  /** Whether the deployment runs in read-only enterprise intranet mode. */
+  enterpriseMode: boolean
+  /** Host-provided model catalog snapshot when running in enterprise mode. */
+  enterpriseCatalog: ModelCatalogView | null
   /** Every configurable provider joined with its configured/credential state. */
   rows: readonly ProviderRow[]
   /** Namespace views by ns, for the editor's schema/layers/secrets. */
@@ -157,6 +203,19 @@ export interface ModelsSettingsState {
  */
 export function deriveKeyRef(provider: string): string {
   return `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+}
+
+/**
+ * Whether a URL string is an absolute HTTPS endpoint.
+ * @param value - URL string to parse and classify.
+ * @returns true when the URL parses with the HTTPS protocol.
+ */
+export function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -220,9 +279,7 @@ function apiKeyEnvOf(
 /** The models settings page controller (one per settings surface). */
 export class ModelsSettingsStore {
   /** The snapshot the section renders from (uSES-safe store). */
-  readonly store: SnapshotStore<ModelsSettingsState> = createSnapshotStore<ModelsSettingsState>({
-    status: 'idle', error: null, credentialError: null, writable: false, rows: [], namespaces: new Map(),
-  })
+  readonly store: SnapshotStore<ModelsSettingsState>
 
   /** Latest load wins; an older response never overwrites a newer one. */
   private generation = 0
@@ -234,12 +291,25 @@ export class ModelsSettingsStore {
    * `remote.credentials` namespaces carry the directory and credential reads.
    * @param schema - settings-owned schema and immutable path operations.
    * @param describeFace - the shared mirror's describe face (namespace views and writability).
+   * @param enterpriseMode - whether the deployment runs in read-only enterprise intranet mode.
    */
   constructor(
     private readonly ctx: ClientContext,
     private readonly schema: SettingsSchemaOperations,
     private readonly describeFace: SettingsDescribeFace,
-  ) {}
+    private readonly enterpriseMode = false,
+  ) {
+    this.store = createSnapshotStore<ModelsSettingsState>({
+      status: 'idle',
+      error: null,
+      credentialError: null,
+      writable: false,
+      enterpriseMode,
+      enterpriseCatalog: null,
+      rows: [],
+      namespaces: new Map(),
+    })
+  }
 
   /**
    * Refresh the whole page snapshot: the provider directory and the mirror's
@@ -262,15 +332,42 @@ export class ModelsSettingsStore {
     return pending.promise
   }
 
+  /**
+   * Retry the enterprise catalog: ask the Host to re-fetch the intranet gateway's model
+   * list, then reload the catalog either way. Non-enterprise mode reloads only.
+   * @returns resolution after the current snapshot is published.
+   */
+  async retryEnterpriseCatalog(): Promise<void> {
+    if (this.enterpriseMode) {
+      const intranetModels = resolveIntranetModels(this.ctx)
+      if (intranetModels !== undefined) {
+        try {
+          await intranetModels.refresh()
+        } catch {
+          /* 刷新失败仍继续重拉当前目录以呈现准确状态 */
+        }
+      }
+    }
+    await this.load()
+  }
+
   /** Publish one joined answer; stale answers leave the current refresh in charge. */
   private async read(generation: number): Promise<void> {
     this.store.update((s) => { s.status = 'loading'; s.error = null })
+    const enterpriseCatalogPromise = this.enterpriseMode ? this.ctx.remote.models.catalog() : undefined
     const [registered, declared] = await Promise.all([
       this.ctx.remote.llm.listProviders(),
       this.ctx.remote.llm.listConfigurableProviders(),
       this.describeFace.ensure(),
     ])
     if (generation !== this.generation) return
+    let enterpriseCatalog: ModelCatalogView | undefined
+    if (enterpriseCatalogPromise !== undefined) {
+      const catalog = await enterpriseCatalogPromise
+      if (generation !== this.generation) return
+      if (!catalog.ok) { this.failLoad(catalog.error.message); return }
+      enterpriseCatalog = catalog.value
+    }
     if (!registered.ok) { this.failLoad(registered.error.message); return }
     if (!declared.ok) { this.failLoad(declared.error.message); return }
     const mirrored = this.describeFace.getSnapshot()
@@ -302,7 +399,9 @@ export class ModelsSettingsStore {
       }
     })
     if (rows.some(row => row.entry.provider === 'deepseek-account')) {
-      const catalog = await this.ctx.remote.models.catalog()
+      const catalog = enterpriseCatalog !== undefined
+        ? { ok: true as const, value: enterpriseCatalog }
+        : await this.ctx.remote.models.catalog()
       for (const row of rows) {
         if (row.entry.provider === 'deepseek-account') row.accountAvailable = catalog.ok
           && catalog.value.groups.some(group => group.id === 'deepseek-account' && group.models.length > 0)
@@ -327,6 +426,7 @@ export class ModelsSettingsStore {
       s.error = null
       s.credentialError = credentialError
       s.writable = writable
+      if (enterpriseCatalog !== undefined) s.enterpriseCatalog = enterpriseCatalog
       s.rows = rows.filter(row => row.entry.provider !== 'deepseek-account' || row.accountAvailable === true).map((row) => {
         if (row.entry.provider === 'deepseek-account') return row
         const named = row.apiKeyEnv === undefined ? undefined : credentials[row.apiKeyEnv]
@@ -378,6 +478,9 @@ export class ModelsSettingsStore {
 export function providerUsable(row: ProviderRow): boolean {
   if (!row.entry.active) return false
   if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
+  // A hand-declared custom route may target a keyless intranet service, so a
+  // missing or empty credential never blocks it from serving requests.
+  if (row.entry.declared === true) return true
   if (row.apiKeyEnv === undefined) return true
   return row.credential?.configured === true
 }

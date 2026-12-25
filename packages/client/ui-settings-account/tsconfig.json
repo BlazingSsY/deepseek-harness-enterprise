@@ -42,6 +42,9 @@
       "path": "../../account/deepseek-account"
     },
     {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
       "path": "../ui-settings-models"
     },
     {

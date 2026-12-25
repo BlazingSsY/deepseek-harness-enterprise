@@ -2,7 +2,7 @@
 import type { WhaleArtwork } from './artwork.ts'
 import { createCodeFill } from './code-fill.ts'
 
-// Geometry of assets/breach-atlas.webp: 137 frames at 192 × 108 cells, in twelve columns.
+// Unused legacy atlas geometry reference removed in enterprise builds.
 const ATLAS = { width: 192, height: 108, columns: 12, frames: 137 } as const
 
 /** Control of one attached whale decoration. */

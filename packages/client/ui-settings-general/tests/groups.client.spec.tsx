@@ -109,6 +109,11 @@ it('assembles ordered localized groups, legacy and targeted rows, and restores c
   }))
   const client = await start()
   await client.ctx.configForms.describe().ensure()
+  await client.mock.streams.opened('account/watch', 1)
+  client.mock.streams.push('account/watch', { status: 'signed-in', attempt: null, profile: null })
+  await vi.waitFor(() => {
+    expect(client.ctx.slots.entries('settings.section').some(row => row.options.id === 'account')).toBe(true)
+  })
   const groups = groupsOf(client)
   const product = groups.getSnapshot().filter(row => row.id !== 'custom')
   expect(product.map(row => row.id)).toEqual(BUILTIN_IDS)
@@ -140,8 +145,8 @@ it('assembles ordered localized groups, legacy and targeted rows, and restores c
   expect(client.ctx.slots.spec(CUSTOM_SLOT)).toEqual({ kind: 'list', scope: 'root' })
   expect(client.ctx.slots.entries(CUSTOM_SLOT).map(row => row.options.id)).toEqual(['custom-child', 'null-child'])
 
-  fireEvent.click(screen.getByRole('button', { name: '账号菜单' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: '设置' }))
+  fireEvent.click(screen.getByRole('button', { name: '设置' }))
+  fireEvent.click(screen.getByRole('button', { name: '通用设置' }))
   const custom = screen.getByRole('region', { name: '扩展偏好' })
   expect(within(custom).getByText('Custom child preference')).toBeTruthy()
   expect(within(screen.getByRole('region', { name: '常规' })).getByText('Legacy general preference')).toBeTruthy()

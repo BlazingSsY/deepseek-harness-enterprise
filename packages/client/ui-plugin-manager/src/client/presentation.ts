@@ -1,6 +1,5 @@
 /** Display labels and toast sentences for global plugin management. */
 
-import { EXPERIMENTAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import type { ManagementError, Registry, RestartReason } from '@deepseek-ai/dsh-api-remotes/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PluginManagerLocaleKey } from './locales.ts'
@@ -66,6 +65,7 @@ function platformList(platforms: readonly string[], t: Translate): string {
 const CODE_KEYS = {
   'management-required': 'reasonManagementRequired',
   'unaddressable': 'reasonUnaddressable',
+  'policy-locked': 'reasonPolicyLocked',
   'unknown-plugin': 'reasonUnknownPlugin',
   'invalid-spec': 'reasonInvalidSpec',
   'already-installed': 'reasonAlreadyInstalled',
@@ -79,7 +79,37 @@ const CODE_KEYS = {
   'unsupported-platform': 'reasonUnsupportedPlatform',
   'unexpected-package': 'reasonUnexpectedPackage',
   'operation-error': 'reasonOperationError',
-} satisfies Record<ManagementError['code'], PluginManagerLocaleKey>
+} satisfies Record<string, PluginManagerLocaleKey>
+
+const CODE_KEY_MAP = new Map<string, PluginManagerLocaleKey>(Object.entries(CODE_KEYS))
+
+const READ_ONLY_KEYS = new Map<string, PluginManagerLocaleKey>([
+  ['management-required', 'reasonManagementRequired'],
+  ['unaddressable', 'reasonUnaddressable'],
+  ['policy-locked', 'reasonPolicyLocked'],
+])
+
+/**
+ * Report whether a Host read-only reason code has a dedicated localized explanation.
+ * @param reason - Host-supplied read-only reason code.
+ * @returns true when the reason is part of the known read-only union.
+ */
+export function isKnownReadOnlyReason(reason: string): boolean {
+  return READ_ONLY_KEYS.has(reason)
+}
+
+/**
+ * Resolve localized copy for a Host `readOnlyReason`, logging a warning and falling back to generic copy when unknown.
+ * @param reason - Host-supplied read-only reason code.
+ * @param t - the manager's translate seat.
+ * @returns the localized read-only explanation.
+ */
+export function readOnlyText(reason: string, t: Translate): string {
+  const key = READ_ONLY_KEYS.get(reason)
+  if (key !== undefined) return t(key)
+  console.warn(`plugin_manager.ui.unknown_readonly_reason reason=${JSON.stringify(reason)}`)
+  return t('reasonReadOnlyFallback')
+}
 
 /** The sentence a failed action opens with, by what was being done. */
 const FAILED_KEYS = {
@@ -118,7 +148,12 @@ export function managementText(error: ManagementError & {
       ? t('reasonUnsupportedPlatform')
       : t('reasonUnsupportedPlatformList', { platforms: platformList(platforms, t) })
   }
-  if (error.code !== 'operation-error') return t(CODE_KEYS[error.code])
+  if (error.code !== 'operation-error') {
+    const key = CODE_KEY_MAP.get(error.code)
+    if (key !== undefined) return t(key)
+    console.warn(`plugin_manager.ui.unknown_readonly_reason reason=${JSON.stringify(error.code)}`)
+    return t('reasonReadOnlyFallback')
+  }
   return error.diagnostic === undefined || error.diagnostic === '' ? t('reasonOperationError') : error.diagnostic
 }
 
@@ -136,15 +171,14 @@ export function shortName(name: string): string {
  * Resolve installed package metadata without changing its technical identity.
  * @param pkg - package identity and local metadata.
  * @param resolveText - current-locale package text resolver.
- * @returns localized copy with a technical-name fallback and the independent beta status.
+ * @returns localized copy with a technical-name fallback.
  */
 export function packageText(
   pkg: Pick<PackageView, 'name' | 'meta'>, resolveText: PluginManagerFace['resolveText'],
-): { title: string; description: string | undefined; beta: boolean } {
+): { title: string; description: string | undefined } {
   return {
     title: pkg.meta?.title === undefined ? pkg.name : resolveText(pkg.meta.title),
     description: pkg.meta?.description === undefined ? undefined : resolveText(pkg.meta.description) || undefined,
-    beta: EXPERIMENTAL_BUNDLES.has(pkg.name),
   }
 }
 

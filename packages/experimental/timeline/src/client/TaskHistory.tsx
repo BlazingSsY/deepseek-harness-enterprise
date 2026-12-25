@@ -29,7 +29,7 @@ export function TaskHistory({
         <p className="timeline-muted">{t('emptyTaskHistory')}</p>
       ) : (
         <ol className="timeline-annotation-list">
-          {task.history.toReversed().map((revision, index) => (
+          {[...task.history].reverse().map((revision, index) => (
             <li key={task.history.length - index} className="timeline-annotation">
               <div className="timeline-annotation-heading">
                 <time dateTime={new Date(revision.at).toISOString()}>

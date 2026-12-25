@@ -783,7 +783,7 @@ describe('ModelsSection', () => {
     ]))
     await mountFace(scripted)
     expect(screen.getByRole('alert').textContent).toBe(failure)
-    expect(screen.getByRole('link', { name: en.modelsGuide }).getAttribute('href')).toBe(en.modelsGuideUrl)
+    expect(screen.queryByRole('link', { name: en.modelsGuide })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: openaiCopy(en.editProvider) }))
     expect(await screen.findByRole('button', { name: en.keyReplace })).toBeTruthy()
     expect(screen.getByRole('button', { name: en.add })).toBeTruthy()
@@ -1106,7 +1106,7 @@ describe('ModelsSection', () => {
     const baseURL = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
     // The deepseek placeholder is pinned to the public endpoint, not the
     // effective value (which may reflect a launch-environment override).
-    expect(baseURL.placeholder).toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+    expect(baseURL.placeholder).toBe('https://api.internal/messages (Example endpoint)')
     fireEvent.change(baseURL, { target: { value: 'https://next2' } })
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(1) })
@@ -1182,7 +1182,7 @@ describe('ModelsSection', () => {
     />)
     fireEvent.click(screen.getByText(en.customized))
     expect(screen.getByLabelText<HTMLInputElement>(en.baseUrl).placeholder)
-      .toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+      .toBe('https://api.internal/messages (Example endpoint)')
     expect(screen.queryByLabelText(en.customApi)).toBeNull()
     expect(screen.getByText(en.deepSeekEndpointHint)).toBeTruthy()
     fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'sk-messages-test' } })
@@ -1697,7 +1697,7 @@ describe('ModelsSection', () => {
     />)
     fireEvent.click(screen.getByText(en.customized))
     const baseURL = screen.getByLabelText<HTMLInputElement>(en.baseUrl)
-    expect(baseURL.placeholder).toBe('https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)')
+    expect(baseURL.placeholder).toBe('https://api.internal/messages (Example endpoint)')
     fireEvent.change(baseURL, { target: { value: 'https://x' } })
     expect(baseURL.value).toBe('https://x')
     fireEvent.change(baseURL, { target: { value: '' } })
@@ -1918,13 +1918,11 @@ describe('ModelsSection', () => {
     fireEvent.change(screen.getByLabelText<HTMLInputElement>(en.baseUrl), { target: { value: 'https://next' } })
     expect(document.querySelector('[data-footer-note]')).toBeNull()
     fireEvent.click(screen.getByText(en.apply))
-    await screen.findByText('the host refused')
-    const guide = screen.getByRole('link', { name: en.modelsGuide })
-    expect(guide.getAttribute('href')).toBe(en.modelsGuideUrl)
-    expect(guide.getAttribute('target')).toBe('_blank')
+    const refused = await screen.findByText('the host refused')
+    expect(screen.queryByRole('link', { name: en.modelsGuide })).toBeNull()
     // The card names the state its stylesheet reads to keep a focused field
     // clear of the taller footer.
-    expect(guide.closest('[data-footer-note]')).not.toBeNull()
+    expect(refused.closest('[data-footer-note]')).not.toBeNull()
     // Not stuck in `applying…`: the finally cleared busy, so Apply is live again.
     expect(screen.getByText(en.apply)).toBeTruthy()
   })

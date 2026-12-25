@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-settings-account",
-  "description": "Manage DeepSeek login and open Platform billing pages",
+  "description": "Enterprise account login, profile, sign-out and notification bell UI",
   "version": "0.3.0-rc.5",
   "publishConfig": {
     "access": "public"
@@ -64,6 +64,7 @@
     "@deepseek-ai/dsh-client-ui-slots": "workspace:*",
     "@deepseek-ai/dsh-client-ui-theme": "workspace:*",
     "@deepseek-ai/dsh-deepseek-account": "workspace:*",
+    "@deepseek-ai/dsh-identity-enterprise": "workspace:*",
     "@deepseek-ai/dsh-settings": "workspace:*",
     "@testing-library/react": "^16.3.3",
     "@types/big.js": "^6.2.2",

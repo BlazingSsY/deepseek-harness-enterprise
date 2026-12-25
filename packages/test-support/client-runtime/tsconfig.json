@@ -19,6 +19,9 @@
       "path": "../../../vendor/cordis"
     },
     {
+      "path": "../../credentials/identity-enterprise"
+    },
+    {
       "path": "../../../vendor/loader"
     },
     {

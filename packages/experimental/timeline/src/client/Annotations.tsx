@@ -135,7 +135,7 @@ export function DiscussionHistory({
       {open ? (
         <Annotations
           locale={locale}
-          annotations={view.annotations.toReversed().sort((a, b) => b.createdAt - a.createdAt)}
+          annotations={[...view.annotations].reverse().sort((a, b) => b.createdAt - a.createdAt)}
           targetTitle={targetTitle}
           t={t}
         />

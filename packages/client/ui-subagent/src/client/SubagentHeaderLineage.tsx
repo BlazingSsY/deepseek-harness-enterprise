@@ -144,6 +144,7 @@ function Switcher({
       <button
         ref={triggerRef}
         style={{ anchorName }}
+        data-c108-anchor={anchorName}
         type="button"
         className={`${css.switcherTrigger} ${openTitle !== undefined ? css.ancestorSwitcherTrigger : ''}`}
         aria-haspopup="dialog"
@@ -182,6 +183,8 @@ function Switcher({
           ref={menuRef}
           className={css.menu}
           style={{ positionAnchor: anchorName }}
+          data-c108-anchor-target={anchorName}
+          data-c108-placement="bottom-start"
           role="dialog"
           tabIndex={-1}
           aria-label={t('tree.aria')}

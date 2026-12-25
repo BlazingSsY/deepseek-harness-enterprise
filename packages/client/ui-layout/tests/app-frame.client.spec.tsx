@@ -101,6 +101,7 @@ function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlo
       usePanelInfo={usePanelInfo}
       useFoldedLandscape={bindSnapshotSelector(foldedLandscape)}
       useSidebarOccupied={bindSnapshotSelector(sidebarOccupied)}
+      useClassifiedWarning={sel => sel('Confidentiality warning')}
       useSessionStatus={useSessionStatus}
       useSessionRetainInfo={() => undefined}
       useContextMenu={contextMenuHook()} useResource={useResource}

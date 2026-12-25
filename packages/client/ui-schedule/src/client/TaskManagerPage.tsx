@@ -151,8 +151,8 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
     [records],
   )
   const rowIndex = useMemo(() => new TextSearchIndex(
-    records.filter(record => statusFilter === 'all' || record.status === statusFilter)
-      .toSorted((left, right) => Date.parse(taskNextRunAt(left)) - Date.parse(taskNextRunAt(right))),
+    [...records.filter(record => statusFilter === 'all' || record.status === statusFilter)]
+      .sort((left, right) => Date.parse(taskNextRunAt(left)) - Date.parse(taskNextRunAt(right))),
     record => ({ fuzzy: [taskName(record)], substring: [taskSessionId(record), record.prompt] }),
   ), [records, statusFilter])
   const rows = useMemo(() => rowIndex.search(search), [rowIndex, search])

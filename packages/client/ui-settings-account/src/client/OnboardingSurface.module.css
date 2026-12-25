@@ -36,6 +36,8 @@
 }
 
 .onboardingStage {
+  /* Clear the body portal's inherited no-drag before interactive descendants opt out. */
+  -webkit-app-region: initial;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -45,4 +47,17 @@
 
 .onboardingOverlay[inert] .dragBand {
   -webkit-app-region: no-drag;
+}
+
+/* LGN-01: the enterprise login paints the bundled aviation campus artwork over a
+   deep-navy fallback in every theme and on every platform (including macOS,
+   where ordinary onboarding stays transparent for vibrancy). */
+.onboardingOverlay[data-variant='enterprise-login'],
+:global(html[data-platform='darwin']) .onboardingOverlay[data-variant='enterprise-login'] {
+  background: #122038 url('./assets/enterprise-login-bg.webp') center / cover no-repeat;
+}
+
+.onboardingOverlay[data-variant='enterprise-login'] .onboardingStage {
+  box-sizing: border-box;
+  padding: 24px 0;
 }

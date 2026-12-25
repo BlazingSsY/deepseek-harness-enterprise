@@ -15,6 +15,14 @@
 
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
+/** Policy lock metadata attached to one field path in a settings namespace view. */
+export interface SettingsLockedField {
+  /** Effective locked value enforced by system policy. */
+  readonly value: unknown
+  /** Policy layer that established the lock. */
+  readonly source: 'embedded' | 'override'
+}
+
 /** What the model reads of one Host entry's form. */
 export interface SettingsFormScopeSnapshot<T> {
   /** `ready` while the Host serves the entry to this client; the form renders nothing otherwise. */
@@ -29,6 +37,10 @@ export interface SettingsFormScopeSnapshot<T> {
   writable: boolean
   /** Revision the snapshot was read at; a save fences its mutation with the revision its drafts started from. */
   revision: number | undefined
+  /** Effective policy-locked fields keyed by dotted path within this namespace. */
+  lockedFields?: Readonly<Record<string, SettingsLockedField>> | undefined
+  /** Localized refusal message when the latest write failed with `settings/policy-locked`. */
+  policyLockedError?: string | null | undefined
 }
 
 /** One path edit a save sends, as the shared configuration form's `mutate` accepts it. */
@@ -97,6 +109,8 @@ export interface SettingsFieldState {
   overridden: boolean
   /** Whether the draft is not a value this field accepts, which blocks saving. */
   invalid: boolean
+  /** True when system policy locks this field read-only. */
+  locked?: boolean | undefined
 }
 
 /** Form state every plugin card shares. */
@@ -113,6 +127,12 @@ export interface SettingsFormShell {
   saving: boolean
   /** Whether the last save did not land as staged; cleared by the next edit or save. */
   failed: boolean
+  /** True when every field declared by the form is locked by system policy. */
+  allLocked?: boolean | undefined
+  /** True when the latest save was refused due to a system policy lock. */
+  policyLocked?: boolean | undefined
+  /** Localized policy refusal text when {@link policyLocked} is true. */
+  policyLockedMessage?: string | undefined
 }
 
 /** The write actions every plugin card's slot entry injects. */
@@ -201,6 +221,9 @@ export class SettingsFormModel<T> {
   private readonly unsubscribe: () => void
   private saving = false
   private failed = false
+  private policyLocked = false
+  private policyLockedMessage: string | undefined
+  private lastScopePolicyError: string | undefined
 
   /**
    * @param scope - the shared configuration form for this card's namespace.
@@ -214,7 +237,13 @@ export class SettingsFormModel<T> {
   ) {
     this.specs = new Map(specs.map(spec => [spec.field, spec]))
     this.secretSpecs = new Map(secrets.map(spec => [spec.field, spec]))
-    this.unsubscribe = scope.subscribe(() => { this.publish() })
+    this.syncPolicyError(scope.getSnapshot())
+    this.unsubscribe = scope.subscribe(() => {
+      const snapshot = this.scope.getSnapshot()
+      this.dropLockedDrafts()
+      this.syncPolicyError(snapshot)
+      this.publish()
+    })
   }
 
   /**
@@ -234,14 +263,19 @@ export class SettingsFormModel<T> {
    */
   shell(): SettingsFormShell {
     const snapshot = this.scope.getSnapshot()
+    const fields = [...this.specs.keys(), ...this.secretSpecs.keys()]
+    const allLocked = snapshot.status === 'ready' && fields.length > 0 && fields.every(field => this.isLocked(field))
     const plan = this.plan()
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
-      dirty: plan.length > 0,
+      dirty: !allLocked && plan.length > 0,
       invalid: plan.some(item => item.run === undefined && item.op === undefined),
       saving: this.saving,
       failed: this.failed,
+      allLocked,
+      ...this.policyLocked ? { policyLocked: true } : {},
+      ...this.policyLockedMessage === undefined ? {} : { policyLockedMessage: this.policyLockedMessage },
     }
   }
 
@@ -251,13 +285,19 @@ export class SettingsFormModel<T> {
    * @returns the draft text, whether a save would leave an override, and whether it is invalid.
    */
   field(field: string): SettingsFieldState {
+    const locked = this.isLocked(field)
     const staged = this.staged.get(field)
     if (this.secretSpecs.has(field)) {
-      return { text: staged?.text ?? '', overridden: false, invalid: false }
+      return { text: locked ? '' : (staged?.text ?? ''), overridden: false, invalid: false, ...locked ? { locked: true } : {} }
     }
     const spec = this.spec(field)
-    if (staged === undefined) {
-      return { text: spec.format(this.sectionValue(field)), overridden: this.stored(field), invalid: false }
+    if (locked || staged === undefined) {
+      return {
+        text: spec.format(this.sectionValue(field)),
+        overridden: this.stored(field),
+        invalid: false,
+        ...locked ? { locked: true } : {},
+      }
     }
     const write = staged.clear ? { kind: 'clear' as const } : spec.parse(staged.text)
     return {
@@ -279,10 +319,12 @@ export class SettingsFormModel<T> {
       },
       save: () => { void this.save() },
       discard: () => {
-        if (this.staged.size === 0 && !this.failed) return
+        if (this.staged.size === 0 && !this.failed && !this.policyLocked) return
         this.staged.clear()
         this.baseline = undefined
         this.failed = false
+        this.policyLocked = false
+        this.policyLockedMessage = undefined
         this.publish()
       },
     }
@@ -299,15 +341,29 @@ export class SettingsFormModel<T> {
    */
   async save(): Promise<void> {
     const plan = this.plan()
-    if (!plan.length || this.saving || !this.scope.getSnapshot().writable
+    if (!plan.length || this.saving || !this.scope.getSnapshot().writable || this.shell().allLocked === true
       || plan.some(item => item.run === undefined && item.op === undefined)) return
     this.saving = true
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.publish()
     try {
       const ops = plan.flatMap(item => item.op === undefined ? [] : [item.op])
       let landed = !ops.length || await this.scope.mutate(ops, this.baseline?.revision)
-      if (!landed) { this.failed = true; return }
+      if (!landed) {
+        const lockedError = this.scope.getSnapshot().policyLockedError
+        if (typeof lockedError === 'string' && lockedError.length > 0) {
+          this.policyLocked = true
+          this.policyLockedMessage = lockedError
+          if (this.dropLockedDrafts() === 0) {
+            for (const item of plan) this.staged.delete(item.field)
+            if (this.staged.size === 0) this.baseline = undefined
+          }
+        }
+        this.failed = true
+        return
+      }
       for (const item of plan) if (item.run) landed = await item.run() && landed
       if (landed) { this.staged.clear(); this.baseline = undefined }
       this.failed = !landed
@@ -331,6 +387,7 @@ export class SettingsFormModel<T> {
   private plan(): PlannedWrite[] {
     const plan: PlannedWrite[] = []
     for (const [field, staged] of this.staged) {
+      if (this.isLocked(field)) continue
       const secret = this.secretSpecs.get(field)
       if (secret !== undefined) {
         const value = staged.text.trim()
@@ -352,10 +409,45 @@ export class SettingsFormModel<T> {
   }
 
   private stage(field: string, edit: StagedEdit): void {
+    if (this.isLocked(field)) return
     this.baseline ??= this.scope.getSnapshot()
     this.staged.set(field, edit)
     this.failed = false
+    this.policyLocked = false
+    this.policyLockedMessage = undefined
     this.publish()
+  }
+
+  private dropLockedDrafts(): number {
+    let removed = 0
+    for (const key of this.staged.keys()) {
+      if (this.isLocked(key)) {
+        this.staged.delete(key)
+        removed += 1
+      }
+    }
+    if (removed > 0 && this.staged.size === 0) this.baseline = undefined
+    return removed
+  }
+
+  private syncPolicyError(snapshot: SettingsFormScopeSnapshot<T>): void {
+    const raw = snapshot.policyLockedError
+    const next = typeof raw === 'string' && raw.length > 0 ? raw : undefined
+    if (next === this.lastScopePolicyError) return
+    this.lastScopePolicyError = next
+    this.policyLocked = next !== undefined
+    this.policyLockedMessage = next
+  }
+
+  private isLocked(field: string): boolean {
+    const locked = this.snapshotOf().lockedFields
+    if (locked === undefined) return false
+    if (Object.hasOwn(locked, field)) return true
+    const parts = field.split('.')
+    for (let i = 1; i < parts.length; i += 1) {
+      if (Object.hasOwn(locked, parts.slice(0, i).join('.'))) return true
+    }
+    return false
   }
 
   private spec(field: string): SettingsFieldSpec {

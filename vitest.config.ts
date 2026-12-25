@@ -266,7 +266,14 @@ const generatedRemoteAliases = {
     '@deepseek-ai/dsh-frame-forwarding/remote': fileURLToPath(new URL('./packages/shared-texture/frame-forwarding/tests/generated-remote-stub.ts', import.meta.url)),
   },
 }
-const testingAliases = { ...claudeCodeTestingAliases, ...generatedRemoteAliases }
+// Prebuilt vendor browser bundles register through window.__ModuleLoader__.load rather than static ESM exports.
+// This stub is used only for Vitest in-process assembly; real browsers and Playwright E2E use exports["./client"] (./lib/client.js).
+const prebuiltVendorAliases = {
+  '@deepseek-ai/enterprise-style/client': fileURLToPath(
+    new URL('./vendor/enterprise-style/lib/client.vitest-stub.js', import.meta.url),
+  ),
+}
+const testingAliases = { ...claudeCodeTestingAliases, ...generatedRemoteAliases, ...prebuiltVendorAliases }
 const testPlugins = () => [
   pathsPlugin(),
   standardDecoratorPlugin(),

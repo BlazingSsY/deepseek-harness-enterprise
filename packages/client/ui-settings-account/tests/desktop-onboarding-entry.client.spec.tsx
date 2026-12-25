@@ -184,17 +184,17 @@ it.each([false, true])('covers the workspace until initial onboarding eligibilit
   if (!done) expect(screen.getByRole('button', { name: zh.onboardingStart })).toBeTruthy()
 })
 
-it('keeps one document portal from loading to the first step, whose mount effects reach its page', () => {
+it('keeps one body-portaled overlay from loading to the first step, whose mount effects reach its page', () => {
   const view = mount(false, true)
-  const layer = screen.getByRole('status').closest('[data-document-portal]')
+  const layer = screen.getByRole('status').closest('[data-onboarding-overlay]')
   expect(layer?.parentElement).toBe(document.body)
   view.resolve()
   const heading = screen.getByRole('heading', { name: `${zh.onboardingWelcome} ${zh.onboardingBrand}` })
-  expect(heading.closest('[data-document-portal]')).toBe(layer)
+  expect(heading.closest('[data-onboarding-overlay]')).toBe(layer)
   expect(document.activeElement).toBe(heading)
   view.finish()
   act(() => { vi.advanceTimersByTime(180) })
-  expect(document.querySelector('body > [data-document-portal]')).toBeNull()
+  expect(document.querySelector('body > [data-onboarding-overlay]')).toBeNull()
 })
 
 it('withholds notices through loading, completion confirmation, and the exit animation', () => {

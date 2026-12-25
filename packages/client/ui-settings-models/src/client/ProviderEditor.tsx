@@ -41,7 +41,7 @@ import { FoldSection } from './FoldSection.tsx'
 import { ModelListEditor } from './ModelListEditor.tsx'
 import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
 import type { ReasoningEffortsFailure } from './ModelReasoningEfforts.tsx'
-import { deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
+import { deriveKeyRef, isHttpsUrl, protocolChoices, reasoningLevelChoices } from './store.ts'
 import { useInvalidFocus } from './useInvalidFocus.ts'
 import { protocolLabel } from './protocol-label.ts'
 import { protocolNeedsKey, protocolReasoningLevels } from './protocol-rules.ts'
@@ -246,6 +246,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const disabled = props.readOnly || busy
   const adapterNs = props.adapterNs ?? namespace.ns
   const layout = layoutOf(adapterNs)
+  const customRouteDeclared = layout === 'pi-ai' && props.declared === true
   const keyRef = refFor(schema, namespace, settingsPath, props.provider)
   // The same schema read the create card makes, so the choices offered here
   // and there cannot drift apart: both come from the adapter's own `Config`.
@@ -269,6 +270,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     setDraft(current => value === undefined
       ? schema.deletePath(current, [key])
       : schema.setPath(current, [key], value))
+  }
+  const setBooleanField = (key: string, next: boolean): void => {
+    setDraft(current => schema.setPath(current, [key], next))
   }
   const clearsDerivedRef = keyRemoval !== undefined && layout === 'pi-ai'
     && props.nativeAuth !== undefined && stringAt(draft, 'apiKeyEnv') === deriveKeyRef(props.provider)
@@ -322,6 +326,23 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const keyRequirementQuiet = protocolKeyMissing && !refused.keyMissing
   // An edited-but-unsaved endpoint, and a key typed but not yet stored.
   const probeBaseURL = stringAt(draft, 'baseURL') ?? stringAt(fallback, 'baseURL')
+  const httpsBaseUrl = isHttpsUrl(probeBaseURL ?? '')
+  const storedTlsInsecureSkipVerify = schema.getPath(fallback, ['tlsInsecureSkipVerify']) === true
+  const draftTls = schema.getPath(draft, ['tlsInsecureSkipVerify'])
+  const tlsInsecureSkipVerify = typeof draftTls === 'boolean' ? draftTls : storedTlsInsecureSkipVerify
+  const tlsEnabled = httpsBaseUrl && tlsInsecureSkipVerify
+  const setBaseURL = (next: string | undefined): void => {
+    const value = next === undefined || next.trim().length === 0 ? undefined : next
+    setDraft((current) => {
+      const updated = value === undefined
+        ? schema.deletePath(current, ['baseURL'])
+        : schema.setPath(current, ['baseURL'], value)
+      if (isHttpsUrl(value ?? '')) return updated
+      const currentTls = schema.getPath(current, ['tlsInsecureSkipVerify'])
+      const effectiveTls = typeof currentTls === 'boolean' ? currentTls : storedTlsInsecureSkipVerify
+      return effectiveTls ? schema.setPath(updated, ['tlsInsecureSkipVerify'], false) : updated
+    })
+  }
   const probe = {
     settingsNs: adapterNs,
     // Naming the route lets an adapter that already describes it answer from
@@ -330,6 +351,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     ...probeBaseURL === undefined ? {} : { baseURL: probeBaseURL },
     ...probeApi === undefined ? {} : { api: probeApi },
     ...keyValue.length === 0 ? {} : { apiKey: keyValue },
+    ...customRouteDeclared && (tlsEnabled || storedTlsInsecureSkipVerify)
+      ? { tlsInsecureSkipVerify: tlsEnabled }
+      : {},
   }
   /**
    * The write for this card, or a failure message. Every edit travels as
@@ -433,10 +457,11 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   const detectedVisibleRef = detectedRef === undefined || !visibleRefs.includes(detectedRef) ? undefined : detectedRef
   const missingRefs = checkedRefs.length > 0 && checkedRefs.every(([, info]) => info?.configured === false)
   const savedCredential = detected?.[1]?.source === 'file' && detectedVisibleRef !== undefined
+  const optionalCustomCredential = customRouteDeclared && detectedRef === undefined && missingRefs && !protocolNeedsKeyHere
   // No hint accompanies a saved key, a typed draft, or a staged removal: `credentials.describe` reports
   // only the source in effect, so the environment status behind the saved key is unknown until Apply.
   // The hint reports the environment fallback, or a removal that completed before its settings write failed.
-  const credentialHint = props.credentialRequired === true || keyText.length > 0
+  const credentialHint = props.credentialRequired === true || keyText.length > 0 || optionalCustomCredential
     ? undefined
     : keyRemoval !== undefined ? keyRemoval.removed === true ? t('keyRemoveApplied') : undefined
       : keyHint === undefined || savedCredential ? undefined
@@ -454,7 +479,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
   // A provider with no native key authentication has no key for this field to store.
   const keylessNativeAuth = nativeAuth?.env.length === 0 && nativeAuth.oauth
   const keyPlaceholder = keyHint === undefined || props.credentialRequired === true
-    ? t('keyPlaceholder')
+    ? t(customRouteDeclared && !protocolNeedsKeyHere && keyHint === undefined ? 'keyPlaceholderOptional' : 'keyPlaceholder')
     : t('keyPlaceholderFallback').replace('{hint}', () => keyHint)
 
   const changeKey = useCallback((event: ChangeEvent<HTMLInputElement>): void => {
@@ -560,7 +585,11 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
               disabled={disabled || keyRemoval?.removed === true}
               onChange={changeKey}
             />
-            {credentialHint !== undefined && <p id={`${props.provider}-credential-hint`} className={styles[keyRemoval !== undefined || missingRefs ? 'notice' : detectedRef === undefined ? 'advancedHint' : 'savedNotice']}>{credentialHint}</p>}
+            {credentialHint !== undefined
+              ? <p id={`${props.provider}-credential-hint`} className={styles[keyRemoval !== undefined || missingRefs ? 'notice' : detectedRef === undefined ? 'advancedHint' : 'savedNotice']}>{credentialHint}</p>
+              : customRouteDeclared && !protocolNeedsKeyHere && keyValue.length === 0 && detectedRef === undefined && props.credentialRequired !== true
+                ? <p className={styles['advancedHint']}>{t('keyOptionalHint')}</p>
+                : null}
             {/* A key the protocol requires is a requirement still to meet, and a fault once a save was refused for it. */}
             {shownKeyFailure !== undefined
               && <p className={styles[keyRequirementQuiet ? 'advancedHint' : 'error']}>{t(shownKeyFailure)}</p>}
@@ -636,7 +665,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                     aria-label={t('baseUrl')}
                     disabled={disabled}
                     onChange={(event) => {
-                      setField('baseURL', event.target.value === '' ? undefined : event.target.value)
+                      setBaseURL(event.target.value === '' ? undefined : event.target.value)
                     }}
                   />
                   {endpointHint === undefined ? null : <span id={`${props.provider}-endpoint-hint`} className={styles['advancedHint']}>{endpointHint}</span>}
@@ -663,6 +692,24 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                         {probeApi === undefined ? <option value="">{t('customApiUnset')}</option> : null}
                         {protocols.map(choice => <option key={choice} value={choice}>{protocolLabel(t, choice)}</option>)}
                       </select>
+                    </div>
+                  )
+                  : null}
+                {ownsIdentity
+                  ? (
+                    <div className={styles['field']}>
+                      <label className={styles['checkboxLabel']}>
+                        <input
+                          type="checkbox"
+                          checked={tlsEnabled}
+                          disabled={disabled || !httpsBaseUrl}
+                          onChange={(event) => { setBooleanField('tlsInsecureSkipVerify', event.target.checked) }}
+                        />
+                        <span>{t('tlsInsecureSkipVerify')}</span>
+                      </label>
+                      {httpsBaseUrl
+                        ? tlsEnabled ? <p className={styles['notice']}>{t('tlsInsecureSkipVerifyHint')}</p> : null
+                        : <p className={styles['advancedHint']}>{t('tlsInsecureSkipVerifyHttpsOnly')}</p>}
                     </div>
                   )
                   : null}

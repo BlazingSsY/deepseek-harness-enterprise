@@ -218,6 +218,14 @@
   border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
+@supports not selector(:nth-child(1 of *)) {
+  .section + .section {
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 0.5px solid var(--dsw-alias-border-l2);
+  }
+}
+
 /* Title row: clicking anywhere outside the drag handle or trailing action
    buttons collapses/expands the section; dragging starts only on `.grip`. */
 .head {
@@ -348,6 +356,15 @@
   --section-grip-opacity: 1;
   --section-grip-pointer-events: auto;
   --section-trailing-visibility: hidden;
+}
+
+@supports not selector(:nth-child(1 of *)) {
+  .section:has(> .head > .grip) + .section:has(> .head > .grip) {
+    --section-grip-cursor: grab;
+    --section-grip-opacity: 1;
+    --section-grip-pointer-events: auto;
+    --section-trailing-visibility: hidden;
+  }
 }
 
 /* Secondary ink at medium weight: apart from the primary rows below and the tertiary counts beside it. */

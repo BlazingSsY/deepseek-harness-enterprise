@@ -299,6 +299,8 @@ export function TaskMenu({ open, anchor, items = [], selectedId, onSelect, onClo
       ref={listRef}
       className={clsx(css.list, listClassName, css.scrollable, portal && css.portal, align === 'end' && css.alignEnd)}
       style={portal ? { positionAnchor: anchorName } : undefined}
+      data-c108-anchor-target={portal ? anchorName : undefined}
+      data-c108-placement={portal ? 'top-end' : undefined}
       role="menu"
       // React portals bubble synthetic events through the React tree: without
       // this stop, an item click re-fires an owner handler above the anchor.
@@ -320,7 +322,7 @@ export function TaskMenu({ open, anchor, items = [], selectedId, onSelect, onClo
   )
 
   return (
-    <span ref={rootRef} style={{ anchorName }} className={clsx(css.root, className)}>
+    <span ref={rootRef} style={{ anchorName }} data-c108-anchor={anchorName} className={clsx(css.root, className)}>
       {anchor}
       {portal ? (list !== false && createPortal(list, document.body)) : list}
     </span>

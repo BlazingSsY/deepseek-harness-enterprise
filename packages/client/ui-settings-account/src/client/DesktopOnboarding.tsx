@@ -53,7 +53,10 @@ export function DesktopOnboarding({
     })
     return () => { animation.cancel() }
   }, [targetStep, step, state.visible])
-  useEffect(() => { heading.current?.focus() }, [step])
+  const ready = state.visible && state.status !== 'loading'
+  useEffect(() => {
+    if (ready) heading.current?.focus()
+  }, [step, ready])
   const pageName = onboardingPages[step]
   const shownPage = useRef<string | null>(null)
   useEffect(() => {
@@ -123,9 +126,11 @@ export function DesktopOnboarding({
   const laterCredit = useCallback((): void => { click('later'); later() }, [click, later])
   const continueFromPurpose = useCallback((): void => { click('next'); purposeNext() }, [click, purposeNext])
   const finishFromProcess = useCallback((): void => { click('next'); void complete('completed') }, [click, complete])
-  if (state.visible && state.status === 'loading') return <OnboardingSurface>
-    <div className={css.loading} role="status">{t('onboardingLoading')}</div>
-  </OnboardingSurface>
+  if (state.visible && state.status === 'loading') return <>
+    <OnboardingSurface>
+      <div className={css.loading} role="status">{t('onboardingLoading')}</div>
+    </OnboardingSurface>
+  </>
   if (!state.visible || pageName === undefined) return null
   return <>
     <OnboardingSurface exiting={exiting}>

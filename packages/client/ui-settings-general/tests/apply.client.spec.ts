@@ -1,28 +1,26 @@
 // @vitest-environment jsdom
 /**
- * Ownerless-copy registrations inside the assembled web client: the five
- * seats, the `settings` dictionaries, the locale-following nav label, the
- * loopback-only document action over the real settings mirror, and recovery
- * across Loader rebuilds of the declaring chain.
+ * Ownerless-copy registrations inside the assembled web client: the shell
+ * seats, the `settings` dictionaries, the locale-following nav label, and
+ * recovery across Loader rebuilds of the declaring chain.
  */
 import { describe, expect, onTestFinished, vi } from 'vitest'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import type { SettingsNamespaceView } from '@deepseek-ai/dsh-settings/types'
+import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { graphFromRoster } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/roster.ts'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { LOCALE_SETTINGS_NAMESPACE, LocaleSettingsSchema } from '@deepseek-ai/dsh-client-locale/src/locale-settings.ts'
+import {
+  DEVELOPER_TOOLS_NAMESPACE, DeveloperToolsSettingsSchema,
+} from '@deepseek-ai/dsh-client-ui-settings/src/developer-tools-settings.ts'
 import { inject } from '../src/client/index.ts'
 import type { DeveloperToolsRowInjected } from '../src/client/DeveloperToolsRow.tsx'
 import { HostReleasePrompt, type HostReleasePromptInjected } from '../src/client/HostReleasePrompt.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from '../src/client/chrome.tsx'
-import type { CurrentVersionRowInjected } from '../src/client/CurrentVersionRow.tsx'
-import type { DesktopChannelRowInjected, DesktopChannelToastInjected } from '../src/client/DesktopChannelRow.tsx'
-import type { DesktopChannelBridge } from '../src/types.ts'
 import { GeneralSection } from '../src/client/GeneralSection.tsx'
-import { SettingsDocumentAction } from '../src/client/SettingsDocumentAction.tsx'
-import type { SettingsDocumentActionInjected } from '../src/client/SettingsDocumentAction.tsx'
 
 const SELF = '@deepseek-ai/dsh-client-ui-settings-general'
 const SIDEBAR = '@deepseek-ai/dsh-client-ui-sidebar'
@@ -32,11 +30,10 @@ const COLD_BOOT_TIMEOUT_MS = 60_000
 /** Dictionary namespace this plugin owns; every seat it fills declares it. */
 const NS = 'settings'
 
-/** The seats this plugin fills for a loopback browser (slot name → expected component). */
+/** The seats this plugin fills (slot name → expected component). */
 const SEATS = [
   ['settings.trigger', TriggerContent],
   ['settings.header', HeaderContent],
-  ['settings.action', SettingsDocumentAction],
   ['settings.close', CloseLabel],
   ['settings.section', GeneralSection],
 ] as const
@@ -54,9 +51,26 @@ function localeView(preference: string, revision = 0): SettingsNamespaceView {
   }
 }
 
-async function client(mock: RemoteMock, start: () => Promise<TestClient>, hasDocument = false) {
+/** One Host view of the developer-tools preference, including optional field locks. */
+function uiSettingsView(
+  enabled: boolean,
+  lockedFields?: SettingsNamespaceView['lockedFields'],
+  revision = 0,
+): SettingsNamespaceView {
+  return {
+    ns: DEVELOPER_TOOLS_NAMESPACE,
+    schema: JSON.parse(JSON.stringify(DeveloperToolsSettingsSchema.toJSON())) as SettingsNamespaceView['schema'],
+    value: { enabled },
+    autoGenerate: true, applies: 'live',
+    secrets: [],
+    revision,
+    ...(lockedFields === undefined ? {} : { lockedFields }),
+  }
+}
+
+async function client(mock: RemoteMock, start: () => Promise<TestClient>) {
   const settings = mock.remote.settings
-  settings.describe.mockResolvedValue(ok({ writable: true, hasDocument, namespaces: [localeView('zh')] }))
+  settings.describe.mockResolvedValue(ok({ writable: true, hasDocument: false, namespaces: [localeView('zh')] }))
   const c = await start()
   // The locale adopts the Host preference once the describe mirror holds the document.
   await c.ctx.configForms.describe().ensure()
@@ -81,11 +95,6 @@ function developerToolsRowOf(c: TestClient): DeveloperToolsRowInjected {
   return (developerRow.inject as unknown as () => DeveloperToolsRowInjected)()
 }
 
-function actionInjectedOf(c: TestClient): SettingsDocumentActionInjected {
-  const entry = ownEntries(c, 'settings.action')[0]!
-  return (entry.inject as unknown as () => SettingsDocumentActionInjected)()
-}
-
 function expectSeated(c: TestClient): void {
   for (const [name, component] of SEATS) {
     expect(ownEntries(c, name).map(entry => entry.component)).toEqual([component])
@@ -99,10 +108,10 @@ function setPageUrl(url: string): void {
 
 describe('ui-settings-general apply', () => {
   it('declares the services it uses', () => {
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
   })
 
-  it('fills the five seats of the shell it declares, with the locale-following General label', async ({ mock, start }) => {
+  it('fills the shell seats it declares, with the locale-following General label', async ({ mock, start }) => {
     const { c } = await client(mock, start)
     expect(c.ctx.locale.getSnapshot().active).toBe('zh')
     expectSeated(c)
@@ -116,7 +125,7 @@ describe('ui-settings-general apply', () => {
     expect(c.ctx.slots.entries('settings.general.group.display.item').filter(row => row.locale === NS).map(row => row.options.id)).toEqual(['developer-tools'])
     const updatesRows = c.ctx.slots.entries('settings.general.group.updates.item').filter(row => row.locale === NS)
     expect(updatesRows.map(row => row.options.id)).toEqual(['current-version'])
-    expect(updatesRows[0]!.inject!().unlock).toBeUndefined()
+    expect((updatesRows[0]!.inject!() as { unlock?: unknown }).unlock).toBeUndefined()
     expect(c.ctx.slots.entries('settings.onboarding').filter(row => row.locale === NS)).toEqual([])
     const developer = developerToolsRowOf(c)
     expect(developer.hooks.developerTools).toBe(c.ctx.configForms.developerTools.enabled)
@@ -124,9 +133,6 @@ describe('ui-settings-general apply', () => {
     const setEnabled = vi.spyOn(c.ctx.configForms.developerTools, 'setEnabled').mockResolvedValue(undefined)
     await developer.setEnabled(true)
     expect(setEnabled).toHaveBeenCalledExactlyOnceWith(true)
-    const { controller, hooks } = actionInjectedOf(c)
-    expect(controller.store.getSnapshot().status).toBe('idle')
-    expect(hooks.snapshot).toBe(controller.store)
     // Copy rides the standard locale seat: every row this plugin seats declares the namespace.
     for (const [name, component] of SEATS) {
       expect(c.ctx.slots.entries(name).find(row => row.component === component)!.locale).toBe(NS)
@@ -219,47 +225,9 @@ describe('ui-settings-general apply', () => {
     }
   })
 
-  it('removes the Desktop channel row and shell subscription when its plugin unloads', async ({ mock, start }) => {
-    const unsubscribe = vi.fn()
-    let state = { channel: 'stable' as 'nightly' | 'stable' | 'develop', unlocked: false, changing: false }
-    const save = vi.fn(async (channel: 'nightly' | 'stable' | 'develop') => {
-      state = { ...state, channel, unlocked: true }
-      return { kind: 'applied' as const, state }
-    })
-    const channels: DesktopChannelBridge = { get: async () => state, set: save, unlockNightly: () => save('nightly'),
-      subscribe: () => unsubscribe }
-    const open = vi.fn(async () => {})
-    vi.stubGlobal('dshDesktop', { protocolVersion: 1, updates: { channels,
-      status: async () => ({ phase: 'idle' }), open, subscribe: () => () => {} } })
-    onTestFinished(() => { vi.unstubAllGlobals() })
+  it('keeps Desktop channel rows unregistered in enterprise builds', async ({ mock, start }) => {
     const { c } = await client(mock, start)
-    const versionRow = c.ctx.slots.entries('settings.general.group.updates.item').find(row => row.options.id === 'current-version')!
-    const versionInjected = versionRow.inject!()
-    const versionHooks = versionInjected.hooks as CurrentVersionRowInjected['hooks']
-    const unlock = versionInjected.unlock as CurrentVersionRowInjected['unlock']
-    expect(versionHooks.channel).toBeDefined()
-    expect(unlock).toBeDefined()
-    await unlock!()
-    expect(save).toHaveBeenCalledWith('nightly')
-    const row = c.ctx.slots.entries('settings.general.group.updates.item').find(row => row.options.id === 'desktop-update-channel')!
-    expect(row.options.order).toBe(100)
-    expect(c.ctx.slots.entries('shell.overlay').some(entry => entry.options.id === 'desktop-channel-toast')).toBe(true)
-    const select = row.inject!().select as DesktopChannelRowInjected['select']
-    await select('stable')
-    expect(save).toHaveBeenCalledWith('stable')
-    const toast = c.ctx.slots.entries('shell.overlay').find(entry => entry.options.id === 'desktop-channel-toast')!
-    const injected = toast.inject!()
-    const hooks = injected.hooks as DesktopChannelToastInjected['hooks']
-    const dismiss = injected.dismiss as DesktopChannelToastInjected['dismiss']
-    const openConfiguration = injected.openConfiguration as DesktopChannelToastInjected['openConfiguration']
-    openConfiguration()
-    expect(open).toHaveBeenCalledOnce()
-    expect(hooks.channel.getSnapshot().notice?.outcome).toBe('applied')
-    dismiss(2)
-    expect(hooks.channel.getSnapshot().notice).toBeUndefined()
-    await c.unload(SELF)
-    await c.flush()
-    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(c.ctx.slots.entries('settings.general.group.updates.item').find(row => row.options.id === 'desktop-update-channel')).toBeUndefined()
     expect(c.ctx.slots.entries('shell.overlay').some(entry => entry.options.id === 'desktop-channel-toast')).toBe(false)
   })
 
@@ -291,30 +259,14 @@ describe('ui-settings-general apply', () => {
     })
   })
 
-  it('reads availability from the shared mirror and follows its reconnect refresh', async ({ mock, start }) => {
-    const { c } = await client(mock, start, true)
-    const { controller } = actionInjectedOf(c)
-    // Boot reads the document twice: the mirror's own `ensure` at apply, then
-    // the `connection/reset` of the first connection. The action's load adds none.
-    expect(c.mock.log.calls('settings/describe')).toHaveLength(2)
-    await controller.load()
-    expect(c.mock.log.calls('settings/describe')).toHaveLength(2)
-    expect(controller.store.getSnapshot().status).toBe('ready')
-    c.connection.reconnect()
-    await c.mock.streams.opened('$events', 2)
-    await vi.waitFor(() => { expect(c.mock.log.calls('settings/describe')).toHaveLength(3) })
-  })
-
-  it('keeps Host preferences off-loopback and withholds only the native document action', async ({ mock, start }) => {
+  it('keeps Host preferences off-loopback without a settings action contribution', async ({ mock, start }) => {
     const loopbackUrl = location.href
     setPageUrl('http://198.51.100.7:3000/')
     onTestFinished(() => { setPageUrl(loopbackUrl) })
     const { c, settings } = await client(mock, start)
     expect(c.connection.isLoopback).toBe(false)
-    // The stored Host locale applies off-loopback; only the native document
-    // action stays loopback-only.
     expect(c.ctx.locale.getSnapshot().active).toBe('zh')
-    expect(ownEntries(c, 'settings.action')).toEqual([])
+    expect(c.ctx.slots.entries('settings.action').filter(entry => entry.locale === NS)).toEqual([])
     const english = localeView('en', 1)
     settings.mutate.mockResolvedValueOnce(ok(english))
     c.ctx.locale.setLocale('en')
@@ -407,12 +359,12 @@ describe('ui-settings-general apply', () => {
     const overlay = () => c.ctx.slots.entries('shell.overlay').find(row => row.options.id === 'host-release-change')
     expect(overlay()?.component).toBe(HostReleasePrompt)
     expect(overlay()?.locale).toBe(NS)
-    const face = overlay()!.inject!()
+    const face = overlay()!.inject!() as Record<string, unknown>
     const { dismissRelease, reloadPage, hooks } = face
     if (typeof dismissRelease !== 'function' || typeof reloadPage !== 'function' || typeof hooks !== 'object' || hooks === null) {
       throw new TypeError('host-release-change inject face is incomplete')
     }
-    const injected = { dismissRelease, reloadPage, hooks } as HostReleasePromptInjected
+    const injected = { dismissRelease, reloadPage, hooks } as unknown as HostReleasePromptInjected
     expect(injected.hooks.releaseChange).toBe(c.ctx.modules.entries.releaseChange)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const release = { version: '2.0.0' }
@@ -429,5 +381,67 @@ describe('ui-settings-general apply', () => {
     await c.unload(SELF)
     await c.flush()
     expect(overlay()).toBeUndefined()
+  })
+
+  it('tracks ui-settings.enabled locks and policyLockedError across document updates and rejected writes', async ({ mock, start }) => {
+    const settings = mock.remote.settings
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(false, undefined, 0)],
+    }))
+    const c = await start()
+    await c.ctx.configForms.describe().ensure()
+
+    const row = developerToolsRowOf(c)
+    const lockListener = vi.fn()
+    const errorListener = vi.fn()
+    onTestFinished(row.locked!.subscribe(lockListener))
+    onTestFinished(row.policyLockedError!.subscribe(errorListener))
+
+    expect(row.locked?.getSnapshot()).toBe(false)
+    expect(row.policyLockedError?.getSnapshot()).toBeNull()
+
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(true, undefined, 1)],
+    }))
+    await c.mock.streams.opened('$events', 1)
+    c.mock.streams.push('$events', {
+      type: 'emit', event: 'settings/document-updated', args: [DEVELOPER_TOOLS_NAMESPACE, 1],
+    })
+    await vi.waitFor(() => { expect(row.hooks.developerTools.getSnapshot()).toBe(true) })
+    expect(lockListener).not.toHaveBeenCalled()
+    expect(errorListener).not.toHaveBeenCalled()
+
+    settings.mutate.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError('settings/policy-locked', 'locked by policy', {
+        ns: DEVELOPER_TOOLS_NAMESPACE,
+        fields: ['enabled'],
+        reason: 'policy-locked',
+        source: 'override',
+      }),
+    })
+    settings.describe.mockResolvedValue(ok({
+      writable: true,
+      hasDocument: true,
+      namespaces: [localeView('zh'), uiSettingsView(true, { enabled: { value: true, source: 'embedded' } }, 2)],
+    }))
+
+    await expect(row.setEnabled(false)).rejects.toThrow('Developer tools preference was not saved')
+    expect(row.locked?.getSnapshot()).toBe(true)
+    expect(typeof row.policyLockedError?.getSnapshot()).toBe('string')
+    expect(row.policyLockedError?.getSnapshot()?.length).toBeGreaterThan(0)
+    expect(lockListener).toHaveBeenCalledOnce()
+    expect(errorListener).toHaveBeenCalledOnce()
+
+    settings.describe.mockResolvedValue(ok({
+      writable: true, hasDocument: true, namespaces: [localeView('zh'), uiSettingsView(true, undefined, 3)],
+    }))
+    c.mock.streams.push('$events', {
+      type: 'emit', event: 'settings/document-updated', args: [DEVELOPER_TOOLS_NAMESPACE, 3],
+    })
+    await vi.waitFor(() => { expect(row.locked?.getSnapshot()).toBe(false) })
+    settings.mutate.mockResolvedValueOnce(ok(uiSettingsView(false, undefined, 4)))
+    await row.setEnabled(false)
+    expect(row.policyLockedError?.getSnapshot()).toBeNull()
   })
 })

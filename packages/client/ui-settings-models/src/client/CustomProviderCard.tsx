@@ -35,7 +35,7 @@ import { validateDeepSeekModels } from './DeepSeekModelsEditor.tsx'
 import { ModelListEditor } from './ModelListEditor.tsx'
 import type { ModelDraft } from './ModelListEditor.tsx'
 import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
-import { deriveKeyRef } from './store.ts'
+import { deriveKeyRef, isHttpsUrl } from './store.ts'
 import { useInvalidFocus } from './useInvalidFocus.ts'
 import { protocolLabel } from './protocol-label.ts'
 import { protocolNeedsKey, protocolReasoningLevels } from './protocol-rules.ts'
@@ -121,6 +121,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const [baseURL, setBaseURL] = useState('')
   const [protocol, setProtocol] = useState(protocols[0] ?? '')
   const [keyDraft, setKeyDraft] = useState('')
+  const [tlsInsecureSkipVerify, setTlsInsecureSkipVerify] = useState(false)
   const [models, setModels] = useState<readonly ModelDraft[]>([])
   const [busy, setBusy] = useState(false)
   const [listBusy, setListBusy] = useState(false)
@@ -143,6 +144,8 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const routeTaken = taken.includes(route)
   const normalizedBaseURL = baseURL.trim()
   const baseUrlInvalid = baseURL.length > 0 && !isHttpUrl(normalizedBaseURL)
+  const httpsBaseUrl = isHttpsUrl(normalizedBaseURL)
+  const tlsEnabled = httpsBaseUrl && tlsInsecureSkipVerify
   // Rows are checked by the same per-row validator the editor cards use, so a
   // bad row is named by its position here too. Capacities have route-level
   // fallbacks; what a route cannot default is at least one model. Every row of
@@ -181,6 +184,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         // key left blank keeps its provider-native auth path (a credential
         // chain, ADC) instead of resolving a reference nothing ever sets.
         ...storesKey ? { apiKeyEnv: keyRef } : {},
+        ...tlsEnabled ? { tlsInsecureSkipVerify: true } : {},
         api: protocol,
         baseURL: normalizedBaseURL,
         models: models.map(model => ({ ...model })),
@@ -297,7 +301,10 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
             aria-label={t('baseUrl')}
             aria-invalid={baseUrlInvalid || reported('baseURL')}
             disabled={profileDisabled}
-            onChange={(event) => { setBaseURL(event.target.value) }}
+            onChange={(event) => {
+              setBaseURL(event.target.value)
+              if (!isHttpsUrl(event.target.value.trim())) setTlsInsecureSkipVerify(false)
+            }}
           />
           {baseUrlInvalid ? <p className={styles['error']}>{t('customBaseUrlInvalid')}</p> : null}
           {/* An address of spaces alone is already reported as no valid URL. */}
@@ -305,24 +312,33 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         </div>
       </div>
       <div className={styles['field']}>
+        <label className={styles['checkboxLabel']}>
+          <input
+            type="checkbox"
+            checked={tlsEnabled}
+            disabled={profileDisabled || !httpsBaseUrl}
+            onChange={(event) => { setTlsInsecureSkipVerify(event.target.checked) }}
+          />
+          <span>{t('tlsInsecureSkipVerify')}</span>
+        </label>
+        {httpsBaseUrl
+          ? tlsEnabled ? <p className={styles['notice']}>{t('tlsInsecureSkipVerifyHint')}</p> : null
+          : <p className={styles['advancedHint']}>{t('tlsInsecureSkipVerifyHttpsOnly')}</p>}
+      </div>
+      <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('keyInput')}</span>
         <ApiKeyInput
           t={t}
           value={keyDraft}
-          placeholder={t('keyPlaceholder')}
+          placeholder={t(protocolNeedsKey(protocol) ? 'keyPlaceholder' : 'keyPlaceholderOptional')}
           aria-label={t('keyInput')}
           invalid={keyFailure !== undefined && (!keyMissing || reported('key'))}
           required={protocolNeedsKey(protocol)}
           disabled={disabled}
           onChange={onKeyChange}
         />
-        {/* A create card has no stored key to keep, so the blank case says
-            what a blank field means here instead: this route may authenticate
-            through the provider's own ambient discovery or OAuth. A key the
-            protocol requires is a requirement still to meet, and a fault once
-            a create was refused for it. */}
         {keyFailure === undefined
-          ? null
+          ? <p className={styles['advancedHint']}>{t('keyOptionalHint')}</p>
           : <p className={styles[keyMissing && !reported('key') ? 'advancedHint' : 'error']}>{t(keyFailure === 'keyBlank' ? 'keyBlankNew' : keyFailure)}</p>}
       </div>
       <ModelListEditor
@@ -338,6 +354,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
           baseURL: normalizedBaseURL,
           api: protocol,
           ...keyValue.length === 0 ? {} : { apiKey: keyValue },
+          ...tlsEnabled ? { tlsInsecureSkipVerify: true } : {},
         }}
         probeBlocked={baseUrlInvalid
           ? 'customBaseUrlInvalid'

@@ -405,6 +405,15 @@
   --menu-item-leading-separator: block;
 }
 
+@supports not selector(:nth-child(1 of *)) {
+  .viewport [data-slot-item] + [data-slot-item]:has(
+    > :is(.itemWrap, [role='menuitem']):not([hidden]),
+    > :not([hidden], [role='menu']) > :is(.itemWrap, [role='menuitem']):not([hidden])
+  ) {
+    --menu-item-leading-separator: block;
+  }
+}
+
 [data-slot-item] > .itemWrap:first-child > .separator:first-child {
   display: var(--menu-item-leading-separator, none);
 }

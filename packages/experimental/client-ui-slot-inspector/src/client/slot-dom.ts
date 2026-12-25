@@ -499,6 +499,7 @@ export class SlotOverlayController {
         box.removeAttribute(TONE_ATTRIBUTE)
         box.removeAttribute(LABEL_ATTRIBUTE)
         styleOfBox(box)?.removeProperty(ANCHOR_PROPERTY)
+        box.removeAttribute('data-c108-anchor')
         this.anchorNames.delete(box)
         this.marked.delete(box)
         continue
@@ -509,6 +510,7 @@ export class SlotOverlayController {
         const name = `--slot-inspector-box-${this.anchorSequence}`
         this.anchorNames.set(box, name)
         styleOfBox(box)?.setProperty(ANCHOR_PROPERTY, name)
+        box.setAttribute('data-c108-anchor', name)
       }
       box.setAttribute(KIND_ATTRIBUTE, primary.kind)
       if (boxes?.tone === undefined) box.removeAttribute(TONE_ATTRIBUTE)

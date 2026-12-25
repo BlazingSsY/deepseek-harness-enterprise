@@ -1,0 +1,32 @@
+/* Top-row layout for the confidentiality banner and the trailing frame seat.
+   The seat reserves inline space in the row so the centered warning never runs
+   under the controls, and stays below the Windows/Linux caption when present. */
+.bannerRow {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  padding-inline-end: 52px;
+}
+
+.bannerRow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.trailingSeat {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  transform: translateY(-50%);
+  -webkit-app-region: no-drag;
+  pointer-events: none;
+}
+
+.trailingSeat > * {
+  pointer-events: auto;
+}

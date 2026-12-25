@@ -5,7 +5,7 @@ import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-c
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { allowAllAccess, bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GeneralSectionComponentProps } from '../src/client/GeneralSection.tsx'
 import { GeneralSection } from '../src/client/GeneralSection.tsx'
 import {
@@ -13,35 +13,30 @@ import {
 } from '../src/client/GeneralGroup.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from '../src/client/chrome.tsx'
 import type { TriggerContentProps } from '../src/client/chrome.tsx'
-import { SettingsDocumentAction } from '../src/client/SettingsDocumentAction.tsx'
 import { DesktopChannelRow, DesktopChannelToast } from '../src/client/DesktopChannelRow.tsx'
 import { DesktopChannelSource } from '../src/client/desktop-channel-source.ts'
 import type { DesktopChannelChangeResult, DesktopChannelState } from '../src/types.ts'
+import { en, zh } from '../src/client/locales.ts'
+import { CurrentVersionRow } from '../src/client/CurrentVersionRow.tsx'
+import { DesktopUpdateBadge } from '../src/client/DesktopUpdateIndicator.tsx'
+import { HostReleasePrompt, type HostReleasePromptProps } from '../src/client/HostReleasePrompt.tsx'
 import { DeveloperToolsRow } from '../src/client/DeveloperToolsRow.tsx'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
-import { SettingsDocumentStore } from '../src/client/settings-document-store.ts'
+import type { DesktopUpdateView } from '../src/types.ts'
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
 const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
-/** Store over a real mirror derived from the same scripted context. */
-function derivedDocumentStore(remote: object) {
-  const ctx = { remote } as never
-  return new SettingsDocumentStore(ctx, new SettingsDescribeMirror(ctx))
-}
-import { en, zh } from '../src/client/locales.ts'
-import { CurrentVersionRow } from '../src/client/CurrentVersionRow.tsx'
-import { DesktopUpdateBadge } from '../src/client/DesktopUpdateIndicator.tsx'
-import { HostReleasePrompt, type HostReleasePromptProps } from '../src/client/HostReleasePrompt.tsx'
-import type { DesktopUpdateView } from '../src/types.ts'
-
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
 // The seat's key domain is settings ∪ common; the stub answers from the
 // package dictionary and falls back to the key like the real chain.
-const t: TriggerContentProps['t'] = key => (en as Record<string, string>)[key] ?? key
+const t: TriggerContentProps['t'] = (key, params) => {
+  let text = (en as Record<string, string>)[key] ?? key
+  for (const [name, value] of Object.entries(params ?? {})) text = text.replace(`{${name}}`, String(value))
+  return text
+}
 
 // Global standard kit stubs: none of these components consume the hooks.
 const unusedHook = (() => { throw new Error('unused by settings-general components') }) as never
@@ -211,87 +206,6 @@ describe('GeneralSection', () => {
   })
 })
 
-describe('SettingsDocumentAction', () => {
-  it('appears only for a file-backed provider and requests its Host-owned document', async () => {
-    const openDocument = vi.fn(() => Promise.resolve({
-      ok: true as const, value: { opened: true as const },
-    }))
-    const controller = derivedDocumentStore({
-      settings: {
-        describe: vi.fn(() => Promise.resolve({
-          ok: true as const,
-          value: { writable: true, hasDocument: true, namespaces: [] },
-        })),
-        openSettingsDocument: openDocument,
-      },
-    })
-    render(<SettingsDocumentAction
-      {...kit}
-      t={t}
-      controller={controller}
-      useSnapshot={bindSnapshotSelector(controller.store)}
-    />)
-    const action = await screen.findByRole('button', { name: 'Open configuration file' })
-    fireEvent.click(action)
-    await waitFor(() => { expect(openDocument).toHaveBeenCalledWith() })
-  })
-
-  it('stays absent without a document and follows a mirror refresh to available', async () => {
-    const describe = vi.fn()
-      .mockResolvedValueOnce({ ok: true as const, value: { writable: true, hasDocument: false, namespaces: [] } })
-      .mockResolvedValueOnce({ ok: true as const, value: { writable: true, hasDocument: true, namespaces: [] } })
-    const ctx = { remote: { settings: { describe, openSettingsDocument: vi.fn() } } } as never
-    const mirror = new SettingsDescribeMirror(ctx)
-    const controller = new SettingsDocumentStore(ctx, mirror)
-    const first = render(<SettingsDocumentAction
-      {...kit}
-      t={t}
-      controller={controller}
-      useSnapshot={bindSnapshotSelector(controller.store)}
-    />)
-    await waitFor(() => { expect(controller.store.getSnapshot().status).toBe('unavailable') })
-    expect(screen.queryByRole('button', { name: 'Open configuration file' })).toBeNull()
-    first.unmount()
-    render(<SettingsDocumentAction
-      {...kit}
-      t={t}
-      controller={controller}
-      useSnapshot={bindSnapshotSelector(controller.store)}
-    />)
-    // A remount alone re-reads nothing; availability moves with the mirror's
-    // own refresh (a document commit or reconnect in production).
-    await waitFor(() => { expect(controller.store.getSnapshot().status).toBe('unavailable') })
-    expect(describe).toHaveBeenCalledTimes(1)
-    await mirror.load()
-    expect(await screen.findByRole('button', { name: 'Open configuration file' })).toBeTruthy()
-    expect(describe).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps the action available and reports a native-open failure', async () => {
-    const controller = derivedDocumentStore({
-      settings: {
-        describe: vi.fn(() => Promise.resolve({
-          ok: true as const,
-          value: { writable: true, hasDocument: true, namespaces: [] },
-        })),
-        openSettingsDocument: vi.fn(() => Promise.resolve({
-          ok: false as const,
-          error: new RemoteError('gateway/internal', 'xdg-open missing', {}),
-        })),
-      },
-    })
-    render(<SettingsDocumentAction
-      {...kit}
-      t={t}
-      controller={controller}
-      useSnapshot={bindSnapshotSelector(controller.store)}
-    />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Open configuration file' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('Could not open configuration file')
-    expect(screen.getByRole('button', { name: 'Open configuration file' })).toBeTruthy()
-  })
-})
-
 it('reports a failed developer-tool write and allows retry', async () => {
   const state = createSnapshotStore(false)
   const setEnabled = vi.fn().mockRejectedValueOnce(new Error('offline')).mockImplementation(async (enabled: boolean) => { state.set(enabled) })
@@ -332,47 +246,19 @@ describe('current version', () => {
     expect(view.container.textContent).toBe('')
   })
 
-  it('unlocks the nightly channel after 5 clicks and confirmation while keeping Cancel focused first', async () => {
+  it('does not open the nightly unlock dialog after 5 clicks in enterprise builds', () => {
     vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3-rc.4')
     const store = createSnapshotStore<import('../src/client/desktop-channel-source.ts').DesktopChannelSnapshot>({
       failed: false,
       state: { channel: 'stable', unlocked: false, changing: false },
     })
-    const unlock = vi.fn(async () => {
-      store.set({
-        failed: false,
-        state: { channel: 'nightly', unlocked: true, changing: false },
-      })
-    })
+    const unlock = vi.fn(async () => {})
     const useChannel = bindSnapshotSelector(store)
-    render(
-      <>
-        <DesktopChannelRow {...kit} t={t} useChannel={useChannel} select={vi.fn(async () => {})} />
-        <CurrentVersionRow {...kit} t={t} useChannel={useChannel} unlock={unlock} />
-      </>,
-    )
-    expect(screen.getByRole('group', { name: 'Update channel' })).toBeDefined()
-    const versionRow = screen.getByText(en['general.currentVersion'])
-    for (let i = 0; i < 4; i++) fireEvent.click(versionRow)
-    expect(screen.queryByRole('dialog', { name: en['desktop.channel.unlock.title'] })).toBeNull()
-
-    fireEvent.click(versionRow)
-    const modal = screen.getByRole('dialog', { name: en['desktop.channel.unlock.title'] })
-    expect(modal.textContent).toContain(en['desktop.channel.unlock.description'])
-    expect(document.activeElement?.textContent).toBe('Cancel')
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('dialog', { name: en['desktop.channel.unlock.title'] })).toBeNull()
+    render(<CurrentVersionRow {...kit} t={t} useChannel={useChannel} unlock={unlock} />)
+    const versionRow = screen.getByText('Current version: 1.2.3-rc.4')
+    for (let i = 0; i < 6; i++) fireEvent.click(versionRow)
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(unlock).not.toHaveBeenCalled()
-
-    for (let i = 0; i < 5; i++) fireEvent.click(versionRow)
-    expect(screen.getByRole('dialog', { name: en['desktop.channel.unlock.title'] })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Switch to nightly' }))
-    await waitFor(() => { expect(unlock).toHaveBeenCalledOnce() })
-    expect(screen.queryByRole('dialog', { name: en['desktop.channel.unlock.title'] })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Update channel' }).textContent).toBe('Nightly')
-
-    for (let i = 0; i < 5; i++) fireEvent.click(versionRow)
-    expect(screen.queryByRole('dialog', { name: en['desktop.channel.unlock.title'] })).toBeNull()
   })
 })
 

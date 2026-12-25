@@ -158,16 +158,39 @@ export class TestWorkspaces implements IWorkspaces {
    * Unarchive a session (recorded). The default mirrors the production face's
    * observable effect: the id leaves the list state's archive set.
    * @param sessionId - session to unarchive.
+   * @param targetWorkspaceId - optional live Workspace for orphaned archives.
    */
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    this.calls.push({ method: 'unarchiveSession', args: [sessionId] })
+  async unarchiveSession(sessionId: SessionId, targetWorkspaceId?: string): Promise<void> {
+    this.calls.push({
+      method: 'unarchiveSession',
+      args: targetWorkspaceId === undefined ? [sessionId] : [sessionId, targetWorkspaceId],
+    })
     const stub = this.stubs.get('unarchiveSession')
     if (stub !== undefined) {
-      await (stub(sessionId) as Promise<void>)
+      await (stub(sessionId, targetWorkspaceId) as Promise<void>)
       return
     }
     await this.update((draft) => {
       draft.archivedSessionIds = draft.archivedSessionIds.filter(id => id !== sessionId)
+    })
+  }
+
+  /**
+   * Delete archived sessions (recorded). The default mirrors the production
+   * face's observable effect: deleted ids leave the archive and pin sets.
+   * @param sessionIds - archived sessions to delete.
+   */
+  async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void> {
+    this.calls.push({ method: 'deleteArchivedSessions', args: [sessionIds] })
+    const stub = this.stubs.get('deleteArchivedSessions')
+    if (stub !== undefined) {
+      await (stub(sessionIds) as Promise<void>)
+      return
+    }
+    const deleted = new Set(sessionIds)
+    await this.update((draft) => {
+      draft.archivedSessionIds = draft.archivedSessionIds.filter(id => !deleted.has(id))
+      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !deleted.has(id))
     })
   }
 

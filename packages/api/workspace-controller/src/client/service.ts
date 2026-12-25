@@ -99,8 +99,14 @@ export interface IWorkspaces {
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
+   * @param targetWorkspaceId - Optional live Workspace for orphaned archives.
    */
-  unarchiveSession(sessionId: SessionId): Promise<void>
+  unarchiveSession(sessionId: SessionId, targetWorkspaceId?: string): Promise<void>
+  /**
+   * Permanently delete archived Sessions.
+   * @param sessionIds - archived Sessions to delete.
+   */
+  deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<void>
   /**
    * Archive every unarchived Session of one Workspace, keeping the Workspace.
    * @param workspaceId - Workspace whose Sessions are archived.
@@ -179,8 +185,8 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    const result = await this.model.unarchiveSession(sessionId)
+  async unarchiveSession(sessionId: SessionId, targetWorkspaceId?: string): Promise<void> {
+    const result = await this.model.unarchiveSession(sessionId, targetWorkspaceId)
     if (!result.ok) throw commandError('session unarchive', result.error)
   }
 

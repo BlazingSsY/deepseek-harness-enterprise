@@ -9,7 +9,8 @@
 }
 
 .card,
-.balanceCard {
+.balanceCard,
+.profileCard {
   padding: 12px 16px;
   border: 0.5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
@@ -62,10 +63,20 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.balanceCard {
+.balanceCard,
+.profileCard {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.profileCard {
+  margin: 0;
+}
+
+.profileCard dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .row {

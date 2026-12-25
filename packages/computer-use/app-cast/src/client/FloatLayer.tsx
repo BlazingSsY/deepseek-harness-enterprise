@@ -31,7 +31,7 @@ export function FloatLayer(props: FloatLayerProps): ReactNode {
     return state === undefined ? [] : [{ panel, state }]
   })
   if (shown.length === 0) return null
-  const stacking = panels.toSorted((a, b) => a.layer - b.layer)
+  const stacking = [...panels].sort((a, b) => a.layer - b.layer)
   return (
     <Portal>
       <div className={css.layer}>

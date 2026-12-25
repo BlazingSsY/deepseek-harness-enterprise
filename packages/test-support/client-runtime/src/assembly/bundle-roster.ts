@@ -137,8 +137,12 @@ function readManifest(path: string): PackageManifest {
  * Return real paths so linked bundles use their own dependency directories.
  */
 function locateManifest(anchors: readonly string[], name: string): string | undefined {
+  // A bundle may also contribute its own runtime plugin. Linked workspace
+  // bundles do not have to depend on themselves through node_modules.
   for (const anchor of anchors) {
-    if (basename(anchor) === 'package.json' && readManifest(anchor).name === name) return realpathSync(anchor)
+    if (basename(anchor) === 'package.json' && existsSync(anchor) && readManifest(anchor).name === name) {
+      return realpathSync(anchor)
+    }
   }
   const paths = anchors.map(anchor => createRequire(anchor).resolve.paths(name) ?? [])
   for (let depth = 0; depth < Math.max(...paths.map(search => search.length)); depth++) {

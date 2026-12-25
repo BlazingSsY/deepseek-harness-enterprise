@@ -15,7 +15,7 @@ function setup(autoFocus = true, extraOption?: ReactNode) {
   const directory = createSnapshotStore<ModelDirectoryState>({
     current: { provider: 'fixture', model: 'fixture' }, routable: true,
     groups: [{ id: 'fixture', name: 'Fixture', models: [{ id: 'fixture', name: 'Fixture' }] }],
-    failures: [], status: 'ready', pending: null, error: null,
+    failures: [], status: 'ready', pending: null, error: null, unavailableNotice: null,
   })
   const change = vi.fn()
   const select = vi.fn()

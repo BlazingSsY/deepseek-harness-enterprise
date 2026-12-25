@@ -49,7 +49,7 @@ export interface DocumentState {
 function PageGaps({ pages }: { pages: readonly Rect[] }) {
   let bottom = 0
   return <div className={css.pageGaps} data-office-page-gaps aria-hidden="true">
-    {pages.toSorted((a, b) => a.y - b.y).map((page, index) => {
+    {[...pages].sort((a, b) => a.y - b.y).map((page, index) => {
       const top = bottom
       bottom = Math.max(bottom, page.y + page.height)
       if (index === 0 || page.y <= top) return null

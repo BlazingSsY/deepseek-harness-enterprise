@@ -1,18 +1,26 @@
-/** Body-level introduction with shared background interaction ownership. */
+/** Body-portaled introduction with shared background interaction ownership. */
 import { acquireOverlayInert } from './overlay-inert.ts'
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import css from './OnboardingSurface.module.css'
 
 /**
- * Render an onboarding stage, which its owner places in the application
- * document's body portal, and keep the application root inert while mounted. Completion reveals the root beneath a fading stage;
- * native titlebar controls, dialogs, and account pages remain above the stage.
+ * Render a body-portaled onboarding stage and keep the application root inert
+ * while mounted. The stage root carries `data-onboarding-overlay` while active so
+ * desktop preloads can detect it and yield the main chrome; completion reveals
+ * the root beneath a fading stage; native titlebar controls, dialogs, and
+ * account pages remain above the stage.
  * @param props.children - the step's page content, centered on the stage.
  * @param props.exiting - reveal the application while the owner retains the stage for its 180ms exit.
- * @returns the overlay tree.
+ * @param props.variant - `enterprise-login` paints the offline aviation canvas behind a right-floating card.
+ * @returns the body-portaled overlay tree.
  */
-export function OnboardingSurface({ children, exiting = false }: { children: ReactNode; exiting?: boolean }) {
+export function OnboardingSurface({ children, exiting = false, variant }: {
+  children: ReactNode
+  exiting?: boolean
+  variant?: 'enterprise-login'
+}) {
   const rootState = useRef<{ element: HTMLElement; opacity: string } | null>(null)
   useLayoutEffect(() => {
     const appRoot = document.getElementById('root')
@@ -32,10 +40,11 @@ export function OnboardingSurface({ children, exiting = false }: { children: Rea
     if (root !== null) root.element.style.opacity = exiting ? root.opacity : '0'
   }, [exiting])
 
-  return (
-    <div className={css.onboardingOverlay} data-exiting={exiting || undefined} role="presentation">
+  return createPortal((
+    <div className={css.onboardingOverlay} data-onboarding-overlay={!exiting || undefined}
+      data-exiting={exiting || undefined} data-variant={variant} role="presentation">
       <div className={css.dragBand} data-window-drag aria-hidden="true" />
-      <div className={css.onboardingStage} data-window-drag-controls>{children}</div>
+      <div className={css.onboardingStage}>{children}</div>
     </div>
-  )
+  ), document.body)
 }

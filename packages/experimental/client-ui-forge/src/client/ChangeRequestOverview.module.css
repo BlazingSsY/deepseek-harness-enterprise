@@ -4,6 +4,7 @@
 .rowAnchor {
   display: grid;
   grid-column: 1 / -1;
+  --c108-subgrid-columns: calc(var(--forge-row-lead) - 8px) minmax(0, 1fr) auto calc(var(--forge-row-end) - 8px);
   grid-template-columns: subgrid;
 }
 

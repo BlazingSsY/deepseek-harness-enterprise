@@ -38,7 +38,7 @@ export function FontNotice({ fonts, t, Portal }: FontNoticeProps): ReactNode {
   const label = t('viewMissingFonts', { count: fonts.length })
   return <>
     <Tooltip label={label} side="bottom" delayMs={500} disabled={open}>
-      <span ref={anchor} style={{ anchorName }} className={css.anchor} data-office-font-warning>
+      <span ref={anchor} style={{ anchorName }} data-c108-anchor={anchorName} className={css.anchor} data-office-font-warning>
         <button type="button" className={clsx(common.tool, css.warning)} aria-label={label}
           aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
           onClick={() => { setExpanded(value => !value) }}>
@@ -49,6 +49,8 @@ export function FontNotice({ fonts, t, Portal }: FontNoticeProps): ReactNode {
     {open && <Portal><div ref={panel} id={id} role="dialog" aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`} tabIndex={-1} className={css.panel}
       style={{ positionAnchor: anchorName }}
+      data-c108-anchor-target={anchorName}
+      data-c108-placement="bottom-end"
       onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDetails() } }}
       onBlur={(event) => {
         if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget)

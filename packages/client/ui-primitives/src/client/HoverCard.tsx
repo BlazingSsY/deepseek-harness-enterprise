@@ -322,6 +322,8 @@ export function HoverCard({
         '--dsh-hover-preview-fade': `${PREVIEW_FADE_MS}ms`,
         ...compact && gap !== undefined ? { '--dsh-hover-card-gap': `${gap}px` } : {},
       } as CSSProperties}
+      data-c108-anchor-target={compact ? anchorName : undefined}
+      data-c108-placement={compact ? 'right-start' : undefined}
       role={copyable ? 'button' : undefined}
       tabIndex={copyable ? 0 : undefined}
       aria-label={copyable ? `${copyLabel}: ${copyText}` : undefined}
@@ -353,6 +355,7 @@ export function HoverCard({
       ref={rootRef}
       className={clsx(css.root, inline && css.inline)}
       style={compact && open ? { anchorName } : undefined}
+      data-c108-anchor={compact && open ? anchorName : undefined}
       onFocus={inline ? (event) => {
         if (!disabled && event.target.matches(':focus-visible')) { cancelClose(); setPhase('open') }
       } : undefined}

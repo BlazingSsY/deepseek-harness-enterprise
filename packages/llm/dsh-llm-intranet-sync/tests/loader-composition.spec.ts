@@ -279,7 +279,7 @@ function createProfileContext(name: string, dshHome: string): ProfileContext {
     cwd: dshHome,
     home: dshHome,
     startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: undefined,
   }
 }

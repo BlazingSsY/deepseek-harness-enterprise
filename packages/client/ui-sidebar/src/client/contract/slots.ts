@@ -104,10 +104,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 export interface SidebarBrandMarkOwnerProps {
   /** Requested square edge in pixels. */
   size: number
+  /** Layout context where the mark renders; defaults to square. */
+  variant?: 'square' | 'horizontal'
 }
 
-/** Empty owner share for the sidebar brand-name occupant. */
+/** Owner share for the sidebar brand-name occupant. */
 export interface SidebarBrandNameOwnerProps {
+  /** Localized product title supplied by the sidebar shell. */
+  title?: string
   /** Marker field: the occupant owns its own content and width. */
   children?: never
 }

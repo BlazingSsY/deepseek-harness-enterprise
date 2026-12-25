@@ -389,6 +389,12 @@
     - id: llm-intranet-sync
       name: '@deepseek-ai/dsh-llm-intranet-sync'
 
+    - id: ui-settings-intranet
+      name: '@deepseek-ai/dsh-client-ui-settings-intranet'
+      config:
+        discoveryNamespace: llm-intranet-sync
+        providerId: intranet
+
     # Plugin management: the sidebar Plugins page installs, enables, disables,
     # and removes the profile's bundles through the `pluginManager` Remote.
     # Without a profile-backed Host it reports itself unavailable.
@@ -412,6 +418,10 @@
     # Official occupants for the sidebar brand slots and the home whale frame layer.
     - id: ui-brand-official
       name: '@deepseek-ai/dsh-client-ui-brand-official'
+
+    # Built-in enterprise visual styling and interface customization (derived from dsh-claude-style).
+    - id: ui-enterprise-style
+      name: '@deepseek-ai/enterprise-style'
 
     - id: ui-attachment
       name: '@deepseek-ai/dsh-client-ui-attachment'

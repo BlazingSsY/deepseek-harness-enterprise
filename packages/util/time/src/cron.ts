@@ -327,8 +327,8 @@ function cronDateMatch(parsed: CronFields): WeekdayMatch {
 
 /** Enumerate local minutes of day without constructing unvisited calendar values. */
 function* cronTimes(parsed: CronFields, reverse = false): Generator<number> {
-  const hours = reverse ? parsed.hours.toReversed() : parsed.hours
-  const minutes = reverse ? parsed.minutes.toReversed() : parsed.minutes
+  const hours = reverse ? [...parsed.hours].reverse() : parsed.hours
+  const minutes = reverse ? [...parsed.minutes].reverse() : parsed.minutes
   for (const hour of hours) {
     for (const minute of minutes) yield hour * 60 + minute
   }

@@ -315,22 +315,35 @@
   justify-content: center;
 }
 
+.markImage {
+  display: block;
+  width: auto;
+  object-fit: contain;
+  flex-shrink: 0;
+  user-select: none;
+}
+
 .brandName {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   height: 24px;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 24px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fallbackBrandName {
-  font-size: 17px;
-  letter-spacing: 0px;
+  font-size: 16px;
+  letter-spacing: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .localBuildBrand {

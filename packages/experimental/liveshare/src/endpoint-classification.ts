@@ -104,7 +104,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   // decides whether one installed plugin's method reaches its viewers; this table only decides what
   // the core share roles grant.
   // restored in S4 when ui-settings-intranet is mounted in packages/api/remotes
-  // 'intranetDiagnostics/report': 'owner-only', // local deployment facts and configured intranet probes
+  'intranetDiagnostics/report': 'owner-only', // local deployment facts and configured intranet probes
   'intranetModels/refresh': 'owner-only', // owner triggers manual intranet model discovery
   'account/cancelSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/changePassword': 'owner-only',

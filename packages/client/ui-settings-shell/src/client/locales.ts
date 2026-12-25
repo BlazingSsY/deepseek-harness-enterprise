@@ -8,6 +8,7 @@ export type ShellSettingsLocaleKey =
   | 'timeoutMs' | 'timeoutMsHint' | 'maxOutputBytes' | 'maxOutputBytesHint'
   | 'overridden' | 'reset' | 'readOnly' | 'unavailable'
   | 'save' | 'saving' | 'saveFailed' | 'invalidNumber'
+  | 'configuredByAdmin' | 'policyLocked'
 
 /** English copy. */
 export const en: Record<ShellSettingsLocaleKey, string> = {
@@ -25,6 +26,8 @@ export const en: Record<ShellSettingsLocaleKey, string> = {
   saving: 'Saving…',
   saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
   invalidNumber: 'Enter a number, or leave blank to use the default.',
+  configuredByAdmin: 'Configured by administrator',
+  policyLocked: 'Configured by administrator; this setting cannot be modified.',
 }
 
 /** Simplified Chinese copy. */
@@ -43,6 +46,8 @@ export const zh: Record<ShellSettingsLocaleKey, string> = {
   saving: '保存中…',
   saveFailed: '本部署没有接受这些值，已保留供你修改。',
   invalidNumber: '请填数字；留空表示使用默认值。',
+  configuredByAdmin: '由管理员配置',
+  policyLocked: '此设置由管理员配置，无法修改。',
 }
 
 /**
@@ -51,7 +56,14 @@ export const zh: Record<ShellSettingsLocaleKey, string> = {
  * @returns the labels the shared settings form renders.
  */
 export function formLabels(t: (key: ShellSettingsLocaleKey) => string): SettingsFormLabels {
-  return { unavailable: t('unavailable'), readOnly: t('readOnly'), saveFailed: t('saveFailed'), save: t('save'), saving: t('saving') }
+  return {
+    unavailable: t('unavailable'),
+    readOnly: t('readOnly'),
+    saveFailed: t('saveFailed'),
+    policyLocked: t('policyLocked'),
+    save: t('save'),
+    saving: t('saving'),
+  }
 }
 
 /** Japanese copy, checked against the English keys. */
@@ -70,6 +82,8 @@ export const ja = {
   'saving': '保存中…',
   'saveFailed': 'デプロイがこれらの値を受け付けませんでした。修正のため残されています。',
   'invalidNumber': '数値を入力するか、空欄のままにするとデフォルトが使用されます。',
+  'configuredByAdmin': '管理者によって設定',
+  'policyLocked': '管理者によって設定されているため、変更できません。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -88,6 +102,8 @@ export const es = {
   saving: 'Guardando…',
   saveFailed: 'El despliegue no aceptó estos valores; quedaron para que usted los corrigiera.',
   invalidNumber: 'Ingrese un número o déjelo en blanco para usar el valor predeterminado.',
+  configuredByAdmin: 'Configurado por el administrador',
+  policyLocked: 'Configurado por el administrador; esta configuración no se puede modificar.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -106,6 +122,8 @@ export const fr = {
   saving: 'Sauvegarde…',
   saveFailed: "Le déploiement n'a pas accepté ces valeurs ; ils vous ont été laissés à corriger.",
   invalidNumber: 'Entrez un numéro ou laissez ce champ vide pour utiliser la valeur par défaut.',
+  configuredByAdmin: "Configuré par l'administrateur",
+  policyLocked: "Configuré par l'administrateur ; ce paramètre ne peut pas être modifié.",
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -124,6 +142,8 @@ export const de = {
   saving: 'Speichern…',
   saveFailed: 'Die Bereitstellung hat diese Werte nicht akzeptiert. Sie mussten sie korrigieren.',
   invalidNumber: 'Geben Sie eine Zahl ein oder lassen Sie das Feld leer, um den Standardwert zu verwenden.',
+  configuredByAdmin: 'Vom Administrator konfiguriert',
+  policyLocked: 'Vom Administrator konfiguriert; diese Einstellung kann nicht geändert werden.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -142,6 +162,8 @@ export const ru = {
   saving: 'Сохранение…',
   saveFailed: 'Развертывание не приняло эти значения; их оставили вам на исправление.',
   invalidNumber: 'Введите число или оставьте поле пустым, чтобы использовать значение по умолчанию.',
+  configuredByAdmin: 'Настроено администратором',
+  policyLocked: 'Настроено администратором; этот параметр нельзя изменить.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -160,4 +182,6 @@ export const pt = {
   saving: 'Salvando…',
   saveFailed: 'A implantação não aceitou esses valores; eles foram deixados para você corrigir.',
   invalidNumber: 'Insira um número ou deixe em branco para usar o padrão.',
+  configuredByAdmin: 'Configurado pelo administrador',
+  policyLocked: 'Configurado pelo administrador; esta configuração não pode ser modificada.',
 } satisfies Record<keyof typeof en, string>

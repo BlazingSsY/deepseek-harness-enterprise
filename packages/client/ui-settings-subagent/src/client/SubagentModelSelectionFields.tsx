@@ -1,7 +1,7 @@
 /** User controls for the default subagent route and model-selectable delegation in every session. */
 
 import { useCallback, useId, useState } from 'react'
-import { IconChevronDownOutlineRegular, Menu, type MenuEntry, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { AdminLockedBadge, IconChevronDownOutlineRegular, Menu, type MenuEntry, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   SubagentModelCandidate,
@@ -51,7 +51,10 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
   const defaultId = useId()
   const [open, setOpen] = useState(false)
   const disabled = !state.writable || state.saving
-  if (open && disabled) setOpen(false)
+  const defaultModelLocked = state.defaultModelLocked === true
+  const enabledLocked = state.enabledLocked === true
+  const allowedModelsLocked = state.allowedModelsLocked === true
+  if (open && (disabled || defaultModelLocked)) setOpen(false)
   const { groups: availableGroups, unavailable } = groupCandidates(state.candidates)
   const defaults = groupCandidates(state.defaultCandidates)
   const inherit = t('subagentDefaultModelInherit')
@@ -84,8 +87,8 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
       <input
         type="checkbox"
         checked={candidate.selected}
-        disabled={!state.writable || state.saving}
-        onChange={() => { props.toggleModel(candidate.key) }}
+        disabled={!state.writable || state.saving || allowedModelsLocked}
+        onChange={() => { if (!allowedModelsLocked) props.toggleModel(candidate.key) }}
       />
       <span>
         <span className={css.modelName}>{candidate.modelName}</span>
@@ -125,7 +128,10 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
     <>
       <div className={css.toggleRow}>
         <div className={css.permission}>
-          <label id={`${defaultId}-label`} htmlFor={defaultId}>{t('subagentDefaultModel')}</label>
+          <span className={css.toggleLabel}>
+            <label id={`${defaultId}-label`} htmlFor={defaultId}>{t('subagentDefaultModel')}</label>
+            {defaultModelLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+          </span>
           <p className={css.hint} id={`${defaultId}-hint`}>{t('subagentDefaultModelHint')}</p>
         </div>
         <Menu
@@ -135,7 +141,7 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
           items={items} selectedId={defaultKey}
           onSelect={selectDefaultRoute}
           anchor={(
-            <button type="button" id={defaultId} className={fieldCss.select} disabled={disabled}
+            <button type="button" id={defaultId} className={fieldCss.select} disabled={disabled || defaultModelLocked}
               aria-haspopup="menu" aria-expanded={open}
               aria-labelledby={`${defaultId}-label ${defaultId}-value`} aria-describedby={`${defaultId}-hint`}
               onClick={() => { setOpen(!open) }}>
@@ -148,12 +154,15 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
       {!state.enabled && catalogFeedback}
       <div className={css.permission}>
         <div className={css.toggleRow}>
-          <span className={css.toggleLabel}>{t('subagentModelSelectionToggle')}</span>
+          <span className={css.toggleLabel}>
+            <span>{t('subagentModelSelectionToggle')}</span>
+            {enabledLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+          </span>
           <Switch
             checked={state.enabled}
             label={t('subagentModelSelectionToggle')}
-            disabled={!state.writable || state.saving}
-            onChange={props.toggleEnabled}
+            disabled={!state.writable || state.saving || enabledLocked}
+            onChange={() => { if (!enabledLocked) props.toggleEnabled() }}
           />
         </div>
         <p className={css.hint}>
@@ -167,7 +176,10 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
             {state.candidates.length > 0
               ? (
                 <fieldset className={css.models}>
-                  <legend>{t('subagentModelSelectionAllowed')}</legend>
+                  <legend>
+                    <span>{t('subagentModelSelectionAllowed')}</span>
+                    {allowedModelsLocked ? <AdminLockedBadge label={t('configuredByAdmin')} /> : null}
+                  </legend>
                   {[...availableGroups].map(([provider, group]) => (
                     <div key={provider} className={css.modelGroup}>
                       <div className={css.providerName}>{group.providerName}</div>

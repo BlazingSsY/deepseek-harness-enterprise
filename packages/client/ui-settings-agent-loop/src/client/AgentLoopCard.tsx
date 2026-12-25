@@ -33,6 +33,7 @@ export function AgentLoopCard(props: AgentLoopCardProps) {
         overriddenLabel={t('overridden')}
         resetLabel={t('reset')}
         invalidLabel={t('invalidNumber')}
+        lockedLabel={t('configuredByAdmin')}
         numeric
         disabled={!state.writable}
         {...state.maxParallelToolCalls}

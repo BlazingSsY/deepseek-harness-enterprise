@@ -323,6 +323,26 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.checkboxLabel {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.checkboxLabel input {
+  margin: 2px 0 0;
+  flex: none;
+}
+
+.checkboxLabel:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .helpButton {
   width: 16px;
   height: 16px;
@@ -739,6 +759,7 @@
 .modelRow {
   display: grid;
   grid-column: 1 / -1;
+  --c108-subgrid-columns: minmax(0, 1fr) minmax(0, 1fr) 28px 28px;
   grid-template-columns: subgrid;
   align-items: center;
   gap: 6px;
@@ -924,6 +945,7 @@
 .modelAdvanced {
   display: grid;
   grid-column: 1 / 3;
+  --c108-subgrid-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-columns: subgrid;
   row-gap: 16px;
   padding: 16px 0 6px;
@@ -1317,4 +1339,120 @@ select.input {
   .input {
     font-size: 16px;
   }
+}
+
+.enterpriseHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.enterpriseEmptyCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.enterpriseEmptyText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.enterpriseEmptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.enterpriseModelList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.enterpriseModelItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.enterpriseModelMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.enterpriseModelName {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.enterpriseModelId {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.enterpriseModelTags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.enterpriseModelDescription {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.enterpriseSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.enterpriseProviderTitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.customModelsHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+}
+
+.customModelsTitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }

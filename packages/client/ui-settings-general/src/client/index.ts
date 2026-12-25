@@ -2,18 +2,16 @@
  * Settings shell and ownerless-copy plugin, browser half: renders the
  * `sidebar.settings` occupant — panel chrome, section navigation, and the
  * onboarding stage — and registers everything on the Settings pages that
- * belongs to no single feature: the trigger/header chrome content,
- * local-document action, General section, `settings` dictionaries, and the
- * Host release change confirmation.
+ * belongs to no single feature: the trigger/header chrome content, General
+ * section, `settings` dictionaries, and the Host release change confirmation.
  * Feature-owned rows and sections stay with their features.
  * Export discipline: packages/client/AGENTS.md.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: pulls the remoteAccess service merge (ctx.remoteAccess).
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
-// Type-only: pulls the ctx.remote merge and its fixed Host facts.
-import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 // Type-only: pulls the ctx.modules merge.
 import type {} from '@deepseek-ai/dsh-client-modules/client'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -37,8 +35,7 @@ import { createSettingsShellStore } from './shell-store.ts'
 import { SettingsRoot } from './SettingsRoot.tsx'
 import { DesktopUpdateBadge } from './DesktopUpdateIndicator.tsx'
 import type { DesktopUpdateBridge } from '../types.ts'
-import { DesktopChannelSource, type DesktopChannelSnapshot } from './desktop-channel-source.ts'
-import { DesktopChannelRow, DesktopChannelToast } from './DesktopChannelRow.tsx'
+import type { DesktopChannelSnapshot } from './desktop-channel-source.ts'
 import { DesktopUpdateSource } from './desktop-update-source.ts'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
 import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
@@ -46,9 +43,6 @@ import { SettingsSectionView } from './SettingsSectionView.tsx'
 import { GeneralGroup, DisplayGroup, InteractionGroup, NotificationsGroup, DataGroup, UpdatesGroup } from './GeneralGroup.tsx'
 import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
 import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
-import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
-import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.tsx'
-import { SettingsDocumentStore } from './settings-document-store.ts'
 import { HostReleasePrompt, type HostReleasePromptInjected } from './HostReleasePrompt.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 
@@ -58,9 +52,6 @@ export type {
 export type {
   GeneralSectionComponentProps,
 } from './GeneralSection.tsx'
-export type { SettingsDocumentActionInjected, SettingsDocumentActionProps } from './SettingsDocumentAction.tsx'
-export type { SettingsDocumentState } from './settings-document-store.ts'
-export { SettingsDocumentStore } from './settings-document-store.ts'
 export type { SettingsKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -78,7 +69,7 @@ const NS = 'settings'
  * ui-settings' apply, whose activation order relative to this one is NOT
  * constrained; registrations depend on their slots through `slots.inject()`.
  */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
+export const inject = ['slots', 'locale', 'connection', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
 
 /**
  * Register the `settings` dictionaries, the chrome content, and the General
@@ -86,10 +77,37 @@ export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settin
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  const developerToolsForm = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
+  const developerToolsLocked: ObservableSnapshot<boolean> = {
+    getSnapshot: () => developerToolsForm.getSnapshot().isFieldLocked?.('enabled') === true,
+    subscribe: (listener) => {
+      let previous = developerToolsLocked.getSnapshot()
+      return developerToolsForm.subscribe(() => {
+        const next = developerToolsLocked.getSnapshot()
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
+  }
+  const developerToolsPolicyError: ObservableSnapshot<string | null> = {
+    getSnapshot: () => developerToolsForm.getSnapshot().policyLockedError ?? null,
+    subscribe: (listener) => {
+      let previous = developerToolsPolicyError.getSnapshot()
+      return developerToolsForm.subscribe(() => {
+        const next = developerToolsPolicyError.getSnapshot()
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
+  }
   ctx.slots.inject('settings.general.group.display.item', () => ctx.slots.register({
     name: 'settings.general.group.display.item', id: 'developer-tools', order: 15, locale: NS,
     inject: (): DeveloperToolsRowInjected => ({
       hooks: { developerTools: ctx.configForms.developerTools.enabled },
+      locked: developerToolsLocked,
+      policyLockedError: developerToolsPolicyError,
       setEnabled: async (enabled) => {
         const settings = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
         const previous = settings.getSnapshot().value?.enabled
@@ -101,42 +119,22 @@ export function apply(ctx: ClientContext): void {
       },
     }),
   }, DeveloperToolsRow))
-  // Version information follows the core preferences; Desktop binds hidden 5-click channel unlock.
+  // Version information follows the core preferences; public channel switching is omitted in enterprise builds.
   const inactiveChannel = createSnapshotStore<DesktopChannelSnapshot>({ failed: false })
-  let channel: DesktopChannelSource | undefined
   ctx.slots.inject('settings.general.group.updates.item', () => ctx.slots.register({
     name: 'settings.general.group.updates.item',
     id: 'current-version',
     order: 101,
     locale: NS,
-    inject: (): CurrentVersionRowInjected => {
-      const desktopChannel = channel
-      return {
-        hooks: { channel: desktopChannel?.store ?? inactiveChannel },
-        ...(desktopChannel === undefined ? {} : { unlock: () => desktopChannel.unlockNightly() }),
-      }
-    },
+    inject: (): CurrentVersionRowInjected => ({
+      hooks: { channel: inactiveChannel },
+    }),
   }, CurrentVersionRow))
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-general: dictionaries')
   const connection = ctx.get('connection') as ConnectionHandle
   const carrier = (globalThis as typeof globalThis & { dshDesktop?: { protocolVersion: number; updates?: DesktopUpdateBridge } }).dshDesktop
   const desktopUpdate = new DesktopUpdateSource(carrier?.protocolVersion === 1 ? carrier.updates : undefined)
   ctx.effect(() => () => { desktopUpdate.dispose() }, 'ui-settings-general: desktop update carrier')
-  const channelBridge = carrier?.protocolVersion === 1 ? carrier.updates?.channels : undefined
-  if (channelBridge !== undefined) {
-    const desktopChannel = new DesktopChannelSource(channelBridge)
-    channel = desktopChannel
-    ctx.effect(() => () => { desktopChannel.dispose() }, 'ui-settings-general: desktop channel')
-    ctx.slots.inject('settings.general.group.updates.item', () => ctx.slots.register({
-      name: 'settings.general.group.updates.item', id: 'desktop-update-channel', order: 100, locale: NS,
-      inject: () => ({ hooks: { channel: desktopChannel.store }, select: (value: 'nightly' | 'stable' | 'develop') => desktopChannel.select(value) }),
-    }, DesktopChannelRow))
-    ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-      name: 'shell.overlay', id: 'desktop-channel-toast', locale: NS,
-      inject: () => ({ hooks: { channel: desktopChannel.store },
-        dismiss: (sequence: number) => { desktopChannel.dismissNotice(sequence) }, openConfiguration: () => { desktopUpdate.open() } }),
-    }, DesktopChannelToast))
-  }
 
   ctx.slots.inject('sidebar.toggle.badge', () => ctx.slots.register({
     name: 'sidebar.toggle.badge', locale: NS,
@@ -177,17 +175,6 @@ export function apply(ctx: ClientContext): void {
     label: () => t('general.group.updates'),
     children: { 'settings.general.group.updates.item': { kind: 'list', scope: 'root' } },
   }, UpdatesGroup))
-  // The shared ConfigForm mirror updates after document commits and reconnects.
-  const documentController = ctx.remote.$host.isLoopback
-    ? new SettingsDocumentStore(ctx, ctx.configForms.describe())
-    : undefined
-  const documentInjected = documentController === undefined
-    ? undefined
-    : (): SettingsDocumentActionInjected => ({
-      controller: documentController,
-      hooks: { snapshot: documentController.store },
-    })
-  ctx.effect(() => () => { documentController?.dispose() }, 'ui-settings-general: document action directory')
   // The settings shell: this package occupies the sidebar-owned hole and
   // declares the settings slots. Ledger → nav-row projection as an observable
   // source (uSES contract: getSnapshot returns the cached rows until the
@@ -276,6 +263,12 @@ export function apply(ctx: ClientContext): void {
         },
       })
 
+      const disposeNavigation = ctx.provide('settingsNavigation', {
+        openSection: (sectionId: string) => {
+          shellInstance.actions.openSection(sectionId)
+        },
+      })
+
       const disposeSlot = ctx.slots.register({
         name: 'sidebar.settings',
         locale: NS,
@@ -292,22 +285,13 @@ export function apply(ctx: ClientContext): void {
         },
         inject: shellInjected,
       }, SettingsRoot)
-      return () => { disposeCommand(); disposeSlot() }
+      return () => { disposeNavigation(); disposeCommand(); disposeSlot() }
     }))
 
   ctx.slots.inject('settings.trigger', () =>
     ctx.slots.register({ name: 'settings.trigger', locale: NS }, TriggerContent))
   ctx.slots.inject('settings.header', () =>
     ctx.slots.register({ name: 'settings.header', locale: NS }, HeaderContent))
-  if (documentInjected !== undefined) {
-    ctx.slots.inject('settings.action', () => ctx.slots.register({
-      name: 'settings.action',
-      id: 'open-document',
-      order: 0,
-      locale: NS,
-      inject: documentInjected,
-    }, SettingsDocumentAction))
-  }
   ctx.slots.inject('settings.close', () =>
     ctx.slots.register({ name: 'settings.close', locale: NS }, CloseLabel))
   // Every surface that shows a settings page renders it through this Factory, which declares `settings.section`.
@@ -335,8 +319,8 @@ export function apply(ctx: ClientContext): void {
           if (version !== nextVersion || revision !== nextRevision) {
             version = nextVersion
             revision = nextRevision
-            groups = slots.entriesOfSlot('settings.general.group')
-              .toSorted(compareGroupOrder)
+            groups = [...slots.entriesOfSlot('settings.general.group')]
+              .sort(compareGroupOrder)
               .map(entry => ({
                 /* v8 ignore next -- list registrations require an id */
                 id: entry.options.id ?? '',

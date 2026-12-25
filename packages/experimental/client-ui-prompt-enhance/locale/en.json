@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt enhancement",
+    "description": "Rewrite the composer draft through the default model and log the request and result in the Session."
+  }
+}

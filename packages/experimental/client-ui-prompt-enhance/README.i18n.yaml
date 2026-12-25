@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/client-ui-prompt-enhance/README.md
+/:
+  en: f89fa608da68c730
+  zh: c08c46bd00b91d01
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance:
+  en: 7e29978561a05b85
+  zh: 753ca5997b363eb4
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/summary:
+  en: 08bad38e1e2c7091
+  zh: 27871f805184f141
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 405b30feaf48c087
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/use-this-package:
+  en: f395cab860161b13
+  zh: 7872ec15513e2433
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/understand-the-implementation:
+  en: 5efe2cce447365a2
+  zh: daf45394cc566416
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/further-exploration:
+  en: acaf673000324b1e
+  zh: c51dd8755f8e1dea
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/model-experience/auxiliary-enhancement-request:
+  en: 23c17b38db9a88fc
+  zh: c4ad13a990df9f0a
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/model-experience/auxiliary-enhancement-request/what-the-model-sees:
+  en: 8c214db0d66772c6
+  zh: 8dca0b459e672cc2
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/model-experience/auxiliary-enhancement-request/token-effect:
+  en: 64ccd8d62cdb4242
+  zh: b80584ad5bda62b1
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/model-experience/auxiliary-enhancement-request/kv-cache-effect:
+  en: f3b2b05539825976
+  zh: f23fe4475b13f119
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/known-limitations-and-deferred-work:
+  en: 2c95858244b04592
+  zh: 1df8ab3e84765f86
+/deepseek-ai-dsh-experimental-client-ui-prompt-enhance/known-limitations-and-deferred-work/dev-note:
+  en: 0225ba087c5266f3
+  zh: 0400e21a2683a23c

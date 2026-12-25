@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
-import type { AccountNotificationEvent, AccountNotificationId, AccountNotificationsView } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { AccountNotificationBatch, AccountNotificationEvent, AccountNotificationId } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { AccountNotificationsConfig } from '../types.ts'
 import { AccountNotifications, type AccountNotificationsInjected } from './AccountNotifications.tsx'
 import { createNotificationController, type AccountNotice } from './notification-controller.ts'
@@ -22,11 +22,14 @@ interface LegacyAccountUiService {
   getSnapshot(): LegacyAccountUiState
 }
 
+/** Narrow local view of the notification batch response. */
+type AccountNotificationsView = AccountNotificationBatch | null
+
 /** Narrow local view of the disabled public account Remote methods. */
 interface LegacyAccountRemote {
   getNotifications(client: unknown): Promise<{ ok: true; value: AccountNotificationsView } | { ok: false; error: unknown }>
   getNotificationContent(id: AccountNotificationId, client: unknown): Promise<{ ok: true; value: AccountNotice } | { ok: false; error: unknown }>
-  reportNotificationEvent(id: AccountNotificationId, event: AccountNotificationEvent, client: unknown): Promise<{ ok: true; value: unknown } | { ok: false; error: unknown }>
+  reportNotificationEvent(id: AccountNotificationId, event: AccountNotificationEvent, client: unknown): Promise<{ ok: true; value: boolean } | { ok: false; error: unknown }>
 }
 
 /** Initial polling delay while the Host sends none; equals the Host schema default. */

@@ -36,6 +36,7 @@
 .ioSection {
   display: grid;
   grid-column: 1 / -1;
+  --c108-subgrid-columns: max-content minmax(0, 1fr);
   grid-template-columns: subgrid;
   align-items: baseline;
   padding: 12px 16px;

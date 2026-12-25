@@ -141,7 +141,7 @@ export function placeReview(comment: ReviewComment, file: ForgeDiffFile, sides: 
     const next = matched.get(item.line)
     if (item.line > comment.endLine && next !== undefined) return { line: Math.max(1, next - 1), outdated: true }
   }
-  for (const item of kept.toReversed()) {
+  for (const item of [...kept].reverse()) {
     const previous = matched.get(item.line)
     if (item.line < comment.startLine && previous !== undefined) return { line: previous, outdated: true }
   }

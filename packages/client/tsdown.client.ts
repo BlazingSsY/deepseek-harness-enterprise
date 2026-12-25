@@ -36,6 +36,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve as resolv
 import { fileURLToPath } from 'node:url'
 import { Rolldown, type TsdownPlugin, type UserConfig } from 'tsdown'
 import { transform, type CSSModuleExports, type CustomAtRules, type Url, type Visitor } from 'lightningcss'
+import { addChromium108CssFallbacks, CHROMIUM_108_LIGHTNINGCSS_TARGETS } from './chromium108-css.ts'
 import {
   PACKAGE_ASSET_EXPORT,
   PACKAGE_ASSET_EXPORT_TARGET,
@@ -1323,13 +1324,16 @@ function clientConfig(
     readonly references: ReadonlyMap<string, string>
   }> => {
     context.addWatchFile(fileId)
-    const source = await readFile(fileId)
+    const rawCss = await readFile(fileId, 'utf8')
+    const fallbackCss = addChromium108CssFallbacks(rawCss)
+    const source = Buffer.from(fallbackCss)
     const stylesheetAssets = assets.urlRewrite(context, fileId)
     const { code, exports } = transform({
       filename: fileId,
       code: stylesheetAssets.prepare(source),
       ...cssModules ? { cssModules: { pattern: '[hash]_[local]' } } : {},
       minify: true,
+      targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS,
       ...stylesheetAssets.options,
     })
     return { code: code.toString(), exports, references: stylesheetAssets.references }

@@ -35,7 +35,7 @@ function transport() {
 it.each([OFFICIAL_NPM_REGISTRY, NPMMIRROR_REGISTRY])('shares concurrent probes and caches the first successful response from %s', async (winner) => {
   vi.useFakeTimers()
   const { fetch, request } = transport()
-  const { probe } = await mount({ registryProbeCacheTtlMs: 50 })
+  const { probe } = await mount({ registryProbeEnabled: true, registryProbeCacheTtlMs: 50 })
   const first = probe.fastest()
   const shared = probe.fastest()
   expect(fetch).toHaveBeenCalledTimes(2)
@@ -56,8 +56,10 @@ it.each([OFFICIAL_NPM_REGISTRY, NPMMIRROR_REGISTRY])('shares concurrent probes a
   expect(fetch).toHaveBeenCalledTimes(4)
 })
 
-it('performs no request when disabled', async () => {
+it('performs no request when disabled by default or explicitly', async () => {
   const { fetch } = transport()
+  const defaults = await mount()
+  expect(await defaults.probe.fastest()).toBeNull()
   const { probe } = await mount({ registryProbeEnabled: false })
   expect(await probe.fastest()).toBeNull()
   expect(fetch).not.toHaveBeenCalled()
@@ -65,7 +67,7 @@ it('performs no request when disabled', async () => {
 
 it('ignores a faster HTTP failure and releases both response bodies', async () => {
   const { request } = transport()
-  const { probe } = await mount()
+  const { probe } = await mount({ registryProbeEnabled: true })
   const result = probe.fastest()
   const cancel = vi.fn()
   request(OFFICIAL_NPM_REGISTRY).resolve(new Response(new ReadableStream({ cancel }), { status: 503 }))
@@ -76,7 +78,7 @@ it('ignores a faster HTTP failure and releases both response bodies', async () =
 
 it('caches unavailable results when both registries fail', async () => {
   const { fetch, request } = transport()
-  const { probe } = await mount()
+  const { probe } = await mount({ registryProbeEnabled: true })
   const result = probe.fastest()
   request(OFFICIAL_NPM_REGISTRY).reject(new TypeError('offline'))
   request(NPMMIRROR_REGISTRY).resolve(new Response(null, { status: 500 }))
@@ -87,7 +89,7 @@ it('caches unavailable results when both registries fail', async () => {
 
 it.each(['timeout', 'dispose'] as const)('settles both pending probes on %s', async (cause) => {
   const { request } = transport()
-  const { ctx, probe } = await mount({ registryProbeTimeoutMs: 50 })
+  const { ctx, probe } = await mount({ registryProbeEnabled: true, registryProbeTimeoutMs: 50 })
   const result = probe.fastest()
   if (cause === 'dispose') await ctx.fiber.dispose()
   expect(await result).toBeNull()
@@ -97,7 +99,7 @@ it.each(['timeout', 'dispose'] as const)('settles both pending probes on %s', as
 
 it('chooses by response arrival and awaits response-body cleanup before settling', async () => {
   const { request } = transport()
-  const { probe } = await mount()
+  const { probe } = await mount({ registryProbeEnabled: true })
   const cleanup = Promise.withResolvers<undefined>()
   const cancelled = Promise.withResolvers<undefined>()
   const result = probe.fastest()
@@ -120,7 +122,7 @@ it('chooses by response arrival and awaits response-body cleanup before settling
 
 it('keeps a successful response when discarding its body rejects', async () => {
   const { request } = transport()
-  const { probe } = await mount()
+  const { probe } = await mount({ registryProbeEnabled: true })
   const result = probe.fastest()
   request(NPMMIRROR_REGISTRY).resolve(new Response(new ReadableStream({
     cancel() { return Promise.reject(new Error('body already aborted')) },

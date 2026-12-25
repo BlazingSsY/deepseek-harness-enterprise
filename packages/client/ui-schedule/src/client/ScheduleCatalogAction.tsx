@@ -111,6 +111,7 @@ function SessionScheduleCatalog({
     <button
       ref={triggerRef}
       style={{ anchorName }}
+      data-c108-anchor={anchorName}
       type="button"
       className={css.trigger}
       data-schedule-reminder-entry=""
@@ -134,6 +135,8 @@ function SessionScheduleCatalog({
         ref={catalogRef}
         className={css.menu}
         style={{ positionAnchor: anchorName }}
+        data-c108-anchor-target={anchorName}
+        data-c108-placement="top-end"
         aria-label={t('list.aria')}
         onKeyDown={onKeyDown}
       >

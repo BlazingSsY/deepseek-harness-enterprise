@@ -342,7 +342,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   // (@deepseek-ai/dsh-agent-preset-registry README, "Composing a child agent").
   const setup = (agentCtx: Context, agent: Agent): void => {
     // A resumed Session continues with this run's configured model.
-    if (config.sessionId !== undefined) {
+    if (config.sessionId !== undefined && selection !== undefined) {
       const previous = agent.model.current()
       const configured = { ...selection }
       if (configured.reasoningEffort === undefined && previous !== undefined

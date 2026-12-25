@@ -28,6 +28,7 @@ import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type ModelKey } from './locales.ts'
 import { orderModelProviders } from './provider-order.ts'
+import { modelDescription, modelSupportsImage } from './presentation.ts'
 
 export { ModelDirectory } from './directory.ts'
 export type { ModelDirectoryState } from './directory.ts'
@@ -51,11 +52,18 @@ function rowId(providerId: string, modelId: string): string {
 function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): SelectOption[] {
   const rows: SelectOption[] = []
   for (const group of orderModelProviders(directory.groups)) {
-    const name = group.id === 'deepseek-account' ? t('provider.account') : group.name
+    const name = group.id === 'deepseek-account'
+      ? t('provider.account')
+      : group.id === 'intranet' && group.name.trim().length === 0
+        ? '机载'
+        : group.name
     for (const model of group.models) {
+      const description = modelDescription(model)
       rows.push({
         id: rowId(group.id, model.id),
         label: model.name,
+        badge: modelSupportsImage(model) ? t('modality.textImage') : t('modality.text'),
+        ...(description === undefined ? {} : { detail: description }),
         group: { name: group.id, label: name },
         ...(directory.current !== null
           && directory.current.provider === group.id
@@ -137,11 +145,18 @@ export function apply(ctx: ClientContext): void {
       available: session => available(session.sessionId),
       ui: {
         kind: 'popupSelect',
-        searchLabels: () => ({
-          placeholder: t('search.placeholder'),
-          empty: t('empty.models'),
-          noResults: t('search.empty'),
-        }),
+        searchLabels: () => {
+          const catalogStatus = models.catalogStatus()
+          return {
+            placeholder: t('search.placeholder'),
+            empty: catalogStatus === 'never-fetched'
+              ? t('empty.unreachable')
+              : catalogStatus === 'invalid-client-config'
+                ? t('empty.invalidClientConfig')
+                : t('empty.models'),
+            noResults: t('search.empty'),
+          }
+        },
         options: async (session) => {
           if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
@@ -188,10 +203,19 @@ export function apply(ctx: ClientContext): void {
           load: () => {
             if (available) directory.load().catch(() => { /* surfaced on the store */ })
           },
+          refresh: () => available ? models.refresh() : Promise.resolve(),
           resolveText: text => ctx.locale.resolveText(text),
           select: (selection: ModelSelection) => available
             ? directory.select(selection)
             : Promise.resolve(undefined),
+          openCustomModels: () => {
+            const navigation: unknown = Reflect.apply(ctx.get, ctx, ['settingsNavigation'])
+            if (typeof navigation !== 'object' || navigation === null || !('openSection' in navigation)) return
+            const openSection = Reflect.get(navigation, 'openSection')
+            if (typeof openSection !== 'function') return
+            ctx.emit('settings/models-custom-request')
+            Reflect.apply(openSection, navigation, ['models'])
+          },
         }
       },
     }, ModelSelect))

@@ -102,6 +102,9 @@
       "path": "../../llm/dsh-llm-intranet-sync"
     },
     {
+      "path": "../../client/ui-settings-intranet/tsconfig.host.json"
+    },
+    {
       "path": "../../web/web"
     }
   ]

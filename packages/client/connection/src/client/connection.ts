@@ -168,6 +168,7 @@ export class ConnectionController {
 
   private async loop(): Promise<void> {
     let retry = false
+    let lossReason: unknown
     while (this.running) {
       if (!this.networkAvailable && !this.immediateRetry) {
         const retryDelay = new AbortController()
@@ -198,7 +199,7 @@ export class ConnectionController {
           if (!this.isRunning()) return
           if (retryDelay.signal.aborted) continue
         }
-        console.warn(`[connection] connection lost, retry #${String(attempt)}`)
+        console.warn(`[connection] connection lost, retry #${String(attempt)}`, lossReason)
         this.callSink(() => { this.sinks.onReconnectRequested?.() })
         if (!this.isRunning()) return
       }
@@ -225,8 +226,8 @@ export class ConnectionController {
       }
 
       const failed = new Promise<void>((resolve) => {
-        const settle = (): void => {
-          if (gen === this.generation && !ac.signal.aborted) ac.abort()
+        const settle = (reason: Error): void => {
+          if (gen === this.generation && !ac.signal.aborted) ac.abort(reason)
           resolve()
         }
         void Promise.resolve()
@@ -236,7 +237,7 @@ export class ConnectionController {
               const error = new Error('connection generation ended')
               if (!sourceReady) rejectReady(error)
               rejectSourceLost(error)
-              settle()
+              settle(error)
             },
             (error: unknown) => {
               const failure = error instanceof Error
@@ -244,18 +245,19 @@ export class ConnectionController {
                 : new Error('connection generation failed', { cause: error })
               if (!sourceReady) rejectReady(failure)
               rejectSourceLost(failure)
-              settle()
+              settle(failure)
             },
           )
       })
 
+      let readyAt: number | undefined
       try {
         const host = await Promise.race([
           waitForReady(ready, this.config, ac.signal),
           sourceLost,
         ])
         if (ac.signal.aborted) throw new Error('generation aborted during readiness handshake')
-        this.attempt = 0
+        readyAt = Date.now()
         this.emitState('connected')
         // A state sink may synchronously stop this controller.
         if (this.isGenerationActive(ac)) {
@@ -267,7 +269,10 @@ export class ConnectionController {
 
       await failed
       if (!this.isRunning()) return
-      if (manualAttempt) this.attempt = 0
+      lossReason = ac.signal.reason
+      if (manualAttempt || (readyAt !== undefined && Date.now() - readyAt >= this.config.backoffMaxMs)) {
+        this.attempt = 0
+      }
       retry = true
     }
   }

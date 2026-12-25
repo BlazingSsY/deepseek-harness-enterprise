@@ -22,6 +22,7 @@ import { createLayoutStore, LAYOUT_WIDTHS_STORAGE_KEY, saveLayoutWidths } from '
 import { LayoutController } from './service.ts'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { en, ja, es, fr, de, ru, pt, zh } from './shortcut-locales.ts'
+import * as classifiedLocales from './locales/classified-warning.ts'
 import { ThemePresenter } from './theme-presenter.ts'
 
 // Contract exports only (export-convergence rule: cross-package consumers
@@ -46,6 +47,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Layout keyboard command labels. */
     'shortcuts.layout': keyof typeof zh
+    /** Frame-owned security copy (the persistent confidentiality banner). */
+    'layout.security': keyof typeof classifiedLocales.zh
   }
 
   interface GlobalStandardProps {
@@ -121,6 +124,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * the lights or the controls.
      */
     'shell.leading': { kind: 'single'; scope: 'root' }
+    /**
+     * Window-chrome seat at the frame's top-right, sharing the confidentiality
+     * banner row above every main panel. The row reserves inline space for the
+     * seat so the centered warning never runs beneath it, and the seat stays
+     * below the Windows/Linux caption row and clear of session header utilities
+     * and corner controls. The row publishes no drag region; the seat subtracts
+     * itself from any drag geometry beneath it. OCCUPIED by the enterprise
+     * notification bell.
+     */
+    'shell.trailing': { kind: 'single'; scope: 'root' }
   }
 }
 
@@ -169,6 +182,15 @@ export const inject = ['slots', 'theme', 'locale', 'shortcuts']
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register('shortcuts.layout', { zh, en, ja, es, fr, de, ru, pt }), 'layout: command labels')
   const t = ctx.locale.bind('shortcuts.layout')
+  ctx.effect(() => ctx.locale.register('layout.security', {
+    zh: classifiedLocales.zh, en: classifiedLocales.en, ja: classifiedLocales.ja, es: classifiedLocales.es,
+    fr: classifiedLocales.fr, de: classifiedLocales.de, ru: classifiedLocales.ru, pt: classifiedLocales.pt,
+  }), 'layout: security copy')
+  const security = ctx.locale.bind('layout.security')
+  const classifiedWarning: HostObservable<string> = {
+    getSnapshot: () => security('classifiedWarning'),
+    subscribe: listener => ctx.locale.subscribe(listener),
+  }
 
   ctx.effect(() => {
     // Headless profiles can instantiate client registrations without browser media APIs.
@@ -212,9 +234,10 @@ export function apply(ctx: ClientContext): void {
         'shell.bottom': { kind: 'single', scope: 'root' },
         'shell.overlay': { kind: 'list', scope: 'root' },
         'shell.leading': { kind: 'single', scope: 'root' },
+        'shell.trailing': { kind: 'single', scope: 'root' },
       },
       store,
-      inject: (): AppFrameInjected => ({ hooks: { foldedLandscape, sidebarOccupied } }),
+      inject: (): AppFrameInjected => ({ hooks: { foldedLandscape, sidebarOccupied, classifiedWarning } }),
     }, AppFrame)
     const disposeShortcut = ctx.shortcuts.register({
       id: 'sidebar.left.toggle' as ShortcutCommandId, label: () => t('toggle'), aliases: ['sidebar', 'toggle left sidebar'],

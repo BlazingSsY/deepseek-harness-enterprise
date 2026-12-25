@@ -53,8 +53,6 @@ export const zh = {
   'desktop.update.tasksUnavailable': '无法确认任务状态，请在工作区就绪后重试更新。',
   'title': '设置',
   'close': '关闭',
-  'openDocument': '打开配置文件',
-  'openDocument.error': '无法打开配置文件',
   'general.nav': '通用设置',
   'general.group.general': '常规',
   'general.group.display': '会话偏好',
@@ -78,6 +76,8 @@ export const zh = {
   'hostRelease.unknown': '未解析',
   'hostRelease.reload': '刷新以加载新版本',
   'hostRelease.later': '暂不刷新',
+  'configuredByAdmin': '由管理员配置',
+  'policyLocked': '此设置由管理员配置，无法修改。',
 } satisfies Record<string, string>
 
 /** The settings namespace key union. */
@@ -136,8 +136,6 @@ export const en = {
   'desktop.update.tasksUnavailable': 'Task status is unavailable. Try updating again when the workspace is ready.',
   'title': 'Settings',
   'close': 'Close',
-  'openDocument': 'Open configuration file',
-  'openDocument.error': 'Could not open configuration file',
   'general.nav': 'General',
   'general.group.general': 'Preferences',
   'general.group.display': 'Chat experience',
@@ -161,6 +159,8 @@ export const en = {
   'hostRelease.unknown': 'Unknown',
   'hostRelease.reload': 'Reload to load the new version',
   'hostRelease.later': 'Not now',
+  'configuredByAdmin': 'Configured by administrator',
+  'policyLocked': 'Configured by administrator; this setting cannot be modified.',
 } satisfies Record<SettingsKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -216,8 +216,6 @@ export const ja = {
   'desktop.update.tasksUnavailable': 'タスクの状態を取得できません。ワークスペースの準備ができてから更新を再試行してください。',
   'title': '設定',
   'close': '閉じる',
-  'openDocument': '設定ファイルを開く',
-  'openDocument.error': '設定ファイルを開けませんでした',
   'general.nav': '一般',
   'general.group.general': '環境設定',
   'general.group.display': 'チャット体験',
@@ -241,6 +239,8 @@ export const ja = {
   'hostRelease.unknown': '不明',
   'hostRelease.reload': '再読み込みして新しいバージョンを読み込む',
   'hostRelease.later': '後で',
+  'configuredByAdmin': '管理者によって設定',
+  'policyLocked': '管理者によって設定されているため、変更できません。',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -296,8 +296,6 @@ export const es = {
   'desktop.update.tasksUnavailable': 'El estado de la tarea no está disponible. Intente actualizar nuevamente cuando el espacio de trabajo esté listo.',
   'title': 'Configuración',
   'close': 'Cerrar',
-  'openDocument': 'Abrir archivo de configuración',
-  'openDocument.error': 'No se pudo abrir el archivo de configuración',
   'general.nav': 'General',
   'general.group.general': 'Preferencias',
   'general.group.display': 'Experiencia de chat',
@@ -321,6 +319,8 @@ export const es = {
   'hostRelease.unknown': 'Desconocido',
   'hostRelease.reload': 'Recargar para cargar la nueva versión.',
   'hostRelease.later': 'Ahora no',
+  'configuredByAdmin': 'Configurado por el administrador',
+  'policyLocked': 'Configurado por el administrador; esta configuración no se puede modificar.',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -376,8 +376,6 @@ export const fr = {
   'desktop.update.tasksUnavailable': "L'état de la tâche n'est pas disponible. Essayez à nouveau de mettre à jour lorsque l'espace de travail est prêt.",
   'title': 'Paramètres',
   'close': 'Fermer',
-  'openDocument': 'Ouvrir le fichier de configuration',
-  'openDocument.error': "Impossible d'ouvrir le fichier de configuration",
   'general.nav': 'Général',
   'general.group.general': 'Préférences',
   'general.group.display': 'Expérience de chat',
@@ -401,6 +399,8 @@ export const fr = {
   'hostRelease.unknown': 'Inconnu',
   'hostRelease.reload': 'Recharger pour charger la nouvelle version',
   'hostRelease.later': 'Pas maintenant',
+  'configuredByAdmin': "Configuré par l'administrateur",
+  'policyLocked': "Configuré par l'administrateur ; ce paramètre ne peut pas être modifié.",
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -456,8 +456,6 @@ export const de = {
   'desktop.update.tasksUnavailable': 'Der Aufgabenstatus ist nicht verfügbar. Versuchen Sie erneut, die Aktualisierung durchzuführen, wenn der Arbeitsbereich bereit ist.',
   'title': 'Einstellungen',
   'close': 'Schließen',
-  'openDocument': 'Konfigurationsdatei öffnen',
-  'openDocument.error': 'Die Konfigurationsdatei konnte nicht geöffnet werden',
   'general.nav': 'Allgemein',
   'general.group.general': 'Voreinstellungen',
   'general.group.display': 'Chat-Erlebnis',
@@ -481,6 +479,8 @@ export const de = {
   'hostRelease.unknown': 'Unbekannt',
   'hostRelease.reload': 'Neu laden, um die neue Version zu laden',
   'hostRelease.later': 'Nicht jetzt',
+  'configuredByAdmin': 'Vom Administrator konfiguriert',
+  'policyLocked': 'Vom Administrator konfiguriert; diese Einstellung kann nicht geändert werden.',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -536,8 +536,6 @@ export const ru = {
   'desktop.update.tasksUnavailable': 'Статус задачи недоступен. Попробуйте обновить еще раз, когда рабочая область будет готова.',
   'title': 'Настройки',
   'close': 'Закрыть',
-  'openDocument': 'Открыть файл конфигурации',
-  'openDocument.error': 'Не удалось открыть файл конфигурации',
   'general.nav': 'Общие',
   'general.group.general': 'Предпочтения',
   'general.group.display': 'Работа с чатом',
@@ -561,6 +559,8 @@ export const ru = {
   'hostRelease.unknown': 'Неизвестно',
   'hostRelease.reload': 'Перезагрузите, чтобы загрузить новую версию',
   'hostRelease.later': 'Не сейчас',
+  'configuredByAdmin': 'Настроено администратором',
+  'policyLocked': 'Настроено администратором; этот параметр нельзя изменить.',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -616,8 +616,6 @@ export const pt = {
   'desktop.update.tasksUnavailable': 'O status da tarefa não está disponível. Tente atualizar novamente quando o espaço de trabalho estiver pronto.',
   'title': 'Configurações',
   'close': 'Fechar',
-  'openDocument': 'Abra o arquivo de configuração',
-  'openDocument.error': 'Não foi possível abrir o arquivo de configuração',
   'general.nav': 'Geral',
   'general.group.general': 'Preferências',
   'general.group.display': 'Experiência de chat',
@@ -641,4 +639,6 @@ export const pt = {
   'hostRelease.unknown': 'Desconhecido',
   'hostRelease.reload': 'Recarregue para carregar a nova versão',
   'hostRelease.later': 'Agora não',
+  'configuredByAdmin': 'Configurado pelo administrador',
+  'policyLocked': 'Configurado pelo administrador; esta configuração não pode ser modificada.',
 } satisfies Record<keyof typeof en, string>

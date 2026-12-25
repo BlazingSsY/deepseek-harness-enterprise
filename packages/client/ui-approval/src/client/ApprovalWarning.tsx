@@ -82,7 +82,7 @@ export function ApprovalWarning({ warning, Portal }: {
     }
   }, [open, cancelClose])
   return <>
-    <Button ref={anchor} size="sm" className={css.warningTrigger} style={{ anchorName }} aria-haspopup="dialog"
+    <Button ref={anchor} size="sm" className={css.warningTrigger} style={{ anchorName }} data-c108-anchor={anchorName} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={show}
       onPointerEnter={enter} onPointerLeave={leave}
       onFocus={showOnFocusVisible} onBlur={blur}>
@@ -93,6 +93,7 @@ export function ApprovalWarning({ warning, Portal }: {
     {open && <Portal>
       <MenuSurface ref={panel} id={id} role="dialog" aria-labelledby={titleId} tabIndex={-1}
         className={css.warningPopover} style={{ positionAnchor: anchorName }}
+        data-c108-anchor-target={anchorName} data-c108-placement="top-end"
         onPointerEnter={enter} onPointerLeave={leave} onFocus={cancelClose} onBlur={blur}>
         <h3 id={titleId} className={css.warningTitle}>{warning.title}</h3>
         {warning.detail.split('\n\n').map(paragraph => <p key={paragraph}>{paragraph}</p>)}

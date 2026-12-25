@@ -37,7 +37,8 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ModelReasoningEffort } from '@deepseek-ai/dsh-api-settings-controller/types'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseFillRegular,
-  IconDataOutlineRegular, IconWarningOutlineRegular, Input, StateDot, Tag, Toast,
+  IconDataOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconWarningOutlineRegular, Input,
+  StateDot, Tag, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: the `useMobile` standard prop merge.
@@ -46,6 +47,7 @@ import type { ModelLabelOwner, ModelMenuControls, ModelMenuPaneRef, ModelSelectI
 import css from './ModelSelect.module.css'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { orderModelProviders } from './provider-order.ts'
+import { modelDescription, modelSupportsImage } from './presentation.ts'
 
 /** Which pane the dropdown shows: the root menu, one drilled-in list, or a plugin-owned detail pane. */
 type Pane =
@@ -72,6 +74,9 @@ interface EffortChoice {
   label: string
 }
 
+/** Minimum interval between background model-catalog syncs triggered by opening the menu. */
+export const MODEL_SYNC_THROTTLE_MS = 15_000
+
 /**
  * Render the composer model seat.
  * @param props - owner share (locked) + injected face (shared directory
@@ -79,7 +84,7 @@ interface EffortChoice {
  * @returns the trigger and, while open, the two-level menu.
  */
 export function ModelSelect(
-  { locked, available, directory, load, select, resolveText, t, renderSlot, useMobile, useDocumentPortal }:
+  { locked, available, directory, load, refresh, select, resolveText, openCustomModels, t, renderSlot, useMobile, useDocumentPortal }:
   ModelSelectInjected & Pick<PropsRuntime<'conversation.input.model'>, 'locked' | 'useMobile' | 'useDocumentPortal'> & PropsLocale<'model'>
     & Omit<PropsRenderSlots<'conversation.input.model.label' | 'conversation.input.model.options' | 'conversation.input.model.pane'>, 'SessionProvider'>,
 ) {
@@ -99,6 +104,11 @@ export function ModelSelect(
   // instead, so the strip renders only while the latest failure-capable
   // action was a load.
   const lastActionRef = useRef<'load' | 'select'>('load')
+  const refreshingRef = useRef(false)
+  const activeRefreshRef = useRef<Promise<void> | null>(null)
+  const lastSyncAtRef = useRef<number | undefined>(undefined)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null)
   const toastSeq = useRef(0)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -108,8 +118,9 @@ export function ModelSelect(
   const groupsRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const id = useId()
+  const modelAnchorName = `--dsh-model-${id.replace(/[^\w-]/g, '')}`
   const anchorStyle: CSSProperties & Record<'--dsh-model-anchor', string> = {
-    '--dsh-model-anchor': `--dsh-model-${id.replace(/[^\w-]/g, '')}`,
+    '--dsh-model-anchor': modelAnchorName,
   }
 
   const accountProviderName = t('provider.account')
@@ -117,7 +128,11 @@ export function ModelSelect(
     ...group,
     provider: {
       id: group.id,
-      name: group.id === 'deepseek-account' ? accountProviderName : group.name,
+      name: group.id === 'deepseek-account'
+        ? accountProviderName
+        : group.id === 'intranet' && group.name.trim().length === 0
+          ? '机载'
+          : group.name,
     },
   })), [state.groups, accountProviderName])
   const choices = useMemo(() => groups.flatMap(group =>
@@ -182,6 +197,58 @@ export function ModelSelect(
     lastActionRef.current = 'load'
     load()
   }
+
+  const runSync = (silent: boolean): void => {
+    if (silent) {
+      if (refresh === undefined || activeRefreshRef.current !== null) return
+      const now = Date.now()
+      const last = lastSyncAtRef.current
+      if (last !== undefined && now - last < MODEL_SYNC_THROTTLE_MS) return
+      lastSyncAtRef.current = now
+    } else {
+      if (refreshingRef.current) return
+      refreshingRef.current = true
+      setRefreshing(true)
+      setRefreshError(null)
+      lastActionRef.current = 'load'
+    }
+    const existing = activeRefreshRef.current
+    let operation: Promise<void>
+    if (existing !== null) {
+      operation = existing
+    } else if (refresh === undefined) {
+      operation = Promise.resolve().then(() => { load() })
+    } else {
+      lastSyncAtRef.current = Date.now()
+      operation = refresh()
+    }
+    activeRefreshRef.current = operation
+    if (silent) {
+      // Background sync failures stay silent; the explicit refresh button owns error display.
+      void operation.then(
+        () => { lastSyncAtRef.current = Date.now() },
+        () => { lastSyncAtRef.current = Date.now() },
+      ).finally(() => {
+        if (activeRefreshRef.current === operation) activeRefreshRef.current = null
+      })
+      return
+    }
+    void operation.then(
+      () => { setRefreshError(null) },
+      (error: unknown) => {
+        const code = error instanceof Error ? error.message : ''
+        setRefreshError(code === 'intranet/not-signed-in' ? t('refresh.notSignedIn') : t('refresh.failed'))
+      },
+    ).finally(() => {
+      lastSyncAtRef.current = Date.now()
+      if (activeRefreshRef.current === operation) activeRefreshRef.current = null
+      refreshingRef.current = false
+      setRefreshing(false)
+    })
+  }
+
+  const triggerRefresh = (): void => { runSync(false) }
+  const syncOnOpen = (): void => { runSync(true) }
 
   useEffect(() => {
     if (!open) return
@@ -269,6 +336,7 @@ export function ModelSelect(
 
   const show = (): void => {
     setSelectionFocus(false)
+    setRefreshError(null)
     triggerRef.current?.focus()
     setQuery('')
     setHighlightedIndex(null)
@@ -276,6 +344,7 @@ export function ModelSelect(
     setPane(currentChoice === undefined ? MODEL_PANE : ROOT_PANE)
     setOpen(true)
     reload()
+    syncOnOpen()
   }
 
   const close = (restoreFocus = false): void => {
@@ -495,7 +564,7 @@ export function ModelSelect(
   return (
     <div
       ref={rootRef}
-      className={css.root}
+      className={clsx(css.root, state.unavailableNotice !== null && css.rootWithNotice)}
       onKeyDown={onRootKeyDown}
       onBlur={onBlur}
       onMouseDown={(event) => {
@@ -518,6 +587,7 @@ export function ModelSelect(
         type="button"
         className={css.trigger}
         style={anchorStyle}
+        data-c108-anchor={modelAnchorName}
         aria-label={triggerAria}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -544,6 +614,11 @@ export function ModelSelect(
           ? <StateDot state="ongoing" />
           : <IconChevronDownOutlineRegular className={clsx(css.chevron, open && css.chevronOpen)} />}
       </button>
+      {!open && state.unavailableNotice !== null && (
+        <span className={css.unavailablePill} title={state.unavailableNotice}>
+          {state.unavailableNotice}
+        </span>
+      )}
 
       {/* Portaled to the application document's body so the sidebar and
           column overflow clips cannot crop the card; synthetic events still
@@ -556,11 +631,16 @@ export function ModelSelect(
           id={`${id}-menu`}
           className={clsx(css.menu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu)}
           style={anchorStyle}
+          data-c108-anchor-target={modelAnchorName}
+          data-c108-placement="top-end"
           // A detail pane holds plugin controls and prose, not menu items.
           role={pane.kind === 'model' || pane.kind === 'detail' ? 'group' : 'menu'}
           aria-label={pane.kind === 'detail' ? pane.pane.title : t('menu.aria')}
-          aria-busy={state.status === 'loading' || busy}
+          aria-busy={state.status === 'loading' || busy || refreshing}
         >
+          {state.unavailableNotice !== null && (
+            <div className={css.unavailableBanner}>{state.unavailableNotice}</div>
+          )}
           {pane.kind === 'root' && (
             <>
               <button ref={itemRef()} type="button" role="menuitem" className={css.cell} onClick={() => { drill(MODEL_PANE) }}>
@@ -583,6 +663,24 @@ export function ModelSelect(
 
           {pane.kind === 'model' && (
             <>
+              <div className={css.modelHeader}>
+                <span className={css.modelHeaderTitle}>{t('menu.model')}</span>
+                {state.catalogStatus !== 'invalid-client-config' && (
+                  <button
+                    type="button"
+                    className={css.refreshButton}
+                    aria-label={refreshing ? t('refresh.loading') : t('refresh.aria')}
+                    aria-busy={refreshing}
+                    disabled={refreshing || busy}
+                    onClick={triggerRefresh}
+                  >
+                    {refreshing
+                      ? <StateDot state="ongoing" />
+                      : <IconRefreshOutlineRegular size={14} />}
+                    <span>{refreshing ? t('refresh.loading') : t('refresh.button')}</span>
+                  </button>
+                )}
+              </div>
               {showSearch && <div className={css.searchRow}>
                 <Input
                   ref={searchRef}
@@ -618,13 +716,18 @@ export function ModelSelect(
               {state.error !== null && lastActionRef.current === 'load' && (
                 <div className={css.error}>
                   <span>{t('error.action', { message: state.error })}</span>
-                  <button type="button" className={css.retry} onClick={reload}>{t('retry')}</button>
+                  <button type="button" className={css.retry} onClick={reload}>{t('action.reload')}</button>
+                </div>
+              )}
+              {refreshError !== null && choices.length > 0 && (
+                <div className={css.error} role="alert">
+                  <span>{refreshError}</span>
                 </div>
               )}
               {state.failures.map(failure => (
                 <div className={css.warning} key={failure.id}>
                   <span>{t('warning.groupLoad', { name: failure.id === 'deepseek-account' ? t('provider.account') : failure.name, message: failure.message })}</span>
-                  <button type="button" className={css.retry} onClick={reload}>{t('retry')}</button>
+                  <button type="button" className={css.retry} onClick={reload}>{t('action.reload')}</button>
                 </div>
               ))}
               <div
@@ -641,6 +744,9 @@ export function ModelSelect(
                       {group.models.map((model) => {
                         const index = modelIndex++
                         const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const supportsImage = modelSupportsImage(model)
+                        const description = modelDescription(model)
+                        const modality = supportsImage ? t('modality.textImage') : t('modality.text')
                         return (
                           <button
                             ref={itemRef()}
@@ -665,6 +771,12 @@ export function ModelSelect(
                           >
                             <span className={css.optionCopy}>
                               <span className={css.modelName}>{renderModelLabel(group.provider, model, 'option', selected)}</span>
+                              {description !== undefined && (
+                                <span className={css.modelDescription} title={description} aria-hidden="true">{description}</span>
+                              )}
+                            </span>
+                            <span className={css.modalityBadge} aria-hidden="true">
+                              <Tag className={css.modalityTag} tone={supportsImage ? 'info' : 'neutral'}>{modality}</Tag>
                             </span>
                             <span className={css.check}>
                               {pending?.provider === group.id && pending.model === model.id
@@ -679,8 +791,52 @@ export function ModelSelect(
                 })}
               </div>
               {state.status === 'ready' && filteredGroups.length === 0 && (
-                <div className={css.empty} role="status">{t(choices.length === 0 ? 'empty.models' : 'search.empty')}</div>
+                choices.length > 0
+                  ? <div className={css.empty} role="status">{t('search.empty')}</div>
+                  : state.catalogStatus === 'never-fetched' || state.catalogStatus === 'invalid-client-config'
+                    ? (
+                      <div className={css.emptyState}>
+                        <div className={css.empty} role="status">
+                          {t(state.catalogStatus === 'never-fetched' ? 'empty.unreachable' : 'empty.invalidClientConfig')}
+                        </div>
+                        {state.catalogStatus === 'never-fetched' && (
+                          <div className={css.emptyActions}>
+                            <button
+                              type="button"
+                              className={css.emptyAction}
+                              disabled={refreshing || busy}
+                              onClick={triggerRefresh}
+                            >
+                              {t('action.reload')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )
+                    : (
+                      <>
+                        <div className={css.empty} role="status">{t('empty.models')}</div>
+                        {refreshError !== null && (
+                          <div className={css.error} role="alert">
+                            <span>{refreshError}</span>
+                          </div>
+                        )}
+                      </>
+                    )
               )}
+              <div className={css.customModelsFooter}>
+                <button
+                  type="button"
+                  className={css.customModelsButton}
+                  onClick={() => {
+                    close()
+                    openCustomModels?.()
+                  }}
+                >
+                  <IconPlusOutlineRegular size={14} />
+                  <span>{t('customModels.action')}</span>
+                </button>
+              </div>
             </>
           )}
 

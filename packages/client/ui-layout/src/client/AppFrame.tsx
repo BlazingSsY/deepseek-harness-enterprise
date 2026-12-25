@@ -23,23 +23,45 @@ import { CENTER_MIN, clampWidth, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBA
 import { DocumentTitle } from './DocumentTitle.tsx'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
+import trailingCss from './AppFrameTrailing.module.css'
 
-/** Browser posture and sidebar occupancy supplied by the root registration. */
+/** Browser posture, sidebar occupancy, and locale-owned frame copy supplied by the root registration. */
 export interface AppFrameInjected {
   hooks: {
     foldedLandscape: HostObservable<boolean>
     /** Whether a plugin occupies the `sidebar` slot; an unoccupied frame reserves no sidebar column. */
     sidebarOccupied: HostObservable<boolean>
+    /** Localized mandatory confidentiality warning; follows locale switches. */
+    classifiedWarning: HostObservable<string>
   }
 }
 
 /** Full composed props: runtime, child slots, store, locale, and injected posture. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
-  & PropsRenderSlots<'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading'>
+  & PropsRenderSlots<'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading' | 'shell.trailing'>
   & PropsStore<ReturnType<typeof createLayoutStore>>
   & PropsLocale<'common'>
   & InjectFace<AppFrameInjected>
+
+/**
+ * Non-dismissible confidentiality banner pinned above the main panel. It has no
+ * close control: the rule must stay visible on every main view. The trailing
+ * seat shares this row at the center column's right edge so it stays visible
+ * above every main panel without overlapping session header controls.
+ */
+function ClassifiedBanner({
+  useClassifiedWarning,
+  trailing,
+}: Pick<AppFrameProps, 'useClassifiedWarning'> & { trailing: ReactNode }) {
+  const warning = useClassifiedWarning(text => text)
+  return <div className={trailingCss.bannerRow} data-shell-banner-row="">
+    <div className={css.classifiedBanner} role="note" data-classified-banner>
+      <span className={css.classifiedText}>{warning}</span>
+    </div>
+    <div className={trailingCss.trailingSeat} data-shell-trailing>{trailing}</div>
+  </div>
+}
 
 /**
  * Inert attribute props. React 18 forwards `inert` only as a string, and React 19 treats an empty
@@ -151,6 +173,7 @@ export function AppFrame({
   usePanelInfo,
   useFoldedLandscape,
   useSidebarOccupied,
+  useClassifiedWarning,
   actions,
   renderSlot,
   t,
@@ -298,9 +321,10 @@ export function AppFrame({
     drawer,
     animating: sidebarAnimating,
   }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
-  const main = useMemo(() => (
+  const main = useMemo(() => <>
+    <ClassifiedBanner useClassifiedWarning={useClassifiedWarning} trailing={renderSlot('shell.trailing', {})} />
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
-  ), [usePanelInfo, renderSlot])
+  </>, [useClassifiedWarning, usePanelInfo, renderSlot])
   const overlays = useMemo(() => renderSlot('shell.overlay', {}), [renderSlot])
   // The leading seat serves drawers and fully hidden macOS sidebars.
   // Windows native captions keep their controls in the caption row instead.

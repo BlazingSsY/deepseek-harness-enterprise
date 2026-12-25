@@ -25,9 +25,11 @@ export interface ModelsGuideLinkProps {
  */
 export function ModelsGuideLink(props: ModelsGuideLinkProps): ReactNode {
   const { t } = props
+  const url = t('modelsGuideUrl').trim()
+  if (url === '') return null
   return (
     <p className={styles['guideNote']}>
-      <a className={styles['guideLink']} href={t('modelsGuideUrl')} target="_blank" rel="noopener noreferrer">
+      <a className={styles['guideLink']} href={url} target="_blank" rel="noopener noreferrer">
         {t('modelsGuide')}
       </a>
     </p>

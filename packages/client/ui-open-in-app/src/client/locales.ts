@@ -22,7 +22,6 @@ const PRODUCT_NAMES = {
   'app.rustrover': 'RustRover',
   'app.fork': 'Fork',
   'app.sourcetree': 'Sourcetree',
-  'app.github': 'GitHub Desktop',
   'app.tower': 'Tower',
   'app.gitkraken': 'GitKraken',
   'app.smartgit': 'SmartGit',

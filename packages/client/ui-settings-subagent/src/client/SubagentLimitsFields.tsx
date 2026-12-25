@@ -46,6 +46,7 @@ export function SubagentLimitsFields(props: SubagentLimitsFieldsProps) {
               </>
             ) }} overriddenLabel={t('overridden')}
             resetLabel={t('reset')} invalidLabel={t('subagentDepthInvalid')}
+            lockedLabel={t('configuredByAdmin')}
             numeric disabled={!state.writable || state.saving} {...state.maxDepth}
             onEdit={editMaxDepth} onReset={resetMaxDepth} />
         </div>
@@ -53,6 +54,7 @@ export function SubagentLimitsFields(props: SubagentLimitsFieldsProps) {
           <SettingsValueField id="plugin-config-subagent-capacity" label={t('subagentMaxActive')}
             help={{ label: t('subagentCapacityHelpLabel'), content: <p>{t('subagentCapacityHelp')}</p> }} overriddenLabel={t('overridden')}
             resetLabel={t('reset')} invalidLabel={t('subagentCapacityInvalid')}
+            lockedLabel={t('configuredByAdmin')}
             numeric disabled={!state.writable || state.saving} {...state.maxActiveSubagents}
             onEdit={editCapacity} onReset={resetCapacity} />
         </div>

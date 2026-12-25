@@ -38,7 +38,7 @@ export function TurnUsagePanel({ usage, t }: TurnUsagePanelProps) {
   const routes = usage.routes?.map(route => `${route.provider}/${route.model}`).join(', ') ?? ''
 
   return (
-    <span ref={rootRef} style={{ anchorName }} className={css.root}>
+    <span ref={rootRef} style={{ anchorName }} data-c108-anchor={anchorName} className={css.root}>
       <button
         type="button"
         className={css.trigger}
@@ -56,6 +56,8 @@ export function TurnUsagePanel({ usage, t }: TurnUsagePanelProps) {
           role="dialog"
           aria-label={t('message.turnUsage.title')}
           style={{ positionAnchor: anchorName }}
+          data-c108-anchor-target={anchorName}
+          data-c108-placement="top-start"
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>
