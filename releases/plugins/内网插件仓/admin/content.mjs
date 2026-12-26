@@ -4,8 +4,8 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { ApiError, semver, validPackageName } from './archive.mjs';
 
-export const CLIENT_BASELINE = '0.2.1-rc.5-kylin.3';
-export const ACCEPTED_CLIENT_BASELINES = /^0\.2\.1-rc\.5(?:-kylin\.[1-9]\d*)?$/;
+export const CLIENT_BASELINE = '0.2.1-kylin';
+export const ACCEPTED_CLIENT_BASELINES = /^(?:0\.2\.1(?:-kylin(?:\.[1-9]\d*)?)?|0\.2\.1-rc\.5(?:-kylin\.[1-9]\d*)?)$/;
 // Retain legacy category IDs for standalone Skills and previously published uploads.
 export const CATEGORIES = Object.freeze({ security: '安全与权限', tools: '工具与能力', workflow: '工作流与自动化', sessions: '会话与消息', memory: '记忆', skills: '技能包', development: '开发与运行时', documents: '文档与渲染', ui: 'UI 增强', spreadsheets: 'Excel 与表格', databases: '数据库', knowledge: '知识库与笔记', images: '图片处理', files: '文件与工作区', collaboration: '协作辅助', data: '数据整理', office: '文档与表格' });
 export const MAX_INDEX_BYTES = 4 * 1024 * 1024;
@@ -17,7 +17,19 @@ const hash = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
 const localized = (v, limit) => object(v) && Object.keys(v).length > 0 && Object.keys(v).length <= 20 && Object.entries(v).every(([k,t]) => /^[A-Za-z][A-Za-z0-9-]*$/.test(k) && text(t, limit));
 const fail = message => { throw new Error(message); };
 export const architectures = v => Array.isArray(v) && v.length > 0 && v.length <= 2 && new Set(v).size === v.length && v.every(a => ['amd64','arm64'].includes(a));
-export const versionSort = (a, b) => Boolean(semver.prerelease(a.version)) - Boolean(semver.prerelease(b.version)) || semver.rcompare(a.version, b.version);
+const parseWarehouseVersion = v => {
+  const m = /^(.*)-intranet\.(\d+)$/.exec(v);
+  return m && semver.valid(m[1]) ? { base: m[1], rev: Number(m[2]) } : { base: v, rev: 0 };
+};
+const compareWarehouseVersions = (a, b) => {
+  const pa = parseWarehouseVersion(a), pb = parseWarehouseVersion(b);
+  const stabilityDiff = Number(Boolean(semver.prerelease(pa.base))) - Number(Boolean(semver.prerelease(pb.base)));
+  if (stabilityDiff !== 0) return stabilityDiff;
+  const baseDiff = semver.rcompare(pa.base, pb.base);
+  if (baseDiff !== 0) return baseDiff;
+  return pb.rev - pa.rev;
+};
+export const versionSort = (a, b) => compareWarehouseVersions(a.version, b.version);
 
 export async function readBytes(filename, maxBytes) {
   const file = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -123,7 +135,8 @@ export async function createContentStore(options) {
       const old=map.get(p.name);
       if(!old) map.set(p.name,structuredClone(p));
       else {
-        old.title=p.title;old.description=p.description;old.metadata={...old.metadata,category:p.metadata.category,labels:['admin-uploaded']};
+        const mergedLabels = [...new Set([...(Array.isArray(old.metadata.labels) ? old.metadata.labels : []), ...(Array.isArray(p.metadata.labels) ? p.metadata.labels : []), 'admin-uploaded'])];
+        old.title=p.title;old.description=p.description;old.metadata={...old.metadata,category:p.metadata.category,labels:mergedLabels};
         for(const v of p.versions) {
           const index=old.versions.findIndex(x=>x.version===v.version);
           if(index<0) old.versions.push(structuredClone(v));
