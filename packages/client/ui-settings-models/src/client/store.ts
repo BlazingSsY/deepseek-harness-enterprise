@@ -11,7 +11,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {
   CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, LlmProviderInfo, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
+import type { ModelCatalog, ModelCatalogStatus } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -19,7 +19,7 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 
 /** Intranet catalog synchronization status reported by the Host when enterprise sync is active. */
-export type EnterpriseCatalogStatus = 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
+export type EnterpriseCatalogStatus = ModelCatalogStatus
 
 /** Model catalog view carrying optional enterprise synchronization and modality metadata. */
 export type ModelCatalogView = Omit<ModelCatalog, 'groups'> & {

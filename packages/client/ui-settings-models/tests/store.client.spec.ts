@@ -7,6 +7,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { settingsSchema } from './settings-schema.client.ts'
 import { adapterNsOf, deriveKeyRef, joinProviderDirectory, ModelsSettingsStore, providerUsable } from '../src/client/store.ts'
+import type { EnterpriseCatalogStatus, ModelCatalogView } from '../src/client/store.ts'
 
 it.each([
   ['anthropic', 'ANTHROPIC_API_KEY'],
@@ -107,6 +108,7 @@ const NAMESPACES = [
 
 function api(overrides: {
   accountAvailable?: boolean
+  catalog?: () => Promise<RemoteAnswer<ModelCatalogView>>
   providers?: () => Promise<RpcResponse<{ providers: typeof DIRECTORY }>>
   describeSettings?: () => Promise<RemoteAnswer<{ writable: boolean; hasDocument: boolean; namespaces: SettingsNamespaceView[] }>>
   describeCredentials?: (refs: readonly string[]) => Promise<RemoteAnswer<Record<string, unknown>>>
@@ -131,8 +133,13 @@ function api(overrides: {
       : remoteFail(response.result.error.message)
   }
   const face = {
-    models: { catalog: async () => remoteOk({ groups: overrides.accountAvailable
-      ? [{ id: 'deepseek-account', models: [{ id: 'deepseek-flash' }] }] : [] }) },
+    models: {
+      catalog: overrides.catalog ?? (async () => remoteOk({
+        groups: overrides.accountAvailable
+          ? [{ id: 'deepseek-account', models: [{ id: 'deepseek-flash' }] }]
+          : [],
+      })),
+    },
     llm: {
       listProviders: () => mapProviderBatch(rows => rows
         .filter(row => row.active)
@@ -609,4 +616,37 @@ it('removes the account row after sign-out and restores it after sign-in', async
   overrides.accountAvailable = true
   await store.load()
   expect(store.store.getSnapshot().rows[0]?.entry.provider).toBe('deepseek-account')
+})
+
+describe('enterprise catalog status', () => {
+  it('passes through cached 5-state catalog responses and retains cached intranet models', async () => {
+    const statuses: readonly EnterpriseCatalogStatus[] = [
+      'ok',
+      'cached',
+      'signed-out',
+      'never-fetched',
+      'invalid-client-config',
+    ]
+    expect(statuses).toContain('cached')
+    const cachedCatalog: ModelCatalogView = {
+      default: { provider: 'intranet', model: 'intranet-cached-1' },
+      routableProviders: ['intranet'],
+      groups: [{
+        id: 'intranet',
+        name: '机载',
+        models: [{ id: 'intranet-cached-1', name: 'Intranet Cached Model' }],
+      }],
+      failures: [],
+      catalogStatus: 'cached',
+    }
+    const { ctx, mirror } = api({ catalog: () => Promise.resolve(remoteOk(cachedCatalog)) })
+    const store = new ModelsSettingsStore(ctx, settingsSchema, mirror, true)
+    await store.load()
+    const state = store.store.getSnapshot()
+    expect(state.status).toBe('ready')
+    expect(state.enterpriseMode).toBe(true)
+    expect(state.enterpriseCatalog).toEqual(cachedCatalog)
+    expect(state.enterpriseCatalog?.catalogStatus).toBe('cached')
+    expect(state.enterpriseCatalog?.groups[0]?.models.map(model => model.id)).toEqual(['intranet-cached-1'])
+  })
 })
