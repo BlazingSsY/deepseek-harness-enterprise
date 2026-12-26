@@ -1,7 +1,7 @@
 /** Unit tests for the shared WebSocket upgrade Origin guard. */
 import type { IncomingHttpHeaders } from 'node:http'
 import { describe, expect, it } from 'vitest'
-import { isAllowedUpgradeOrigin, type UpgradeOriginPolicy } from '../src/http/origin-guard.ts'
+import { isAllowedSameOriginMutation, isAllowedUpgradeOrigin, type UpgradeOriginPolicy } from '../src/http/origin-guard.ts'
 
 function headers(values: Record<string, string | string[]>): IncomingHttpHeaders {
   return values
@@ -14,26 +14,42 @@ describe('isAllowedUpgradeOrigin', () => {
     expect(isAllowedUpgradeOrigin(headers({ host: 'harness.jz', origin: 'http://evil.example' }), true, 'require-same-origin')).toBe(false)
   })
 
-  it('prefers X-Forwarded-Host and X-Forwarded-Proto values (including comma lists and arrays)', () => {
+  it('prefers X-Forwarded-Host and X-Forwarded-Proto values only from trusted proxies', () => {
+    const trusted = { remoteAddress: '127.0.0.1' }
+    const untrusted = { remoteAddress: '203.0.113.10' }
     const h = headers({
       host: 'internal:18088',
       origin: 'https://harness.jz',
     })
     h['x-forwarded-host'] = 'harness.jz, proxy.internal'
     h['x-forwarded-proto'] = 'HTTPS, http'
-    expect(isAllowedUpgradeOrigin(h, false, 'require-same-origin')).toBe(true)
+    expect(isAllowedUpgradeOrigin(h, false, 'require-same-origin', undefined, trusted)).toBe(true)
+    expect(isAllowedUpgradeOrigin(h, false, 'require-same-origin', undefined, untrusted)).toBe(false)
+    expect(isAllowedUpgradeOrigin(h, false, 'require-same-origin')).toBe(false)
 
     const arrayHeaders: IncomingHttpHeaders = {}
     arrayHeaders['x-forwarded-host'] = ['harness.jz, proxy.internal', 'second']
     arrayHeaders['x-forwarded-proto'] = ['https']
     arrayHeaders.origin = 'https://harness.jz'
-    expect(isAllowedUpgradeOrigin(arrayHeaders, false, 'require-same-origin')).toBe(true)
+    expect(isAllowedUpgradeOrigin(arrayHeaders, false, 'require-same-origin', undefined, trusted)).toBe(true)
+    expect(isAllowedUpgradeOrigin(arrayHeaders, false, 'require-same-origin', undefined, untrusted)).toBe(false)
 
     const emptyArrayHost: IncomingHttpHeaders = {}
     emptyArrayHost['x-forwarded-host'] = []
     emptyArrayHost.host = 'fallback.jz'
     emptyArrayHost.origin = 'http://fallback.jz'
-    expect(isAllowedUpgradeOrigin(emptyArrayHost, false, 'require-same-origin')).toBe(true)
+    expect(isAllowedUpgradeOrigin(emptyArrayHost, false, 'require-same-origin', undefined, trusted)).toBe(true)
+  })
+
+  it('validates same-origin HTTP mutations with Origin, Sec-Fetch-Site, or Referer', () => {
+    const base = { host: 'harness.jz' }
+    expect(isAllowedSameOriginMutation(headers({ ...base, origin: 'https://harness.jz' }), true)).toBe(true)
+    expect(isAllowedSameOriginMutation(headers({ ...base, origin: 'https://evil.example' }), true)).toBe(false)
+    expect(isAllowedSameOriginMutation(headers({ ...base, 'sec-fetch-site': 'same-origin' }), true)).toBe(true)
+    expect(isAllowedSameOriginMutation(headers({ ...base, 'sec-fetch-site': 'cross-site' }), true)).toBe(false)
+    expect(isAllowedSameOriginMutation(headers({ ...base, referer: 'https://harness.jz/app/' }), true)).toBe(true)
+    expect(isAllowedSameOriginMutation(headers({ ...base, referer: 'https://evil.example/form' }), true)).toBe(false)
+    expect(isAllowedSameOriginMutation(headers(base), true)).toBe(false)
   })
 
   it('falls back to direct socket/proto when forwarded headers are absent or empty', () => {
@@ -57,7 +73,10 @@ describe('isAllowedUpgradeOrigin', () => {
       origin: 'https://harness.jz',
       'x-forwarded-proto': 'ftp',
     })
-    expect(isAllowedUpgradeOrigin(ftp, true, 'require-same-origin')).toBe(false)
+    expect(isAllowedUpgradeOrigin(ftp, true, 'require-same-origin', undefined, {
+      remoteAddress: '127.0.0.1',
+      trustedProxies: { isTrusted: ip => ip === '127.0.0.1' },
+    })).toBe(false)
 
     const badHost = headers({
       host: '[',

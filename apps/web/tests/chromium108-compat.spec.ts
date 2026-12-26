@@ -27,6 +27,7 @@ const EXTENSIONS_PACKAGES_ROOT = join(REPO_ROOT, 'packages', 'extensions')
 const UTIL_TIME_SRC = join(REPO_ROOT, 'packages', 'util', 'time', 'src')
 const DIST_ASSETS_DIR = join(WEB_ROOT, 'dist', 'assets')
 const DIST_PREVIEW_DIR = join(WEB_ROOT, 'dist', 'preview')
+const PDF_CLIENT_BUNDLE_PATH = join(CLIENT_PACKAGES_ROOT, 'ui-sidebar-documentpreview', 'lib', 'client.pdf.js')
 
 async function walkFiles(dir: string, predicate: (filePath: string) => boolean): Promise<string[]> {
   const results: string[] = []
@@ -547,6 +548,51 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
         expect(workerCode).toContain('withResolvers')
       }
     }
+  })
+
+  it('verifies built client.pdf.js prepends installChromium108Polyfills to its inlined PDF.js 6 worker', async () => {
+    expect(existsSync(PDF_CLIENT_BUNDLE_PATH), `${PDF_CLIENT_BUNDLE_PATH} should be built`).toBe(true)
+    const pdfBundle = await readFile(PDF_CLIENT_BUNDLE_PATH, 'utf8')
+    const workerStartMatch = /\b(?:var|const|let)\s+[\w$]+\s*=\s*['"`](var\s+dshChromium108Polyfills\s*=)/.exec(pdfBundle)
+    expect(
+      workerStartMatch,
+      'client.pdf.js inlined PDF.js 6 worker literal must start with dshChromium108Polyfills',
+    ).not.toBeNull()
+    const polyfillHeader = workerStartMatch?.[1]
+    if (workerStartMatch === null || polyfillHeader === undefined) return
+    const workerLiteralStart = workerStartMatch.index + workerStartMatch[0].length - polyfillHeader.length
+    const polyfillIndex = pdfBundle.indexOf('installChromium108Polyfills', workerLiteralStart)
+    expect(
+      polyfillIndex,
+      'client.pdf.js inlined PDF.js 6 worker must prepend installChromium108Polyfills',
+    ).toBeGreaterThan(-1)
+    const workerMessageHandlerIndex = pdfBundle.indexOf('WorkerMessageHandler', polyfillIndex)
+    const workerMarkerIndex = pdfBundle.indexOf('globalThis.pdfjsWorker', polyfillIndex)
+    expect(
+      workerMessageHandlerIndex,
+      'inlined PDF.js 6 worker must define WorkerMessageHandler after installChromium108Polyfills',
+    ).toBeGreaterThan(polyfillIndex)
+    expect(
+      workerMarkerIndex,
+      'inlined PDF.js 6 worker must expose globalThis.pdfjsWorker after installChromium108Polyfills',
+    ).toBeGreaterThan(polyfillIndex)
+    expect(
+      workerMessageHandlerIndex,
+      'inlined PDF.js 6 worker must define WorkerMessageHandler before globalThis.pdfjsWorker',
+    ).toBeLessThan(workerMarkerIndex)
+    const workerPolyfillPrefix = pdfBundle.slice(workerLiteralStart, polyfillIndex)
+    expect(
+      workerPolyfillPrefix.startsWith(polyfillHeader),
+      'inlined PDF.js 6 worker must begin with the dshChromium108Polyfills IIFE',
+    ).toBe(true)
+    expect(
+      workerPolyfillPrefix,
+      'installChromium108Polyfills must precede WorkerMessageHandler inside the inlined PDF.js 6 worker',
+    ).not.toContain('WorkerMessageHandler')
+    expect(
+      workerPolyfillPrefix,
+      'installChromium108Polyfills must precede globalThis.pdfjsWorker inside the inlined PDF.js 6 worker',
+    ).not.toContain('globalThis.pdfjsWorker')
   })
 
   it('verifies built client plugin bundles protect every inlined CSS color-mix()/light-dark()', async () => {

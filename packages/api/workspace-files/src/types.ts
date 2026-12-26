@@ -231,6 +231,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly path: string
       readonly kind: 'file' | 'symlink' | 'other'
     }
+    /** The requested desktop file operation is forbidden in this deployment or mode. */
+    'desktop-file/forbidden': { readonly path?: string }
   }
 }
 

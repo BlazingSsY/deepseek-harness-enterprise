@@ -34,7 +34,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { Remote, RemoteError, TypertRemoteService, type TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { WorkspaceChangeFeed } from './changes.ts'
-import { DesktopFiles } from './desktop-files.ts'
+import { DesktopFiles, hostedWorkspaceRoot } from './desktop-files.ts'
 import { workspaceDescent } from './descent.ts'
 import { searchWorkspace, type SearchLimits } from './search.ts'
 import type {
@@ -243,7 +243,9 @@ export class WorkspaceFiles extends TypertRemoteService {
    */
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'workspaceFiles')
-    ctx.plugin(DesktopFiles, config)
+    if (hostedWorkspaceRoot() === undefined) {
+      ctx.plugin(DesktopFiles, config)
+    }
     this.feed = new WorkspaceChangeFeed(ctx)
     ctx.inject(['sessions', 'typert'], (scope) => {
       scope.typert.lookups.register('workspaceFileScope', {

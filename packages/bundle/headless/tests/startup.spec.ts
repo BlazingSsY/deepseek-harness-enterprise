@@ -53,7 +53,10 @@ afterEach(async () => {
  */
 async function bootStartup(
   args: string[],
-  options: { stdinIsTty?: boolean } = {},
+  options: {
+    stdinIsTty?: boolean
+    systemPolicy?: { allowedPermissionPresets?: readonly string[]; lockedApprovalPolicy?: string }
+  } = {},
 ): Promise<{ task: HeadlessStartupValues | undefined; observed: Observed }> {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-headless-startup-'))
   tempDirs.push(dir)
@@ -103,6 +106,9 @@ export const apply = ctx => globalThis.__headlessStartupApply(ctx)
   const ctx = new Context()
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
+  if (options.systemPolicy !== undefined) {
+    ctx.provide('systemPolicy', options.systemPolicy as never)
+  }
   provideCmdline(ctx, { args, exit: code => void observed.exits.push(code) })
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(join(dir, 'cordis.yml')).href } })
   await ctx.loader.await()
@@ -275,5 +281,34 @@ describe('headless command-line provider', () => {
     expect(task).toBeUndefined()
     expect(observed.runnerConfig).toBeUndefined()
     expect(observed.exits).toEqual([0])
+  })
+
+  it('rejects --permission-mode and --approval-policy values disallowed by systemPolicy', async () => {
+    const deniedPreset = await bootStartup(
+      ['--json', '--permission-mode', 'danger-full-access', 'do it'],
+      { systemPolicy: { allowedPermissionPresets: ['read-only', 'workspace-write'] } },
+    )
+    expect(deniedPreset.task).toBeUndefined()
+    expect(deniedPreset.observed.exits).toEqual([1])
+    const parsedPreset = JSON.parse(deniedPreset.observed.out) as { type: string; message: string }
+    expect(parsedPreset.type).toBe('error')
+    expect(parsedPreset.message).toContain('disallowed by system policy')
+
+    const deniedApproval = await bootStartup(
+      ['--json', '--approval-policy', 'never', 'do it'],
+      { systemPolicy: { lockedApprovalPolicy: 'ask' } },
+    )
+    expect(deniedApproval.task).toBeUndefined()
+    expect(deniedApproval.observed.exits).toEqual([1])
+    const parsedApproval = JSON.parse(deniedApproval.observed.out) as { type: string; message: string }
+    expect(parsedApproval.type).toBe('error')
+    expect(parsedApproval.message).toContain('disallowed by system policy')
+
+    const allowed = await bootStartup(
+      ['--permission-mode', 'workspace-write', '--approval-policy', 'ask', 'do it'],
+      { systemPolicy: { allowedPermissionPresets: ['workspace-write'], lockedApprovalPolicy: 'ask' } },
+    )
+    expect(allowed.task).toMatchObject({ permissionMode: 'workspace-write', approvalPolicy: 'ask' })
+    expect(allowed.observed.exits).toEqual([])
   })
 })

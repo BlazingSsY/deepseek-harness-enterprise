@@ -9,16 +9,28 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ModelCatalog,
+  ModelCatalogClearedSelection,
+  ModelCatalogSelection,
+  ModelCatalogStatus,
   ModelReasoning,
 } from './types.ts'
+
+interface IntranetModelsCatalogView {
+  catalogStatus(): ModelCatalogStatus
+}
 
 /**
  * Build the browser model catalog without requiring a Session.
  * @param ctx - Host context carrying the live LLM registry.
+ * @param defaultSelection - deployment default used before a Session selects a model.
+ * @param clearedSelection - most recently cleared offline default selection awaiting user reselection.
  * @returns successful non-empty provider groups and isolated provider failures.
  */
-async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
-  const defaultSelection = ctx.agentDefaultModel.currentSelection()
+export async function buildModelCatalog(
+  ctx: Context,
+  defaultSelection: ModelCatalogSelection | undefined = ctx.agentDefaultModel.currentSelection(),
+  clearedSelection?: ModelCatalogClearedSelection,
+): Promise<ModelCatalog> {
   const providers = ctx.llm.listProviders()
   const catalog = await Promise.all(providers.map(async (provider) => {
     try {
@@ -64,11 +76,17 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
   }))
   const groups = catalog.flatMap(item => item.kind === 'group' ? [item.group] : [])
     .filter(group => group.models.length > 0)
+  const intranetModels = ctx.get('intranetModels') as IntranetModelsCatalogView | undefined
+  const catalogStatus = intranetModels?.catalogStatus()
   return {
-    default: defaultSelection === undefined ? { provider: '', model: '' } : { ...defaultSelection },
+    default: defaultSelection === undefined ? null : { ...defaultSelection },
     routableProviders: groups.map(group => group.id),
     groups,
     failures: catalog.flatMap(item => item.kind === 'failure' ? [item.failure] : []),
+    ...catalogStatus === undefined ? {} : { catalogStatus },
+    ...clearedSelection === undefined || catalogStatus === 'signed-out'
+      ? {}
+      : { clearedSelection: { ...clearedSelection } },
   }
 }
 
@@ -108,10 +126,19 @@ declare module '@deepseek-ai/cordis' {
 /** Global model selection API over the LLM registry and the configured Agent default. */
 export class ModelController extends TypertRemoteService {
   static inject = ['llm', 'agentDefaultModel']
+  private clearedSelection: ModelCatalogClearedSelection | undefined
 
   /** @param ctx - Host context containing the model and configuration services. */
   constructor(ctx: Context) {
     super(ctx, 'modelController', { namespace: 'models' })
+  }
+
+  /**
+   * Record or clear the most recently cleared offline enterprise default selection.
+   * @param next - cleared selection metadata, or `undefined` to reset.
+   */
+  setClearedSelection(next: ModelCatalogClearedSelection | undefined): void {
+    this.clearedSelection = next === undefined ? undefined : { ...next }
   }
 
   /**
@@ -143,6 +170,6 @@ export class ModelController extends TypertRemoteService {
    */
   @Remote
   catalog(): Promise<ModelCatalog> {
-    return buildModelCatalog(this.ctx)
+    return buildModelCatalog(this.ctx, undefined, this.clearedSelection)
   }
 }

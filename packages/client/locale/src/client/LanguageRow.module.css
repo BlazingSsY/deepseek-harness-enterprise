@@ -26,6 +26,13 @@
   }
 }
 
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .title {
   font-size: 14px;
   font-weight: 400;
@@ -51,9 +58,14 @@
 }
 
 @media (hover: hover) {
-  .selector:hover {
+  .selector:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
+}
+
+.selector:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .chevron {

@@ -7,6 +7,7 @@ import { clientBundle } from '../tsdown.client.ts'
 const require = createRequire(import.meta.url)
 const workerSpecifier = 'pdfjs-dist/build/pdf.worker.min.mjs?raw'
 const workerModule = '\0dsh-pdf-worker.mjs'
+const chromium108PolyfillEntry = join(import.meta.dirname, '../../../apps/web/src/chromium108-polyfills.ts')
 
 /** FortuneSheet omits its repository license from the npm payload. */
 function excelLicenseBanner(): string {
@@ -55,11 +56,30 @@ const pdfWorker: NonNullable<UserConfig['plugins']> = [{
   resolveId(source) {
     return source === workerSpecifier ? workerModule : null
   },
-  load(id) {
+  async load(id) {
     if (id !== workerModule) return null
     const path = require.resolve('pdfjs-dist/build/pdf.worker.min.mjs')
     this.addWatchFile(path)
-    return `export default ${JSON.stringify(readFileSync(path, 'utf8'))};`
+    this.addWatchFile(chromium108PolyfillEntry)
+    const polyfillBundle = await Rolldown.rolldown({
+      input: chromium108PolyfillEntry,
+      platform: 'browser',
+    })
+    let polyfillCode = ''
+    try {
+      const generated = await polyfillBundle.generate({
+        format: 'iife',
+        name: 'dshChromium108Polyfills',
+        minify: true,
+      })
+      const chunk = generated.output[0]
+      if (chunk?.type !== 'chunk') throw new Error('PDF worker polyfill did not emit a JavaScript chunk')
+      for (const file of Object.keys(chunk.modules)) this.addWatchFile(file)
+      polyfillCode = chunk.code
+    } finally {
+      await polyfillBundle.close()
+    }
+    return `export default ${JSON.stringify(`${polyfillCode}\n${readFileSync(path, 'utf8')}`)};`
   },
 }]
 

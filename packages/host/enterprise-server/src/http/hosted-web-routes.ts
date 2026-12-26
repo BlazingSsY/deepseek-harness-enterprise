@@ -15,10 +15,10 @@ import {
   WorkspaceCapacityError,
 } from '../services/hosted-web-manager.ts'
 import type { EnterpriseUserId } from '../types.ts'
-import { readJsonObject, writeAuthResponse } from './auth-routes.ts'
+import { readJsonObject, writeAuthResponse, type TrustedProxyMatcher } from './auth-routes.ts'
 import { serializeEnterpriseError } from './errors.ts'
 import { authenticateGatewayRequest } from './gateway-guard.ts'
-import { isAllowedUpgradeOrigin } from './origin-guard.ts'
+import { isAllowedSameOriginMutation, isAllowedUpgradeOrigin } from './origin-guard.ts'
 
 const HOSTED_SESSION_COOKIE = 'dsh_hosted_session'
 const HOSTED_AUTH_HEADER = 'x-dsh-hosted-auth'
@@ -129,6 +129,23 @@ function unauthorizedHostedResponse(): Response {
   const response = serializeEnterpriseError('unauthorized')
   response.headers.set(HOSTED_AUTH_HEADER, HOSTED_AUTH_REQUIRED)
   return response
+}
+
+function forbiddenOriginResponse(): Response {
+  return Response.json(
+    {
+      error: {
+        code: 'forbidden',
+        message: '跨站请求被拒绝',
+      },
+    },
+    { status: 403, headers: { 'cache-control': 'no-store' } },
+  )
+}
+
+function isSafeHttpMethod(method: string | undefined): boolean {
+  const upper = (method ?? 'GET').toUpperCase()
+  return upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS'
 }
 
 function capacityReachedResponse(): Response {
@@ -366,7 +383,15 @@ export function hostedWebRoutes(
   maxJsonBodyBytes: number,
   clock: () => number,
   logger?: HostedWebLogger,
+  trustedProxies?: TrustedProxyMatcher,
 ): HostedWebRouteBundle {
+  const checkSameOriginMutation = (req: IncomingMessage): boolean => {
+    const encryptedSocket = Reflect.get(req.socket, 'encrypted') === true
+    return isAllowedSameOriginMutation(req.headers, encryptedSocket, manager.gatewayBaseUrl, {
+      remoteAddress: req.socket.remoteAddress,
+      trustedProxies,
+    })
+  }
   const handleSessionCreate = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const access = authenticateGatewayRequest(db, req.headers, clock())
     if (access.kind !== 'authorized') {
@@ -484,6 +509,11 @@ export function hostedWebRoutes(
           return
         }
         if (req.method === 'DELETE') {
+          if (!checkSameOriginMutation(req)) {
+            req.resume()
+            await writeAuthResponse(res, forbiddenOriginResponse())
+            return
+          }
           await handleSessionDelete(req, res)
           return
         }
@@ -502,12 +532,23 @@ export function hostedWebRoutes(
           await writeAuthResponse(res, response)
           return
         }
+        if (!checkSameOriginMutation(req)) {
+          req.resume()
+          await writeAuthResponse(res, forbiddenOriginResponse())
+          return
+        }
         await handleSessionDelete(req, res)
         return
       }
 
       if (pathname === '/app/session/status') {
         await handleSessionStatus(req, res)
+        return
+      }
+
+      if (!isSafeHttpMethod(req.method) && !checkSameOriginMutation(req)) {
+        req.resume()
+        await writeAuthResponse(res, forbiddenOriginResponse())
         return
       }
 
@@ -548,7 +589,8 @@ export function hostedWebRoutes(
       }
 
       const encryptedSocket = Reflect.get(req.socket, 'encrypted') === true
-      if (!isAllowedUpgradeOrigin(req.headers, encryptedSocket, 'require-same-origin', manager.gatewayBaseUrl)) {
+      const originOptions = { remoteAddress: req.socket.remoteAddress, trustedProxies }
+      if (!isAllowedUpgradeOrigin(req.headers, encryptedSocket, 'require-same-origin', manager.gatewayBaseUrl, originOptions)) {
         writeRawSocketHttpError(socket, 403, 'Forbidden')
         return
       }

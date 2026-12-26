@@ -666,6 +666,30 @@ describe('real Loader composition', () => {
     })
     server.register({ auth: 'anonymous',
       kind: 'exact',
+      path: '/deb',
+      handler: (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/vnd.debian.binary-package' })
+        res.end(body)
+      },
+    })
+    server.register({ auth: 'anonymous',
+      kind: 'exact',
+      path: '/exe',
+      handler: (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/vnd.microsoft.portable-executable' })
+        res.end(body)
+      },
+    })
+    server.register({ auth: 'anonymous',
+      kind: 'exact',
+      path: '/zip',
+      handler: (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/zip' })
+        res.end(body)
+      },
+    })
+    server.register({ auth: 'anonymous',
+      kind: 'exact',
       path: '/range',
       handler: (_req, res) => {
         res.writeHead(206, { 'content-type': 'text/plain', 'content-range': 'bytes 0-15/160' })
@@ -692,6 +716,12 @@ describe('real Loader composition', () => {
     expect((await request(server.port, '/events', { headers: { 'accept-encoding': 'gzip' } }))
       .headers.get('content-encoding')).toBeNull()
     expect((await request(server.port, '/archive', { headers: { 'accept-encoding': 'gzip' } }))
+      .headers.get('content-encoding')).toBeNull()
+    expect((await request(server.port, '/deb', { headers: { 'accept-encoding': 'gzip' } }))
+      .headers.get('content-encoding')).toBeNull()
+    expect((await request(server.port, '/exe', { headers: { 'accept-encoding': 'gzip' } }))
+      .headers.get('content-encoding')).toBeNull()
+    expect((await request(server.port, '/zip', { headers: { 'accept-encoding': 'gzip' } }))
       .headers.get('content-encoding')).toBeNull()
     expect((await request(server.port, '/range', { headers: { 'accept-encoding': 'gzip' } }))
       .headers.get('content-encoding')).toBeNull()
@@ -1152,7 +1182,7 @@ describe('real Loader composition', () => {
       { kind: 'script', placement: 'head', text: 'H' },
       { kind: 'script', placement: 'body', text: 'B' },
     ])).toBe('<script>H</script><main>x</main><script>B</script>'
-      + '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>')
+      + '<script>(globalThis.__DSH_BOOT_READY__ ??= (() => { let resolve, reject; const promise = new Promise((res, rej) => { resolve = res; reject = rej }); return { promise, resolve, reject } })()).resolve()</script>')
   })
 
   it('serves HTTPS to a verifying client and reports the https protocol', { timeout: 60_000 }, async () => {

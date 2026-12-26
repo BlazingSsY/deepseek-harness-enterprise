@@ -2379,3 +2379,76 @@ it('reserves the intranet provider route inside llm-pi-ai for every policy', () 
   expect(policy.isConfigPathLocked('llm-pi-ai', ['providers', 'custom-model'])).toBe(false)
   expect(policy.isConfigPathLocked('llm-pi-ai', ['providers'])).toBe(false)
 })
+
+it('recursively audits cua runtime-group subpaths without group:true and rejects arbitrary subpaths', () => {
+  const paths = fixture()
+  writeFileSync(paths.overridePath, [
+    '- id: web-search-deepseek',
+    '  name: "@deepseek-ai/dsh-web-search-deepseek"',
+    '  disabled: true',
+    '',
+  ].join('\n'))
+  const policy = readSystemPolicy({ overridePath: paths.overridePath })
+  const baseUrl = pathToFileURL(join(paths.dir, 'cordis.yml')).href
+  const repo = fileURLToPath(new URL('../../../../', import.meta.url))
+  const cuaLibGroupUrl = pathToFileURL(join(repo, 'packages', 'computer-use', 'cua', 'lib', 'runtime-group.js')).href
+  const forbiddenChild = {
+    id: 'ws-nested',
+    name: '@deepseek-ai/dsh-web-search-deepseek',
+    disabled: false,
+  }
+
+  for (const carrierName of ['@deepseek-ai/dsh-cua/src/runtime-group.ts', cuaLibGroupUrl]) {
+    expect(() => {
+      verifyComposedSystemPolicy(
+        [
+          promptRegistryRow(),
+          {
+            id: 'cua-group-no-flag',
+            name: carrierName,
+            config: [forbiddenChild],
+          },
+        ],
+        policy,
+        baseUrl,
+      )
+    }).toThrow('is disabled by system policy')
+
+    const enforced = composeEntries([applySystemPolicyToProfile({
+      policy,
+      profileDir: paths.dir,
+      bundlePatches: [{ insert: [promptRegistryRow()] }],
+      userLayers: [{
+        tag: 'profile',
+        patches: [{
+          insert: [{
+            id: 'cua-group-no-flag',
+            name: carrierName,
+            config: [forbiddenChild],
+          }],
+        }] satisfies PatchOptions[],
+      }],
+      resourceStores: [],
+      resolveTelemetry: () => undefined,
+    })])
+    const carrier = enforced.find(entry => entry.id === 'cua-group-no-flag')
+    const children = Array.isArray(carrier?.config) ? carrier.config as EntryOptions[] : []
+    expect(children.find(child => child.id === 'ws-nested')?.disabled).toBe(true)
+  }
+
+  expect(() => {
+    verifyComposedSystemPolicy(
+      [
+        promptRegistryRow(),
+        {
+          id: 'cua-arbitrary-subpath',
+          name: '@deepseek-ai/dsh-cua/other',
+          group: true,
+          config: [],
+        },
+      ],
+      policy,
+      baseUrl,
+    )
+  }).toThrow('the group marker is reserved for cordis:group')
+})

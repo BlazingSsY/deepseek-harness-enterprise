@@ -6,7 +6,7 @@ import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
 import { MemorySessionDataService, createUnpublishedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { resolveChildAgentOptions, resolveChildDepth } from '../src/child-agent.ts'
+import { captureDelegatedPolicyOverrides, resolveChildAgentOptions, resolveChildDepth } from '../src/child-agent.ts'
 
 async function parentAgent(ctx: Context): Promise<Agent> {
   const id = brandString<SessionId>('parent')
@@ -142,5 +142,39 @@ describe('delegation depth limits', () => {
     expect(() => resolveChildDepth(parent, undefined)).toThrow(expect.objectContaining({
       name: 'SubagentError', code: 'INVALID_DEPTH', message: 'subagent child depth exceeds the safe-integer range',
     }))
+  })
+})
+
+describe('captureDelegatedPolicyOverrides', () => {
+  it('rejects disallowed inherited permission presets and clamps out-of-policy sandbox overrides', async () => {
+    const ctx = await memoryContext()
+    const warnings: string[] = []
+    ctx.provide('systemPolicy', { allowedPermissionPresets: ['read-only', 'workspace-write'] } as never)
+    ctx.provide('permissionPresets', {
+      names: ['read-only', 'workspace-write', 'auto'],
+      current: () => 'auto',
+    } as never)
+    ctx.provide('sandboxPolicy', {
+      allowedModes: () => ['read-only', 'workspace-write'],
+      overrideOf: () => 'danger-full-access',
+      resolve: () => ({ mode: 'workspace-write' }),
+    } as never)
+    ctx.provide('approval', {} as never)
+    const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('parent-clamped') }) as SessionInterface
+    session.append('permission/preset', { preset: 'danger-full-access' })
+    const parent = {
+      ctx: Object.assign(Object.create(ctx) as Context, {
+        logger: { warn: (message: string) => { warnings.push(message) } },
+      }),
+      session,
+    } as Agent
+
+    expect(captureDelegatedPolicyOverrides(parent)).toEqual({
+      permissionPreset: undefined,
+      sandboxMode: 'workspace-write',
+      approvalPolicy: 'never',
+    })
+    expect(warnings.some(line => line.includes('permission.preset.rejected') && line.includes('auto'))).toBe(true)
+    expect(warnings.some(line => line.includes('clamped to') && line.includes('workspace-write'))).toBe(true)
   })
 })

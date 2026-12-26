@@ -3,10 +3,22 @@ import { hostname } from 'node:os'
 import { resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-fs'
+import type { FsTarget } from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import type {} from '@deepseek-ai/dsh-session'
 import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
 import type { NativeFileApplication } from '@deepseek-ai/dsh-native-command/types'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { DesktopFileOpenRequest, DesktopFileOpenValue } from './types.ts'
+
+/**
+ * Read the hosted workspace fence root from the process environment.
+ * @returns the trimmed non-empty `DSH_WORKSPACE_ROOT` path, or `undefined` outside hosted mode.
+ */
+export function hostedWorkspaceRoot(): string | undefined {
+  const raw = process.env['DSH_WORKSPACE_ROOT']?.trim()
+  return raw === undefined || raw === '' ? undefined : raw
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -60,7 +72,7 @@ export class DesktopFiles extends TypertRemoteService {
    */
   @Remote
   canOpen(): boolean {
-    return this.canOpenPath()
+    return hostedWorkspaceRoot() === undefined && this.canOpenPath()
   }
 
   /**
@@ -69,7 +81,8 @@ export class DesktopFiles extends TypertRemoteService {
    */
   hostDesktop(): { name: string; available: boolean; fileManager: 'finder' | 'explorer' | 'directory' | null } {
     const fileManager = nativeFileManager()
-    return { name: hostname(), available: fileManager !== null && this.canOpenPath(), fileManager }
+    const available = hostedWorkspaceRoot() === undefined && fileManager !== null && this.canOpenPath()
+    return { name: hostname(), available, fileManager }
   }
 
   /**
@@ -77,13 +90,27 @@ export class DesktopFiles extends TypertRemoteService {
    * @param request - Host path, already resolved by a Session-aware caller, and the requested action.
    * @param signal - caller lifetime; abort terminates the native command.
    * @returns confirmation after the native opener accepts the path.
-   * @throws RemoteError when the request is invalid, has no verified Host mapping, is cancelled, or the opener fails.
+   * @throws RemoteError when the request is invalid, forbidden, has no verified Host mapping, is cancelled, or the opener fails.
    */
   @Remote
   async open(
     request: DesktopFileOpenRequest,
     signal: AbortSignal,
   ): Promise<DesktopFileOpenValue> {
+    if (hostedWorkspaceRoot() !== undefined) {
+      throw new RemoteError(
+        'desktop-file/forbidden',
+        'desktop file opening is disabled in hosted web mode',
+        { path: request.path },
+      )
+    }
+    if (!this.canOpenPath()) {
+      throw new RemoteError(
+        'desktop-file/forbidden',
+        'desktop file opening is unavailable',
+        { path: request.path },
+      )
+    }
     try {
       const path = await this.verifyDesktopPath(request.path, signal)
       if (request.action === 'reveal') await this.revealPath(path, signal)
@@ -107,12 +134,19 @@ export class DesktopFiles extends TypertRemoteService {
    * @param request - file path in Host filesystem syntax.
    * @param signal - caller lifetime, propagated to filesystem and desktop queries.
    * @returns OS application names, icons, and default selection; empty when desktop opening is unavailable.
-   * @throws RemoteError when the path is invalid, the query is cancelled, or native discovery fails.
+   * @throws RemoteError when disabled in hosted mode, the path is invalid, the query is cancelled, or native discovery fails.
    */
   @Remote
   async applications(
     request: { readonly path: string }, signal: AbortSignal,
   ): Promise<readonly NativeFileApplication[]> {
+    if (hostedWorkspaceRoot() !== undefined) {
+      throw new RemoteError(
+        'desktop-file/forbidden',
+        'desktop file application queries are disabled in hosted web mode',
+        { path: request.path },
+      )
+    }
     if (!this.canOpenPath()) return []
     try {
       const path = await this.verifyDesktopPath(request.path, signal)
@@ -124,14 +158,48 @@ export class DesktopFiles extends TypertRemoteService {
     }
   }
 
+  private resolveWorkspaceRoots(): readonly string[] {
+    const policy = this.ctx.get('sandboxPolicy')
+    if (policy === undefined) return []
+    const roots = new Set<string>([policy.workspaceRoot])
+    for (const extra of policy.additionalWritableRoots ?? []) roots.add(extra)
+    const sessions = this.ctx.get('sessions')
+    if (sessions !== undefined) {
+      for (const session of sessions.list()) {
+        roots.add(policy.resolve({ session }).workspaceRoot)
+      }
+    }
+    return [...roots]
+  }
+
+  private async isInsideAnyRoot(target: FsTarget, roots: readonly string[], signal: AbortSignal): Promise<boolean> {
+    for (const root of roots) {
+      try {
+        const rootTarget = await this.ctx.fs.resolve(root, { signal })
+        if (this.ctx.fs.contains(rootTarget, target)) return true
+      } catch {
+        // Ignore an unresolvable root candidate; other roots may still match.
+      }
+    }
+    return false
+  }
+
   private async verifyDesktopPath(path: string, signal: AbortSignal): Promise<string> {
     if (path.length === 0) throw new RemoteError('gateway/bad-request', 'A non-empty file path is required', {})
     signal.throwIfAborted()
     const hostPath = resolve(path)
     const { fs } = this.ctx
     const mapped = fs.processPathFromHostPath(hostPath)
-    if (mapped === undefined || fs.processPath(await fs.resolve(mapped, { signal })) !== hostPath) {
+    if (mapped === undefined) {
       throw new RemoteError('gateway/bad-request', 'Path has no verified Host path', {})
+    }
+    const target = await fs.resolve(mapped, { signal })
+    if (fs.processPath(target) !== hostPath) {
+      throw new RemoteError('gateway/bad-request', 'Path has no verified Host path', {})
+    }
+    const workspaceRoots = this.resolveWorkspaceRoots()
+    if (workspaceRoots.length > 0 && !await this.isInsideAnyRoot(target, workspaceRoots, signal)) {
+      throw new RemoteError('workspace-file/outside-workspace', `"${path}" is outside the workspace`, { path })
     }
     signal.throwIfAborted()
     return hostPath

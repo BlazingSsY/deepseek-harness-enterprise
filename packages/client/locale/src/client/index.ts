@@ -5,6 +5,7 @@
  * its own settings surface.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { LocalizedText } from '@deepseek-ai/dsh-package-manifest'
 import {
   type BoundActions, type LocaleDictOf, type LocaleNamespaceMap, type Translate, type TranslateNS,
@@ -610,13 +611,29 @@ export async function apply(ctx: ClientContext): Promise<void> {
   // (browser detection, or a stored preference adopted after activation), so
   // state it once at activation rather than waiting for the first change.
   sync()
+  const lockedSnapshot: ObservableSnapshot<boolean> = {
+    getSnapshot: () => host.getSnapshot().isFieldLocked?.(LOCALE_PREFERENCE_FIELD) === true,
+    subscribe: (listener) => {
+      let previous = lockedSnapshot.getSnapshot()
+      return host.subscribe(() => {
+        const next = lockedSnapshot.getSnapshot()
+        if (next === previous) return
+        previous = next
+        listener()
+      })
+    },
+  }
   const injected = (actions: BoundActions<typeof store>): LanguageRowInjected => {
     bound = actions
     // Re-sync from the getter so no event is lost between registration and
     // first render (the store's revision guard drops stale duplicates).
     sync()
     return {
-      setLocale: (id) => { locale.setLocale(id) },
+      setLocale: (id) => {
+        if (lockedSnapshot.getSnapshot()) return
+        locale.setLocale(id)
+      },
+      locked: lockedSnapshot,
     }
   }
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({

@@ -82,6 +82,27 @@ function normalizeNs(ns: string): string {
   return ns.replace(/^include:/u, '')
 }
 
+function isPolicyGroupRow(row: Record<string, unknown>): boolean {
+  if (row.group === true) return true
+  if (typeof row.name !== 'string') return false
+  if (
+    row.name === 'cordis:group'
+    || row.name === '@deepseek-ai/cordis-plugin-group'
+    || row.name === '@deepseek-ai/dsh-cua/runtime-group'
+  ) {
+    return true
+  }
+  const normalized = row.name.replaceAll('\\', '/')
+  if (normalized === '@deepseek-ai/dsh-cua' && Array.isArray(row.config)) return true
+  if (normalized.startsWith('@deepseek-ai/dsh-cua/') && Array.isArray(row.config)) return true
+  if (/\/packages\/computer-use\/cua(?:\/|$)/iu.test(normalized) && Array.isArray(row.config)) return true
+  if (/(?:^|\/)(?:(?:src|lib)\/)?runtime-group(?:\.(?:ts|tsx|mts|cts|js|mjs|cjs))?$/iu.test(normalized)
+    && (normalized.includes('dsh-cua') || normalized.includes('/computer-use/cua/'))) {
+    return true
+  }
+  return false
+}
+
 function unwrapPolicyRows(patches: readonly unknown[]): Record<string, unknown>[] {
   const result: Record<string, unknown>[] = []
   const queue = [...patches]
@@ -90,7 +111,7 @@ function unwrapPolicyRows(patches: readonly unknown[]): Record<string, unknown>[
     if (!isPlainObject(item)) continue
     if (Array.isArray(item.insert)) {
       queue.unshift(...(item.insert as unknown[]))
-    } else if (item.group === true || item.name === 'cordis:group' || item.name === '@deepseek-ai/cordis-plugin-group') {
+    } else if (isPolicyGroupRow(item)) {
       if (Array.isArray(item.config)) queue.unshift(...(item.config as unknown[]))
     } else {
       result.push(item)

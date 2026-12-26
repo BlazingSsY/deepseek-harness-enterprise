@@ -20,6 +20,19 @@ body {
   --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
 }
 
+/* The desktop shell marks software compositing (no GPU, or GPU compositing
+ * disabled), where every backdrop blur repaints on the CPU each frame; menus
+ * fall back to the opaque fill from design-platform.css instead. */
+html[data-rendering='software'] body {
+  --dsw-menu-backdrop-filter: none;
+}
+
+html[data-rendering='software'] *,
+html[data-rendering='software'] *::before,
+html[data-rendering='software'] *::after {
+  backdrop-filter: none !important;
+}
+
 body[data-ds-dark-theme] [data-menu-material] {
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
 }

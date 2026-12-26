@@ -94,6 +94,8 @@ const CORDIS_GROUP_MODULE_NAMES = new Set([
   '@deepseek-ai/cordis-plugin-group',
   '@deepseek-ai/dsh-cua/runtime-group',
 ])
+const CUA_MODULE_NAME = '@deepseek-ai/dsh-cua'
+const CUA_RUNTIME_GROUP_SUBPATH_RE = /(?:^|\/)(?:(?:src|lib)\/)?runtime-group(?:\.(?:ts|tsx|mts|cts|js|mjs|cjs))?$/iu
 const CORDIS_INCLUDE_MODULE_NAMES = new Set(['cordis:include', '@deepseek-ai/cordis-plugin-include'])
 const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
 const SYSTEM_PROMPT_MODULE_NAME = '@deepseek-ai/dsh-system-prompt'
@@ -321,6 +323,10 @@ function canonicalModuleName(rawName: unknown, baseUrl?: string): string | undef
   return canonical
 }
 
+function isCuaRuntimeGroupSpecifier(name: string): boolean {
+  return CUA_RUNTIME_GROUP_SUBPATH_RE.test(name.replaceAll('\\', '/'))
+}
+
 function isCordisGroup(row: object, baseUrl?: string): boolean {
   const group: unknown = Reflect.get(row, 'group')
   const name: unknown = Reflect.get(row, 'name')
@@ -329,7 +335,11 @@ function isCordisGroup(row: object, baseUrl?: string): boolean {
   if (!isNonEmptyString(name)) return false
   if (CORDIS_GROUP_MODULE_NAMES.has(name)) return true
   const canonical = canonicalModuleName(name, baseUrl)
-  return canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)
+  if (canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)) return true
+  if (canonical === CUA_MODULE_NAME && (isCuaRuntimeGroupSpecifier(name) || isUnknownArray(Reflect.get(row, 'config')))) {
+    return true
+  }
+  return false
 }
 
 function isAgentPreset(row: object, baseUrl?: string): boolean {
@@ -351,7 +361,8 @@ function isGroupCarrierName(name: unknown, baseUrl?: string): boolean {
   if (!isNonEmptyString(name)) return false
   if (CORDIS_GROUP_MODULE_NAMES.has(name)) return true
   const canonical = canonicalModuleName(name, baseUrl)
-  return canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)
+  if (canonical !== undefined && CORDIS_GROUP_MODULE_NAMES.has(canonical)) return true
+  return canonical === CUA_MODULE_NAME && isCuaRuntimeGroupSpecifier(name)
 }
 
 /**

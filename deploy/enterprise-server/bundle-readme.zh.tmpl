@@ -20,7 +20,7 @@
 - `load-and-deploy.sh`：Linux 一键离线部署脚本（前置拒绝根 CA 私钥（fail-closed）检查 → 校验 SHA256 → `docker load` → 环境与证书检查 → `docker compose up -d` → 等待 `/healthz` 健康 → 打印后续步骤）。
 - `register-client-key.mjs`：服务端首次建库后，将客户端安装包内置 `clientKey` 一键写入 SQLite 的零依赖脚本（Node 24 直接运行）。
 - `ca.pem`：自建根 CA 公钥证书（已内置进既有客户端安装包自动信任；根 CA 私钥 `ca.key` 已离线隔离保存，绝不随部署包分发）。
-- `server.crt` / `server.key`：`CN=harness.jz` 服务端 TLS 证书（`subjectAltName=DNS:harness.jz, IP:10.128.4.9`，10 年有效期），由上述根 CA 签发，nginx 与容器内监听共用。
+- `server.crt` / `server.key`：`CN=harness.jz` 服务端 TLS 证书（`subjectAltName=DNS:harness.jz, IP:<SERVER_IP>`，10 年有效期），由上述根 CA 签发，nginx 与容器内监听共用。
 - `dnsmasq-harness.jz.conf` / `Corefile.harness.jz`：内网 DNS A 记录模板（`harness.jz -> 部署服务器IP`）。
 - `client-embed-metadata.json`：客户端包内嵌参数备案（含 `authBase`、`gatewayBase`、`clientKey` 明文与证书指纹）。
 - `downloads/`：门户下载页客户端安装包挂载目录（内含说明文件 `README.txt`；放入安装包后刷新门户自动识别，不参与 `SHA256SUMS.txt` 校验）。
@@ -75,7 +75,7 @@ docker compose exec enterprise-server node /app/register-client-key.mjs
 
 ```bash
 openssl verify -CAfile ca.pem server.crt
-openssl x509 -in server.crt -noout -ext subjectAltName   # 应显示 DNS:harness.jz, IP Address:10.128.4.9
+openssl x509 -in server.crt -noout -ext subjectAltName   # 应显示 DNS:harness.jz, IP Address:<SERVER_IP>
 ```
 
 ## 5. SSE 流式验证
@@ -117,13 +117,13 @@ curl -N --cacert ca.pem -H "Authorization: Bearer <访问令牌>" -H "X-DSH-Clie
 
 ## 7. 存量旧包客户端迁移（不重新打包）
 
-内嵌 `https://10.128.4.9:18088/...` 的旧客户端通过系统策略迁移到域名网关：在终端 `/etc/dsh-kylin/policy.yml` 顶层写入
+内嵌 `https://<SERVER_IP>:18088/...` 的旧客户端通过系统策略迁移到域名网关：在终端 `/etc/dsh-kylin/policy.yml` 顶层写入
 
 ```yaml
 gatewayBase: https://harness.jz/v1
 ```
 
-该值被提取为 `lockedGatewayBase`，模型列表与推理请求改发域名网关，且用户补丁改不回锁定值；迁移不要求重新登录。过渡期内 `server.crt` 的 SAN 同时含 `IP:10.128.4.9`，直连 IP 的旧客户端照常通过证书校验。
+该值被提取为 `lockedGatewayBase`，模型列表与推理请求改发域名网关，且用户补丁改不回锁定值；迁移不要求重新登录。过渡期内 `server.crt` 的 SAN 同时含 `IP:<SERVER_IP>`，直连 IP 的旧客户端照常通过证书校验。
 
 ## 8. 故障排查
 

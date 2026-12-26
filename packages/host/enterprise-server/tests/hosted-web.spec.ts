@@ -774,7 +774,10 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     // 1. Test DELETE /app/session logout + cookie revocation
     const s1 = await f.createSession(u1.accessToken, u1.refreshToken)
     const c1 = extractCookiePair(s1.headers.get('set-cookie'))
-    const delRes = await fetch(f.origin + '/app/session', { method: 'DELETE', headers: { cookie: c1 } })
+    const delRes = await fetch(f.origin + '/app/session', {
+      method: 'DELETE',
+      headers: { cookie: c1, origin: f.origin },
+    })
     expect(delRes.status).toBe(200)
     expect(delRes.headers.get('set-cookie')).toContain('Max-Age=0')
     expect(f.stub.records.find(r => r.userId === u1.userId)?.stopped).toBe(true)
@@ -787,7 +790,10 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     // 2. Test POST /app/session/logout
     const s2 = await f.createSession(u2.accessToken, u2.refreshToken)
     const c2 = extractCookiePair(s2.headers.get('set-cookie'))
-    const logoutRes = await fetch(f.origin + '/app/session/logout', { method: 'POST', headers: { cookie: c2 } })
+    const logoutRes = await fetch(f.origin + '/app/session/logout', {
+      method: 'POST',
+      headers: { cookie: c2, origin: f.origin },
+    })
     expect(logoutRes.status).toBe(200)
     expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0')
     expect(f.stub.records.find(r => r.userId === u2.userId)?.stopped).toBe(true)
@@ -1116,7 +1122,10 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
 
     // DELETE /app/session must revoke the hosted chain (including rotated successor hostedRt2),
     // while leaving clientTokens2.refreshToken completely untouched.
-    const delRes = await fetch(f.origin + '/app/session', { method: 'DELETE', headers: { cookie: c1 } })
+    const delRes = await fetch(f.origin + '/app/session', {
+      method: 'DELETE',
+      headers: { cookie: c1, origin: f.origin },
+    })
     expect(delRes.status).toBe(200)
 
     const hostedRt2AfterLogout = await fetch(f.origin + '/auth/refresh', {
@@ -1327,8 +1336,41 @@ describe('Hosted web route helpers and error branches', () => {
     expect(postStatus.status).toBe(405)
     expect(postStatus.headers.get('allow')).toBe('GET')
 
-    const deleteNoCookie = await fetch(f.origin + '/app/session', { method: 'DELETE' })
+    const deleteNoCookie = await fetch(f.origin + '/app/session', {
+      method: 'DELETE',
+      headers: { origin: f.origin },
+    })
     expect(deleteNoCookie.status).toBe(200)
+
+    const crossSiteLogout = await fetch(f.origin + '/app/session/logout', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example' },
+    })
+    expect(crossSiteLogout.status).toBe(403)
+
+    const missingOriginLogout = await fetch(f.origin + '/app/session/logout', { method: 'POST' })
+    expect(missingOriginLogout.status).toBe(403)
+
+    const crossSiteProxyPost = await fetch(f.origin + '/app/api/echo', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example' },
+    })
+    expect(crossSiteProxyPost.status).toBe(403)
+
+    const missingOriginProxyPost = await fetch(f.origin + '/app/api/echo', { method: 'POST' })
+    expect(missingOriginProxyPost.status).toBe(403)
+
+    const sameSiteFetchLogout = await fetch(f.origin + '/app/session/logout', {
+      method: 'POST',
+      headers: { 'sec-fetch-site': 'same-origin' },
+    })
+    expect(sameSiteFetchLogout.status).toBe(200)
+
+    const sameOriginRefererDelete = await fetch(f.origin + '/app/session', {
+      method: 'DELETE',
+      headers: { referer: `${f.origin}/app/` },
+    })
+    expect(sameOriginRefererDelete.status).toBe(200)
 
     const u2 = await f.loginUser('u2')
     const created = await f.createSession(u2.accessToken, u2.refreshToken)
@@ -1746,6 +1788,7 @@ describe('Hosted web route wrapped-db and upstream error branches', () => {
     socket.write([
       'POST /app/api/echo HTTP/1.1',
       `Host: 127.0.0.1:${String(port)}`,
+      `Origin: ${mini.origin}`,
       'Cookie: dsh_hosted_session=valid-cookie',
       'Content-Type: text/plain',
       'Content-Length: 1000',
@@ -2702,7 +2745,7 @@ describe('Hosted web lazy refresh-token re-seeding', () => {
     const secondToken = credentialsToken(h.f.root, u2.userId)
     const logout = await fetch(h.mini.origin + '/app/session/logout', {
       method: 'POST',
-      headers: { cookie: cookie2 },
+      headers: { cookie: cookie2, origin: h.mini.origin },
     })
     expect(logout.status).toBe(200)
     const activeLaunches = h.stub.records.length

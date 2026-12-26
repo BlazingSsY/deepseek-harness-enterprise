@@ -249,3 +249,49 @@ it('returns bounded query failures and classifies cancellation through the Remot
     ok: false, error: { code: 'gateway/cancelled' },
   })
 })
+
+it('fails closed in hosted web mode and checks opener availability before opening', async () => {
+  const ctx = await context()
+  const openPath = vi.fn(async (_path: string, _signal: AbortSignal) => {})
+  const fileApplications = vi.fn(async () => [])
+  const previous = process.env['DSH_WORKSPACE_ROOT']
+  process.env['DSH_WORKSPACE_ROOT'] = '/tmp/hosted-user'
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+    else process.env['DSH_WORKSPACE_ROOT'] = previous
+  })
+  const hosted = createDesktopFiles(ctx, { nativeOpen: true, openPath, fileApplications })
+  expect(hosted.canOpen()).toBe(false)
+  expect(hosted.hostDesktop().available).toBe(false)
+  await expect(hosted.open({ path: '/tmp/hosted-user/a.txt' }, new AbortController().signal))
+    .rejects.toMatchObject({ code: 'desktop-file/forbidden' })
+  await expect(hosted.applications({ path: '/tmp/hosted-user/a.txt' }, new AbortController().signal))
+    .rejects.toMatchObject({ code: 'desktop-file/forbidden' })
+  expect(openPath).not.toHaveBeenCalled()
+  expect(fileApplications).not.toHaveBeenCalled()
+
+  delete process.env['DSH_WORKSPACE_ROOT']
+  const disabled = createDesktopFiles(await context(), { nativeOpen: false, openPath, canOpenPath: () => false })
+  await expect(disabled.open({ path: '/workspace/a.txt' }, new AbortController().signal))
+    .rejects.toMatchObject({ code: 'desktop-file/forbidden' })
+  expect(openPath).not.toHaveBeenCalled()
+})
+
+it('enforces the workspace root fence when sandboxPolicy is mounted in non-hosted mode', async () => {
+  const ctx = await context()
+  const workspaceRoot = resolve('/workspace/project')
+  ctx.provide('sandboxPolicy', {
+    workspaceRoot,
+    additionalWritableRoots: [],
+    resolve: () => ({ mode: 'workspace-write', workspaceRoot }),
+  } as never)
+  const openPath = vi.fn(async (_path: string, _signal: AbortSignal) => {})
+  const controller = createDesktopFiles(ctx, { openPath })
+  const signal = new AbortController().signal
+
+  await expect(controller.open({ path: resolve(workspaceRoot, 'src/a.ts') }, signal))
+    .resolves.toEqual({ opened: true })
+  await expect(controller.open({ path: resolve('/etc/passwd') }, signal))
+    .rejects.toMatchObject({ code: 'workspace-file/outside-workspace' })
+  expect(openPath).toHaveBeenCalledOnce()
+})

@@ -3,6 +3,7 @@ import type { Socket } from 'node:net'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import { isAllowedUpgradeOrigin } from './origin-guard.ts'
+import type { TrustedProxyMatcher } from './auth-routes.ts'
 import {
   authenticateHostedCookie,
   readCookieValue,
@@ -32,6 +33,8 @@ export interface LocalLlmTunnelRouteOptions {
   readonly clock?: () => number
   /** Optional override for the configured public origin used during WebSocket Origin validation. */
   readonly configuredPublicOrigin?: string
+  /** Optional trusted-proxy matcher overriding `DSH_TRUSTED_PROXY_IPS`. */
+  readonly trustedProxies?: TrustedProxyMatcher
 }
 
 /**
@@ -82,6 +85,7 @@ export function localLlmTunnelUpgradeRoute(
         encryptedSocket,
         'same-origin-or-absent',
         options.configuredPublicOrigin ?? manager.gatewayBaseUrl,
+        { remoteAddress: req.socket.remoteAddress, trustedProxies: options.trustedProxies },
       )) {
         writeRawSocketHttpError(socket, 403, 'Forbidden')
         return

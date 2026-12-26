@@ -168,6 +168,40 @@ describe('models catalog', () => {
       ])
     } finally { await ctx.fiber.dispose() }
   })
+
+  it('returns null default when unset and forwards catalogStatus and clearedSelection', async () => {
+    const ctx = new Context()
+    let status: 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config' = 'ok'
+    await ctx.plugin(LlmRuntime)
+    ctx.provide('agentDefaultModel', {
+      currentSelection: () => undefined,
+      saveSelection: () => Promise.resolve(),
+    } as never)
+    ctx.provide('intranetModels', {
+      catalogStatus: () => status,
+    } as never)
+    await ctx.plugin(ModelController)
+    ctx.modelController.setClearedSelection({ seq: 3, provider: 'intranet', model: 'legacy-model' })
+    try {
+      expect(await ctx.modelController.catalog()).toEqual({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        catalogStatus: 'ok',
+        clearedSelection: { seq: 3, provider: 'intranet', model: 'legacy-model' },
+      })
+
+      status = 'signed-out'
+      expect(await ctx.modelController.catalog()).toEqual({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        catalogStatus: 'signed-out',
+      })
+    } finally { await ctx.fiber.dispose() }
+  })
 })
 
 describe('models initializeDefaultModel', () => {

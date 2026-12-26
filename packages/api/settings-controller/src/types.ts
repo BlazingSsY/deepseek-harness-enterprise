@@ -95,11 +95,25 @@ export interface ModelCatalogSelection {
   readonly reasoningEffort?: string
 }
 
+/** Intranet catalog synchronization status reported by the Host when enterprise sync is active. */
+export type ModelCatalogStatus = 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
+
+/** Selection cleared by Host after an enterprise intranet model went offline. */
+export interface ModelCatalogClearedSelection {
+  readonly seq: number
+  readonly provider: string
+  readonly model: string
+}
+
 /** Host-generation model catalog and the default used by unconfigured Sessions. */
 export interface ModelCatalog {
-  readonly default: ModelCatalogSelection
+  readonly default: ModelCatalogSelection | null
   /** Provider routes with at least one currently available catalog model. */
   readonly routableProviders: readonly string[]
   readonly groups: readonly ModelProviderGroup[]
   readonly failures: readonly ModelCatalogFailure[]
+  /** Optional intranet catalog synchronization status reported when enterprise sync is active. */
+  readonly catalogStatus?: ModelCatalogStatus
+  /** Most recently cleared offline enterprise default selection awaiting user reselection. */
+  readonly clearedSelection?: ModelCatalogClearedSelection
 }
