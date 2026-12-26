@@ -3,7 +3,7 @@
 import type { ModelCatalog, ModelCatalogModel } from '@deepseek-ai/dsh-api-settings-controller/types'
 
 /** Intranet catalog synchronization status reported by the Host when enterprise sync is active. */
-export type EnterpriseCatalogStatus = 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
+export type EnterpriseCatalogStatus = 'ok' | 'cached' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
 
 /** Selection cleared by Host after an enterprise intranet model went offline. */
 export interface EnterpriseClearedSelection {

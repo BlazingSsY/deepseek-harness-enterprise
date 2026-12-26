@@ -96,7 +96,7 @@ export interface ModelCatalogSelection {
 }
 
 /** Intranet catalog synchronization status reported by the Host when enterprise sync is active. */
-export type ModelCatalogStatus = 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
+export type ModelCatalogStatus = 'ok' | 'cached' | 'signed-out' | 'never-fetched' | 'invalid-client-config'
 
 /** Selection cleared by Host after an enterprise intranet model went offline. */
 export interface ModelCatalogClearedSelection {

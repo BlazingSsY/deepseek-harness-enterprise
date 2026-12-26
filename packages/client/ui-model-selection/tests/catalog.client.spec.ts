@@ -1,7 +1,10 @@
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { describe, expect, it, vi } from 'vitest'
 import { ModelCatalogDirectory } from '../src/client/catalog.ts'
+import { ModelDirectory } from '../src/client/directory.ts'
 
 const catalog = (model: string): ModelCatalog => ({
   default: { provider: 'fixture', model },
@@ -91,5 +94,36 @@ describe('ModelCatalogDirectory', () => {
         value: null, status: 'error', error: 'reset failed',
       })
     })
+  })
+
+  it('preserves cached catalogStatus and keeps current cached selection without offline notice', async () => {
+    const cachedCatalog: ModelCatalog = {
+      default: { provider: 'intranet', model: 'cached-model' },
+      routableProviders: ['intranet'],
+      groups: [{ id: 'intranet', name: 'Intranet', models: [{ id: 'cached-model', name: 'Cached Model' }] }],
+      failures: [],
+      catalogStatus: 'cached',
+    }
+    const models = vi.fn().mockResolvedValueOnce({ ok: true, value: cachedCatalog })
+    const catalogDirectory = directory(models)
+    const projected = createSnapshotStore({ lastUsed: null, next: null })
+    const modelDirectory = new ModelDirectory(
+      () => Promise.resolve({ ok: true, value: { selected: { provider: 'intranet', model: 'cached-model' } } }),
+      'cached-session' as SessionId,
+      () => undefined,
+      catalogDirectory,
+      projected,
+      () => true,
+    )
+    try {
+      const state = await modelDirectory.load()
+      expect(state.catalogStatus).toBe('cached')
+      expect(state.current).toEqual({ provider: 'intranet', model: 'cached-model' })
+      expect(state.routable).toBe(true)
+      expect(state.unavailableNotice).toBeNull()
+      expect(state.groups).toEqual(cachedCatalog.groups)
+    } finally {
+      modelDirectory.dispose()
+    }
   })
 })

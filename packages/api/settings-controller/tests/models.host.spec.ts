@@ -8,7 +8,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { ModelController } from '../src/models.ts'
 import { configurationFixture } from '../../../settings/settings/tests/configuration-fixture.ts'
-import type { ModelCatalogSelection } from '../src/types.ts'
+import type { ModelCatalogSelection, ModelCatalogStatus } from '../src/types.ts'
 
 class CatalogAdapter extends LlmAdapter {
   constructor(
@@ -169,9 +169,9 @@ describe('models catalog', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it('returns null default when unset and forwards catalogStatus and clearedSelection', async () => {
+  it('returns null default when unset and forwards catalogStatus (including cached) and clearedSelection', async () => {
     const ctx = new Context()
-    let status: 'ok' | 'signed-out' | 'never-fetched' | 'invalid-client-config' = 'ok'
+    let status: ModelCatalogStatus | 'unknown-status' = 'ok'
     await ctx.plugin(LlmRuntime)
     ctx.provide('agentDefaultModel', {
       currentSelection: () => undefined,
@@ -192,6 +192,25 @@ describe('models catalog', () => {
         clearedSelection: { seq: 3, provider: 'intranet', model: 'legacy-model' },
       })
 
+      status = 'cached'
+      expect(await ctx.modelController.catalog()).toEqual({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        catalogStatus: 'cached',
+        clearedSelection: { seq: 3, provider: 'intranet', model: 'legacy-model' },
+      })
+
+      status = 'unknown-status'
+      expect(await ctx.modelController.catalog()).toEqual({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        clearedSelection: { seq: 3, provider: 'intranet', model: 'legacy-model' },
+      })
+
       status = 'signed-out'
       expect(await ctx.modelController.catalog()).toEqual({
         default: null,
@@ -200,6 +219,48 @@ describe('models catalog', () => {
         failures: [],
         catalogStatus: 'signed-out',
       })
+    } finally { await ctx.fiber.dispose() }
+  })
+
+  it('waits for registered offline-checks barriers and sessionController before projecting catalog (model-access-T16)', async () => {
+    const ctx = new Context()
+    let selection: ModelCatalogSelection | undefined = { provider: 'intranet', model: 'stale-model' }
+    await ctx.plugin(LlmRuntime)
+    ctx.provide('agentDefaultModel', {
+      currentSelection: () => selection,
+      saveSelection: (next: ModelCatalogSelection) => { selection = next; return Promise.resolve() },
+    } as never)
+    const fallbackGate = Promise.withResolvers<undefined>()
+    ctx.provide('sessionController', {
+      waitForOfflineModelChecks: () => fallbackGate.promise,
+    } as never)
+    await ctx.plugin(ModelController)
+    const barrierGate = Promise.withResolvers<undefined>()
+    const unregister = ctx.modelController.registerOfflineChecksBarrier(() => barrierGate.promise)
+    try {
+      let settled = false
+      const pendingCatalog = ctx.modelController.catalog().then((result) => {
+        settled = true
+        return result
+      })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+
+      selection = undefined
+      ctx.modelController.setClearedSelection({ seq: 7, provider: 'intranet', model: 'stale-model' })
+      barrierGate.resolve(undefined)
+      await Promise.resolve()
+      expect(settled).toBe(false)
+
+      fallbackGate.resolve(undefined)
+      expect(await pendingCatalog).toEqual({
+        default: null,
+        routableProviders: [],
+        groups: [],
+        failures: [],
+        clearedSelection: { seq: 7, provider: 'intranet', model: 'stale-model' },
+      })
+      unregister()
     } finally { await ctx.fiber.dispose() }
   })
 })

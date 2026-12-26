@@ -163,8 +163,9 @@ cat <<'EOF'
 Deployment complete. Next steps:
 
 1. (First start only) register the paired client key that is baked into the
-   desktop client packages:
-     docker compose exec enterprise-server node /app/register-client-key.mjs
+   desktop client packages (values from client-embed-metadata.json):
+     docker compose exec enterprise-server node /app/register-client-key.mjs \
+       --key-id <CLIENT_KEY_ID> --key-hash <CLIENT_KEY_SHA256> --last4 <CLIENT_KEY_LAST4>
 
 2. DNS: point harness.jz at this server (dnsmasq-harness.jz.conf /
    Corefile.harness.jz templates), or use a hosts entry on the client.

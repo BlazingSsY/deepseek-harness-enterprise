@@ -3,7 +3,8 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { createInboxStub, createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type LlmAttemptId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
@@ -298,5 +299,156 @@ describe('SessionController facade', () => {
     release.resolve(undefined)
     await disposal
     await expect(waiting).resolves.toMatchObject({ done: true })
+  })
+
+  it('clears offline default models with monotonic clearedSelection seq and resets across lifecycle events (model-access-T8/T13/T16)', async () => {
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+
+    let defaultSelection: { provider: string; model: string } | undefined = { provider: 'intranet', model: 'legacy-a' }
+    const clearSelection = vi.fn(() => {
+      defaultSelection = undefined
+      return Promise.resolve()
+    })
+    const saveSelection = vi.fn((next: { provider: string; model: string }) => {
+      defaultSelection = { provider: next.provider, model: next.model }
+      return Promise.resolve()
+    })
+    ctx.provide('agentDefaultModel', {
+      currentSelection: () => defaultSelection,
+      saveSelection,
+      clearSelection,
+    } as never)
+
+    const availableModels = new Set<string>(['intranet/live-model'])
+    let checkGate: Promise<void> | undefined
+    const checkEntered = Promise.withResolvers<undefined>()
+    vi.spyOn(ctx.llm, 'isModelInCatalog').mockImplementation(async (provider: string, model: string) => {
+      if (checkGate !== undefined) {
+        checkEntered.resolve(undefined)
+        await checkGate
+      }
+      return availableModels.has(`${provider}/${model}`)
+    })
+    vi.spyOn(ctx.llm, 'resolveCallConfig').mockImplementation(selection => Promise.resolve(selection as never))
+    vi.spyOn(ctx.llm, 'listModels').mockResolvedValue([{ provider: 'intranet', id: 'live-model', name: 'Live Model' }])
+    vi.spyOn(ctx.llm, 'listProviders').mockReturnValue([{ id: 'intranet', name: 'Intranet' }])
+    vi.spyOn(ctx.llm, 'resolveModelInfo').mockImplementation((provider, model) => Promise.resolve({ provider, id: model, name: model }))
+
+    const clearedUpdates: Array<{ provider: string; model: string; seq: number } | undefined> = []
+    const registeredBarriers: Array<() => Promise<void>> = []
+    ctx.provide('modelController', {
+      setClearedSelection: (next: { provider: string; model: string; seq: number } | undefined) => {
+        clearedUpdates.push(next)
+      },
+      registerOfflineChecksBarrier: (barrier: () => Promise<void>) => {
+        registeredBarriers.push(barrier)
+        return () => {
+          const idx = registeredBarriers.indexOf(barrier)
+          if (idx >= 0) registeredBarriers.splice(idx, 1)
+        }
+      },
+    } as never)
+
+    ctx.provide('intranetModels', {
+      catalogStatus: () => 'ok',
+    } as never)
+
+    const controller = await createSessionTestController(ctx, defaults)
+    await controller.waitForOfflineModelChecks()
+    expect(registeredBarriers).toHaveLength(1)
+    expect(clearSelection).toHaveBeenCalledOnce()
+    expect(clearedUpdates).toEqual([{ provider: 'intranet', model: 'legacy-a', seq: 1 }])
+
+    // model-access-T13: manual model selection resets clearedSelection
+    const sessionId = brandString<SessionId>('cleared-lifecycle')
+    const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd: '/workspace' } })
+    const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const options = {
+      get provider() { return defaultSelection?.provider ?? 'intranet' },
+      get model() { return defaultSelection?.model ?? 'live-model' },
+      get reasoningEffort() { return undefined },
+    }
+    const agent = {
+      id: sessionId,
+      options,
+      model: new AgentModel(() => projection.stateOf(session), session, options),
+      session,
+      status: 'idle',
+      ctx,
+      inbox: createInboxStub(),
+      whenIdle: vi.fn(() => Promise.resolve()),
+      runMaintenance: async () => { throw new Error('unexpected maintenance') },
+      send: vi.fn(),
+      inject: vi.fn(),
+      cancel: vi.fn(),
+      followup: vi.fn(),
+      steer: vi.fn(),
+    } satisfies Agent
+    await ctx.agents.register(agent)
+    await controller.selectModel({ sessionId, provider: 'intranet', model: 'live-model' })
+    expect(clearedUpdates.at(-1)).toBeUndefined()
+
+    // model-access-T8 + T16: second offline default increments seq and barrier waits for appended checks
+    defaultSelection = { provider: 'intranet', model: 'legacy-b' }
+    const gate = Promise.withResolvers<undefined>()
+    checkGate = gate.promise
+    ctx.emit('llm/models-updated', { provider: 'intranet' } as never)
+    await checkEntered.promise
+    let barrierResolved = false
+    const barrier = registeredBarriers[0]
+    if (barrier === undefined) throw new Error('expected offline-checks barrier to be registered')
+    const waitingBarrier = barrier().then(() => { barrierResolved = true })
+    await Promise.resolve()
+    expect(barrierResolved).toBe(false)
+    // Append a concurrent second check while the first is still in flight
+    ctx.emit('llm/models-updated', { provider: 'intranet' } as never)
+    checkGate = undefined
+    gate.resolve(undefined)
+    await waitingBarrier
+    expect(clearedUpdates.at(-1)).toEqual({ provider: 'intranet', model: 'legacy-b', seq: 2 })
+
+    // model-access-T13: sign-in with same user keeps clearedSelection; switching user resets it
+    const beforeSameSignIn = clearedUpdates.length
+    ctx.emit('enterprise-identity/signed-in', {
+      userId: 'user-a' as never, username: 'user-a', displayName: 'User A',
+      employeeNo: 'user-a', company: 'DeepSeek', department: 'Engineering',
+    })
+    expect(clearedUpdates.at(-1)).toBeUndefined()
+    const afterFirstUser = clearedUpdates.length
+    expect(afterFirstUser).toBeGreaterThan(beforeSameSignIn)
+
+    defaultSelection = { provider: 'intranet', model: 'legacy-c' }
+    ctx.emit('llm/models-updated', { provider: 'intranet' } as never)
+    await controller.waitForOfflineModelChecks()
+    expect(clearedUpdates.at(-1)).toEqual({ provider: 'intranet', model: 'legacy-c', seq: 3 })
+    const afterSeq3 = clearedUpdates.length
+    ctx.emit('enterprise-identity/signed-in', {
+      userId: 'user-a' as never, username: 'user-a', displayName: 'User A',
+      employeeNo: 'user-a', company: 'DeepSeek', department: 'Engineering',
+    })
+    expect(clearedUpdates.length).toBe(afterSeq3)
+    ctx.emit('enterprise-identity/signed-in', {
+      userId: 'user-b' as never, username: 'user-b', displayName: 'User B',
+      employeeNo: 'user-b', company: 'DeepSeek', department: 'Engineering',
+    })
+    expect(clearedUpdates.at(-1)).toBeUndefined()
+
+    // model-access-T13: sign-out and dispose reset clearedSelection
+    defaultSelection = { provider: 'intranet', model: 'legacy-d' }
+    ctx.emit('llm/models-updated', { provider: 'intranet' } as never)
+    await controller.waitForOfflineModelChecks()
+    expect(clearedUpdates.at(-1)).toEqual({ provider: 'intranet', model: 'legacy-d', seq: 4 })
+    ctx.emit('enterprise-identity/signed-out', 'user')
+    expect(clearedUpdates.at(-1)).toBeUndefined()
+
+    defaultSelection = { provider: 'intranet', model: 'legacy-e' }
+    ctx.emit('llm/models-updated', { provider: 'intranet' } as never)
+    await controller.waitForOfflineModelChecks()
+    expect(clearedUpdates.at(-1)).toEqual({ provider: 'intranet', model: 'legacy-e', seq: 5 })
+    await ctx.fiber.dispose()
+    expect(clearedUpdates.at(-1)).toBeUndefined()
+    expect(registeredBarriers).toHaveLength(0)
   })
 })

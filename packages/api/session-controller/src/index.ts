@@ -111,6 +111,8 @@ export class SessionController extends TypertRemoteService {
   private listState!: ApiSessionList
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
+  private clearSeq = 0
+  private lastModelController: object | undefined
   private readonly offlineClearedSessionModels = new Map<SessionId, { readonly provider: string; readonly model: string }>()
   private readonly evictingSessions = new Set<SessionId>()
   private readonly pendingDefaultSaves = new Set<Promise<void>>()
@@ -138,6 +140,7 @@ export class SessionController extends TypertRemoteService {
       onModelSelected: (sessionId) => {
         this.selectionEpoch += 1
         this.offlineClearedSessionModels.delete(sessionId)
+        this.setModelClearedSelection(undefined)
       },
       trackDefaultSave: (task) => {
         this.pendingDefaultSaves.add(task)
@@ -214,6 +217,7 @@ export class SessionController extends TypertRemoteService {
       this.authEpoch += 1
       this.selectionEpoch += 1
       this.activeEnterpriseUserId = undefined
+      this.setModelClearedSelection(undefined)
       this.offlineClearedSessionModels.clear()
       this.pendingDefaultSaves.clear()
     })
@@ -222,6 +226,7 @@ export class SessionController extends TypertRemoteService {
         this.authEpoch += 1
         this.selectionEpoch += 1
         this.activeEnterpriseUserId = profile.userId
+        this.setModelClearedSelection(undefined)
         this.offlineClearedSessionModels.clear()
         this.pendingDefaultSaves.clear()
       }
@@ -229,9 +234,15 @@ export class SessionController extends TypertRemoteService {
     ctx.effect(() => () => {
       this.authEpoch += 1
       this.selectionEpoch += 1
+      this.setModelClearedSelection(undefined, true)
+      this.lastModelController = undefined
       this.offlineClearedSessionModels.clear()
       this.pendingDefaultSaves.clear()
     }, 'session-controller: offline model state reset')
+    const unregisterBarrier = this.registerOfflineChecksBarrier()
+    if (unregisterBarrier !== undefined) {
+      ctx.effect(() => unregisterBarrier, 'session-controller: offline-checks barrier')
+    }
     if (ctx.get('intranetModels')?.catalogStatus() === 'ok') {
       this.scheduleOfflineModelCheck()
     }
@@ -309,6 +320,50 @@ export class SessionController extends TypertRemoteService {
     }
   }
 
+  /**
+   * Wait until all scheduled offline model reconciliation checks settle,
+   * including checks appended concurrently while waiting.
+   * @returns resolution after the offline-check queue drains.
+   */
+  async waitForOfflineModelChecks(): Promise<void> {
+    let pending = this.offlineChecks
+    while (true) {
+      await pending
+      if (pending === this.offlineChecks) return
+      pending = this.offlineChecks
+    }
+  }
+
+  private resolveModelController(allowCached = false): object | undefined {
+    const current: unknown = this.ctx.get('modelController')
+    if (typeof current === 'object' && current !== null) {
+      this.lastModelController = current
+      return current
+    }
+    return allowCached ? this.lastModelController : undefined
+  }
+
+  private setModelClearedSelection(
+    next: { readonly provider: string; readonly model: string; readonly seq: number } | undefined,
+    allowCached = false,
+  ): void {
+    const modelController = this.resolveModelController(allowCached)
+    if (modelController === undefined) return
+    const setter: unknown = Reflect.get(modelController, 'setClearedSelection')
+    if (typeof setter === 'function') {
+      Reflect.apply(setter, modelController, [next])
+    }
+  }
+
+  private registerOfflineChecksBarrier(): (() => void) | undefined {
+    const modelController = this.resolveModelController()
+    if (modelController === undefined) return undefined
+    const register: unknown = Reflect.get(modelController, 'registerOfflineChecksBarrier')
+    if (typeof register !== 'function') return undefined
+    const unregister: unknown = Reflect.apply(register, modelController, [() => this.waitForOfflineModelChecks()])
+    return typeof unregister === 'function' ? () => { Reflect.apply(unregister, undefined, []) } : undefined
+  }
+
   private scheduleOfflineModelCheck(): void {
     const task = this.offlineChecks.then(
       () => this.reconcileOfflineModels(),
@@ -343,6 +398,11 @@ export class SessionController extends TypertRemoteService {
         && currentSaved.model === saved.model) {
         await this.ctx.agentDefaultModel.clearSelection()
         if (epoch !== this.authEpoch || selEpoch !== this.selectionEpoch) return
+        this.setModelClearedSelection({
+          provider: saved.provider,
+          model: saved.model,
+          seq: ++this.clearSeq,
+        })
         this.ctx.logger.info(
           `model.selection.cleared_offline provider=${saved.provider} model=${saved.model} reason=offline`,
         )

@@ -6,13 +6,15 @@
  * --resolve harness.jz:443:127.0.0.1`).
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import https from 'node:https'
 
 const BUNDLE_DIR = 'D:/Application/Antigravity/Download/enterprise-server-deploy-harness.jz'
 const VERIFY_DIR = 'D:/dsh-offline-verify-tmp'
 const CA = readFileSync(`${VERIFY_DIR}/ca.pem`)
-const CLIENT_KEY = JSON.parse(readFileSync(`${BUNDLE_DIR}/client-embed-metadata.json`, 'utf8')).clientKey
+const CLIENT_EMBED_METADATA = JSON.parse(readFileSync(`${BUNDLE_DIR}/client-embed-metadata.json`, 'utf8'))
+const CLIENT_KEY = CLIENT_EMBED_METADATA.clientKey
 
 const BOOTSTRAP_ADMIN_PASSWORD = 'E2E-Verify-Bootstrap-BootTest123!'
 const ADMIN_NEW_PASSWORD = 'E2E-Verify-Admin-New-BootTest123!'
@@ -152,11 +154,29 @@ async function main() {
     `status=${user.status} body=${user.body.toString('utf8').slice(0, 200)}`)
 
   // register the paired client key inside the container (zero deps, node:sqlite)
+  const rawKeyHash = CLIENT_EMBED_METADATA.clientKeyHash ?? CLIENT_EMBED_METADATA.keyHash
+  const keyHash = (typeof rawKeyHash === 'string' && rawKeyHash.trim() !== ''
+    ? rawKeyHash
+    : createHash('sha256').update(CLIENT_KEY).digest('hex')
+  ).trim().toLowerCase()
+  const rawLast4 = CLIENT_EMBED_METADATA.clientKeyLast4 ?? CLIENT_EMBED_METADATA.last4
+  const last4 = (typeof rawLast4 === 'string' && rawLast4.trim() !== ''
+    ? rawLast4
+    : CLIENT_KEY.slice(-4)
+  ).trim()
+  const rawKeyId = CLIENT_EMBED_METADATA.clientKeyId ?? CLIENT_EMBED_METADATA.keyId
+  const keyId = (typeof rawKeyId === 'string' && rawKeyId.trim() !== ''
+    ? rawKeyId
+    : `ck_${keyHash.slice(0, 12)}`
+  ).trim()
   const registerOutput = execFileSync('docker', [
     'compose', '-p', 'dsh-offline-verify',
     '-f', `${VERIFY_DIR}/docker-compose.yml`, '-f', `${VERIFY_DIR}/overlay.yml`,
     'exec', '-T', 'enterprise-server',
     'node', '/app/register-client-key.mjs',
+    '--key-id', keyId,
+    '--key-hash', keyHash,
+    '--last4', last4,
   ], { encoding: 'utf8' })
   check('4c. docker compose exec enterprise-server node /app/register-client-key.mjs -> registered',
     /已成功注册/.test(registerOutput), registerOutput.trim())

@@ -87,7 +87,8 @@ COPY --from=builder /out /app
 # Container launcher (resolves DSH_ENTERPRISE_HOST=auto to the container's
 # bridge IPv4) and the zero-dependency client-key registration helper, which
 # operators run once after the first database initialization:
-#   docker compose exec enterprise-server node /app/register-client-key.mjs
+#   docker compose exec enterprise-server node /app/register-client-key.mjs \
+#     --key-id <CLIENT_KEY_ID> --key-hash <CLIENT_KEY_SHA256> --last4 <CLIENT_KEY_LAST4>
 COPY docker-entrypoint.mjs register-client-key.mjs /app/
 
 # Ensure every runtime file is readable/executable by the unprivileged node

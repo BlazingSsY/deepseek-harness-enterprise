@@ -15,8 +15,35 @@ import type {
   ModelReasoning,
 } from './types.ts'
 
-interface IntranetModelsCatalogView {
-  catalogStatus(): ModelCatalogStatus
+const MODEL_CATALOG_STATUSES = new Set<string>([
+  'ok',
+  'cached',
+  'signed-out',
+  'never-fetched',
+  'invalid-client-config',
+])
+
+function isModelCatalogStatus(value: unknown): value is ModelCatalogStatus {
+  return typeof value === 'string' && MODEL_CATALOG_STATUSES.has(value)
+}
+
+interface Thenable {
+  then(onfulfilled: () => void, onrejected: (reason: unknown) => void): unknown
+}
+
+function isThenable(value: unknown): value is Thenable {
+  return (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof Reflect.get(value, 'then') === 'function'
+}
+
+function readIntranetCatalogStatus(ctx: Context): ModelCatalogStatus | undefined {
+  const intranetModels: unknown = ctx.get('intranetModels')
+  if (typeof intranetModels !== 'object' || intranetModels === null) return undefined
+  const catalogStatusFn: unknown = Reflect.get(intranetModels, 'catalogStatus')
+  if (typeof catalogStatusFn !== 'function') return undefined
+  const status: unknown = Reflect.apply(catalogStatusFn, intranetModels, [])
+  return isModelCatalogStatus(status) ? status : undefined
 }
 
 /**
@@ -76,8 +103,7 @@ export async function buildModelCatalog(
   }))
   const groups = catalog.flatMap(item => item.kind === 'group' ? [item.group] : [])
     .filter(group => group.models.length > 0)
-  const intranetModels = ctx.get('intranetModels') as IntranetModelsCatalogView | undefined
-  const catalogStatus = intranetModels?.catalogStatus()
+  const catalogStatus = readIntranetCatalogStatus(ctx)
   return {
     default: defaultSelection === undefined ? null : { ...defaultSelection },
     routableProviders: groups.map(group => group.id),
@@ -127,10 +153,23 @@ declare module '@deepseek-ai/cordis' {
 export class ModelController extends TypertRemoteService {
   static inject = ['llm', 'agentDefaultModel']
   private clearedSelection: ModelCatalogClearedSelection | undefined
+  private readonly offlineChecksBarriers = new Set<() => Promise<void>>()
 
   /** @param ctx - Host context containing the model and configuration services. */
   constructor(ctx: Context) {
     super(ctx, 'modelController', { namespace: 'models' })
+  }
+
+  /**
+   * Register a barrier awaited before projecting the model catalog.
+   * @param barrier - async callback waiting for in-flight offline model reconciliation.
+   * @returns disposer removing this barrier registration.
+   */
+  registerOfflineChecksBarrier(barrier: () => Promise<void>): () => void {
+    this.offlineChecksBarriers.add(barrier)
+    return () => {
+      this.offlineChecksBarriers.delete(barrier)
+    }
   }
 
   /**
@@ -139,6 +178,20 @@ export class ModelController extends TypertRemoteService {
    */
   setClearedSelection(next: ModelCatalogClearedSelection | undefined): void {
     this.clearedSelection = next === undefined ? undefined : { ...next }
+  }
+
+  private async waitForOfflineChecks(): Promise<void> {
+    for (const barrier of [...this.offlineChecksBarriers]) {
+      await barrier()
+    }
+    const sessionController: unknown = this.ctx.get('sessionController')
+    if (typeof sessionController === 'object' && sessionController !== null) {
+      const waitFn: unknown = Reflect.get(sessionController, 'waitForOfflineModelChecks')
+      if (typeof waitFn === 'function') {
+        const pending: unknown = Reflect.apply(waitFn, sessionController, [])
+        if (isThenable(pending)) await pending
+      }
+    }
   }
 
   /**
@@ -169,7 +222,8 @@ export class ModelController extends TypertRemoteService {
    * @returns provider-grouped models, the deployment default, and isolated provider failures.
    */
   @Remote
-  catalog(): Promise<ModelCatalog> {
+  async catalog(): Promise<ModelCatalog> {
+    await this.waitForOfflineChecks()
     return buildModelCatalog(this.ctx, undefined, this.clearedSelection)
   }
 }

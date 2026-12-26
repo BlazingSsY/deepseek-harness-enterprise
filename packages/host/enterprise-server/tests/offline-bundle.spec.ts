@@ -676,4 +676,37 @@ describe('offline container hardening assets', () => {
     expect(deployScript).toContain(`docker image inspect ${expectedTag}`)
     expect(deployScript).toContain(`image ${expectedTag} is not present after docker load`)
   })
+
+  it('aligns DSH_HOSTED_WEB_GATEWAY_URL via docker-compose without mutating enterprise-server.env', () => {
+    const envFile = readFileSync(join(deployDir, 'enterprise-server.env'), 'utf8')
+    const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
+    expect(envFile).not.toMatch(/^\s*DSH_HOSTED_WEB_GATEWAY_URL=https:\/\/harness\.internal\.example\s*$/mu)
+    expect(envFile).not.toMatch(/^\s*DSH_HOSTED_WEB_GATEWAY_URL=/mu)
+    expect(compose).toContain('DSH_HOSTED_WEB_GATEWAY_URL: "${DSH_HOSTED_WEB_GATEWAY_URL:-https://harness.jz}"')
+  })
+
+  it('passes explicit --key-id, --key-hash, and --last4 flags on every register-client-key.mjs invocation and keeps LF endings', () => {
+    const airgapScript = readFileSync(join(deployDir, 'verify', 'verify-airgap.mjs'), 'utf8')
+    const deployScript = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    const readmeTmpl = readFileSync(join(deployDir, 'bundle-readme.zh.tmpl'), 'utf8')
+    const dockerfile = readFileSync(join(deployDir, 'Dockerfile'), 'utf8')
+
+    expect(deployScript).not.toContain('\r')
+    for (const [name, content] of [
+      ['verify-airgap.mjs', airgapScript],
+      ['load-and-deploy.sh', deployScript],
+      ['bundle-readme.zh.tmpl', readmeTmpl],
+      ['Dockerfile', dockerfile],
+    ] as const) {
+      expect(content, name).toContain('register-client-key.mjs')
+      expect(content, name).toContain('--key-id')
+      expect(content, name).toContain('--key-hash')
+      expect(content, name).toContain('--last4')
+    }
+    expect(airgapScript).toContain("createHash('sha256')")
+    expect(airgapScript).not.toMatch(/['"]node['"],\s*['"]\/app\/register-client-key\.mjs['"],\s*\]/u)
+    expect(deployScript).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
+    expect(readmeTmpl).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
+    expect(dockerfile).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
+  })
 })

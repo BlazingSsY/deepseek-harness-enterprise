@@ -61,10 +61,11 @@ DSH_BOOTSTRAP_ADMIN_PASSWORD='<强密码，至少12位>' ./load-and-deploy.sh
 
 ### 首次初始化后的配对注册
 
-数据库首次建库完成后，注册客户端包内置接入密钥（幂等，可重复执行）：
+数据库首次建库完成后，注册客户端包内置接入密钥（幂等，可重复执行；参数值取自客户端构建产物 `client-embed-metadata.json`，请勿填写明文密钥）：
 
 ```bash
-docker compose exec enterprise-server node /app/register-client-key.mjs
+docker compose exec enterprise-server node /app/register-client-key.mjs \
+  --key-id <CLIENT_KEY_ID> --key-hash <CLIENT_KEY_SHA256> --last4 <CLIENT_KEY_LAST4>
 ```
 
 ## 4. 管理后台与账号
