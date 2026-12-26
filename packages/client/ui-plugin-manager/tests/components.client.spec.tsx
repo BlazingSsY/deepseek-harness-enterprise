@@ -1474,7 +1474,9 @@ describe('PluginManagerPage', () => {
 
     it('omits default-hidden third-party bundles while retaining explicit profile selections and installations', () => {
       const name = '@acme/shipped-exploration'
-      const entry = pkg({ name, official: false, installed: false, optional: false, removable: false, enabled: false, listedByDefault: false })
+      const entry = pkg({
+        name, official: false, installed: false, optional: false, removable: false, enabled: false, listedByDefault: false,
+      })
       const other = pkg({ name: '@acme/other-bundle', official: false, installed: true, optional: false, enabled: false })
       const { actions, set } = renderTab({ packages: [other, entry] })
       const card = () => document.querySelector(`[data-plugin-package="${name}"]`)

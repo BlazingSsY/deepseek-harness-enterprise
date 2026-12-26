@@ -370,6 +370,9 @@ function EnterpriseModelsView({
   t: ModelsSectionFace['t']
   resolveText?: ModelsSectionInjected['resolveText'] | undefined
 }): ReactNode {
+  const retryEnterpriseCatalog = useCallback(() => {
+    void controller.retryEnterpriseCatalog()
+  }, [controller])
   const providerName = state.enterpriseCatalog?.groups.find(group => group.id === 'intranet')?.name
     ?? t('enterpriseDefaultProviderName')
   const header = (
@@ -387,7 +390,7 @@ function EnterpriseModelsView({
         <p className={styles['intro']}>{t('enterpriseIntro')}</p>
         <p className={styles['error']} role="alert">{`${t('enterpriseLoadFailed')}: ${errorText}`}</p>
         <div className={styles['enterpriseEmptyActions']}>
-          <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
+          <Button variant="outline" onClick={retryEnterpriseCatalog}>
             {t('retry')}
           </Button>
         </div>
@@ -426,7 +429,7 @@ function EnterpriseModelsView({
             {status === 'never-fetched'
               ? (
                 <div className={styles['enterpriseEmptyActions']}>
-                  <Button variant="outline" onClick={() => { void controller.retryEnterpriseCatalog() }}>
+                  <Button variant="outline" onClick={retryEnterpriseCatalog}>
                     {t('retry')}
                   </Button>
                 </div>

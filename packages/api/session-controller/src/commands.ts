@@ -326,7 +326,8 @@ export class SessionCommandController {
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
       let modelState = modelSelectionProjectionDefinition.init(source.header, source.inheritedEventCount)
-      for (const event of source.events.slice(0, boundary + 1)) {
+      const prefixEvents = await source.data.readEvents(SessionLogOffset(0), SessionLogOffset(boundary + 1))
+      for (const event of prefixEvents) {
         modelState = modelSelectionProjectionDefinition.apply(modelState, event)
       }
       const sourceModel = modelState.pending ?? modelState.lastUsed

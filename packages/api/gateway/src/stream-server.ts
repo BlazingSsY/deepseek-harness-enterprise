@@ -68,7 +68,8 @@ export class RemoteStreamMuxServer {
   /**
    * @param open - Gateway stream dispatcher.
    * @param failure - Gateway error-to-wire mapper.
-   * @param options - heartbeat interval and timeout, uplink inbox bound, downlink backlog bound, and compression setting for accepted connections.
+   * @param options - heartbeat interval and timeout, uplink inbox bound, downlink backlog bound, and compression setting for accepted
+   * connections.
    */
   constructor(
     private readonly open: RemoteStreamOpener,

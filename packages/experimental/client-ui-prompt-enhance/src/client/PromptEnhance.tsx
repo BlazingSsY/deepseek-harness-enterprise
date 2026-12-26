@@ -1,5 +1,6 @@
 /** One-click composer control that rewrites the draft into a clearer prompt. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { EnhanceRequest, EnhanceSnapshot } from '../types.ts'
@@ -24,6 +25,10 @@ export type PromptEnhanceProps = Pick<PropsRuntime<'conversation.input.right'>, 
 
 type Phase = 'idle' | 'working' | 'conflict'
 
+function preventMouseDown(event: MouseEvent<HTMLButtonElement>): void {
+  event.preventDefault()
+}
+
 /**
  * Render the enhance trigger, its in-flight state, and a conflict resolution.
  *
@@ -47,17 +52,17 @@ export function PromptEnhance({ sessionId, inputActions, useInput, enhance, limi
   const [error, setError] = useState('')
   const inflight = useRef<AbortController | undefined>(undefined)
 
-  const clear = (): void => {
+  const clear = useCallback((): void => {
     inflight.current?.abort()
     inflight.current = undefined
     setPending(''); setError(''); setPhase('idle')
-  }
+  }, [])
 
   useEffect(() => {
     // Switching Session abandons any in-flight call and its stale conflict copy.
     clear()
     return () => { inflight.current?.abort() }
-  }, [sessionId])
+  }, [clear, sessionId])
 
   useEffect(() => {
     let alive = true
@@ -72,7 +77,7 @@ export function PromptEnhance({ sessionId, inputActions, useInput, enhance, limi
     return () => { clearTimeout(timer) }
   }, [error])
 
-  const run = async (): Promise<void> => {
+  const run = useCallback(async (): Promise<void> => {
     if (phase === 'working') return
     const text = draftRef.current.trim()
     if (text === '') { setError(t('emptyDraft')); return }
@@ -91,11 +96,20 @@ export function PromptEnhance({ sessionId, inputActions, useInput, enhance, limi
     if (revRef.current !== startRev) { setPending(output); setPhase('conflict'); return }
     inputActions.setDraft(output)
     setPhase('idle')
-  }
+  }, [enhance, inputActions, phase, sessionId, t])
+
+  const handleApplyPending = useCallback((): void => {
+    inputActions.setDraft(pending)
+    clear()
+  }, [clear, inputActions, pending])
+
+  const handleRunClick = useCallback((): void => {
+    void run()
+  }, [run])
 
   if (phase === 'conflict') {
     return <div className={css.conflictRow}>
-      <Button size="sm" variant="primary" onClick={() => { inputActions.setDraft(pending); clear() }}>{t('applyAnyway')}</Button>
+      <Button size="sm" variant="primary" onClick={handleApplyPending}>{t('applyAnyway')}</Button>
       <Button size="sm" onClick={clear}>{t('discard')}</Button>
     </div>
   }
@@ -105,8 +119,8 @@ export function PromptEnhance({ sessionId, inputActions, useInput, enhance, limi
     <span className={css.triggerAnchor}>
       <Button className={css.trigger} size="sm" disabled={phase === 'working'}
         aria-label={t('enhance')} aria-busy={phase === 'working'}
-        onMouseDown={(event) => { event.preventDefault() }}
-        onClick={() => { void run() }}>
+        onMouseDown={preventMouseDown}
+        onClick={handleRunClick}>
         <IconEnhanceOutlineMedium size={18} className={phase === 'working' ? css.working : undefined} />
       </Button>
     </span>

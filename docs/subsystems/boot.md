@@ -390,6 +390,24 @@ async reconcileProfile(requiredIds: readonly string[] = []): Promise<ProfileReco
 
 Source: [`packages/boot/hmr/src/index.ts`](../../packages/boot/hmr/src/index.ts)
 
+<a id="ctxintranetdiagnostics--intranetdiagnostics"></a>
+
+### `ctx.intranetDiagnostics` — `IntranetDiagnostics`
+
+Local facts and an opt-in probe of the already-configured intranet model directory.
+
+```ts cordis-catalog
+/**
+ * Collect local runtime facts and optionally test the configured model listing.
+ * @param probe - false performs no network I/O; true explicitly requests gateway discovery.
+ * @param signal - caller cancellation, combined with service lifetime for the probe.
+ * @returns a report containing no endpoint, proxy URL, credentials, certificate path, or raw error text.
+ */
+@Remote async report(probe: boolean, signal: AbortSignal): Promise<IntranetReport>
+```
+
+Source: [`packages/client/ui-settings-intranet/src/index.ts`](../../packages/client/ui-settings-intranet/src/index.ts)
+
 <a id="ctxpluginmanager--pluginmanager"></a>
 
 ### `ctx.pluginManager` — `PluginManager`

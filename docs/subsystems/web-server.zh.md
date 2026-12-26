@@ -346,6 +346,14 @@ Types: [BrowserDetailsReport](../../packages/host/device-hub/README.zh.md#regist
 
 Source: [`packages/host/device-hub/src/index.ts`](../../packages/host/device-hub/src/index.ts)
 
+<a id="ctxenterpriseserver--enterpriseserver"></a>
+
+### `ctx.enterpriseServer` — `EnterpriseServer`
+
+Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.
+
+Source: [`packages/host/enterprise-server/src/index.ts`](../../packages/host/enterprise-server/src/index.ts)
+
 <a id="ctxremoteconnection--remoteconnection"></a>
 
 ### `ctx.remoteConnection` — `RemoteConnection`

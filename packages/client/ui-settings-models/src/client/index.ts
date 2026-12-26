@@ -70,7 +70,9 @@ export type { ModelDiscoveryOutcome, ModelsOperations, SettingsWriteOutcome } fr
  * page must not fetch on background invalidations.
  * @param controller - the page store.
  */
-export function refreshIfLoaded(controller: ModelsSettingsStore): void {
+export function refreshIfLoaded(
+  controller: { readonly store: { getSnapshot(): { readonly status: string } }; load(): Promise<void> },
+): void {
   if (controller.store.getSnapshot().status === 'idle') return
   void controller.load()
 }
@@ -94,7 +96,7 @@ export const inject = [
  */
 export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): void {
   const nativeShell = 'dshDesktop' in globalThis
-  const enterpriseMode = config.enterpriseMode?.get() === true
+  const enterpriseMode = config.enterpriseMode.get() === true
   // Whether the official-DeepSeek step opens on its own; disabled completely in enterprise or native shells.
   const automatic: ObservableSnapshot<boolean> = {
     getSnapshot: () => !enterpriseMode && !nativeShell && (config.credentialOnboarding.get() ?? ABSENT_CREDENTIAL_ONBOARDING),

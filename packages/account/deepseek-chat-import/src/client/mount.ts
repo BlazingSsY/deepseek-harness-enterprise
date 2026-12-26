@@ -46,13 +46,25 @@ interface LegacyAccountScope {
   remote: { account: { getProfile(client: unknown): Promise<LegacyAccountProfileResult> } }
 }
 
+function isLegacyAccountContext(value: object): value is LegacyAccountContext {
+  return 'get' in value && typeof value.get === 'function'
+    && 'on' in value && typeof value.on === 'function'
+    && 'inject' in value && typeof value.inject === 'function'
+}
+
+function isLegacyAccountScope(value: object): value is LegacyAccountScope {
+  return 'accountUi' in value && typeof value.accountUi === 'object' && value.accountUi !== null
+    && 'remote' in value && typeof value.remote === 'object' && value.remote !== null
+}
+
 /**
  * Register the dictionaries and the `settings.general.group.data.item` row, which General settings shows in its Data management
  * group; order 92 places it after the Session-log upload row (order 90).
  * @param ctx - Context injecting the mounted `deepseekChatImport` Remote namespace.
  */
 function registerUi(ctx: Context): void {
-  const legacyCtx = ctx as unknown as LegacyAccountContext
+  if (!isLegacyAccountContext(ctx)) return
+  const legacyCtx = ctx
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'deepseek-chat-import: dictionaries')
   const lifetime = new AbortController()
   ctx.effect(() => () => { lifetime.abort() }, 'deepseek-chat-import: account source lifetime')
@@ -67,7 +79,8 @@ function registerUi(ctx: Context): void {
   const present = { accountUi: false, accountSignIn: false }
   let readProfile: (() => Promise<DeepseekChatImportAccount | null>) | undefined
   legacyCtx.inject(['accountUi', 'remote.account'], (scope: Context) => {
-    const legacyScope = scope as unknown as LegacyAccountScope
+    if (!isLegacyAccountScope(scope)) return
+    const legacyScope = scope
     scope.effect(() => {
       readProfile = async () => {
         const profile = await legacyScope.remote.account.getProfile(legacyScope.accountUi.clientMetadata(ctx.locale.getSnapshot().active))

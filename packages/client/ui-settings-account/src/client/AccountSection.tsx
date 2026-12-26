@@ -262,13 +262,17 @@ export function EnterpriseAccountSection(
   useEffect(() => {
     if (userId !== undefined) void refreshAccount()
   }, [refreshAccount, userId])
+  const handleRefresh = useCallback(() => { void refreshAccount() }, [refreshAccount])
+  const handleRequestSignOut = useCallback(() => {
+    void (async () => {
+      setBusy(true)
+      try { setImpact(await hasRunningAccountTasks()) }
+      catch { setImpact('unknown') }
+      finally { setBusy(false) }
+    })()
+  }, [hasRunningAccountTasks])
+  const handleCloseSignOut = useCallback(() => { setImpact(undefined) }, [])
   if (view?.status !== 'signed-in') return null
-  const requestSignOut = async () => {
-    setBusy(true)
-    try { setImpact(await hasRunningAccountTasks()) }
-    catch { setImpact('unknown') }
-    finally { setBusy(false) }
-  }
   return <section className={css.section} aria-label={t('nav')}>
     {profile?.status === 'ready' ? <dl className={css.profileCard}>
       <div className={css.row}><dt>{t('enterpriseDisplayName')}</dt><dd>{profile.value.displayName}</dd></div>
@@ -278,11 +282,11 @@ export function EnterpriseAccountSection(
       <div className={css.row}><dt>{t('enterpriseDepartment')}</dt><dd>{profile.value.department || '—'}</dd></div>
     </dl> : profile?.status === 'failed' ? <div>
       <p role="alert">{t('enterpriseProfileFailed')}</p>
-      <Button variant="outline" onClick={() => { void refreshAccount() }}>{t('platformRetry')}</Button>
+      <Button variant="outline" onClick={handleRefresh}>{t('platformRetry')}</Button>
     </div> : <p role="status">{t('loading')}</p>}
     <div className={css.actions}>
-      <Button variant="outline" disabled={busy} onClick={() => { void requestSignOut() }}>{t('signOut')}</Button>
+      <Button variant="outline" disabled={busy} onClick={handleRequestSignOut}>{t('signOut')}</Button>
     </div>
-    {impact !== undefined && <SignOutDialog t={t} running={impact} signOut={signOut} close={() => { setImpact(undefined) }} />}
+    {impact !== undefined && <SignOutDialog t={t} running={impact} signOut={signOut} close={handleCloseSignOut} />}
   </section>
 }

@@ -45,7 +45,7 @@ kind: "package-reference"
 | `downloads.dir` | `/var/lib/dsh-enterprise/downloads` | 只读客户端安装包目录 |
 | `downloads.manifestFile` | `manifest.json` | `downloads.dir` 中可选的覆盖清单文件名 |
 
-每个接受字段的完整来源见生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-enterprise-server)。
+每个接受字段的完整来源见生成的[配置目录](../../../docs/config-catalog.zh.md)。
 
 -----
 

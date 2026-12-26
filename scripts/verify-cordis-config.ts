@@ -10,7 +10,7 @@
  * Loader fixtures resolve from their package manifest.
  */
 
-import { globSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Script } from 'node:vm'
 import ts from 'typescript'
@@ -64,11 +64,25 @@ const PRESET_COMPOSITIONS: readonly (readonly string[])[] = [
 const errors: string[] = []
 const pluginReferences: PluginReference[] = []
 
+/** Prebuilt vendored packages ship compiled lib/ artifacts without a src/ tree. */
+const PREBUILT_VENDORED_PACKAGES = new Set(['@deepseek-ai/enterprise-style'])
+
+/** Read a Cordis YAML file, following single-line relative symlink text on Windows checkouts. */
+function readCordisSource(filePath: string): string {
+  const raw = readFileSync(filePath, 'utf8')
+  const trimmed = raw.trim()
+  if (!trimmed.includes('\n') && /^\.\.?\/.+\.ya?ml$/u.test(trimmed)) {
+    const target = resolve(dirname(filePath), trimmed)
+    if (existsSync(target)) return readFileSync(target, 'utf8')
+  }
+  return raw
+}
+
 if (import.meta.main) {
   const files = cordisConfigFiles(root)
 
   for (const file of files) {
-    const document = loadCordisYaml(readFileSync(resolve(root, file), 'utf8'))
+    const document = loadCordisYaml(readCordisSource(resolve(root, file)))
     if (!isUnknownArray(document)) {
       errors.push(`${file}: root must be a Loader entry array`)
       continue
@@ -182,7 +196,7 @@ export function presetPlaneProblems(layers: readonly string[]): string[] {
 
 /** Every entry of one config file, or an empty list when it is not an entry array. */
 function loadEntries(file: string): unknown[] {
-  const document = loadCordisYaml(readFileSync(resolve(root, file), 'utf8'))
+  const document = loadCordisYaml(readCordisSource(resolve(root, file)))
   return isUnknownArray(document) ? document : []
 }
 
@@ -484,6 +498,8 @@ function validateSourcePlaneResolution(): string[] {
     locationsBySpecifier.set(reference.name, locations)
   }
   for (const [specifier, { directory, files: locations }] of locationsBySpecifier) {
+    const packageName = packageNameFromSpecifier(specifier)
+    if (packageName !== undefined && PREBUILT_VENDORED_PACKAGES.has(packageName)) continue
     const resolved = ts.resolveModuleName(specifier, containingFile, options, host).resolvedModule
     if (resolvesToPackageSource(directory, resolved?.resolvedFileName)) continue
     violations.push(`${[...locations].join(', ')}: ${specifier} does not resolve to workspace source through tsconfig.base.json paths (add a mapping so the tsx source launch does not depend on built lib/)`)

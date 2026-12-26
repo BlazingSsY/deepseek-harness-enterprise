@@ -209,9 +209,11 @@ export function apply(ctx: ClientContext): void {
             ? directory.select(selection)
             : Promise.resolve(undefined),
           openCustomModels: () => {
-            const navigation: unknown = Reflect.apply(ctx.get, ctx, ['settingsNavigation'])
+            const getService: unknown = Reflect.get(ctx, 'get')
+            if (typeof getService !== 'function') return
+            const navigation: unknown = Reflect.apply(getService, ctx, ['settingsNavigation'])
             if (typeof navigation !== 'object' || navigation === null || !('openSection' in navigation)) return
-            const openSection = Reflect.get(navigation, 'openSection')
+            const openSection: unknown = Reflect.get(navigation, 'openSection')
             if (typeof openSection !== 'function') return
             ctx.emit('settings/models-custom-request')
             Reflect.apply(openSection, navigation, ['models'])

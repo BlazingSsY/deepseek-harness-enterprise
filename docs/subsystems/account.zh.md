@@ -223,6 +223,93 @@ async authorize(request: DeepSeekAuthRequest, signal?: AbortSignal): Promise<Dee
 
 Source: [`packages/account/deepseek-auth/src/index.ts`](../../packages/account/deepseek-auth/src/index.ts)
 
+<a id="ctxenterpriseidentity--enterpriseidentity-abstract-seam"></a>
+
+### `ctx.enterpriseIdentity` — `EnterpriseIdentity` (abstract seam)
+
+Enterprise identity and access credentials for Host consumers.
+
+```ts cordis-catalog
+/**
+ * Read the identity service's current account projection.
+ * @returns current status, public profile and latest attempt.
+ */
+abstract getState(): EnterpriseAccountView
+
+/**
+ * Submit a username and password to the configured authentication server.
+ * @param input - username and password for this request.
+ * @returns account state after the attempt settles or is superseded.
+ */
+abstract startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView>
+
+/**
+ * Change the password using the current account's access token.
+ * @param input - current and replacement passwords.
+ * @returns current account state, including any pending password change.
+ */
+abstract changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView>
+
+/**
+ * Cancel the named attempt before its credential commit. Cancelling a first-login password change clears the challenge.
+ * @param attemptId - attempt to cancel.
+ * @returns current account state.
+ */
+abstract cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>
+
+/**
+ * Remove the local enterprise grant and revoke its refresh token in the background.
+ * @returns account state after local sign-out.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract signOut(): Promise<EnterpriseAccountView>
+
+/**
+ * Stream credential-free account snapshots.
+ * @param signal - subscription lifetime.
+ * @returns the initial snapshot and subsequent changes.
+ */
+abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>
+
+/**
+ * Retry startup authentication after a network or TLS failure.
+ * @returns current account state after any startup refresh settles.
+ */
+abstract retryStartupRefresh(): Promise<EnterpriseAccountView>
+
+/**
+ * Reload the public company options for the sign-in selector.
+ * @returns current account state after the company options settle.
+ */
+abstract refreshCompanies(): Promise<EnterpriseAccountView>
+
+/**
+ * Pull published client notifications for the signed-in account.
+ * @param signal - optional cancellation signal for the network request.
+ * @returns published notifications, or an empty list while signed out.
+ */
+abstract listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]>
+
+/**
+ * Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.
+ * @param signal - optional cancellation signal for the caller's wait.
+ * @returns an access token for the Host request.
+ * @throws EnterpriseIdentityError when the current session is absent or cannot refresh.
+ */
+abstract accessToken(signal?: AbortSignal): Promise<string>
+
+/**
+ * Handle a gateway refusal of the current full-scope token. A disabled account
+ * expires immediately. Other refusals allow one shared refresh before expiry.
+ * @param token - access token rejected by the gateway.
+ * @param serverCode - rejection code from the gateway, when available.
+ * @throws EnterpriseIdentityError when the local credential cannot be removed.
+ */
+abstract invalidateAccessToken( token: string, serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled' | 'password_change_required', ): Promise<void>
+```
+
+Source: [`packages/credentials/identity-enterprise/src/index.ts`](../../packages/credentials/identity-enterprise/src/index.ts)
+
 <a id="deepseek-account-events"></a>
 
 ### `deepseek-account/*` events
@@ -271,6 +358,61 @@ Local grant removal has completed. After the listeners return, the `revoked` sig
 ```
 
 Source: [`packages/account/deepseek-account/src/index.ts`](../../packages/account/deepseek-account/src/index.ts)
+
+<a id="enterprise-identity-events"></a>
+
+### `enterprise-identity/*` events
+
+<a id="enterprise-identitysession-expired--emit"></a>
+
+#### `enterprise-identity/session-expired` — emit
+
+A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+
+```ts cordis-catalog
+/**
+ * A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.
+ * @mode emit
+ */
+'enterprise-identity/session-expired'(): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-in--emit"></a>
+
+#### `enterprise-identity/signed-in` — emit
+
+Enterprise sign-in or startup refresh has established an account session.
+
+```ts cordis-catalog
+/**
+ * Enterprise sign-in or startup refresh has established an account session.
+ * @mode emit
+ * @param profile - current enterprise account profile.
+ */
+'enterprise-identity/signed-in'(profile: EnterpriseProfile): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
+
+<a id="enterprise-identitysigned-out--emit"></a>
+
+#### `enterprise-identity/signed-out` — emit
+
+Local enterprise credentials have been removed.
+
+```ts cordis-catalog
+/**
+ * Local enterprise credentials have been removed.
+ * @mode emit
+ * @param reason - why the local account session ended.
+ * @param previousUsername - username before sign-out, when available.
+ */
+'enterprise-identity/signed-out'(reason: EnterpriseSignOutReason, previousUsername?: string): void
+```
+
+Source: [`packages/credentials/identity-enterprise/src/types.ts`](../../packages/credentials/identity-enterprise/src/types.ts)
 <!-- END GENERATED cordis-surface -->
 
 账号服务定义提供 getState、getProfile、getBalance、getNotifications、getNotificationContent、reportNotificationEvent、startSignIn、cancelSignIn、signOut、watch 及仅限 Host 的 resolveRequestCredential、registerRunningTaskReport 和 getPlatformSession。平台提供者使用 AuthorizationFlow 和私有 GrantRecord 实现这些操作。AccountView 区分本地存在与服务器验证；尝试 ID 将取消绑定到单次本地流程。AccountUpdate 的 state 携带完整 AccountView，type 为 snapshot 时表示首次或进度更新，为 credentials-changed 时表示凭据写入或删除。待发送的凭据变化优先于进度更新。参见[账号包](../../packages/account/deepseek-account/README.zh.md)。

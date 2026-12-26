@@ -1,5 +1,5 @@
 /** Notification bell and anchored notification panel mounted in the shell trailing seat. */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Button,
@@ -125,6 +125,8 @@ export function NotificationBell({
     return () => { document.removeEventListener('keydown', onKeyDown) }
   }, [open])
 
+  const handleClose = useCallback((): void => { setOpen(false) }, [])
+
   if (snapshot.status === 'signed-out') return null
 
   const toggle = (): void => {
@@ -189,7 +191,7 @@ export function NotificationBell({
                 variant="ghost"
                 aria-label={t('close')}
                 icon={<IconCloseOutlineRegular size={14} />}
-                onClick={() => { setOpen(false) }}
+                onClick={handleClose}
               />
             </Tooltip>
           </div>

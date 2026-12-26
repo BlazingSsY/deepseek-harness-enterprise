@@ -220,6 +220,14 @@ abstract confine(argv: readonly string[], policy: SandboxPolicy, signal?: AbortS
  * @returns the selected runner and enforcement, or `undefined` until selection is known.
  */
 describe(signal?: AbortSignal): Promise<SandboxBackendDescription | undefined>
+
+/**
+ * Report the confinement backend currently active on this host, or
+ * `'unavailable'` when no usable backend exists.
+ * @param signal - cancellation while resolving or inspecting the active backend.
+ * @returns the active backend identifier, defaulting to `'unavailable'`.
+ */
+activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>
 ```
 
 Source: [`packages/sandbox/sandbox/src/index.ts`](../../packages/sandbox/sandbox/src/index.ts)
@@ -232,9 +240,22 @@ The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mo
 
 ```ts cordis-catalog
 /**
+ * Return a mutable list of the currently permitted {@link SandboxMode}s after
+ * applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and
+ * intersecting configured `allowedModes` with any active `systemPolicy`
+ * allowed-preset constraints. A hosted instance can never select
+ * `danger-full-access`; its filesystem tools additionally enforce the
+ * hosted workspace root as a hard path fence.
+ * @returns permitted sandbox modes in configured declaration order.
+ */
+allowedModes(): SandboxMode[]
+
+/**
  * Resolve the complete policy for one capability call. An approved explicit
  * mode outranks the session's last `sandbox/mode` event, which outranks the
- * deployment default. A session's working directory is its workspace-write
+ * deployment default. Disallowed modes under configured `allowedModes` or
+ * `systemPolicy` are clamped at runtime without mutating the session log.
+ * A session's working directory is its workspace-write
  * boundary, so a Host move of the Session moves the boundary; the configured
  * root is the fallback for agentless calls and, without the working-directory
  * service, sessions without a header directory. Configured extra roots and

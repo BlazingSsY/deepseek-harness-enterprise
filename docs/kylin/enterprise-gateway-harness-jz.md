@@ -5,7 +5,7 @@
 ## 客户端与网关地址
 
 - 客户端打包内嵌值：`authBase` 为 `https://harness.jz/auth`，`gatewayBase` 为 `https://harness.jz/v1`；标准 HTTPS 443 端口，地址中不出现显式端口，打包产物 `enterprise.json` 中不含任何 IP 字面量。
-- 地址仍须满足内嵌校验规则：HTTPS、无用户信息、无查询参数、无片段；打包输入方式见[发布说明](../kylin-releases.zh.md)。
+- 地址仍须满足内嵌校验规则：HTTPS、无用户信息、无查询参数、无片段；打包输入方式见发布说明（`docs/kylin-releases.zh.md`）。
 - 服务端路由本身与域名无关（不校验 Host 头），域名只由 DNS 与 TLS 证书承载；`/auth`、`/v1`、`/admin`、`/healthz` 路由不变。
 
 ## 内网 DNS 配置

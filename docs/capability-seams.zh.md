@@ -39,6 +39,8 @@ flowchart LR
   svc_imConnectorController["ctx.imConnectorController<br/>IM bot page Remote"]
   pkg_experimental_client_ui_cot_translation["experimental-client-ui-cot-translation"]
   svc_cotTranslation["ctx.cotTranslation<br/>Reasoning translation Remote"]
+  pkg_experimental_client_ui_prompt_enhance["experimental-client-ui-prompt-enhance"]
+  svc_promptEnhanceController["ctx.promptEnhanceController<br/>Composer prompt enhancement Remote"]
   pkg_experimental_translator["experimental-translator"]
   svc_translator["ctx.translator<br/>Anonymous text translation"]
   pkg_hmr["hmr"]
@@ -46,6 +48,8 @@ flowchart LR
   pkg_app_boot["app-boot"]
   pkg_client_ui_plugin_manager["client-ui-plugin-manager"]
   svc_pluginRegistryProbe["ctx.pluginRegistryProbe<br/>Host registry response comparison"]
+  pkg_client_ui_settings_intranet["client-ui-settings-intranet"]
+  svc_intranetDiagnostics["ctx.intranetDiagnostics<br/>Explicit intranet deployment diagnostics"]
   pkg_plugin_manager["plugin-manager"]
   svc_pluginManager["ctx.pluginManager<br/>Current-profile plugin and bundle management"]
   pkg_client_ui_connector_account["client-ui-connector-account"]
@@ -391,6 +395,16 @@ flowchart LR
   svc_cordisInspect["ctx.cordisInspect<br/>Dynamic Cordis inspect registry"]
   pkg_experimental_liveshare["experimental-liveshare"]
   svc_liveshareShares["ctx.liveshareShares<br/>Owner share management Remote"]
+  pkg_identity_enterprise["identity-enterprise"]
+  svc_enterpriseIdentity["ctx.enterpriseIdentity<br/>Enterprise identity and access credentials"]
+  pkg_api_account_controller["api-account-controller"]
+  pkg_llm_intranet_sync["llm-intranet-sync"]
+  pkg_enterprise_server["enterprise-server"]
+  svc_enterpriseServer["ctx.enterpriseServer<br/>Enterprise server host service"]
+  pkg_enterprise_server_bundle["enterprise-server-bundle"]
+  svc_intranetModels["ctx.intranetModels<br/>Intranet model catalog sync Remote"]
+  pkg_session_audit_jsonl["session-audit-jsonl"]
+  svc_sessionAuditJsonl["ctx.sessionAuditJsonl<br/>Local JSONL session audit log"]
   pkg_action_cards --> svc_actionCards
   pkg_agent --> svc_agents
   pkg_agent_default_model --> svc_agentDefaultModel
@@ -433,6 +447,7 @@ flowchart LR
   pkg_client_ui_im_connector --> svc_imConnectorController
   pkg_client_ui_plugin_manager --> svc_pluginRegistryProbe
   pkg_client_ui_session_status --> svc_sessionStatus
+  pkg_client_ui_settings_intranet --> svc_intranetDiagnostics
   pkg_client_ui_sidechat --> svc_sidechat
   pkg_command_feedback --> svc_sessionFeedback
   pkg_commands --> svc_commands
@@ -455,6 +470,7 @@ flowchart LR
   pkg_deepseek_chat_import --> svc_deepseekChatImport
   pkg_deepseek_llm_api_extensions --> svc_deepseekLlmApiExtensions
   pkg_device_hub --> svc_deviceHub
+  pkg_enterprise_server --> svc_enterpriseServer
   pkg_exec_host --> svc_execHosts
   pkg_exec_host_local --> svc_execHosts
   pkg_exec_host_ssh --> svc_execHosts
@@ -466,6 +482,7 @@ flowchart LR
   pkg_experimental_claude_code_mods --> svc_claudeCodeMods
   pkg_experimental_client_ui_cot_translation --> svc_cotTranslation
   pkg_experimental_client_ui_forge --> svc_forgePanel
+  pkg_experimental_client_ui_prompt_enhance --> svc_promptEnhanceController
   pkg_experimental_computer_use_cua_driver_mcp --> svc_computerUse
   pkg_experimental_computer_use_cua_driver_native --> svc_computerUse
   pkg_experimental_forge --> svc_forge
@@ -493,6 +510,7 @@ flowchart LR
   pkg_host_directory_picker_native --> svc_directoryPicker
   pkg_host_product_telemetry_otel --> svc_productTelemetry
   pkg_host_webserver --> svc_webServer
+  pkg_identity_enterprise --> svc_enterpriseIdentity
   pkg_im --> svc_im
   pkg_im_connector --> svc_imConnector
   pkg_inspector --> svc_inspector
@@ -500,6 +518,7 @@ flowchart LR
   pkg_jobs_local --> svc_jobs
   pkg_llm --> svc_llm
   pkg_llm_deepseek --> svc_llm
+  pkg_llm_intranet_sync --> svc_intranetModels
   pkg_llm_pi_ai --> svc_llm
   pkg_llm_pi_ai --> svc_piAiProviders
   pkg_llm_replay --> svc_llm
@@ -531,6 +550,7 @@ flowchart LR
   pkg_sandbox_windows_acl --> svc_skills
   pkg_schedule --> svc_schedule
   pkg_session --> svc_sessions
+  pkg_session_audit_jsonl --> svc_sessionAuditJsonl
   pkg_session_auto_resume --> svc_sessionAutoResume
   pkg_session_data --> svc_sessionData
   pkg_session_data_persisted --> svc_sessionData
@@ -645,6 +665,9 @@ flowchart LR
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
+  svc_enterpriseIdentity --> pkg_api_account_controller
+  svc_enterpriseIdentity --> pkg_llm_intranet_sync
+  svc_enterpriseServer --> pkg_enterprise_server_bundle
   svc_execHostOption --> pkg_tool_exec_host
   svc_fileUploads --> pkg_api_session_controller
   svc_forge --> pkg_experimental_client_ui_forge
@@ -659,6 +682,8 @@ flowchart LR
   svc_imConnector --> pkg_client_ui_im_connector
   svc_imConnector --> pkg_im_connector_lark
   svc_imConnector --> pkg_im_connector_qq
+  svc_intranetDiagnostics --> pkg_client_ui_settings_intranet
+  svc_intranetModels --> pkg_api_session_controller
   svc_jobs --> pkg_api_job_controller
   svc_jobs --> pkg_tool_bash
   svc_jobs --> pkg_tool_jobs
@@ -823,9 +848,11 @@ flowchart LR
 | `ctx.imConnector` | `service` | [`im-connector`](../packages/experimental/im-connector) | - | [`im-connector-lark`](../packages/experimental/im-connector-lark), [`im-connector-qq`](../packages/experimental/im-connector-qq), [`client-ui-im-connector`](../packages/experimental/client-ui-im-connector) | - | Owns bot records and secrets, runs each enabled bot as an adapter under its platform plugin, and provides its admission rule. |
 | `ctx.imConnectorController` | `service` | [`client-ui-im-connector`](../packages/experimental/client-ui-im-connector) | - | - | - | Serves the IM bundle's bot page: bots without their secrets, mutations, readiness checks and QR-code provisioning streams. |
 | `ctx.cotTranslation` | `service` | [`experimental-client-ui-cot-translation`](../packages/experimental/client-ui-cot-translation) | - | - | - | 为展开的思考内容提供有界的 Session 翻译请求，不改变模型可见历史。 |
+| `ctx.promptEnhanceController` | `service` | [`experimental-client-ui-prompt-enhance`](../packages/experimental/client-ui-prompt-enhance) | - | - | - | 通过默认模型路由改写输入框草稿，并在所属 Session 中记录辅助请求与结果。 |
 | `ctx.translator` | `service` | [`experimental-translator`](../packages/experimental/translator) | - | [`experimental-client-ui-cot-translation`](../packages/experimental/client-ui-cot-translation) | - | 解析 Google 或 Bing 请求，并可选保留统一的实验性 Session 记录。 |
 | `ctx.hmr` | `core` | [`hmr`](../packages/boot/hmr) | - | [`app-boot`](../packages/boot/app-boot) | - | 负责模块和精确配置监听；应用修改共用其队列，自动重载等待应用文件锁。 |
 | `ctx.pluginRegistryProbe` | `core` | [`client-ui-plugin-manager`](../packages/client/ui-plugin-manager) | - | [`client-ui-plugin-manager`](../packages/client/ui-plugin-manager) | - | 在 Host 上并发比较公共安装源响应；初始安装源推荐由 Client 负责。 |
+| `ctx.intranetDiagnostics` | `service` | [`client-ui-settings-intranet`](../packages/client/ui-settings-intranet) | - | [`client-ui-settings-intranet`](../packages/client/ui-settings-intranet) | - | 采集已脱敏的运行时事实并显式探测已配置的模型目录；Client 负责预览与导出报告。 |
 | `ctx.pluginManager` | `core` | [`plugin-manager`](../packages/boot/plugin-manager) | - | [`plugin-manager`](../packages/boot/plugin-manager) | - | 与 CLI 共享 profile 包操作，并向 Web 和 Agent 调用方分别报告持久状态与运行状态。 |
 | `ctx.connectorAccounts` | `service` | [`client-ui-connector-account`](../packages/client/ui-connector-account) | - | - | - | 保存 CLI 应用插件和 MCP 连接器注册的账号，并通过一个 Remote 把 Host 算好的展示内容提供给插件页；授权页和提示只出现在发起操作的浏览器中。 |
 | `ctx.cliAccounts` | `service` | [`cli-account`](../packages/connector/cli-account) | - | - | - | 保存每个 CLI 应用插件注册的内容：把 CLI 的绝对路径加入必需的运行时上下文，通过有时限的命令让插件的账号操作一次只执行一个，并在 `ctx.connectorAccounts` 这个注册表已加载时把账号注册进去。 |
@@ -951,5 +978,9 @@ flowchart LR
 | `ctx.dynamicCordisRunner` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 拥有内存定义注册表、Host 半的 vm 沙箱和 request-run 往返流程；浏览器页面通过其 Remote 命名空间在线访问同一服务。 |
 | `ctx.cordisInspect` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 注册 Host inspect 提供方、镜像 Client 提供方 manifest，并通过动态 Cordis 传输路由 Client 查询。 |
 | `ctx.liveshareShares` | `service` | [`experimental-liveshare`](../packages/experimental/liveshare) | - | - | - | 以单个 Typert Remote 命名空间发布 owner 分享管理操作，供 owner 客户端面调用；每个方法都委托给同源路由原先使用的同一组操作。 |
+| `ctx.enterpriseIdentity` | `service` | [`identity-enterprise`](../packages/credentials/identity-enterprise) | - | [`api-account-controller`](../packages/api/account-controller), [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | 向配置的认证服务发起登录、维护令牌与刷新授权，并向 Host 消费方提供账号视图。 |
+| `ctx.enterpriseServer` | `service` | [`enterprise-server`](../packages/host/enterprise-server) | - | [`enterprise-server-bundle`](../packages/bundle/enterprise-server) | - | 拥有企业数据库、管理后台/认证/网关 HTTP 路由及刷新令牌清理定时器；由企业服务组合包挂载在共享 Web 服务器之后。 |
+| `ctx.intranetModels` | `service` | [`llm-intranet-sync`](../packages/llm/dsh-llm-intranet-sync) | - | [`api-session-controller`](../packages/api/session-controller) | - | 为已登录账号发现内网模型元数据、向 Host 服务提供目录状态，并通过 Typert Remote 命名空间发布手动刷新。 |
+| `ctx.sessionAuditJsonl` | `service` | [`session-audit-jsonl`](../packages/session/session-audit-jsonl) | - | - | - | 将凭据脱敏后的身份、模型调用、shell、文件写入、审批、插件与策略事件以故障隔离方式追加写入 JSONL，并支持配置热重载。 |
 
 维护模式：混合模式。服务从 Cordis 声明中发现；接口、实现和消费方角色在 `scripts/gen-doc-graphs.ts` 中分类，并设有完整性守卫。

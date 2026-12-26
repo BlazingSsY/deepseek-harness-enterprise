@@ -113,6 +113,92 @@ function buildGroups(
     : [...live, { key: 'unclassified', title: unclassifiedLabel, workspaceExists: false, items: unclassified }]
 }
 
+interface ArchivedGroupHeaderProps {
+  readonly group: ArchivedGroup
+  readonly groupIds: readonly SessionId[]
+  readonly checked: boolean
+  readonly onToggleGroup: (ids: readonly SessionId[], checked: boolean) => void
+  readonly t: ArchivedSessionsProps['t']
+}
+
+function ArchivedGroupHeader({ group, groupIds, checked, onToggleGroup, t }: ArchivedGroupHeaderProps) {
+  const handleChange = useCallback((nextChecked: boolean): void => {
+    onToggleGroup(groupIds, nextChecked)
+  }, [groupIds, onToggleGroup])
+  return (
+    <div className={css.groupHeader}>
+      <Checkbox
+        checked={checked}
+        onChange={handleChange}
+        label={group.title}
+        className={css.groupCheckbox}
+      />
+      {group.path !== undefined && group.path !== '' && (
+        <span className={css.groupPath} title={group.path}>{group.path}</span>
+      )}
+      <span className={css.groupCount}>
+        {t(group.items.length === 1 ? 'sessions.count.one' : 'sessions.count.other', { n: group.items.length })}
+      </span>
+    </div>
+  )
+}
+
+interface ArchivedSessionRowProps {
+  readonly item: ArchivedSessionView
+  readonly checked: boolean
+  readonly busy: boolean
+  readonly now: number
+  readonly onToggleOne: (sessionId: SessionId, checked: boolean) => void
+  readonly onRequestRestore: (item: ArchivedSessionView) => void
+  readonly onRequestDelete: (sessionIds: readonly SessionId[]) => void
+  readonly t: ArchivedSessionsProps['t']
+}
+
+function ArchivedSessionRow({
+  item, checked, busy, now, onToggleOne, onRequestRestore, onRequestDelete, t,
+}: ArchivedSessionRowProps) {
+  const title = displayTitle(item, t)
+  const handleToggle = useCallback((nextChecked: boolean): void => {
+    onToggleOne(item.sessionId, nextChecked)
+  }, [item.sessionId, onToggleOne])
+  const handleRestore = useCallback((): void => {
+    onRequestRestore(item)
+  }, [item, onRequestRestore])
+  const handleDelete = useCallback((): void => {
+    onRequestDelete([item.sessionId])
+  }, [item.sessionId, onRequestDelete])
+  return (
+    <li className={css.row}>
+      <Checkbox
+        checked={checked}
+        onChange={handleToggle}
+        label={title}
+        className={css.rowTitle}
+      />
+      <span className={css.time}>{updatedLabel(item.updatedAt, now, t)}</span>
+      <div className={css.rowActions}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={handleRestore}
+        >
+          {t('archived.restore')}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className={css.dangerAction}
+          disabled={busy}
+          onClick={handleDelete}
+        >
+          {t('archived.delete')}
+        </Button>
+      </div>
+    </li>
+  )
+}
+
 /**
  * Render the archived-sessions management panel.
  * @param props - settings owner share, locale seat, and archived-session callbacks.
@@ -181,15 +267,15 @@ export function ArchivedSessionsSection({
     return workspaceSnapshot.items.find(workspace => workspace.path === main.cwd)?.workspaceId
   })()
 
-  const toggleOne = (sessionId: SessionId, checked: boolean): void => {
+  const toggleOne = useCallback((sessionId: SessionId, checked: boolean): void => {
     setSelected((previous) => {
       const next = new Set(previous)
       if (checked) next.add(sessionId)
       else next.delete(sessionId)
       return next
     })
-  }
-  const toggleGroup = (ids: readonly SessionId[], checked: boolean): void => {
+  }, [])
+  const toggleGroup = useCallback((ids: readonly SessionId[], checked: boolean): void => {
     setSelected((previous) => {
       const next = new Set(previous)
       for (const id of ids) {
@@ -198,12 +284,12 @@ export function ArchivedSessionsSection({
       }
       return next
     })
-  }
-  const toggleAll = (checked: boolean): void => {
+  }, [])
+  const toggleAll = useCallback((checked: boolean): void => {
     setSelected(checked ? new Set(allIds) : new Set())
-  }
+  }, [allIds])
 
-  const performRestore = async (sessionId: SessionId, targetWorkspaceIdValue?: WorkspaceId): Promise<void> => {
+  const performRestore = useCallback(async (sessionId: SessionId, targetWorkspaceIdValue?: WorkspaceId): Promise<void> => {
     setRestoringId(sessionId)
     setRestoreError(null)
     setStatusMessage(null)
@@ -226,9 +312,9 @@ export function ArchivedSessionsSection({
     } finally {
       setRestoringId(null)
     }
-  }
+  }, [restoreArchivedSession, t])
 
-  const requestRestore = (item: ArchivedSessionView): void => {
+  const requestRestore = useCallback((item: ArchivedSessionView): void => {
     /* v8 ignore next -- row and modal actions disable while a restore or delete is in flight. */
     if (busy) return
     setStatusMessage(null)
@@ -248,24 +334,24 @@ export function ArchivedSessionsSection({
     }
     setTargetWorkspaceId(activeWorkspaceId ?? liveWorkspaces[0]?.workspaceId)
     setTargetRequest({ sessionId: item.sessionId, title: displayTitle(item, t) })
-  }
+  }, [activeWorkspaceId, busy, performRestore, t, workspaceSnapshot.items])
 
-  const requestDelete = (sessionIds: readonly SessionId[]): void => {
+  const requestDelete = useCallback((sessionIds: readonly SessionId[]): void => {
     /* v8 ignore next -- deletion buttons disable while busy and batch deletion requires a selection. */
     if (busy || sessionIds.length === 0) return
     setStatusMessage(null)
     setRestoreError(null)
     setDeleteError(null)
     setPendingDelete(sessionIds)
-  }
+  }, [busy])
 
-  const closeDelete = (): void => {
+  const closeDelete = useCallback((): void => {
     if (deleting) return
     setPendingDelete(null)
     setDeleteError(null)
-  }
+  }, [deleting])
 
-  const confirmDelete = async (): Promise<void> => {
+  const confirmDelete = useCallback(async (): Promise<void> => {
     /* v8 ignore next -- the confirmation button exists only inside an open non-deleting dialog. */
     if (pendingDelete === null || deleting) return
     setDeleting(true)
@@ -288,13 +374,31 @@ export function ArchivedSessionsSection({
     } finally {
       setDeleting(false)
     }
-  }
+  }, [deleteArchivedSessions, deleting, pendingDelete, t])
 
-  const closeTarget = (): void => {
+  const closeTarget = useCallback((): void => {
     if (restoringId !== null) return
     setTargetRequest(null)
     setRestoreError(null)
-  }
+  }, [restoringId])
+
+  const handleBatchDelete = useCallback((): void => {
+    requestDelete([...selected])
+  }, [requestDelete, selected])
+
+  const handleRefresh = useCallback((): void => {
+    void refresh()
+  }, [refresh])
+
+  const handleConfirmRestore = useCallback((): void => {
+    /* v8 ignore next -- the confirm button is disabled until a target workspace is selected. */
+    if (targetRequest === null || targetWorkspaceId === undefined) return
+    void performRestore(targetRequest.sessionId, targetWorkspaceId)
+  }, [performRestore, targetRequest, targetWorkspaceId])
+
+  const handleConfirmDelete = useCallback((): void => {
+    void confirmDelete()
+  }, [confirmDelete])
 
   const deleteDescription = (() => {
     if (pendingDelete === null) return undefined
@@ -328,7 +432,7 @@ export function ArchivedSessionsSection({
             size="sm"
             className={clsx(css.dangerAction, css.batchDelete)}
             disabled={busy || selected.size === 0}
-            onClick={() => { requestDelete([...selected]) }}
+            onClick={handleBatchDelete}
           >
             {t('archived.deleteSelected')}
           </Button>
@@ -344,7 +448,7 @@ export function ArchivedSessionsSection({
       {state.status === 'error' && (
         <div className={css.failure} role="alert">
           <span>{t('archived.loadFailed', { message: state.error })}</span>
-          <Button variant="outline" size="sm" onClick={() => { void refresh() }}>{t('archived.retry')}</Button>
+          <Button variant="outline" size="sm" onClick={handleRefresh}>{t('archived.retry')}</Button>
         </div>
       )}
       {state.status === 'ready' && state.items.length === 0 && (
@@ -358,54 +462,27 @@ export function ArchivedSessionsSection({
         const groupSelected = groupIds.length > 0 && groupIds.every(id => selected.has(id))
         return (
           <section key={group.key} className={css.group} aria-label={group.title}>
-            <div className={css.groupHeader}>
-              <Checkbox
-                checked={groupSelected}
-                onChange={(checked) => { toggleGroup(groupIds, checked) }}
-                label={group.title}
-                className={css.groupCheckbox}
-              />
-              {group.path !== undefined && group.path !== '' && (
-                <span className={css.groupPath} title={group.path}>{group.path}</span>
-              )}
-              <span className={css.groupCount}>
-                {t(group.items.length === 1 ? 'sessions.count.one' : 'sessions.count.other', { n: group.items.length })}
-              </span>
-            </div>
+            <ArchivedGroupHeader
+              group={group}
+              groupIds={groupIds}
+              checked={groupSelected}
+              onToggleGroup={toggleGroup}
+              t={t}
+            />
             <ul className={css.list}>
-              {group.items.map((item) => {
-                const title = displayTitle(item, t)
-                return (
-                  <li key={item.sessionId} className={css.row}>
-                    <Checkbox
-                      checked={selected.has(item.sessionId)}
-                      onChange={(checked) => { toggleOne(item.sessionId, checked) }}
-                      label={title}
-                      className={css.rowTitle}
-                    />
-                    <span className={css.time}>{updatedLabel(item.updatedAt, now, t)}</span>
-                    <div className={css.rowActions}>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => { requestRestore(item) }}
-                      >
-                        {t('archived.restore')}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className={css.dangerAction}
-                        disabled={busy}
-                        onClick={() => { requestDelete([item.sessionId]) }}
-                      >
-                        {t('archived.delete')}
-                      </Button>
-                    </div>
-                  </li>
-                )
-              })}
+              {group.items.map(item => (
+                <ArchivedSessionRow
+                  key={item.sessionId}
+                  item={item}
+                  checked={selected.has(item.sessionId)}
+                  busy={busy}
+                  now={now}
+                  onToggleOne={toggleOne}
+                  onRequestRestore={requestRestore}
+                  onRequestDelete={requestDelete}
+                  t={t}
+                />
+              ))}
             </ul>
           </section>
         )
@@ -424,11 +501,7 @@ export function ArchivedSessionsSection({
             <Button
               variant="primary"
               disabled={restoringId !== null || targetWorkspaceId === undefined}
-              onClick={() => {
-                /* v8 ignore next -- the confirm button is disabled until a target workspace is selected. */
-                if (targetRequest === null || targetWorkspaceId === undefined) return
-                void performRestore(targetRequest.sessionId, targetWorkspaceId)
-              }}
+              onClick={handleConfirmRestore}
             >
               {t('archived.restore')}
             </Button>
@@ -466,7 +539,7 @@ export function ArchivedSessionsSection({
               variant="outline"
               className={css.dangerAction}
               disabled={deleting}
-              onClick={() => { void confirmDelete() }}
+              onClick={handleConfirmDelete}
             >
               {t('archived.deleteConfirm.action')}
             </Button>

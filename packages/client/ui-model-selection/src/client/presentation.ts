@@ -29,7 +29,7 @@ export type ModelCatalogModelView = ModelCatalogModel & {
  * @returns true only when the model explicitly accepts images.
  */
 export function modelSupportsImage(model: Pick<ModelCatalogModelView, 'inputModalities'> | ModelCatalogModel): boolean {
-  return 'inputModalities' in model && model.inputModalities?.includes('image') === true
+  return 'inputModalities' in model && model.inputModalities.includes('image')
 }
 
 /**

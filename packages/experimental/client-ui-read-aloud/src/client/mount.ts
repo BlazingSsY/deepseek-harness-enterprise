@@ -39,11 +39,16 @@ function registerUi(ctx: Context): void {
   ctx.effect(() => () => { reader.dispose() })
   // The account UI provides sign-in only while the current Peer may watch the account.
   const accountSignIn = createSnapshotStore(false)
-  const optionalAccountCtx = ctx as unknown as {
+  interface OptionalAccountSignInContext {
     inject(deps: readonly ['accountSignIn'], callback: (scope: Context) => void): void
     get(name: 'accountSignIn'): { open(): void } | undefined
   }
-  optionalAccountCtx.inject(['accountSignIn'], (scope: Context) => {
+  const hasOptionalAccountSignIn = (value: object): value is OptionalAccountSignInContext => (
+    'inject' in value && typeof value.inject === 'function'
+    && 'get' in value && typeof value.get === 'function'
+  )
+  const optionalAccountCtx: OptionalAccountSignInContext | undefined = hasOptionalAccountSignIn(ctx) ? ctx : undefined
+  optionalAccountCtx?.inject(['accountSignIn'], (scope: Context) => {
     scope.effect(() => {
       accountSignIn.set(true)
       return () => { accountSignIn.set(false) }
@@ -67,7 +72,7 @@ function registerUi(ctx: Context): void {
   // One set of verbs for every rendering of the details, so the section's exit effect runs once per mount.
   const settings: ReadAloudSettingsInjected = {
     hooks: { readAloudStatus: status.state, reader: reader.state, accountSignIn },
-    signIn: () => { optionalAccountCtx.get('accountSignIn')?.open() },
+    signIn: () => { optionalAccountCtx?.get('accountSignIn')?.open() },
     configure: async (voice) => {
       const result = await ctx.remote.readAloud.configure({ voice })
       if (!result.ok) throw result.error

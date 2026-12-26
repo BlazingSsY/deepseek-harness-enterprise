@@ -88,16 +88,12 @@
   padding-inline: var(--dsh-frame-leading-clearance, 12px) 12px;
   background: transparent;
   border: none;
-  color: #dc2626;
+  color: light-dark(#dc2626, #ff4d4f);
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 24px;
   user-select: none;
-}
-
-:global([data-ds-dark-theme]) .classifiedBanner {
-  color: #ff4d4f;
 }
 
 .classifiedText {

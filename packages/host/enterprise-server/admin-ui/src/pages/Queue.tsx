@@ -237,9 +237,9 @@ function ServiceQueue({ data, reload }: { data: Overview; reload: () => void }):
 function RuntimeCard({ data }: { data: Overview }): ReactNode {
   const { runtime } = data
   const rows: [string, ReactNode][] = [
-    ['健康状态', runtime.healthy ? <Tag color="success">运行正常</Tag> : <Tag color="error">数据库异常</Tag>],
-    ['服务版本', <Mono>{runtime.serviceVersion}</Mono>],
-    ['数据库 Schema', <Mono>{'v' + String(runtime.schemaVersion)}</Mono>],
+    ['健康状态', runtime.healthy ? <Tag key="healthy" color="success">运行正常</Tag> : <Tag key="unhealthy" color="error">数据库异常</Tag>],
+    ['服务版本', <Mono key="version">{runtime.serviceVersion}</Mono>],
+    ['数据库 Schema', <Mono key="schema">{'v' + String(runtime.schemaVersion)}</Mono>],
     ['访问令牌有效期', formatDuration(runtime.settings.accessTtlSeconds)],
     ['刷新令牌有效期', formatDuration(runtime.settings.refreshTtlSeconds)],
     ['上游空闲超时', formatDuration(runtime.settings.upstreamTimeoutMs / 1000)],

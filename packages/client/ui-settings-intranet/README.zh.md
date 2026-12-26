@@ -48,7 +48,7 @@ Host 服务通过生成的 Remote 暴露 `intranetDiagnostics.report(probe, sign
 <a id="further-exploration"></a>
 ## 进一步探索
 
-- [内网使用](../../../docs/intranet-use.zh.md)说明部署及目标机器检查。
+- 内网使用（`docs/intranet-use.zh.md`）说明部署及目标机器检查。
 - [内网模型插件](../../llm/dsh-llm-intranet-sync/README.zh.md)负责模型发现、凭据和路由注册。
 
 -----

@@ -180,6 +180,10 @@ function listingUrl(baseURL: string, api: string): string {
  * is checked first so an honest server is turned away without transferring
  * anything; the accumulated total is what actually enforces the bound, because
  * a server that under-declares (or streams) tells us nothing up front.
+ * @param response - HTTP response whose body should be decoded as UTF-8 text.
+ * @param url - endpoint URL included in oversized-response error messages.
+ * @param limit - maximum permitted response body size in bytes.
+ * @returns decoded response body text.
  */
 export async function readBounded(response: Response, url: string, limit = MAX_RESPONSE_BYTES): Promise<string> {
   const oversized = (): LlmError =>
@@ -231,6 +235,9 @@ export async function readBounded(response: Response, url: string, limit = MAX_R
  * interrogation: a single malformed row should not deny the user the rest of
  * a working endpoint's catalog. Missing names fall back to the adopted id so
  * the Web form receives a complete human-readable row.
+ * @param body - parsed JSON payload returned by the model-listing endpoint.
+ * @param onInvalidCapability - optional callback notified when a model entry declares an invalid capability field.
+ * @returns normalized discovered model records.
  */
 export function readListing(body: unknown, onInvalidCapability?: (id: string, field: string) => void): LlmDiscoveredModel[] {
   const listing = body as { data?: unknown; models?: unknown } | null

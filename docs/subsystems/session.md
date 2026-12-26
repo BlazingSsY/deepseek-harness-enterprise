@@ -1143,6 +1143,23 @@ type SessionLogUploadExclusion = (request: SessionLogUploadRequest) => boolean
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxsessionauditjsonl--sessionauditjsonlservice"></a>
+
+### `ctx.sessionAuditJsonl` — `SessionAuditJsonlService`
+
+Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.
+
+```ts cordis-catalog
+/**
+ * Wait for every queued JSONL write emitted by this instance to finish.
+ *
+ * @returns promise resolving once all pending writes settle.
+ */
+async drain(): Promise<void>
+```
+
+Source: [`packages/session/session-audit-jsonl/src/index.ts`](../../packages/session/session-audit-jsonl/src/index.ts)
+
 <a id="ctxsessionautoresume--sessionautoresume"></a>
 
 ### `ctx.sessionAutoResume` — `SessionAutoResume`
@@ -1177,6 +1194,16 @@ Source: [`packages/experimental/session-auto-resume/src/index.ts`](../../package
 Host service backing the generated `ctx.remote.session` namespace.
 
 ```ts cordis-catalog
+/**
+ * Release every resident Agent, Session, and derived cache for one Session
+ * and its live subagent descendants, then broadcast one `api-session/removed`
+ * event per released identity so connected Clients drop the rows instead of
+ * reclassifying them as Ungrouped.
+ * @param sessionId - Session identity being permanently deleted.
+ * @returns resolution after all resident state is released and announced.
+ */
+async evictSession(sessionId: SessionId): Promise<void>
+
 /**
  * Resolve or resume one ordinary Session for another Host API domain.
  * @param sessionId - Session identity whose Agent owns the operation.
@@ -1529,6 +1556,16 @@ flush(session: Session): Promise<boolean>
  * @returns the session, or undefined when no live session has that id.
  */
 get(id: SessionId): Session | undefined
+
+/**
+ * Remove one live session from the store by id. An announced session emits
+ * its paired `session/disposed` event; a session whose creation dispatch or
+ * append is still unwinding defers removal until that synchronous boundary
+ * completes, matching the detach capability returned by `enter`.
+ * @param id - the session id to remove.
+ * @returns true when a live session with that id existed, false otherwise.
+ */
+remove(id: SessionId): boolean
 
 /**
  * All live sessions, in creation order.

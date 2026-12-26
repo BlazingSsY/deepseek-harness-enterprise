@@ -45,7 +45,7 @@ The service activates inside a Host that provides `webServer` and `timer`. The [
 | `downloads.dir` | `/var/lib/dsh-enterprise/downloads` | read-only directory containing client installers |
 | `downloads.manifestFile` | `manifest.json` | optional override manifest filename inside `downloads.dir` |
 
-The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-enterprise-server) is the exhaustive source for every accepted field.
+The generated [configuration catalog](../../../docs/config-catalog.md) is the exhaustive source for every accepted field.
 
 -----
 

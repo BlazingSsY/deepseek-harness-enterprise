@@ -87,6 +87,8 @@
       "@deepseek-ai/cordis-plugin-http/src/*": ["./vendor/http/src/*"],
       "@deepseek-ai/cordis-fetch-file": ["./vendor/fetch-file/src/node.ts"],
       "@deepseek-ai/cordis-fetch-file/src/*": ["./vendor/fetch-file/src/*"],
+      "@deepseek-ai/enterprise-style": ["./vendor/enterprise-style/lib/host/index.js"],
+      "@deepseek-ai/enterprise-style/client": ["./vendor/enterprise-style/lib/client.js"],
       "@deepseek-ai/dsh-experimental-session-search": ["./packages/experimental/session-search/src/index.ts"],
       "@deepseek-ai/dsh-experimental-subagent-oar": ["./packages/experimental/subagent-oar/src/index.ts"],
       "@deepseek-ai/dsh-experimental-tool-subagent-oar": ["./packages/experimental/tool-subagent-oar/src/index.ts"],

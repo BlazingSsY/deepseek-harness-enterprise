@@ -67,9 +67,9 @@ export interface Config {
 /** Default model selection supplied by plugin configuration. */
 export interface Config {
   /** Registered provider route. */
-  provider: Volatile<string>
+  provider: Volatile<string | undefined>
   /** Provider-owned model id. */
-  model: Volatile<string>
+  model: Volatile<string | undefined>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
 }
@@ -230,6 +230,8 @@ export interface Config {
 export interface Config {
   /** WebSocket Ping interval from 1 through 2,147,483,647 milliseconds. @default 2000 */
   readonly websocketHeartbeatIntervalMs?: number
+  /** Peer inactivity allowance after the first unanswered Ping, excluding Host scheduling delays. @default 30000 */
+  readonly websocketHeartbeatTimeoutMs?: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails with `gateway/uplink-overflow`. @default 262144 */
   readonly streamInboxBytes?: number
   /**
@@ -594,14 +596,20 @@ export interface ConnectionRecoveryConfig {
   backoffBaseMs?: number
   /** Finite growth factor of at least 1 per failed attempt; 1 keeps a fixed cap. Default: 2. */
   backoffFactor?: number
-  /** Maximum retry delay cap in ms; retries continue at this cap. Default: 10000. */
+  /**
+   * Maximum retry delay cap in ms; retries continue at this cap. Default: 10000.
+   * A generation must stay ready this long before a loss restarts the base delay.
+   */
   backoffMaxMs?: number
   /**
    * Delay before reporting a slow handshake, without cancelling it. Default: 3000.
    * Omitted when readiness, failure, cancellation, or the hard deadline occurs first.
    */
   generationReadyWarnMs?: number
-  /** Deadline in ms for readiness, including physical connection setup. Default: 15000. */
+  /**
+   * Deadline in ms for readiness, including physical connection setup. Default: 15000.
+   * Elapses in segments of at most `generationReadyWarnMs`; a late timer charges only its segment.
+   */
   generationReadyTimeoutMs?: number
   /**
    * Whether browser `offline` reports suspend automatic attempts until the next `online` report, and an initially
@@ -886,6 +894,25 @@ export type OnboardingProcess = 'compact' | 'standard' | 'detailed'
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-ui-settings-account -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-client-ui-settings-intranet -->
+<a id="deepseek-aidsh-client-ui-settings-intranet"></a>
+
+## `@deepseek-ai/dsh-client-ui-settings-intranet`
+
+- `inject`: `llm`
+- `source`: [`packages/client/ui-settings-intranet/src/index.ts`](../packages/client/ui-settings-intranet/src/index.ts)
+
+```ts config-catalog
+/** Select the existing plugin discovery operation; no endpoint or credential is accepted from the Client. */
+export interface Config {
+  /** Loader entry id that owns the intranet model-discovery operation. */
+  discoveryNamespace: string
+  /** Route registered by that plugin. */
+  providerId: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-ui-settings-intranet -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-client-ui-settings-models -->
 <a id="deepseek-aidsh-client-ui-settings-models"></a>
 
@@ -902,6 +929,8 @@ export type Config = ModelsConfig
 export interface ModelsConfig {
   /** Offer the browser API-key step automatically when no native shell owns credential onboarding. */
   credentialOnboarding: Volatile<boolean>
+  /** Run the Models page in enterprise intranet mode (read-only intranet catalog, no public DeepSeek onboarding). */
+  enterpriseMode?: Volatile<boolean>
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-ui-settings-models -->
@@ -1383,6 +1412,149 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-dingtalk -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-enterprise-server -->
+<a id="deepseek-aidsh-enterprise-server"></a>
+
+## `@deepseek-ai/dsh-enterprise-server`
+
+- `inject`: `webServer` · `timer`
+- `source`: [`packages/host/enterprise-server/src/index.ts`](../packages/host/enterprise-server/src/index.ts)
+
+```ts config-catalog
+/** Enterprise listener resources and the limits used by its HTTP handlers. */
+export interface Config extends EnterpriseDbConfig {
+  /** Upstream request deadline in milliseconds. */
+  upstreamTimeoutMs: number
+  /** Maximum JSON request size in bytes. */
+  maxJsonBodyBytes: number
+  /** Maximum CSV upload size in bytes. */
+  maxCsvBodyBytes: number
+  /** Time between refresh-token cleanup runs in milliseconds. */
+  cleanupIntervalMs: number
+  /** Directory for the administrator's static files. */
+  adminStaticDir?: string
+  /** Directory holding the public portal homepage and its static assets. */
+  portalStaticDir?: string
+  /** Public client installer download center backed by a read-only directory. */
+  downloads?: {
+    /** Serve `/api/downloads` and `/downloads/*`. Default: true. */
+    enabled?: boolean
+    /** Read-only directory containing client installers. Default: `/var/lib/dsh-enterprise/downloads`. */
+    dir?: string
+    /** Optional override manifest filename inside `dir`. Default: `manifest.json`. */
+    manifestFile?: string
+  }
+  /** Optional per-user hosted `dsh web` workspace configuration. */
+  hostedWeb?: HostedWebConfig
+  /** Optional writable client release artifact storage and upload limits. */
+  releases?: {
+    /** Writable artifact root. Defaults to a `releases` directory beside `dbPath`, or tmpdir for `:memory:`. */
+    dir?: string
+    /** Maximum accepted artifact size in bytes. Default: 1 GiB. */
+    maxArtifactBytes?: number
+    /** Maximum accepted single chunk size in bytes. Default: 16 MiB. */
+    maxChunkBytes?: number
+    /** Upload session lifetime in milliseconds. Default: 1 hour. */
+    uploadTtlMs?: number
+  }
+  /** Clock returning Unix milliseconds. Defaults to the system clock. */
+  clock?: () => number
+}
+
+/** Values supplied by the service when it opens enterprise persistence. */
+export interface EnterpriseDbConfig {
+  /** SQLite path, or the literal ':memory:' for a database scoped to the connection. */
+  readonly dbPath: string
+  /** Username used to create the administrator during bootstrap. */
+  readonly bootstrapAdminUsername: string
+  /** Required for schema version 0. Existing databases ignore this value. */
+  readonly bootstrapAdminPassword?: string
+  /** Upstream request timeout in milliseconds seeded into settings when the
+   * row is absent. Defaults to 30000. */
+  readonly upstreamTimeoutMs?: number
+}
+
+/** Configuration for per-user hosted `dsh web` management. */
+export interface HostedWebConfig {
+  /** Enable hosted web routes and per-user instances. Default: true. */
+  enabled?: boolean
+  /** Base data directory containing `users/<userId>/{home,workspace,runtime}`. Defaults to dirname(dbPath). */
+  dataDir?: string
+  /** Maximum concurrent per-user instances. Default: 20. */
+  maxInstances?: number
+  /** Idle timeout in milliseconds before graceful eviction. Default: 1_800_000 (30 min). */
+  idleTimeoutMs?: number
+  /** Subprocess startup timeout in milliseconds. Default: 30_000. */
+  startupTimeoutMs?: number
+  /** Signed session cookie TTL in seconds. Default: 86_400 (24h). */
+  sessionTtlSeconds?: number
+  /** Enterprise gateway base URL written into per-user `enterprise.json`. Default: `https://harness.jz`. */
+  gatewayBaseUrl?: string
+  /** Optional explicit client key for hosted sub-instances; auto-provisioned if omitted. */
+  clientKey?: string
+  /** Path to the `dsh` CLI entrypoint. Default: `/app/lib/bin.js`. */
+  dshBinPath?: string
+  /** Optional extra CA certificate bundle path injected as `NODE_EXTRA_CA_CERTS`. */
+  extraCaCerts?: string
+  /** Optional explicit HMAC secret for signing `dsh_hosted_session` cookies. */
+  sessionSecret?: string
+  /** Optional custom process launcher (used in unit/integration tests). */
+  launcher?: HostedWebLauncher
+  /** Graceful stop wait in milliseconds before SIGKILL. Default: 5_000. */
+  stopGraceMs?: number
+}
+
+/** Pluggable launcher abstraction for starting a per-user `dsh --profile web` process. */
+export type HostedWebLauncher = (context: HostedWebLaunchContext) => Promise<HostedWebLaunchedProcess>
+
+/** Launch parameters passed to the process launcher (production spawner or test stub). */
+export interface HostedWebLaunchContext {
+  /** Validated enterprise user identifier owning this hosted instance. */
+  readonly userId: string
+  /** Materialized isolated workspace paths for the launched instance. */
+  readonly workspace: HostedUserWorkspace
+  /** Scrubbed environment variables passed to the spawned `dsh web` process. */
+  readonly env: NodeJS.ProcessEnv
+  /** Command-line arguments forwarded to the `dsh` entrypoint. */
+  readonly args: readonly string[]
+  /** Executable script or binary path invoked to start `dsh web`. */
+  readonly binPath: string
+  /** Maximum time in milliseconds to wait for the instance readiness line. */
+  readonly startupTimeoutMs: number
+}
+
+/** Running per-user hosted web instance handle returned by a launcher. */
+export interface HostedWebLaunchedProcess {
+  /** Loopback TCP port where the per-user `dsh web` server is listening. */
+  readonly port: number
+  /** Single-use internal launch token emitted on startup for cookie exchange. */
+  readonly launchToken: string
+  /** Operating system process ID of the spawned child process, when available. */
+  readonly pid?: number
+  stop(): Promise<void>
+  onExit?(listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
+}
+
+/** Materialized isolated directories and generated runtime config files for one user. */
+export interface HostedUserWorkspace {
+  /** Root directory containing all isolated files for this user. */
+  readonly userRootDir: string
+  /** Isolated `HOME` and `DSH_HOME` directory for the user's `dsh web` process. */
+  readonly homeDir: string
+  /** Working directory and workspace root mounted for the user's sessions. */
+  readonly workspaceDir: string
+  /** Runtime directory storing generated enterprise config and Cordis patch files. */
+  readonly runtimeDir: string
+  /** Path to the generated per-user `enterprise.json` configuration file. */
+  readonly enterpriseConfigPath: string
+  /** Path to the generated `hosted-web.patch.yml` Cordis overlay file. */
+  readonly hostedPatchPath: string
+  /** Path to the user's isolated `.credentials.yaml` file inside `homeDir`. */
+  readonly credentialsPath: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-enterprise-server -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-exec-host -->
 <a id="deepseek-aidsh-exec-host"></a>
 
@@ -1775,6 +1947,28 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-experimental-client-ui-forge -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-client-ui-prompt-enhance -->
+<a id="deepseek-aidsh-experimental-client-ui-prompt-enhance"></a>
+
+## `@deepseek-ai/dsh-experimental-client-ui-prompt-enhance`
+
+- `inject`: `llm` · `agentDefaultModel` · `sessions` · `typert`
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/experimental/client-ui-prompt-enhance/src/index.ts`](../packages/experimental/client-ui-prompt-enhance/src/index.ts)
+
+```ts config-catalog
+/** Bounds applied before dispatching one enhancement call. */
+export interface Config {
+  /** Maximum accepted draft length in UTF-16 code units. */
+  maxInputChars: Volatile<number>
+  /** Output-token cap requested for one enhancement. */
+  maxOutputTokens: Volatile<number>
+  /** End-to-end deadline for one enhancement call, in milliseconds. */
+  timeoutMs: Volatile<number>
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-experimental-client-ui-prompt-enhance -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp -->
 <a id="deepseek-aidsh-experimental-computer-use-cua-driver-mcp"></a>
@@ -2693,6 +2887,23 @@ export interface TlsConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-webserver -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-identity-enterprise -->
+<a id="deepseek-aidsh-identity-enterprise"></a>
+
+## `@deepseek-ai/dsh-identity-enterprise`
+
+- `inject`: `credentials` · `enterpriseConfig`
+- `source`: [`packages/credentials/identity-enterprise/src/index.ts`](../packages/credentials/identity-enterprise/src/index.ts)
+
+```ts config-catalog
+/** Configuration for the enterprise identity provider. */
+export interface Config {
+  /** Persist refresh grants in the local credential store across restarts. */
+  persistSession?: boolean
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-identity-enterprise -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-im -->
 <a id="deepseek-aidsh-im"></a>
 
@@ -2927,6 +3138,39 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-deepseek-api-key -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-llm-intranet-sync -->
+<a id="deepseek-aidsh-llm-intranet-sync"></a>
+
+## `@deepseek-ai/dsh-llm-intranet-sync`
+
+- `inject`: `llm` · `enterpriseConfig` · `enterpriseIdentity`
+- `source`: [`packages/llm/dsh-llm-intranet-sync/src/config.ts`](../packages/llm/dsh-llm-intranet-sync/src/config.ts)
+
+```ts config-catalog
+/** Timing and model defaults for the embedded enterprise gateway. */
+export interface IntranetSyncConfig {
+  /** Unique route id; defaults to intranet. */
+  providerId?: string
+  /** Selector label; defaults to 机载. */
+  displayName?: string
+  /** Complete discovery deadline in milliseconds; defaults to 10000. */
+  discoveryTimeoutMs?: number
+  /** Interval between catalog refreshes in milliseconds; defaults to 180000 (3 minutes). */
+  refreshIntervalMs?: number
+  /** Initial probe backoff in milliseconds; defaults to 5000. */
+  probeInitialBackoffMs?: number
+  /** Maximum probe backoff in milliseconds; defaults to 1800000. */
+  probeMaxBackoffMs?: number
+  /** Context capacity when neither discovery nor embedded capabilities specify it; defaults to 131072. */
+  defaultContextWindow?: number
+  /** Output capacity when neither discovery nor embedded capabilities specify it; defaults to 16384. */
+  defaultMaxTokens?: number
+  /** Deployment-owned headers for discovery and inference. Enterprise credentials take precedence. */
+  headers?: Record<string, string>
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-intranet-sync -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-llm-mock -->
 <a id="deepseek-aidsh-llm-mock"></a>
 
@@ -3030,6 +3274,13 @@ export interface PiAiProviderProfile {
   reasoning?: ModelThinkingLevel
   /** Token budgets used by reasoning providers that support them. */
   thinkingBudgets?: ThinkingBudgets
+  /**
+   * Skip TLS certificate verification for this provider's HTTPS requests only
+   * (default false). Intended for a trusted intranet self-signed endpoint; the
+   * process-wide TLS validation is never changed. Applies per provider/request
+   * through the custom fetch transport.
+   */
+  tlsInsecureSkipVerify?: boolean
   /** Prompt-cache retention preference. */
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
@@ -3762,7 +4013,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-permission-presets`
 
-- `inject`: `shell` · `approval` · `sessions` · `agents` · `sessionProjections`
+- `inject`: `sandboxPolicy` · `approval` · `sessions` · `agents` · `sessionProjections`
 - `refs`: [`ApprovalPolicy`](subsystems/approval.md) · [`SandboxMode`](subsystems/sandbox.md) · `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/interaction/permission-presets/src/index.ts`](../packages/interaction/permission-presets/src/index.ts)
 
@@ -4218,6 +4469,13 @@ export interface Config {
   /** File-sandbox mode a session starts from (default: `read-only`). */
   mode?: SandboxMode
   /**
+   * Permitted sandbox modes for this deployment (default: all
+   * {@link SANDBOX_MODES}). Requests, session overrides, and default modes
+   * outside this allowlist are clamped at resolution time without mutating
+   * the session log.
+   */
+  allowedModes?: SandboxMode[]
+  /**
    * Absolute fallback root for agentless calls and, without the working-directory
    * service, sessions without a header directory (default: `process.cwd()`).
    * Normal agent calls use their session's working directory instead.
@@ -4317,6 +4575,30 @@ export interface RuntimeProcessEvents {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sdk-jsonrpc-server -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-audit-jsonl -->
+<a id="deepseek-aidsh-session-audit-jsonl"></a>
+
+## `@deepseek-ai/dsh-session-audit-jsonl`
+
+- `source`: [`packages/session/session-audit-jsonl/src/index.ts`](../packages/session/session-audit-jsonl/src/index.ts)
+
+```ts config-catalog
+/** Configuration options for the local JSONL audit log plugin. */
+export interface Config {
+  /**
+   * Include user prompt text and assistant response text on `model_call` entries.
+   * Defaults to `false` to protect conversation privacy. Changes reload the plugin.
+   */
+  includeConversationBody: boolean
+  /**
+   * Destination path for JSONL audit records.
+   * Defaults to `dshHomePath('audit', 'audit.jsonl')`.
+   */
+  filePath?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-session-audit-jsonl -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-session-auto-resume -->
 <a id="deepseek-aidsh-session-auto-resume"></a>
@@ -5202,7 +5484,7 @@ export interface Config {
 ```ts config-catalog
 /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
 export interface Config {
-  /** Include the fixed DeepSeek Harness identity before the deployment persona (default true). */
+  /** Include the fixed built-in identity — the 机载Harness办公助手 contract — before the deployment persona (default true). */
   includeHarnessIdentity?: boolean
   /** Include optional runtime-context snapshots in model history (default true); required context remains. */
   includeRuntimeContext?: boolean
@@ -5610,6 +5892,13 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when the call did not already prompt via sandbox
+   * escalation and is not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-bash -->
@@ -5633,6 +5922,12 @@ export interface Config {
   maxOutputChars?: number
   /** Model-facing tool description; deployments may describe their environment. */
   description?: string
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-bash-persistent -->
@@ -5893,6 +6188,13 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when the call did not already prompt via sandbox
+   * escalation and is not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-pwsh -->
@@ -5916,6 +6218,12 @@ export interface Config {
   maxOutputChars?: number
   /** Model-facing tool description; deployments may describe their environment. */
   description?: string
+  /**
+   * Require interactive `ctx.approval.request()` confirmation before executing
+   * each shell command when not running inside a delegated subagent session
+   * (default: `false` so headless/ACP/SDK consumers stay non-interactive).
+   */
+  requireApprovalPerCommand?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-pwsh-persistent -->
@@ -6300,6 +6608,13 @@ export interface Config {
    * prompting (the deterministic CI/unattended stance).
    */
   readonly policy?: ApprovalPolicy
+  /**
+   * Whether top-level runtime/persisted `approval/policy: 'never'` overrides
+   * are honored (default: `true` for SDK and headless compatibility; interactive
+   * release bundles set `false`). Child overrides tagged `source: 'delegation'`
+   * retain `'never'` regardless.
+   */
+  readonly allowRuntimeNever?: boolean
 }
 
 /**
@@ -6643,6 +6958,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | --- | --- | --- |
 | `@deepseek-ai/dsh-acp-app` | `cmdlineArgs` | [`packages/bundle/acp-app/src/index.ts`](../packages/bundle/acp-app/src/index.ts) |
 | `@deepseek-ai/dsh-agent` | `sessionProjections` | [`packages/core/agent/src/index.ts`](../packages/core/agent/src/index.ts) |
+| `@deepseek-ai/dsh-api-account-controller` | `enterpriseIdentity` · `agents` | [`packages/api/account-controller/src/index.ts`](../packages/api/account-controller/src/index.ts) |
 | `@deepseek-ai/dsh-api-remote-access` | — | [`packages/api/remote-access/src/index.ts`](../packages/api/remote-access/src/index.ts) |
 | `@deepseek-ai/dsh-api-remotes` | `typertGateway` | [`packages/api/remotes/src/index.ts`](../packages/api/remotes/src/index.ts) |
 | `@deepseek-ai/dsh-authorization` | `credentials` | [`packages/credentials/authorization/src/index.ts`](../packages/credentials/authorization/src/index.ts) |
@@ -6825,6 +7141,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-client-web` | — | [`packages/client/web/src/index.ts`](../packages/client/web/src/index.ts) |
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
 | `@deepseek-ai/dsh-deque` | — | [`packages/util/deque/src/index.ts`](../packages/util/deque/src/index.ts) |
+| `@deepseek-ai/dsh-enterprise-server-bundle` | — | [`packages/bundle/enterprise-server/src/index.ts`](../packages/bundle/enterprise-server/src/index.ts) |
 | `@deepseek-ai/dsh-error` | — | [`packages/util/error/src/index.ts`](../packages/util/error/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-badge-skill-bundle` | — | [`packages/experimental/badge-skill-bundle/src/index.ts`](../packages/experimental/badge-skill-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-browser-use-runtime` | — | [`packages/experimental/browser-use-runtime/src/index.ts`](../packages/experimental/browser-use-runtime/src/index.ts) |
@@ -6834,6 +7151,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-experimental-liveshare` | — | [`packages/experimental/liveshare/src/index.ts`](../packages/experimental/liveshare/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-liveshare-protocol` | — | [`packages/experimental/liveshare-protocol/src/index.ts`](../packages/experimental/liveshare-protocol/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-plugin-market-bundle` | — | [`packages/experimental/plugin-market-bundle/src/index.ts`](../packages/experimental/plugin-market-bundle/src/index.ts) |
+| `@deepseek-ai/dsh-experimental-prompt-enhance-bundle` | — | [`packages/experimental/prompt-enhance-bundle/src/index.ts`](../packages/experimental/prompt-enhance-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-ralph-bundle` | — | [`packages/experimental/ralph-bundle/src/index.ts`](../packages/experimental/ralph-bundle/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-session-search` | — | [`packages/experimental/session-search/src/index.ts`](../packages/experimental/session-search/src/index.ts) |
 | `@deepseek-ai/dsh-experimental-session-titles-bundle` | — | [`packages/experimental/session-titles-bundle/src/index.ts`](../packages/experimental/session-titles-bundle/src/index.ts) |

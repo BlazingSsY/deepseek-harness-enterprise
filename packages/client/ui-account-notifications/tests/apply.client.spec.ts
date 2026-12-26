@@ -29,8 +29,16 @@ interface LegacyAccountMock {
   readonly getBalance: Mock<(...args: unknown[]) => Promise<unknown>>
   readonly getNotificationContent: Mock<(...args: unknown[]) => Promise<unknown>>
 }
+function isLegacyAccountMock(value: object): value is LegacyAccountMock {
+  return 'getNotifications' in value
+    && 'reportNotificationEvent' in value
+    && 'getBalance' in value
+    && 'getNotificationContent' in value
+}
 function legacyAccount(c: TestClient): LegacyAccountMock {
-  return c.mock.remote.account as unknown as LegacyAccountMock
+  const account: object = c.mock.remote.account
+  if (!isLegacyAccountMock(account)) throw new TypeError('legacy account mock is incomplete')
+  return account
 }
 const view: AccountView = { status: 'signed-out', attempt: null,
   links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' } }

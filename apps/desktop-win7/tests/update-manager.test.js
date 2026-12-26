@@ -165,7 +165,7 @@ test('checkForUpdate sends X-Dsh-Client-Key and validates query parameters', asy
 
   const result = await downloader.checkForUpdate({
     serverUrl: server.url,
-    clientKey: 'test-client-key-123',
+    clientKey: 'k-test-client-key-123',
     caPem: null,
     targetKey: 'win-x64-portable-zip',
     appVersion: '0.1.1',
@@ -175,7 +175,7 @@ test('checkForUpdate sends X-Dsh-Client-Key and validates query parameters', asy
   assert.equal(result.updateAvailable, true);
   assert.equal(result.release.displayVersion, '0.2.1');
   assert.equal(captured.length, 1);
-  assert.equal(captured[0].headers['x-dsh-client-key'], 'test-client-key-123');
+  assert.equal(captured[0].headers['x-dsh-client-key'], 'k-test-client-key-123');
   const parsed = new URL(captured[0].url, server.url);
   assert.equal(parsed.pathname, '/updates/check');
   assert.equal(parsed.searchParams.get('targetKey'), 'win-x64-portable-zip');
@@ -185,7 +185,7 @@ test('checkForUpdate sends X-Dsh-Client-Key and validates query parameters', asy
   await assert.rejects(
     () => downloader.checkForUpdate({
       serverUrl: 'http://example.com',
-      clientKey: 'k',
+      clientKey: 'k-fixture',
       caPem: null,
       targetKey: 'win-x64-portable-zip',
       appVersion: '0.1.1',
@@ -255,7 +255,7 @@ test('downloadArtifact streams with progress, hashes, reuses cache and rejects S
   const verifyingEvents = [];
   const first = await downloader.downloadArtifact({
     serverUrl: server.url,
-    clientKey: 'dl-key',
+    clientKey: 'k-dl-key',
     caPem: null,
     targetKey: 'win-x64-portable-zip',
     artifact: artifactOk,
@@ -277,12 +277,12 @@ test('downloadArtifact streams with progress, hashes, reuses cache and rejects S
   assert.equal(verifyingEvents.length, 1);
   assert.equal(verifyingEvents[0].sha256, artifactOk.sha256);
   assert.equal(downloadRequests, 1);
-  assert.equal(capturedHeaders[0], 'dl-key');
+  assert.equal(capturedHeaders[0], 'k-dl-key');
   assert.equal(path.basename(path.dirname(first.cachedPath)), 'win-x64-portable-zip');
 
   const second = await downloader.downloadArtifact({
     serverUrl: server.url,
-    clientKey: 'dl-key',
+    clientKey: 'k-dl-key',
     caPem: null,
     targetKey: 'win-x64-portable-zip',
     artifact: artifactOk,
@@ -304,7 +304,7 @@ test('downloadArtifact streams with progress, hashes, reuses cache and rejects S
   await assert.rejects(
     () => downloader.downloadArtifact({
       serverUrl: server.url,
-      clientKey: 'dl-key',
+      clientKey: 'k-dl-key',
       caPem: null,
       targetKey: 'win-x64-portable-zip',
       artifact: artifactBad,
@@ -336,7 +336,7 @@ test('downloadArtifact rejects cross-origin downloadPath and invalid artifactId'
   await assert.rejects(
     () => downloader.downloadArtifact({
       serverUrl: 'http://127.0.0.1:9',
-      clientKey: 'secret-key',
+      clientKey: 'k-secret-key',
       caPem: null,
       targetKey: 'win-x64-portable-zip',
       artifact: Object.assign({}, baseArtifact, { artifactId: '../evil' }),
@@ -356,7 +356,7 @@ test('downloadArtifact rejects cross-origin downloadPath and invalid artifactId'
     await assert.rejects(
       () => downloader.downloadArtifact({
         serverUrl: 'http://127.0.0.1:9',
-        clientKey: 'secret-key',
+        clientKey: 'k-secret-key',
         caPem: null,
         targetKey: 'win-x64-portable-zip',
         artifact: Object.assign({}, baseArtifact, { downloadPath }),
@@ -444,7 +444,7 @@ test('downloadArtifact rejects non-regular cached files and refuses to follow an
   await assert.rejects(
     () => downloader.downloadArtifact({
       serverUrl: server.url,
-      clientKey: 'k',
+      clientKey: 'k-fixture',
       caPem: null,
       targetKey,
       artifact,
@@ -637,7 +637,7 @@ test('UpdateManager NSIS flow launches installer wizard without quitting main pr
   const states = [];
   const manager = new UpdateManager({
     app: fakeApp,
-    getRuntimeConfig: () => ({ serverUrl: server.url, clientKey: 'nsis-key', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: server.url, clientKey: 'k-nsis-key', caPem: null }),
     portableInfo: { isPortable: false, execDir, userDataDir: null },
     userDataDir,
     execDir,
@@ -657,7 +657,7 @@ test('UpdateManager NSIS flow launches installer wizard without quitting main pr
   assert.equal(afterCheck.state, UPDATE_STATES.AVAILABLE);
   assert.equal(afterCheck.updateAvailable, true);
   assert.equal(afterCheck.isRollback, false);
-  assert.equal(requests[0].headers['x-dsh-client-key'], 'nsis-key');
+  assert.equal(requests[0].headers['x-dsh-client-key'], 'k-nsis-key');
 
   const afterDownload = await manager.download();
   assert.equal(afterDownload.state, UPDATE_STATES.READY);
@@ -753,7 +753,7 @@ test('UpdateManager portable flow stages zip, copies helper and quits after deta
   let extractOptions = null;
   const manager = new UpdateManager({
     app: fakeApp,
-    getRuntimeConfig: () => ({ serverUrl: server.url, clientKey: 'portable-key', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: server.url, clientKey: 'k-portable-key', caPem: null }),
     portableInfo: { isPortable: true, execDir, userDataDir },
     userDataDir,
     execDir,
@@ -849,7 +849,7 @@ test('UpdateManager startupCleanup removes stale updater temp dirs and reads las
   fs.mkdirSync(secondStale, { recursive: true });
   const manager = new UpdateManager({
     app: { getVersion: () => '0.1.1', getPath: () => userDataDir, quit: () => {} },
-    getRuntimeConfig: () => ({ serverUrl: 'https://127.0.0.1', clientKey: 'k', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: 'https://127.0.0.1', clientKey: 'k-fixture', caPem: null }),
     portableInfo: { isPortable: false, execDir: tempRoot, userDataDir: null },
     userDataDir,
     execDir: tempRoot,
@@ -903,7 +903,7 @@ test('UpdateManager NSIS spawn error and non-zero exit recover state without cra
   let spawnCalls = 0;
   const makeManager = () => new UpdateManager({
     app: fakeApp,
-    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k-fixture', caPem: null }),
     portableInfo: { isPortable: false, execDir, userDataDir: null },
     userDataDir,
     execDir,
@@ -1008,7 +1008,7 @@ async function preparePortableManager(t, spawnImpl, extraOptions = {}) {
   };
   const manager = new UpdateManager(Object.assign({
     app: fakeApp,
-    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k-fixture', caPem: null }),
     portableInfo: { isPortable: true, execDir, userDataDir },
     userDataDir,
     execDir,
@@ -1220,7 +1220,7 @@ test('gap 9: NSIS install ignores repeated clicks while installerLaunched is tru
   let verifyDelayMs = 0;
   const manager = new UpdateManager({
     app: fakeApp,
-    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k', caPem: null }),
+    getRuntimeConfig: () => ({ serverUrl: 'https://example.invalid', clientKey: 'k-fixture', caPem: null }),
     portableInfo: { isPortable: false, execDir, userDataDir: null },
     userDataDir,
     execDir,

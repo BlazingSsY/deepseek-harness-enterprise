@@ -27,6 +27,10 @@ afterEach(async () => {
   else process.env['DSH_WORKSPACE_ROOT'] = originalWorkspaceRoot
 })
 
+function isTestAgent(value: object): value is Agent {
+  return 'id' in value && 'session' in value && 'status' in value && 'ctx' in value
+}
+
 async function harness() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-controller-fence-')))
   tempDirs.push(base)
@@ -42,7 +46,7 @@ async function harness() {
   await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
   ctx.provide('agentDefaultModel', {
     currentSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
     saveSelection: () => Promise.resolve(),
@@ -58,7 +62,9 @@ async function harness() {
         id: create.sessionId,
         ...(create.meta === undefined ? {} : { meta: create.meta }),
       })
-      const agent = { id: session.id, session, status: 'idle', ctx } as unknown as Agent
+      const agentCandidate: object = { id: session.id, session, status: 'idle', ctx }
+      if (!isTestAgent(agentCandidate)) throw new TypeError('hosted-fence mock agent is incomplete')
+      const agent = agentCandidate
       const detach = ctx.effect(() => ctx.sessions.enter(session))
       try {
         ctx.sessions.announce(session)

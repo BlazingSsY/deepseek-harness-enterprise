@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { AccountUserId } from '@deepseek-ai/dsh-deepseek-account/types'
 import { DesktopPlatformView, platformBounds } from '../src/platform-view.ts'
 
 const state = vi.hoisted(() => ({
@@ -52,7 +51,7 @@ function setup(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
     webContents: new EventEmitter(), contentView: { addChildView: vi.fn(), removeChildView }, isDestroyed: () => false,
   })
   const manager = new DesktopPlatformView('/bundled/preload.cjs', () => 'en_US', platform, () => blocked)
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret' })
   return { manager, owner, removeChildView, block: () => { blocked = true } }
 }
 
@@ -98,7 +97,7 @@ it('destroys old documents on sign-out or credential replacement', async () => {
   const { manager, owner } = setup()
   await manager.open(owner, 'usage', bounds)
   const first = view().webContents
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'replacement' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'replacement' })
   expect(first.close).toHaveBeenCalledOnce()
   expect(() => manager.bootstrap({ sender: first, senderFrame: first.mainFrame })).toThrow()
   await manager.open(owner, 'top-up', bounds)
@@ -218,7 +217,7 @@ it('does not reveal a document closed before its load settles', async () => {
 
 it('injects deployment headers only at the Platform origin and excludes them from bootstrap', async () => {
   const { manager, owner } = setup()
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret',
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret',
     requestHeaders: { cookie: 'route=new; gate=private', 'x-private-gate': 'private', 'x-client-platform': 'desktop-mac' } })
   await manager.open(owner, 'usage', bounds)
   const browserSession = state.sessions.at(-1) as { webRequest: { onBeforeSendHeaders: ReturnType<typeof vi.fn> } }
@@ -249,14 +248,14 @@ it('injects deployment headers only at the Platform origin and excludes them fro
 
 it.each(['usage', 'top-up'] as const)('selects the configured frontend deployment for %s', async (page) => {
   const { manager, owner } = setup()
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret', embeddedPageDist: 'feat/test&other=value' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret', embeddedPageDist: 'feat/test&other=value' })
   await manager.open(owner, page, bounds)
   const url = new URL(view().webContents.loadURL.mock.calls[0]![0] as string)
   expect(url.origin).toBe('https://platform.deepseek.com')
   expect(url.pathname).toBe(page === 'usage' ? '/usage' : '/top_up')
   expect([...url.searchParams]).toEqual([['dist', 'feat/test&other=value']])
   const previous = view().webContents
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret', embeddedPageDist: 'another' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret', embeddedPageDist: 'another' })
   expect(previous.close).toHaveBeenCalledOnce()
   manager.close()
 })
@@ -316,7 +315,7 @@ it('bootstraps the current language and updates an open view without reloading',
   const { owner } = setup()
   let locale: 'en_US' | 'zh_CN' = 'zh_CN'
   const manager = new DesktopPlatformView('/bundled/preload.cjs', () => locale, 'win32', () => false)
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret' })
   manager.notifyLocaleChanged()
   await manager.open(owner, 'usage', bounds)
   const sender = view().webContents
@@ -367,7 +366,7 @@ it('reuses persistent storage across closes, token replacement, and manager recr
   expect(first.webRequest.onBeforeSendHeaders).toHaveBeenCalledWith(null)
   expect(first.webRequest.onCompleted).toHaveBeenCalledWith(null)
   expect(first.webRequest.onErrorOccurred).toHaveBeenCalledWith(null)
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'rotated' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'rotated' })
   await manager.open(owner, 'usage', bounds)
   expect(browserSession().partition).toBe(first.partition)
   manager.close()
@@ -382,17 +381,17 @@ it('isolates accounts and issuers and restores the original account partition af
   await manager.open(owner, 'usage', bounds)
   const first = browserSession().partition
   // The ID must invalidate even an otherwise identical credential snapshot.
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'other-user' as AccountUserId, token: 'fixture-secret' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'other-user', token: 'fixture-secret' })
   expect(view().webContents.close).toHaveBeenCalledOnce()
   await manager.open(owner, 'usage', bounds)
   const second = browserSession().partition
   expect(second).not.toBe(first)
-  manager.setSession({ origin: 'https://another.example', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret' })
+  manager.setSession({ origin: 'https://another.example', userId: 'fixture-user', token: 'fixture-secret' })
   await manager.open(owner, 'usage', bounds)
   expect(browserSession().partition).not.toBe(first)
   expect(browserSession().partition).not.toBe(second)
   manager.setSession(null)
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'signed-in-again' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'signed-in-again' })
   await manager.open(owner, 'usage', bounds)
   expect(browserSession().partition).toBe(first)
   manager.close()
@@ -459,7 +458,7 @@ it('keeps failed account cleanup isolated from other accounts', async () => {
   const { manager, owner } = setup()
   await manager.open(owner, 'usage', bounds)
   browserSession().clearAuthCache.mockRejectedValue(new Error('failed'))
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'second' as AccountUserId, token: 'second' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'second', token: 'second' })
   await manager.open(owner, 'usage', bounds)
   expect(state.views).toHaveLength(2)
   await expect(manager.dispose()).rejects.toThrow('Platform storage cleanup failed')
@@ -484,7 +483,7 @@ it('keeps an open temporary document when its credential gains a stable identity
   const { manager, owner } = setup()
   manager.setSession({ origin: 'https://platform.deepseek.com', userId: null, token: 'fixture-secret' })
   await manager.open(owner, 'usage', bounds)
-  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user' as AccountUserId, token: 'fixture-secret' })
+  manager.setSession({ origin: 'https://platform.deepseek.com', userId: 'fixture-user', token: 'fixture-secret' })
   expect(view().webContents.close).not.toHaveBeenCalled()
   expect(browserSession().partition).not.toMatch(/^persist:/)
   await manager.open(owner, 'usage', bounds)

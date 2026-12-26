@@ -47,7 +47,7 @@ test('loadRuntimeConfig merges embedded config with adjacent win7-client.config.
 
   fs.writeFileSync(
     path.join(embeddedDir, 'config.json'),
-    JSON.stringify({ serverUrl: 'https://harness.jz', clientKey: 'embedded-key' }),
+    JSON.stringify({ serverUrl: 'https://harness.jz', clientKey: 'k-embedded-key' }),
   );
   fs.writeFileSync(
     path.join(embeddedDir, 'ca.pem'),
@@ -60,13 +60,13 @@ test('loadRuntimeConfig merges embedded config with adjacent win7-client.config.
     env: {},
   });
   assert.equal(baseCfg.serverUrl, 'https://harness.jz');
-  assert.equal(baseCfg.clientKey, 'embedded-key');
+  assert.equal(baseCfg.clientKey, 'k-embedded-key');
   assert.equal(baseCfg.hasEmbeddedCa, true);
   assert.deepEqual(baseCfg.targetHostnames, ['harness.jz']);
 
   fs.writeFileSync(
     path.join(execDir, 'win7-client.config.json'),
-    JSON.stringify({ serverUrl: 'https://intranet.avic.local:8443/', clientKey: 'override-key' }),
+    JSON.stringify({ serverUrl: 'https://intranet.avic.local:8443/', clientKey: 'k-override-key' }),
   );
 
   const overridden = loadRuntimeConfig({
@@ -75,7 +75,7 @@ test('loadRuntimeConfig merges embedded config with adjacent win7-client.config.
     env: {},
   });
   assert.equal(overridden.serverUrl, 'https://intranet.avic.local:8443');
-  assert.equal(overridden.clientKey, 'override-key');
+  assert.equal(overridden.clientKey, 'k-override-key');
   assert.equal(overridden.overrideConfigFound, true);
   assert.deepEqual(overridden.targetHostnames, ['intranet.avic.local']);
 

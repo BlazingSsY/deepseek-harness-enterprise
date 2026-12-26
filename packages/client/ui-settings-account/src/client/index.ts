@@ -145,7 +145,7 @@ export function apply(ctx: Context): void {
     })
     let disposed = false
     const isDisposed = (): boolean => disposed
-    let connected = ctx.remote.$host?.home !== undefined
+    let connected = ctx.remote.$host.home !== undefined
     yield () => {
       disposed = true
       revision++

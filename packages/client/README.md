@@ -86,6 +86,7 @@ The kernel packages boot and serve the page; the UI feature packages present it.
 | [`ui-agent-preset/`](ui-agent-preset/README.md) | Selects a session's agent preset and authors preset compositions | — |
 | [`ui-settings/`](ui-settings/README.md) | Hosts the settings interface and its extension areas | — |
 | [`ui-settings-general/`](ui-settings-general/README.md) | Provides the general settings section | — |
+| [`ui-settings-intranet/`](ui-settings-intranet/README.md) | Provides intranet diagnostics and enterprise gateway settings | — |
 | [`ui-settings-account/`](ui-settings-account/README.md) | Account settings for DeepSeek sign-in, Platform sign-out, and billing links | `ctx.accountUi`, `ctx.accountSignIn` |
 | [`ui-account-notifications/`](ui-account-notifications/README.md) | Displays server-authored account notifications above the account menu and refreshes localized content | — |
 | [`ui-settings-models/`](ui-settings-models/README.md) | Provides model-provider configuration and DeepSeek onboarding | — |

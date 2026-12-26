@@ -295,8 +295,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // The headless entry and its startup row share the JSON projection code
   // through a hashed tsdown chunk; both import it by relative path.
   '@deepseek-ai/dsh-headless': ['lib/json-stream-*.js'],
-  // The enterprise server serves its static management shell next to the built library.
-  '@deepseek-ai/dsh-enterprise-server': ['static/**'],
+  // The enterprise server serves its static management shell and portal homepage next to the built library.
+  '@deepseek-ai/dsh-enterprise-server': ['static/**', 'portal-static/**'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {

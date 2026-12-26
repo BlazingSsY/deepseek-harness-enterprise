@@ -950,7 +950,9 @@ describe('Hosted per-user dsh web workspace (Phase 1)', () => {
     expect(personaPlugin?.config?.prefix).toBe(
       '你是“机载Harness办公助手”，面向企业研发与办公场景的智能助手。你的思考内容（内部推理过程）与最终输出内容都必须使用简体中文。',
     )
-    const collectNested = (items: unknown[]): Array<{ id: string | undefined; name: string | undefined; config?: unknown; isolate?: unknown }> => {
+    const collectNested = (
+      items: unknown[],
+    ): Array<{ id: string | undefined; name: string | undefined; config?: unknown; isolate?: unknown }> => {
       const out: Array<{ id: string | undefined; name: string | undefined; config?: unknown; isolate?: unknown }> = []
       for (const item of items) {
         if (typeof item !== 'object' || item === null) continue
@@ -2484,6 +2486,13 @@ describe('Hosted web manager lifecycle edge coverage', () => {
 })
 
 describe('Hosted web lazy refresh-token re-seeding', () => {
+  const getPendingEnsures = (manager: object): Map<unknown, unknown> => {
+    if (!('pendingEnsures' in manager) || !(manager.pendingEnsures instanceof Map)) {
+      throw new TypeError('HostedWebManager.pendingEnsures is missing')
+    }
+    return manager.pendingEnsures
+  }
+
   it('resolves the seed callback only on cold start, reusing starting and running instances without reseeding', async () => {
     const stub = createStubLauncher()
     const gate = Promise.withResolvers<undefined>()
@@ -2787,7 +2796,7 @@ describe('Hosted web lazy refresh-token re-seeding', () => {
     expect(writtenToken).toBeDefined()
     expect(createHash('sha256').update(writtenToken ?? '').digest('hex')).toBe(tokenRows[0]?.token_hash)
 
-    const pendingMap = (harness.manager as unknown as { pendingEnsures: Map<string, Promise<unknown>> }).pendingEnsures
+    const pendingMap = getPendingEnsures(harness.manager)
     expect(pendingMap.size).toBe(0)
   }, 20_000)
 
@@ -2834,7 +2843,7 @@ describe('Hosted web lazy refresh-token re-seeding', () => {
     expect(failedResults.every(result => result.status === 'rejected')).toBe(true)
     expect(coldSpawns).toBe(1)
     expect(resolveSeed).toHaveBeenCalledTimes(1)
-    const pendingMap = (harness.manager as unknown as { pendingEnsures: Map<string, Promise<unknown>> }).pendingEnsures
+    const pendingMap = getPendingEnsures(harness.manager)
     expect(pendingMap.size).toBe(0)
 
     const recovered = await harness.manager.ensureInstance(userCold, resolveSeed)

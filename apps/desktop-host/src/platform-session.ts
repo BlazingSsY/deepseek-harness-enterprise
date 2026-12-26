@@ -15,6 +15,14 @@ interface LegacyAccountProvider {
   getPlatformSession(): Promise<DesktopPlatformSession | null>
 }
 
+function hasLegacyAccountProvider(ctx: object): ctx is Context & { deepseekAccount: LegacyAccountProvider } {
+  if (!('deepseekAccount' in ctx) || typeof ctx.deepseekAccount !== 'object' || ctx.deepseekAccount === null) {
+    return false
+  }
+  return 'watch' in ctx.deepseekAccount && typeof ctx.deepseekAccount.watch === 'function'
+    && 'getPlatformSession' in ctx.deepseekAccount && typeof ctx.deepseekAccount.getPlatformSession === 'function'
+}
+
 /**
  * Publish account sessions for each provider lifetime, clearing them on removal or stream termination.
  * @param ctx - Host context owning the account dependency subscription.
@@ -22,7 +30,8 @@ interface LegacyAccountProvider {
  */
 export function installPlatformSessionPublisher(ctx: Context, publish: (session: DesktopPlatformSession | null) => void): void {
   ctx.inject(['deepseekAccount'], (accountCtx) => {
-    const account = (accountCtx as unknown as { deepseekAccount: LegacyAccountProvider }).deepseekAccount
+    if (!hasLegacyAccountProvider(accountCtx)) return
+    const account = accountCtx.deepseekAccount
     accountCtx.effect(() => {
       const lifetime = new AbortController()
       const updates = (async () => {

@@ -35,7 +35,7 @@ Host 启动时检查已保存的凭据，并在后台发起续期。网络或 TL
 
 从 `@deepseek-ai/dsh-identity-enterprise/types` 导入账号视图和事件声明。从 `@deepseek-ai/dsh-identity-enterprise/provider-id` 导入 `ENTERPRISE_LLM_PROVIDER_ID`，获得可供 Client 使用的统一提供方 ID。
 
-[凭据参考](../../../docs/subsystems/credentials.zh.md#enterprise-identity)介绍转发的通知与 Host 服务。
+[凭据参考](../../../docs/subsystems/credentials.zh.md)介绍转发的通知与 Host 服务。
 
 <a id="model-experience"></a>
 ## 模型体验
@@ -57,4 +57,4 @@ Host 启动时检查已保存的凭据，并在后台发起续期。网络或 TL
 <a id="dev-note"></a>
 ### 开发备注
 
-转发的通知与 Host 服务契约由[凭据子系统](../../../docs/subsystems/credentials.zh.md#enterprise-identity)持有。
+转发的通知与 Host 服务契约由[凭据子系统](../../../docs/subsystems/credentials.zh.md)持有。

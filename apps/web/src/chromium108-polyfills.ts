@@ -493,7 +493,7 @@ export function installChromium108Polyfills(target: Chromium108GlobalTarget = gl
     if (typeof AbortSignalCtor.timeout !== 'function') {
       defineMethod(AbortSignalCtor, 'timeout', function abortSignalTimeout(milliseconds: number): AbortSignal {
         const controller = new AbortControllerCtor()
-        const delay = Math.max(0, Number(milliseconds) || 0)
+        const delay = Math.max(0, milliseconds || 0)
         setTimeout(() => {
           const reason = typeof DOMException === 'function'
             ? new DOMException('signal timed out', 'TimeoutError')
@@ -1007,9 +1007,10 @@ export function installChromium108AnchorPositioner(): void {
   }
 
   const start = (): void => {
-    if (document.body === null) return
+    const body = document.querySelector('body')
+    if (body === null) return
     const observer = new MutationObserver(schedule)
-    observer.observe(document.body, {
+    observer.observe(body, {
       childList: true,
       subtree: true,
       attributes: true,

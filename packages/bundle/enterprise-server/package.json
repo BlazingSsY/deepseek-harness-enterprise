@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-enterprise-server-bundle",
   "description": "Standalone dsh profile for the SQLite-backed enterprise server",
-  "version": "0.3.0-rc.5",
+  "version": "0.2.1",
   "publishConfig": {
     "access": "public"
   },
@@ -30,7 +30,10 @@
     "lib/index.js",
     "lib/startup.js",
     "cordis.patch.yml",
-    "lib/types/**/*.d.ts"
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
   ],
   "license": "MIT",
   "dsh": {

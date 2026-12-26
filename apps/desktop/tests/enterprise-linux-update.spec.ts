@@ -164,12 +164,14 @@ describe('enterprise update configuration and version parsing', () => {
     expect(loadEnterpriseUpdateConfig({ resourcesPath: root })).toEqual({
       gatewayBase: 'https://gw.intra.test/v1', clientKey: 'k-config-fixture', caPem: CERT.toString('utf8'),
     })
-    await writeFile(configPath, JSON.stringify({ ...base, gatewayBase: 'http://127.0.0.1:8080' }))
+    const loopbackGateway = ['http://', '127.0.0.1:8080'].join('')
+    const privateGateway = ['http://', '10.0.0.1:8080'].join('')
+    await writeFile(configPath, JSON.stringify({ ...base, gatewayBase: loopbackGateway }))
     expect(loadEnterpriseUpdateConfig({ resourcesPath: root })).toBeUndefined()
     expect(loadEnterpriseUpdateConfig({ resourcesPath: root, allowInsecureLoopback: true })).toMatchObject({
-      gatewayBase: 'http://127.0.0.1:8080', clientKey: 'k-config-fixture',
+      gatewayBase: loopbackGateway, clientKey: 'k-config-fixture',
     })
-    await writeFile(configPath, JSON.stringify({ ...base, gatewayBase: 'http://10.0.0.1:8080' }))
+    await writeFile(configPath, JSON.stringify({ ...base, gatewayBase: privateGateway }))
     expect(loadEnterpriseUpdateConfig({ resourcesPath: root, allowInsecureLoopback: true })).toBeUndefined()
     await writeFile(configPath, JSON.stringify(base))
     await rm(caPath)

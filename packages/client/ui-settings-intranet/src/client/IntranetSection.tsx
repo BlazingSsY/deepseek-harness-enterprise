@@ -1,6 +1,6 @@
 /** Explicit, cancellable report collection with local preview and export. */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
 import { Button, JsonBlock, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -35,7 +35,7 @@ export function IntranetSection({ collect, t }: IntranetSectionProps) {
     setDownloadUrl(url)
     return () => { URL.revokeObjectURL(url) }
   }, [report])
-  const run = async (probe: boolean): Promise<void> => {
+  const run = useCallback(async (probe: boolean): Promise<void> => {
     if (active.current !== null) return
     const controller = new AbortController()
     active.current = controller
@@ -53,14 +53,17 @@ export function IntranetSection({ collect, t }: IntranetSectionProps) {
     } finally {
       if (!controller.signal.aborted) { active.current = null; setBusy(false) }
     }
-  }
-  const cancel = (): void => { active.current?.abort(); active.current = null; setBusy(false) }
+  }, [collect])
+  const runLocal = useCallback((): void => { void run(false) }, [run])
+  const runProbe = useCallback((): void => { void run(true) }, [run])
+  const cancel = useCallback((): void => { active.current?.abort(); active.current = null; setBusy(false) }, [])
+  const truncatedLabel = useCallback((): string => t('truncated'), [t])
   return <section className={css.section} aria-busy={busy}>
     <h2 className={css.title}>{t('title')}</h2>
     <p className={css.description}>{t('intro')}</p>
     <div className={css.actions}>
-      <Button variant="outline" disabled={busy} onClick={() => { void run(false) }}>{t('local')}</Button>
-      <Button variant="primary" disabled={busy} onClick={() => { void run(true) }}>{t('probe')}</Button>
+      <Button variant="outline" disabled={busy} onClick={runLocal}>{t('local')}</Button>
+      <Button variant="primary" disabled={busy} onClick={runProbe}>{t('probe')}</Button>
       {busy && <Button onClick={cancel}>{t('cancel')}</Button>}
     </div>
     {busy && <p className={css.description} role="status">{t('busy')}</p>}
@@ -104,7 +107,7 @@ export function IntranetSection({ collect, t }: IntranetSectionProps) {
         </dl>
       </div>
       <p className={css.description}>{t('privacy')}</p>
-      <JsonBlock label={t('preview')} payload={report} defaultOpen truncatedLabel={() => t('truncated')} />
+      <JsonBlock label={t('preview')} payload={report} defaultOpen truncatedLabel={truncatedLabel} />
       {downloadUrl !== null && <a className={css.download} href={downloadUrl} download="intranet-diagnostics.json">{t('export')}</a>}
     </>}
   </section>

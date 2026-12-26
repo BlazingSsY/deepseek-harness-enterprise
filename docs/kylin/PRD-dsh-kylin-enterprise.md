@@ -203,7 +203,7 @@ CI 无法覆盖以下场景，需要建立人工验收清单，并在每个发�
 **客户端改造**：
 - 新增 Host 插件 `dsh-identity-enterprise`：登录、续期、退出、令牌存取，对外提供“当前用户 / 当前令牌”服务与登录状态变化事件。
 - 登录界面：改造 `packages/client/ui-settings-account/` 中现有的首次启动引导（`DesktopOnboarding*`），替换为账号密码表单；“设置 → 账号”显示姓名 / 工号与“退出登录”，去掉充值与余额。
-- 不复用上游的 `DeepSeekAccount` 抽象服务（`packages/credentials/deepseek-account/src/index.ts`）：它包含余额、赠金、Platform 会话等官方平台专属接口；`account-controller` 与官方账号插件按 §5.1 移除。
+- 不复用上游的 `DeepSeekAccount` 抽象服务（`packages/account/deepseek-account/src/index.ts`）：它包含余额、赠金、Platform 会话等官方平台专属接口；`account-controller` 与官方账号插件按 §5.1 移除。
 
 说明：按此方案，这是“统一账号登录”，而不是严格意义上的单点登录（用户在客户端单独输入一次密码）。如果以后其他内网系统也要共用这套账号，方案 A / B 的账号库可以作为它们的用户源。
 

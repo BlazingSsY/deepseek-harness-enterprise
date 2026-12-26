@@ -68,7 +68,7 @@ test('EnterpriseApiClient.createHostedSession enforces same-origin /app appUrl b
   const origin = `http://127.0.0.1:${port}`;
   const client = new EnterpriseApiClient(() => ({
     serverUrl: origin,
-    clientKey: 'test-key',
+    clientKey: 'k-test-key',
     caPem: null,
   }));
 

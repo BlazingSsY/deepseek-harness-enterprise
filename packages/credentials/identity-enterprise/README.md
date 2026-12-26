@@ -35,7 +35,7 @@ Use `signOut()` to remove the local grant before notifying clients and cancellin
 
 Import account views and event declarations from `@deepseek-ai/dsh-identity-enterprise/types`. Import `ENTERPRISE_LLM_PROVIDER_ID` from `@deepseek-ai/dsh-identity-enterprise/provider-id` for the canonical client-safe provider ID.
 
-The [credentials reference](../../../docs/subsystems/credentials.md#enterprise-identity) describes the forwarded notifications and documents the Host service.
+The [credentials reference](../../../docs/subsystems/credentials.md) describes the forwarded notifications and documents the Host service.
 
 ## Model Experience
 
@@ -54,4 +54,4 @@ The package leaves model request prefixes unchanged.
 <a id="dev-note"></a>
 ### Dev Note
 
-The [credentials subsystem](../../../docs/subsystems/credentials.md#enterprise-identity) owns the forwarded notifications and the Host service contract.
+The [credentials subsystem](../../../docs/subsystems/credentials.md) owns the forwarded notifications and the Host service contract.

@@ -485,6 +485,19 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('archiveAllSessions') archiveAllSessions( request: WorkspaceArchiveAllSessionsRequest, ): Promise<WorkspaceArchiveAllSessionsValue>
 
 /**
+ * List every archived Session with its title, last activity, and live Workspace ownership.
+ * @returns complete archived Session list.
+ */
+@Remote('listArchivedSessions') listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue>
+
+/**
+ * Permanently delete archived Sessions from indexes and physical storage.
+ * @param request - Archived Session identities to delete.
+ * @returns deleted ids and the complete resulting archive set.
+ */
+@Remote('deleteArchivedSessions') deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue>
+
+/**
  * Surface one known unarchived Session ahead of unpinned Sessions.
  * @param request - Session identity to pin.
  * @returns the complete resulting pin set, most recently pinned first.
@@ -719,6 +732,35 @@ archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[] | und
 unarchiveSession(sessionId: SessionId): Promise<void>
 
 /**
+ * List every archived session with its log-backed title, activity timestamp,
+ * and live-workspace ownership facts. Orphaned archives created by a deleted
+ * workspace remain listed with `workspaceExists: false`.
+ * @returns detached archived-session rows, newest activity first.
+ */
+async listArchivedSessions(): Promise<readonly ArchivedSessionInfo[]>
+
+/**
+ * Permanently delete archived sessions from durable indexes and persistence
+ * storage. Every requested id must already be archived; active turn and
+ * background activity stops first, then each backend artifact is removed and
+ * workspace/archive/pin accounting drops the id atomically in registry order.
+ * @param sessionIds - Archived session ids to delete.
+ * @returns the unique deleted ids in request order.
+ */
+async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<readonly SessionId[]>
+
+/**
+ * Restore one archived session durably. With `targetWorkspaceId`, the session
+ * is moved to that live workspace's account (including orphaned archives
+ * whose original directory differs); without one, its existing account slot
+ * is retained. The session must be archived when a target workspace is named.
+ * @param sessionId - The archived session to restore.
+ * @param targetWorkspaceId - Optional live workspace that should own the restored session.
+ * @returns resolution after durability.
+ */
+restoreArchivedSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>
+
+/**
  * Pin one session durably, prepending it to the registry-global pin set.
  * The session must exist (live or in session persistence) and must not be
  * archived. An already pinned id resolves without writing or reordering.
@@ -793,6 +835,26 @@ Admit optional follow-up work after durable archival and any stop requests. Disp
  * @mode parallel
  */
 'workspace/session-archived'(request: SessionActivityRequest): Promise<void> | void
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
+<a id="workspacesession-evict--parallel"></a>
+
+#### `workspace/session-evict` — parallel
+
+Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted. Providers must dispose live instances and derived caches; a rejection aborts the deletion before any artifact is removed.
+
+```ts cordis-catalog
+/**
+ * Release all resident in-memory Agent and Session state for one Session
+ * whose persisted log is about to be permanently deleted. Providers must
+ * dispose live instances and derived caches; a rejection aborts the
+ * deletion before any artifact is removed.
+ * @param request - the session about to be permanently deleted.
+ * @mode parallel
+ */
+'workspace/session-evict'(request: SessionActivityRequest): Promise<void> | void
 ```
 
 Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)

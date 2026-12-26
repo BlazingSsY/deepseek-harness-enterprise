@@ -78,7 +78,7 @@ describe('ModelCatalogDirectory', () => {
     const subject = directory(models)
     await subject.load()
 
-    subject.refresh()
+    void subject.refresh()
     await vi.waitFor(() => {
       expect(subject.store.getSnapshot()).toEqual({
         value: catalog('old'), status: 'error', error: 'refresh failed',

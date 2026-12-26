@@ -301,3 +301,38 @@ Factory: conversation.chat.reasoning.content [ReasoningContent / MarkdownText]
 - 可观测 source 及其 snapshot identity 在值变化前保持稳定；值变化时通过同一个 source 发布。
 - UI domain 之间只传 JSON 兼容数据和 callback。`hooks` compartment 是裸 observable 的唯一例外；React 内容通过 slot 传递。
 - 将 `single` 和已有 occupant 的 keyed cell 视为替换点。增量扩展使用新的 list 或 hoc id，或尚未占用的 key。
+
+<!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
+
+<a id="cordis-surface"></a>
+
+## Cordis API
+
+Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.zh.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxpromptenhancecontroller--promptenhancecontroller"></a>
+
+### `ctx.promptEnhanceController` — `PromptEnhanceController`
+
+Enhancement calls never activate or submit to an Agent.
+
+```ts cordis-catalog
+/**
+ * Read the draft bound the Client must respect before submitting.
+ * @returns the maximum accepted draft length in UTF-16 code units.
+ */
+@Remote limits(): EnhanceSnapshot
+
+/**
+ * Rewrite one draft into a clearer prompt through the default model route.
+ * @param request - the Session that logs this call and the trimmed draft text.
+ * @param signal - Client cancellation or Remote contribution disposal.
+ * @returns the rewritten prompt text, without adding a conversational turn.
+ * @throws {RemoteError} on an empty or oversized draft, an unavailable Session,
+ * or a route, provider, or output failure that omits the draft and response.
+ */
+@Remote async enhance(request: EnhanceRequest, signal: AbortSignal): Promise<string>
+```
+
+Source: [`packages/experimental/client-ui-prompt-enhance/src/index.ts`](../../packages/experimental/client-ui-prompt-enhance/src/index.ts)
+<!-- END GENERATED cordis-surface -->

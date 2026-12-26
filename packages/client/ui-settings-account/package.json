@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-settings-account",
   "description": "Enterprise account login, profile, sign-out and notification bell UI",
-  "version": "0.3.0-rc.5",
+  "version": "0.2.1",
   "publishConfig": {
     "access": "public"
   },

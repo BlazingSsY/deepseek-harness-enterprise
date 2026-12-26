@@ -495,8 +495,10 @@ function assertValidHeaders(provider: string, headers: Readonly<Record<string, s
   }
 }
 
+/** Reserved provider route owned by the enterprise intranet catalog sync plugin. */
 export const RESERVED_PROVIDER_ROUTE = 'intranet'
 
+/** Options controlling reserved provider route admission in {@link resolveProfiles}. */
 export interface ResolveProfilesOptions {
   /** Allow the enterprise catalog owner (`dsh-llm-intranet-sync`) to register the reserved `intranet` route. */
   readonly allowReservedProviders?: boolean

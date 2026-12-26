@@ -35,11 +35,16 @@ function registerUi(ctx: Context): void {
   })
   // The account UI provides sign-in only while the current Peer may watch the account.
   const accountSignIn = createSnapshotStore(false)
-  const optionalAccountCtx = ctx as unknown as {
+  interface OptionalAccountSignInContext {
     inject(deps: readonly ['accountSignIn'], callback: (scope: Context) => void): void
     get(name: 'accountSignIn'): { open(): void } | undefined
   }
-  optionalAccountCtx.inject(['accountSignIn'], (scope: Context) => {
+  const hasOptionalAccountSignIn = (value: object): value is OptionalAccountSignInContext => (
+    'inject' in value && typeof value.inject === 'function'
+    && 'get' in value && typeof value.get === 'function'
+  )
+  const optionalAccountCtx: OptionalAccountSignInContext | undefined = hasOptionalAccountSignIn(ctx) ? ctx : undefined
+  optionalAccountCtx?.inject(['accountSignIn'], (scope: Context) => {
     scope.effect(() => {
       accountSignIn.set(true)
       return () => { accountSignIn.set(false) }
@@ -47,7 +52,7 @@ function registerUi(ctx: Context): void {
   })
   const actions: VoiceInputInjected = {
     openSettings: () => { ctx.get('pluginNavigation')?.openBundle('@deepseek-ai/dsh-experimental-voice-input-bundle') },
-    signIn: () => { optionalAccountCtx.get('accountSignIn')?.open() },
+    signIn: () => { optionalAccountCtx?.get('accountSignIn')?.open() },
     hooks: { speechReadiness: readiness.state, microphoneDevice: microphone, pluginNavigation, accountSignIn },
     selectMicrophone: (device) => { microphone.set(device) },
     createRecording: () => {

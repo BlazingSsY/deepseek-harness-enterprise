@@ -40,14 +40,14 @@ DeepSeek Harness（`dsh`）是 DeepSeek 开源的智能体框架（agent harness
 | 桌面打包 | `apps/desktop/scripts/electron-builder-config.mjs` 与 `package-target.ts` 只实现 `mac-arm64/mac-x64/win-x64` | 需新增 `linux-x64`、`linux-arm64` 目标与 AppImage 配置 |
 | 原生模块 | `native/system/packages` 已有 `linux-x64`、`linux-arm64` 预编译包 | 有基础，需在麒麟上验证 glibc 兼容性 |
 | 沙箱 | `packages/sandbox/sandbox-local`：Linux 依次尝试 `bwrap`（bubblewrap）→ Landlock | **风险**：麒麟 V10 内核多为 4.19/5.4，Landlock 需 ≥5.13；`bwrap` 可能未预装或非特权用户命名空间被禁用 → 沙箱可能失效，必须自带 `bwrap` 并做启动自检 |
-| 官方登录 | `packages/credentials/deepseek-account`（系统浏览器 OAuth 登录 DeepSeek Platform）、`packages/llm/llm-deepseek-account`、`llm-deepseek-api-key` | 删除，替换为内网认证插件 |
+| 官方登录 | `packages/account/deepseek-account`（系统浏览器 OAuth 登录 DeepSeek Platform）、`packages/llm/llm-deepseek-account`、`llm-deepseek-api-key` | 删除，替换为内网认证插件 |
 | 桌面内部鉴权 | `packages/host/authentication-desktop`（主进程与 Host 之间的内存凭据）、`authentication-token` | **保留**，这是本地进程间鉴权，不是用户登录 |
 | 默认模型 | `packages/llm/llm-deepseek/src/config.ts:116` 硬编码 `PUBLIC_BASE_URL = 'https://api.deepseek.com/anthropic'`；`llm-pi-ai/src/provider-data.generated.ts` 内置大量公网厂商 | 改为内网网关、锁定 baseURL，移除公网厂商清单 |
 | 联网能力 | `packages/web/web-search-deepseek`、`web-deepseek-api` 调用官方搜索 | 删除或替换为内网搜索 |
 | 遥测/反馈 | `packages/host/product-telemetry-otel`、`packages/client/product-analytics`、`ui-message-feedback`、`identity/anonymous-user-id` | 删除或改为上报内网审计服务 |
 | 自动更新 | `electron-updater` + `apps/desktop-publisher`（上传至腾讯云 COS） | 删除；AppImage 采用内网分发更新 |
 | 插件体系 | `packages/util/official-bundles`（Profile 模板与 bundle 列表）、插件市场 `apps/plugin-market-generator`、`client/ui-plugin-manager`、`mcp` | 用 bundle 组合实现“功能精简”与“策略锁定” |
-| 实验功能 | `packages/experimental/deepseek-chat-import` 等 | 默认全部不打包 |
+| 实验功能 | `packages/account/deepseek-chat-import` 等 | 默认全部不打包 |
 | 品牌 | `BRAND_GUIDELINES.md`、`@deepseek-ai/dsh-brand`、`productName: 'DeepSeek Harness'` | 需替换为公司品牌，避免商标问题 |
 
 > 说明：以上基于 2026-11-16 浅克隆（`--depth 1`）的代码阅读，项目仍处于开发者预览阶段，上游声明“未来将出现破坏兼容性的变更”，改造须锁定基线版本。

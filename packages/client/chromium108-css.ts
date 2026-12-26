@@ -108,7 +108,12 @@ const KNOWN_TOKEN_COLORS: Readonly<Record<string, RgbColor>> = {
 }
 
 const MODERN_COLOR_FN_PATTERN = /(?:color-mix|light-dark)\(/i
-const MODERN_CSS_FEATURE_PATTERN = /(?:color-mix|light-dark|anchor|anchor-size)\(|(?:^|[\s;{])(?:anchor-name|position-anchor|position-area)\s*:|@position-try\b|:\s*safe\s+|\bsubgrid\b|:nth-(?:last-)?child\([^)]*\bof\b/i
+const MODERN_CSS_FEATURE_PATTERN = new RegExp(
+  '(?:color-mix|light-dark|anchor|anchor-size)\\('
+  + '|(?:^|[\\s;{])(?:anchor-name|position-anchor|position-area)\\s*:'
+  + '|@position-try\\b|:\\s*safe\\s+|\\bsubgrid\\b|:nth-(?:last-)?child\\([^)]*\\bof\\b',
+  'i',
+)
 const ANCHOR_FN_PATTERN = /\banchor(?:-size)?\(/i
 const SAFE_VALUE_PATTERN = /\bsafe\s+/i
 const NTH_OF_SELECTOR_PATTERN = /:nth-(?:last-)?child\([^)]*\bof\b/i
@@ -681,7 +686,8 @@ function transformCssBlock(css: string, guard: SupportsGuardState): string {
         colorMix: guard.colorMix || (isSupports && /color-mix\(/i.test(trimmedPrelude)),
         lightDark: guard.lightDark || (isSupports && /light-dark\(/i.test(trimmedPrelude)),
         anchor: guard.anchor || (isSupports && /anchor-name\s*:/i.test(trimmedPrelude)),
-        subgridColumns: guard.subgridColumns || (isSupports && !isNegatedSupports && /grid-template-columns\s*:\s*subgrid\b/i.test(trimmedPrelude)),
+        subgridColumns: guard.subgridColumns
+          || (isSupports && !isNegatedSupports && /grid-template-columns\s*:\s*subgrid\b/i.test(trimmedPrelude)),
         subgridRows: guard.subgridRows || (isSupports && !isNegatedSupports && /grid-template-rows\s*:\s*subgrid\b/i.test(trimmedPrelude)),
         nthOf: guard.nthOf || (isSupports && /selector\(:nth-(?:last-)?child\(.*?\bof\b/i.test(trimmedPrelude)),
       }

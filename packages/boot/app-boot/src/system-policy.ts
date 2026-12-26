@@ -89,7 +89,11 @@ const INTRANET_SYNC_LOCKED_PATHS: readonly (readonly string[])[] = [
   ['gatewayBase'],
   ['allowedModelIds'],
 ]
-const CORDIS_GROUP_MODULE_NAMES = new Set(['cordis:group', '@deepseek-ai/cordis-plugin-group'])
+const CORDIS_GROUP_MODULE_NAMES = new Set([
+  'cordis:group',
+  '@deepseek-ai/cordis-plugin-group',
+  '@deepseek-ai/dsh-cua/runtime-group',
+])
 const CORDIS_INCLUDE_MODULE_NAMES = new Set(['cordis:include', '@deepseek-ai/cordis-plugin-include'])
 const AGENT_PRESET_MODULE_NAME = '@deepseek-ai/dsh-agent-preset'
 const SYSTEM_PROMPT_MODULE_NAME = '@deepseek-ai/dsh-system-prompt'

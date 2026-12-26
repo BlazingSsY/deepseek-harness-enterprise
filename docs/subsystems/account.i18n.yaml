@@ -11,6 +11,6 @@
 /deepseek-account/embedded-platform-credentials:
   en: 9a651d70acbe83a6
   zh: 4624b0299f5fdd8e
-/deepseek-account/cordis-api/deepseek-account-events/deepseek-account-signed-out-emit:
+/deepseek-account/cordis-api/enterprise-identity-events/enterprise-identity-signed-out-emit:
   en: 3065c17cb319f756
   zh: e69c2692a109c38b

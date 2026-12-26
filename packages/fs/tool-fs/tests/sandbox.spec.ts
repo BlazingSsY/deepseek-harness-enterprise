@@ -287,7 +287,9 @@ describe('tool-fs allowedModes escalation gate (T18)', () => {
   it('omits escalation schema fields when only read-only is permitted and omits denial hints when no wider mode is allowed', async () => {
     const readOnlyComposition = await setupRestricted(['read-only'])
     for (const toolName of ['write', 'edit', 'apply_patch'] as const) {
-      const schema = readOnlyComposition.ctx.tools.getAll().map(tool => projectToolSchema(tool, false)).find(item => item.name === toolName)!
+      const schema = readOnlyComposition.ctx.tools.getAll()
+        .map(tool => projectToolSchema(tool, false))
+        .find(item => item.name === toolName)!
       const props = schema.parameters.properties as Record<string, unknown>
       expect(props['sandbox_permissions']).toBeUndefined()
       expect(props['justification']).toBeUndefined()

@@ -48,7 +48,7 @@ The Host service exposes `intranetDiagnostics.report(probe, signal)` through a g
 <a id="further-exploration"></a>
 ## Further Exploration
 
-- [Intranet use](../../../docs/intranet-use.md) covers deployment and target-machine checks.
+- Intranet use (`docs/intranet-use.md`) covers deployment and target-machine checks.
 - [Intranet model plugin](../../llm/dsh-llm-intranet-sync/README.md) owns discovery, credentials and route registration.
 
 -----

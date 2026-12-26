@@ -682,7 +682,7 @@ export class ConfigEditor extends Service {
       if (!isDeepStrictEqual(effective.find(row => row.id === id)?.config ?? {}, config)) {
         const policy = profile.systemPolicy ?? this.ownerContext.get('systemPolicy')
         if (policy !== undefined) {
-          const effectiveConfig = effective.find(row => row.id === id)?.config
+          const effectiveConfig: unknown = effective.find(row => row.id === id)?.config
           const lockedDiffs = (policy.lockedConfigPaths[stripIncludePrefix(id)] ?? [])
             .filter((segments) => {
               const eff = readValueAtPath(effectiveConfig, segments)

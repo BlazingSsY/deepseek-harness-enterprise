@@ -58,6 +58,8 @@ Promotion requires a named product role, documented public behavior and limitati
 | [`skill-badge`](skill-badge/README.md) | The powered-by-dsh badge skill | — |
 | [`translator`](translator/README.md) | Anonymous Google and Bing text translation | `ctx.translator` |
 | [`client-ui-cot-translation`](client-ui-cot-translation/README.md) | Expanded reasoning translation and original-text controls | `ctx.cotTranslation` |
+| [`client-ui-prompt-enhance`](client-ui-prompt-enhance/README.md) | One-click composer control that rewrites the draft into a clearer prompt | — |
+| [`prompt-enhance-bundle`](prompt-enhance-bundle/README.md) | Switchable bundle composing prompt enhancement | — |
 | [`cot-translation-bundle`](cot-translation-bundle/README.md) | Default-disabled reasoning translation composition | — |
 | [`speech-to-text`](speech-to-text/README.md) | Named speech recognition providers | `ctx.speechToText` |
 | [`speech-to-text-sensevoice`](speech-to-text-sensevoice/README.md) | Managed local SenseVoice inference | — |

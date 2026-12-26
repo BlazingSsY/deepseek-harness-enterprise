@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-settings-intranet",
   "description": "Local runtime and explicit intranet gateway diagnostics with redacted report export",
-  "version": "0.3.0-rc.5",
+  "version": "0.2.1",
   "publishConfig": {
     "access": "public"
   },
@@ -55,10 +55,10 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",
-    "@deepseek-ai/dsh-llm": "workspace:*",
-    "@deepseek-ai/dsh-launch-environment": "workspace:*"
+    "@deepseek-ai/dsh-llm": "workspace:*"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-launch-environment": "workspace:*",
     "@deepseek-ai/dsh-typert-protocol": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
     "zod": "4.6.6"
@@ -76,8 +76,7 @@
     "@deepseek-ai/dsh-sandbox": "workspace:*",
     "@testing-library/react": "^16.3.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "@deepseek-ai/dsh-launch-environment": "workspace:*"
+    "react-dom": "^19.3.1"
   },
   "files": [
     "locale/*.json",

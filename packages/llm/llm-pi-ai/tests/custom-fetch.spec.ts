@@ -973,7 +973,7 @@ describe('R1-F4 and R2-F6 security regressions', () => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: [] }))
     })
-    await new Promise<void>(resolve => { redirectTarget.listen(0, '127.0.0.1', resolve) })
+    await new Promise<void>((resolve) => { redirectTarget.listen(0, '127.0.0.1', resolve) })
     const targetAddr = redirectTarget.address() as AddressInfo
     const targetUrl = `http://127.0.0.1:${targetAddr.port}/secret`
     servers.push(redirectTarget)
@@ -982,7 +982,7 @@ describe('R1-F4 and R2-F6 security regressions', () => {
       res.writeHead(302, { location: targetUrl })
       res.end()
     })
-    await new Promise<void>(resolve => { source.listen(0, '127.0.0.1', resolve) })
+    await new Promise<void>((resolve) => { source.listen(0, '127.0.0.1', resolve) })
     const sourceAddr = source.address() as AddressInfo
     const sourceOrigin = `https://127.0.0.1:${sourceAddr.port}`
     servers.push(source)
@@ -1008,7 +1008,7 @@ describe('R1-F4 and R2-F6 security regressions', () => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ models: [] }))
     })
-    await new Promise<void>(resolve => { redirectTarget.listen(0, '127.0.0.1', resolve) })
+    await new Promise<void>((resolve) => { redirectTarget.listen(0, '127.0.0.1', resolve) })
     const targetAddr = redirectTarget.address() as AddressInfo
     servers.push(redirectTarget)
 
@@ -1016,7 +1016,7 @@ describe('R1-F4 and R2-F6 security regressions', () => {
       res.writeHead(302, { location: `http://127.0.0.1:${targetAddr.port}/models` })
       res.end()
     })
-    await new Promise<void>(resolve => { source.listen(0, '127.0.0.1', resolve) })
+    await new Promise<void>((resolve) => { source.listen(0, '127.0.0.1', resolve) })
     const sourceAddr = source.address() as AddressInfo
     servers.push(source)
 
@@ -1089,22 +1089,26 @@ describe('R1-F4 and R2-F6 security regressions', () => {
     expect(() => resolveProfiles({ INTRANET: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9999/v1', models: [{ id: 'm' }] } }))
       .toThrow(/reserved for the enterprise catalog/)
     expect(() => resolveProfiles({
-      custom: {
-        api: 'openai-completions',
-        baseURL: 'http://127.0.0.1:9999/v1',
-        models: [{ id: 'm' }],
-        allowLocalBridge: false,
-      } as unknown as Parameters<typeof resolveProfiles>[0] extends Record<string, infer V> ? V : never,
+      custom: Object.assign(
+        {
+          api: 'openai-completions' as const,
+          baseURL: 'http://127.0.0.1:9999/v1',
+          models: [{ id: 'm' }],
+        },
+        { allowLocalBridge: false },
+      ),
     })).toThrow(/allowLocalBridge/)
 
     const providerRow = await import('../src/provider-row.ts')
     const fakeCtx = new Context()
-    expect(() => providerRow.apply(fakeCtx, {
-      provider: 'intranet',
-    } as unknown as Parameters<typeof providerRow.apply>[1])).toThrow(/reserved for the enterprise catalog/)
-    expect(() => providerRow.apply(fakeCtx, {
-      provider: 'custom-row',
-      allowLocalBridge: false,
-    } as unknown as Parameters<typeof providerRow.apply>[1])).toThrow(/Hosted-Web/)
+    const isProviderRowConfig = (value: object): value is Parameters<typeof providerRow.apply>[1] => (
+      'provider' in value && typeof value.provider === 'string'
+    )
+    const intranetRow: object = { provider: 'intranet' }
+    if (!isProviderRowConfig(intranetRow)) throw new TypeError('expected provider row config')
+    expect(() => { providerRow.apply(fakeCtx, intranetRow) }).toThrow(/reserved for the enterprise catalog/)
+    const bridgeRow: object = { provider: 'custom-row', allowLocalBridge: false }
+    if (!isProviderRowConfig(bridgeRow)) throw new TypeError('expected provider row config')
+    expect(() => { providerRow.apply(fakeCtx, bridgeRow) }).toThrow(/Hosted-Web/)
   })
 })

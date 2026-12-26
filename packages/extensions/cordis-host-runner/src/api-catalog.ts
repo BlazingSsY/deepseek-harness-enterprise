@@ -122,19 +122,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'agentDefaultModel',
     summary: 'Owns the default model selection independently of any Host or transport.',
-    description: 'Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references.',
+    description: 'Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references or per-user enterprise state.',
     methods: [
       {
-        signature: 'currentSelection(): ModelSelection',
+        signature: 'currentSelection(): ModelSelection | undefined',
         description: 'Read the current default model selection.',
         parameters: [],
-        returns: 'a detached provider, model, and optional reasoning selection.',
+        returns: 'a detached provider, model, and optional reasoning selection, or undefined when none is selected.',
       },
       {
         signature: 'async saveSelection(next: ModelSelection): Promise<void>',
         description: 'Save the complete default model selection. A deployment without a configuration editor keeps its composition entry. Saves commit in submission order; a failed save rejects its caller without blocking later saves.',
         parameters: [{ name: 'next', description: 'resolved selection accepted by an entry point.' }],
-        returns: 'fulfillment after the optional profile write settles.',
+        returns: 'fulfillment after the optional profile or per-user store write settles.',
+      },
+      {
+        signature: 'async clearSelection(): Promise<void>',
+        description: 'Clear the current default model selection for the active deployment or user.',
+        parameters: [],
+        returns: 'fulfillment after the optional profile or per-user store clear settles.',
       },
     ],
   },
@@ -317,6 +323,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Load a persisted session and resume an agent on it through the registered factory. Rejects if no factory is registered; the factory rejects if session persistence is not configured or persistence/setup fails.',
         parameters: [{ name: 'options', description: 'persisted identity, configuration, and setup.' }],
         returns: 'the handle after setup, rollback-covered publication, and loop start complete.',
+      },
+      {
+        signature: 'async dispose(id: SessionId): Promise<boolean>',
+        description: 'Dispose one live Agent and remove its registry entry. Factory-created Agents use the handle disposer returned by `create`/`resume`; a manually registered Agent falls back to a disposed-cause cancel, idle wait, and entry detach.',
+        parameters: [{ name: 'id', description: 'live Agent/Session identity to evict.' }],
+        returns: 'true when a live entry existed and was disposed, false when absent.',
       },
       {
         signature: 'async createFromData(data: SessionData, options: CreateAgentFromDataOptions): Promise<AgentHandle>',
@@ -1591,6 +1603,92 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the created directory\'s absolute path.',
       },
     ],
+  },
+  {
+    key: 'enterpriseIdentity',
+    summary: 'Enterprise identity and access credentials for Host consumers.',
+    description: 'Enterprise identity and access credentials for Host consumers.',
+    methods: [
+      {
+        signature: 'abstract readonly profile: EnterpriseProfile | undefined',
+        description: 'Current signed-in account profile, or undefined before full sign-in.',
+        parameters: [],
+      },
+      {
+        signature: 'abstract getState(): EnterpriseAccountView',
+        description: 'Read the identity service\'s current account projection.',
+        parameters: [],
+        returns: 'current status, public profile and latest attempt.',
+      },
+      {
+        signature: 'abstract startSignIn(input: EnterpriseSignInInput): Promise<EnterpriseAccountView>',
+        description: 'Submit a username and password to the configured authentication server.',
+        parameters: [{ name: 'input', description: 'username and password for this request.' }],
+        returns: 'account state after the attempt settles or is superseded.',
+      },
+      {
+        signature: 'abstract changePassword(input: EnterpriseChangePasswordInput): Promise<EnterpriseAccountView>',
+        description: 'Change the password using the current account\'s access token.',
+        parameters: [{ name: 'input', description: 'current and replacement passwords.' }],
+        returns: 'current account state, including any pending password change.',
+      },
+      {
+        signature: 'abstract cancelSignIn(attemptId: EnterpriseSignInAttemptId): Promise<EnterpriseAccountView>',
+        description: 'Cancel the named attempt before its credential commit. Cancelling a first-login password change clears the challenge.',
+        parameters: [{ name: 'attemptId', description: 'attempt to cancel.' }],
+        returns: 'current account state.',
+      },
+      {
+        signature: 'abstract signOut(): Promise<EnterpriseAccountView>',
+        description: 'Remove the local enterprise grant and revoke its refresh token in the background.',
+        parameters: [],
+        returns: 'account state after local sign-out.',
+        throws: ['EnterpriseIdentityError when the local credential cannot be removed.'],
+      },
+      {
+        signature: 'abstract watch(signal: AbortSignal): AsyncIterable<EnterpriseAccountView>',
+        description: 'Stream credential-free account snapshots.',
+        parameters: [{ name: 'signal', description: 'subscription lifetime.' }],
+        returns: 'the initial snapshot and subsequent changes.',
+      },
+      {
+        signature: 'abstract retryStartupRefresh(): Promise<EnterpriseAccountView>',
+        description: 'Retry startup authentication after a network or TLS failure.',
+        parameters: [],
+        returns: 'current account state after any startup refresh settles.',
+      },
+      {
+        signature: 'abstract refreshCompanies(): Promise<EnterpriseAccountView>',
+        description: 'Reload the public company options for the sign-in selector.',
+        parameters: [],
+        returns: 'current account state after the company options settle.',
+      },
+      {
+        signature: 'abstract listNotifications(signal?: AbortSignal): Promise<EnterpriseNotificationItem[]>',
+        description: 'Pull published client notifications for the signed-in account.',
+        parameters: [{ name: 'signal', description: 'optional cancellation signal for the network request.' }],
+        returns: 'published notifications, or an empty list while signed out.',
+      },
+      {
+        signature: 'abstract accessToken(signal?: AbortSignal): Promise<string>',
+        description: 'Resolve a full-scope access token, refreshing it when within 60 seconds of expiry.',
+        parameters: [{ name: 'signal', description: 'optional cancellation signal for the caller\'s wait.' }],
+        returns: 'an access token for the Host request.',
+        throws: ['EnterpriseIdentityError when the current session is absent or cannot refresh.'],
+      },
+      {
+        signature: 'abstract invalidateAccessToken( token: string, serverCode?: \'unauthorized\' | \'token_expired\' | \'account_disabled\' | \'password_change_required\', ): Promise<void>',
+        description: 'Handle a gateway refusal of the current full-scope token. A disabled account expires immediately. Other refusals allow one shared refresh before expiry.',
+        parameters: [{ name: 'token', description: 'access token rejected by the gateway.' }, { name: 'serverCode', description: 'rejection code from the gateway, when available.' }],
+        throws: ['EnterpriseIdentityError when the local credential cannot be removed.'],
+      },
+    ],
+  },
+  {
+    key: 'enterpriseServer',
+    summary: 'Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.',
+    description: 'Owns one database connection, its enterprise HTTP routes, and its refresh-token cleanup timer.',
+    methods: [],
   },
   {
     key: 'execHostOption',
@@ -3029,6 +3127,39 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'intranetDiagnostics',
+    summary: 'Local facts and an opt-in probe of the already-configured intranet model directory.',
+    description: 'Local facts and an opt-in probe of the already-configured intranet model directory.',
+    methods: [
+      {
+        signature: '@Remote async report(probe: boolean, signal: AbortSignal): Promise<IntranetReport>',
+        description: 'Collect local runtime facts and optionally test the configured model listing.',
+        parameters: [{ name: 'probe', description: 'false performs no network I/O; true explicitly requests gateway discovery.' }, { name: 'signal', description: 'caller cancellation, combined with service lifetime for the probe.' }],
+        returns: 'a report containing no endpoint, proxy URL, credentials, certificate path, or raw error text.',
+      },
+    ],
+  },
+  {
+    key: 'intranetModels',
+    summary: 'Host Remote and catalog-status service for intranet model discovery.',
+    description: 'Host Remote and catalog-status service for intranet model discovery. Exposes `intranetModels.refresh()` to clients and `catalogStatus()` to Host services.',
+    methods: [
+      {
+        signature: '@Remote async refresh(signal: AbortSignal): Promise<{ modelCount: number }>',
+        description: 'Trigger an immediate intranet model list refresh for the signed-in account.',
+        parameters: [{ name: 'signal', description: 'caller cancellation; aborting stops waiting without interrupting other callers.' }],
+        returns: 'the refreshed model count visible to the signed-in account.',
+        throws: ['RemoteError with `intranet/not-signed-in`, `intranet/refresh-failed`, or `gateway/cancelled`.'],
+      },
+      {
+        signature: 'catalogStatus(): \'signed-out\' | \'never-fetched\' | \'invalid-client-config\' | \'ok\' | \'cached\'',
+        description: 'Read the active account\'s intranet catalog status without exposing credentials.',
+        parameters: [],
+        returns: '`\'signed-out\'` when logged out, otherwise the active account\'s catalog status.',
+      },
+    ],
+  },
+  {
     key: 'jobController',
     summary: 'Host service backing the generated `ctx.remote.job` namespace.',
     description: 'Host service backing the generated `ctx.remote.job` namespace.',
@@ -3627,7 +3758,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'permissionPresets',
     summary: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path.',
-    description: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path. Requires a confining `ctx.shell` executor and `ctx.approval`; unmatched knob values are reported as CUSTOM_PRESET, not an error.',
+    description: 'Owns the deployment\'s configured permission presets, the fixed Auto integration hook, and their write path. Requires the shared `ctx.sandboxPolicy`, `ctx.approval`, and Agent registry; an optional confining `ctx.shell` executor supplies the boot-time default sandbox mode when present, otherwise the policy service\'s deployment default is used. Unmatched knob values are reported as CUSTOM_PRESET, not an error.',
     methods: [
       {
         signature: '@Remote(\'catalog\') catalog(): PermissionCatalog',
@@ -3932,9 +4063,39 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'readonly resourceStores?: readonly ProfileResourceStore[]',
+        description: 'Resource locations and live configuration owned by the launching application.',
+        parameters: [],
+      },
+      {
         signature: 'readonly telemetryDisabledEnv: string | undefined',
         description: 'Launch-time DSH_TELEMETRY_DISABLED value; any non-empty value opts out.',
         parameters: [],
+      },
+      {
+        signature: 'readonly systemPolicy?: SystemPolicy | undefined',
+        description: 'Active system policy enforced over every bundle, user, overlay, and resource layer.',
+        parameters: [],
+      },
+    ],
+  },
+  {
+    key: 'promptEnhanceController',
+    summary: 'Enhancement calls never activate or submit to an Agent.',
+    description: 'Enhancement calls never activate or submit to an Agent.',
+    methods: [
+      {
+        signature: '@Remote limits(): EnhanceSnapshot',
+        description: 'Read the draft bound the Client must respect before submitting.',
+        parameters: [],
+        returns: 'the maximum accepted draft length in UTF-16 code units.',
+      },
+      {
+        signature: '@Remote async enhance(request: EnhanceRequest, signal: AbortSignal): Promise<string>',
+        description: 'Rewrite one draft into a clearer prompt through the default model route.',
+        parameters: [{ name: 'request', description: 'the Session that logs this call and the trimmed draft text.' }, { name: 'signal', description: 'Client cancellation or Remote contribution disposal.' }],
+        returns: 'the rewritten prompt text, without adding a conversational turn.',
+        throws: ['{RemoteError} on an empty or oversized draft, an unavailable Session, or a route, provider, or output failure that omits the draft and response.'],
       },
     ],
   },
@@ -4140,6 +4301,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'signal', description: 'checks cancellation before returning the current description.' }],
         returns: 'the selected runner and enforcement, or `undefined` until selection is known.',
       },
+      {
+        signature: 'activeBackend(signal?: AbortSignal): Promise<SandboxBackendName>',
+        description: 'Report the confinement backend currently active on this host, or `\'unavailable\'` when no usable backend exists.',
+        parameters: [{ name: 'signal', description: 'cancellation while resolving or inspecting the active backend.' }],
+        returns: 'the active backend identifier, defaulting to `\'unavailable\'`.',
+      },
     ],
   },
   {
@@ -4163,8 +4330,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'allowedModes(): SandboxMode[]',
+        description: 'Return a mutable list of the currently permitted SandboxModes after applying the hosted-mode ceiling when `DSH_WORKSPACE_ROOT` is set and intersecting configured `allowedModes` with any active `systemPolicy` allowed-preset constraints. A hosted instance can never select `danger-full-access`; its filesystem tools additionally enforce the hosted workspace root as a hard path fence.',
+        parameters: [],
+        returns: 'permitted sandbox modes in configured declaration order.',
+      },
+      {
         signature: 'resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy',
-        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. A session\'s working directory is its workspace-write boundary, so a Host move of the Session moves the boundary; the configured root is the fallback for agentless calls and, without the working-directory service, sessions without a header directory. Configured extra roots and this Session\'s active registrations are snapshotted together; existing operations and processes keep their policy.',
+        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. Disallowed modes under configured `allowedModes` or `systemPolicy` are clamped at runtime without mutating the session log. A session\'s working directory is its workspace-write boundary, so a Host move of the Session moves the boundary; the configured root is the fallback for agentless calls and, without the working-directory service, sessions without a header directory. Configured extra roots and this Session\'s active registrations are snapshotted together; existing operations and processes keep their policy.',
         parameters: [{ name: 'request', description: 'optional session and approved mode override.' }],
         returns: 'the fully resolved per-call mode and absolute workspace root.',
         throws: ['`SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session\'s directory is relative or contains a NUL byte.'],
@@ -4277,6 +4450,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'sessionAuditJsonl',
+    summary: 'Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.',
+    description: 'Cordis service subscribing to runtime audit sources and persisting sanitized JSONL records with per-path serialization and failure isolation.',
+    methods: [
+      {
+        signature: 'async drain(): Promise<void>',
+        description: 'Wait for every queued JSONL write emitted by this instance to finish.',
+        parameters: [],
+        returns: 'promise resolving once all pending writes settle.',
+      },
+    ],
+  },
+  {
     key: 'sessionAutoResume',
     summary: 'Host service behind the `sessionAutoResume` Remote namespace.',
     description: 'Host service behind the `sessionAutoResume` Remote namespace.',
@@ -4299,6 +4485,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Host service backing the generated `ctx.remote.session` namespace.',
     description: 'Host service backing the generated `ctx.remote.session` namespace.',
     methods: [
+      {
+        signature: 'async evictSession(sessionId: SessionId): Promise<void>',
+        description: 'Release every resident Agent, Session, and derived cache for one Session and its live subagent descendants, then broadcast one `api-session/removed` event per released identity so connected Clients drop the rows instead of reclassifying them as Ungrouped.',
+        parameters: [{ name: 'sessionId', description: 'Session identity being permanently deleted.' }],
+        returns: 'resolution after all resident state is released and announced.',
+      },
       {
         signature: 'resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>',
         description: 'Resolve or resume one ordinary Session for another Host API domain.',
@@ -4549,6 +4741,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'List every stored session visible to this process, in no promised order.',
         parameters: [{ name: 'options', description: 'optional cancellation.' }],
         returns: 'one snapshot per stored session.',
+      },
+      {
+        signature: 'delete(id: SessionId): Promise<void>',
+        description: 'Permanently remove one stored session\'s backend artifacts. The operation is idempotent for absent sessions; backends with physical files must validate the Session id and confine every deletion target to their storage root. Backends without deletion support reject with an unsupported-operation error.',
+        parameters: [{ name: 'id', description: 'the stored session to remove permanently.' }],
+        returns: 'resolution after the session no longer exists in storage.',
       },
     ],
   },
@@ -4802,6 +5000,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the session, or undefined when no live session has that id.',
       },
       {
+        signature: 'remove(id: SessionId): boolean',
+        description: 'Remove one live session from the store by id. An announced session emits its paired `session/disposed` event; a session whose creation dispatch or append is still unwinding defers removal until that synchronous boundary completes, matching the detach capability returned by `enter`.',
+        parameters: [{ name: 'id', description: 'the session id to remove.' }],
+        returns: 'true when a live session with that id existed, false otherwise.',
+      },
+      {
         signature: 'list(): Session[]',
         description: 'All live sessions, in creation order.',
         parameters: [],
@@ -4954,7 +5158,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'settingsController',
     summary: 'Host service backing the generated `ctx.remote.settings` namespace.',
-    description: 'Host service backing the generated `ctx.remote.settings` namespace. Every remote read uses `redactSecrets: true`, so a `role(\'secret\')` field cannot ride a response. Writes expose the settings service\'s merge, replacement, and path-addressed operations, and classify every provider refusal as `settings/conflict` or `settings/rejected` with the service\'s message.',
+    description: 'Host service backing the generated `ctx.remote.settings` namespace. Every remote read uses `redactSecrets: true`, so a `role(\'secret\')` field cannot ride a response. Writes expose the settings service\'s merge, replacement, and path-addressed operations, and classify every provider refusal as `settings/conflict`, `settings/policy-locked`, or `settings/rejected`.',
     methods: [
       {
         signature: '@Remote describe(): SettingsDescribeValue',
@@ -6376,6 +6580,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the complete resulting archive set and the Sessions this call archived.',
       },
       {
+        signature: '@Remote(\'listArchivedSessions\') listArchivedSessions(): Promise<WorkspaceArchivedSessionsValue>',
+        description: 'List every archived Session with its title, last activity, and live Workspace ownership.',
+        parameters: [],
+        returns: 'complete archived Session list.',
+      },
+      {
+        signature: '@Remote(\'deleteArchivedSessions\') deleteArchivedSessions(request: WorkspaceDeleteArchivedSessionsRequest): Promise<WorkspaceDeleteArchivedSessionsValue>',
+        description: 'Permanently delete archived Sessions from indexes and physical storage.',
+        parameters: [{ name: 'request', description: 'Archived Session identities to delete.' }],
+        returns: 'deleted ids and the complete resulting archive set.',
+      },
+      {
         signature: '@Remote(\'pinSession\') pinSession(request: WorkspacePinSessionRequest): Promise<WorkspacePinValue>',
         description: 'Surface one known unarchived Session ahead of unpinned Sessions.',
         parameters: [{ name: 'request', description: 'Session identity to pin.' }],
@@ -6503,6 +6719,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
         description: 'Unarchive one session durably by dropping it from the registry-global archive set; the accounting slot was never touched, so the session returns to its recorded position. Unarchiving runs no session-existence check because removing an id cannot introduce an unknown one, so an entry whose session is gone still resolves. An id that is not archived resolves without writing.',
         parameters: [{ name: 'sessionId', description: 'The session to unarchive.' }],
+        returns: 'resolution after durability.',
+      },
+      {
+        signature: 'async listArchivedSessions(): Promise<readonly ArchivedSessionInfo[]>',
+        description: 'List every archived session with its log-backed title, activity timestamp, and live-workspace ownership facts. Orphaned archives created by a deleted workspace remain listed with `workspaceExists: false`.',
+        parameters: [],
+        returns: 'detached archived-session rows, newest activity first.',
+      },
+      {
+        signature: 'async deleteArchivedSessions(sessionIds: readonly SessionId[]): Promise<readonly SessionId[]>',
+        description: 'Permanently delete archived sessions from durable indexes and persistence storage. Every requested id must already be archived; active turn and background activity stops first, then each backend artifact is removed and workspace/archive/pin accounting drops the id atomically in registry order.',
+        parameters: [{ name: 'sessionIds', description: 'Archived session ids to delete.' }],
+        returns: 'the unique deleted ids in request order.',
+      },
+      {
+        signature: 'restoreArchivedSession(sessionId: SessionId, targetWorkspaceId?: WorkspaceId): Promise<void>',
+        description: 'Restore one archived session durably. With `targetWorkspaceId`, the session is moved to that live workspace\'s account (including orphaned archives whose original directory differs); without one, its existing account slot is retained. The session must be archived when a target workspace is named.',
+        parameters: [{ name: 'sessionId', description: 'The archived session to restore.' }, { name: 'targetWorkspaceId', description: 'Optional live workspace that should own the restored session.' }],
         returns: 'resolution after durability.',
       },
       {
@@ -6865,6 +7099,30 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A domain record or the global singleton changed, emitted once per write strictly after the backend acknowledged durability.',
     description: 'A domain record or the global singleton changed, emitted once per write strictly after the backend acknowledged durability. Events of one domain arrive in its write-chain order.',
     parameters: [{ name: 'change', description: 'domain, table (`\'\'` for global), key (`\'\'` for global), operation discriminant, and on `put` the new snapshot.' }],
+  },
+  {
+    name: 'enterprise-identity/session-expired',
+    mode: 'emit',
+    signature: '\'enterprise-identity/session-expired\'(): void',
+    summary: 'A rejected credential ended the enterprise session.',
+    description: 'A rejected credential ended the enterprise session. Follows `enterprise-identity/signed-out`.',
+    parameters: [],
+  },
+  {
+    name: 'enterprise-identity/signed-in',
+    mode: 'emit',
+    signature: '\'enterprise-identity/signed-in\'(profile: EnterpriseProfile): void',
+    summary: 'Enterprise sign-in or startup refresh has established an account session.',
+    description: 'Enterprise sign-in or startup refresh has established an account session.',
+    parameters: [{ name: 'profile', description: 'current enterprise account profile.' }],
+  },
+  {
+    name: 'enterprise-identity/signed-out',
+    mode: 'emit',
+    signature: '\'enterprise-identity/signed-out\'(reason: EnterpriseSignOutReason, previousUsername?: string): void',
+    summary: 'Local enterprise credentials have been removed.',
+    description: 'Local enterprise credentials have been removed.',
+    parameters: [{ name: 'reason', description: 'why the local account session ended.' }, { name: 'previousUsername', description: 'username before sign-out, when available.' }],
   },
   {
     name: 'exec-hosts/change',
@@ -7451,6 +7709,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'newly archived Session; repeated archive requests do not dispatch.' }],
   },
   {
+    name: 'workspace/session-evict',
+    mode: 'parallel',
+    signature: '\'workspace/session-evict\'(request: SessionActivityRequest): Promise<void> | void',
+    summary: 'Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted.',
+    description: 'Release all resident in-memory Agent and Session state for one Session whose persisted log is about to be permanently deleted. Providers must dispose live instances and derived caches; a rejection aborts the deletion before any artifact is removed.',
+    parameters: [{ name: 'request', description: 'the session about to be permanently deleted.' }],
+  },
+  {
     name: 'workspace/session-stop',
     mode: 'parallel',
     signature: '\'workspace/session-stop\'(request: SessionActivityRequest): Promise<void> | void',
@@ -7725,6 +7991,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ApprovalRequestEvent',
     declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'ArchivedSessionInfo',
+    declaration: 'export interface ArchivedSessionInfo {\n    readonly sessionId: SessionId;\n    readonly title: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly workspacePath?: string;\n    readonly workspaceExists: boolean;\n}',
+  },
+  {
+    name: 'ArchivedSessionView',
+    declaration: 'export interface ArchivedSessionView {\n    readonly sessionId: SessionId;\n    readonly title: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly workspaceTitle?: string;\n    readonly workspacePath?: string;\n    readonly workspaceExists: boolean;\n}',
   },
   {
     name: 'ArchiveSessionOptions',
@@ -8907,8 +9181,76 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface EncodedImageAttachment {\n    mediaType: ImageMediaType;\n    data: string;\n    name?: string;\n}',
   },
   {
+    name: 'EnhanceRequest',
+    declaration: 'export interface EnhanceRequest {\n    readonly sessionId: SessionId;\n    readonly text: string;\n}',
+  },
+  {
+    name: 'EnhanceSnapshot',
+    declaration: 'export interface EnhanceSnapshot {\n    readonly maxInputChars: number;\n}',
+  },
+  {
     name: 'EnteredWorktree',
     declaration: 'export interface EnteredWorktree {\n    path: string;\n    branch?: string;\n    repositoryRoot: string;\n}',
+  },
+  {
+    name: 'EnterpriseAccountStatus',
+    declaration: 'export type EnterpriseAccountStatus = \'signed-out\' | \'password-change-required\' | \'signed-in\';',
+  },
+  {
+    name: 'EnterpriseAccountView',
+    declaration: 'export interface EnterpriseAccountView {\n    readonly status: EnterpriseAccountStatus;\n    readonly attempt: EnterpriseSignInAttemptView | null;\n    readonly profile: EnterpriseProfile | null;\n    readonly companies?: readonly EnterpriseCompanyOption[];\n    readonly canRetryStartupRefresh?: boolean;\n    readonly passwordChangeReason?: EnterprisePasswordChangeReason;\n}',
+  },
+  {
+    name: 'EnterpriseChangePasswordInput',
+    declaration: 'export interface EnterpriseChangePasswordInput {\n    readonly oldPassword: string;\n    readonly newPassword: string;\n}',
+  },
+  {
+    name: 'EnterpriseCompanyOption',
+    declaration: 'export interface EnterpriseCompanyOption {\n    readonly id: string;\n    readonly name: string;\n}',
+  },
+  {
+    name: 'EnterpriseNotificationId',
+    declaration: 'export type EnterpriseNotificationId = Branded<\'EnterpriseNotificationId\'>;',
+  },
+  {
+    name: 'EnterpriseNotificationItem',
+    declaration: 'export interface EnterpriseNotificationItem {\n    readonly id: EnterpriseNotificationId;\n    readonly title: string;\n    readonly versionTag: string;\n    readonly content: string;\n    readonly publishedAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'EnterprisePasswordChangeReason',
+    declaration: 'export type EnterprisePasswordChangeReason = \'initial\' | \'expired\';',
+  },
+  {
+    name: 'EnterpriseProfile',
+    declaration: 'export interface EnterpriseProfile {\n    readonly userId: EnterpriseUserId;\n    readonly username: string;\n    readonly displayName: string;\n    readonly employeeNo: string;\n    readonly company: string;\n    readonly department: string;\n}',
+  },
+  {
+    name: 'EnterpriseSignInAttemptId',
+    declaration: 'export type EnterpriseSignInAttemptId = Branded<\'EnterpriseSignInAttemptId\'>;',
+  },
+  {
+    name: 'EnterpriseSignInAttemptView',
+    declaration: 'export interface EnterpriseSignInAttemptView {\n    readonly attemptId: EnterpriseSignInAttemptId;\n    readonly phase: EnterpriseSignInPhase;\n    readonly errorCode?: EnterpriseSignInErrorCode;\n    readonly retryAfterSeconds?: number;\n}',
+  },
+  {
+    name: 'EnterpriseSignInErrorCode',
+    declaration: 'export type EnterpriseSignInErrorCode = \'invalid-credentials\' | \'account-locked\' | \'account-disabled\' | \'company-required\' | \'company-mismatch\' | \'password-unchanged\' | \'session-expired\' | \'session-revoked\' | \'insecure-auth-url\' | \'tls-cert-error\' | \'auth-unreachable\' | \'protocol\';',
+  },
+  {
+    name: 'EnterpriseSignInInput',
+    declaration: 'export interface EnterpriseSignInInput {\n    readonly username: string;\n    readonly password: string;\n    readonly companyId?: string;\n}',
+  },
+  {
+    name: 'EnterpriseSignInPhase',
+    declaration: 'export type EnterpriseSignInPhase = \'initializing\' | \'exchanging\' | \'committing\' | \'succeeded\' | \'cancelled\' | \'failed\';',
+  },
+  {
+    name: 'EnterpriseSignOutReason',
+    declaration: 'export type EnterpriseSignOutReason = \'user\' | \'expired\' | \'disabled\' | \'revoked\';',
+  },
+  {
+    name: 'EnterpriseUserId',
+    declaration: 'export type EnterpriseUserId = Branded<\'EnterpriseUserId\'>;',
   },
   {
     name: 'EnterWorktreeRequest',
@@ -10119,6 +10461,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type InstallSpecKind = \'registry\' | \'path\' | \'git\' | \'tarball\';',
   },
   {
+    name: 'IntranetDiagnosis',
+    declaration: 'export type IntranetDiagnosis = \'not-tested\' | \'available\' | \'not-configured\' | \'authentication\' | \'timeout\' | \'dns\' | \'connection\' | \'certificate\' | \'empty-catalog\' | \'cancelled\' | \'unavailable\';',
+  },
+  {
+    name: 'IntranetReport',
+    declaration: 'export interface IntranetReport {\n    version: 1;\n    generatedAt: string;\n    environment: {\n        platform: string;\n        architecture: string;\n        osRelease: string;\n        nodeVersion: string;\n        glibcVersion: string | null;\n    };\n    network: {\n        httpProxyConfigured: boolean;\n        httpsProxyConfigured: boolean;\n        allProxyConfigured: boolean;\n        noProxyConfigured: boolean;\n        extraCaConfigured: boolean;\n    };\n    readonly sandbox: {\n        readonly backend: IntranetSandboxBackend | \'not-configured\';\n    };\n    gateway: {\n        diagnosis: IntranetDiagnosis;\n        modelCount: number | null;\n        httpStatus: number | null;\n    };\n}',
+  },
+  {
+    name: 'IntranetSandboxBackend',
+    declaration: 'export type IntranetSandboxBackend = \'bwrap\' | \'landlock\' | \'seatbelt\' | \'windows-acl\' | \'custom\' | \'unavailable\';',
+  },
+  {
     name: 'InvocationDescriptor',
     declaration: 'export interface InvocationDescriptor {\n    readonly id: string;\n    readonly service: string;\n    readonly namespace: string;\n    readonly method: string;\n    readonly implementation?: string;\n    readonly mode?: \'stream\';\n    readonly invocation: {\n        readonly kind: \'direct\';\n    } | {\n        readonly kind: \'context\';\n        readonly context: string;\n        readonly wire: string;\n        readonly codec: TypertCodec;\n    };\n    readonly scope?: {\n        readonly context: string;\n        readonly wire: string;\n    };\n    readonly parameters: readonly InvocationParameterDescriptor[];\n    readonly uplink?: {\n        readonly codec: TypertCodec;\n    };\n    readonly cancellation?: {\n        readonly parameter: \'signal\';\n    };\n    readonly result: TypertCodec;\n    readonly description?: string;\n    readonly sourceLocation?: InvocationSourceLocation;\n}',
   },
@@ -10316,11 +10670,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmDiscoveredModel',
-    declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n}',
+    declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n    reasoning?: boolean;\n}',
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly serverCode?: string;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -10389,6 +10743,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LocalizedText',
     declaration: 'export type LocalizedText = string | {\n    readonly en: string;\n    readonly [locale: string]: string;\n};',
+  },
+  {
+    name: 'LockedPluginRule',
+    declaration: 'export interface LockedPluginRule {\n    readonly id: string;\n    readonly moduleName?: string;\n    readonly disabled: boolean;\n}',
   },
   {
     name: 'LogExporterOptions',
@@ -11000,7 +11358,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PermissionCatalog',
-    declaration: 'export interface PermissionCatalog {\n    options: PresetOption[];\n    defaultOptions: PresetOption[];\n    defaultPreset: string;\n}',
+    declaration: 'export interface PermissionCatalog {\n    options: PresetOption[];\n    defaultOptions: PresetOption[];\n    defaultPreset: string;\n    readonly lockedByPolicy?: boolean;\n}',
   },
   {
     name: 'PermissionPresetSetRequest',
@@ -11044,7 +11402,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiProviderProfile',
-    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
+    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    tlsInsecureSkipVerify?: boolean;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
   },
   {
     name: 'PiAiProviderRegistration',
@@ -11247,6 +11605,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ProfileReconciliation {\n    warnings: string[];\n    pending: PendingModule[];\n    restartReason?: \'module-comparison\' | \'package-moved\';\n}',
   },
   {
+    name: 'ProfileResourceStore',
+    declaration: 'export interface ProfileResourceStore {\n    readonly packageName: string;\n    readonly directory: string;\n    readonly defaults: readonly PatchOptions[];\n}',
+  },
+  {
     name: 'ProjectionChangeListener',
     declaration: 'export type ProjectionChangeListener = (session: Session, key: Extract<keyof SessionProjectionMap, string>, value: unknown, seq: SessionSeq) => void;',
   },
@@ -11416,7 +11778,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadOnlyReason',
-    declaration: 'export type ReadOnlyReason = \'management-required\' | \'unaddressable\';',
+    declaration: 'export type ReadOnlyReason = \'management-required\' | \'unaddressable\' | \'policy-locked\';',
   },
   {
     name: 'ReadonlySessionData',
@@ -11552,7 +11914,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RemoteErrorDetailsMap',
-    declaration: 'export interface RemoteErrorDetailsMap {\n    \'gateway/bad-request\': {\n        readonly issues?: readonly object[];\n    };\n    \'gateway/cancelled\': {};\n    \'gateway/internal\': {};\n}',
+    declaration: 'export interface RemoteErrorDetailsMap {\n    \'gateway/bad-request\': {\n        readonly issues?: readonly object[];\n    };\n    \'gateway/cancelled\': {};\n    \'gateway/internal\': {};\n    \'intranet/not-signed-in\': {};\n    \'intranet/refresh-failed\': {\n        readonly reason?: \'unavailable\' | \'invalid-client-config\' | \'superseded\';\n    };\n    \'workspace/session-not-archived\': {\n        readonly sessionId: string;\n    };\n    \'workspace/invalid-session-id\': {\n        readonly sessionId: string;\n    };\n}',
   },
   {
     name: 'RemoteEventAgentId',
@@ -11697,6 +12059,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SandboxBackendDescription',
     declaration: 'export interface SandboxBackendDescription {\n    readonly runner: SandboxRunner;\n    readonly enforcement: SandboxEnforcement;\n}',
+  },
+  {
+    name: 'SandboxBackendName',
+    declaration: 'export type SandboxBackendName = SandboxRunner | \'custom\' | \'unavailable\';',
   },
   {
     name: 'SandboxEnforcement',
@@ -12680,7 +13046,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SettingsNamespaceView',
-    declaration: 'export interface SettingsNamespaceView {\n    autoGenerate: boolean;\n    ns: string;\n    schema: JsonValue;\n    value: JsonValue;\n    base?: JsonValue;\n    user?: JsonValue;\n    applies: \'live\';\n    secrets: SettingsSecretView[];\n    revision: number;\n}',
+    declaration: 'export interface SettingsNamespaceView {\n    autoGenerate: boolean;\n    ns: string;\n    schema: JsonValue;\n    value: JsonValue;\n    base?: JsonValue;\n    user?: JsonValue;\n    applies: \'live\';\n    secrets: SettingsSecretView[];\n    revision: number;\n    readonly lockedFields?: Readonly<Record<string, {\n        readonly value: JsonValue;\n        readonly source: \'embedded\' | \'override\';\n    }>>;\n}',
   },
   {
     name: 'SettingsPathOp',
@@ -13293,6 +13659,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SystemMessage',
     declaration: 'export interface SystemMessage extends MessageBase {\n    readonly role: \'system\';\n    readonly source: MessageSourceMap[\'system-prompt\'];\n}',
+  },
+  {
+    name: 'SystemPolicy',
+    declaration: 'export interface SystemPolicy {\n    readonly source: SystemPolicySource;\n    readonly sourcePath: string;\n    readonly patches: readonly PatchOptions[];\n    readonly lockedPlugins: readonly LockedPluginRule[];\n    readonly lockedConfigPaths: Readonly<Record<string, readonly (readonly string[])[]>>;\n    readonly allowedPermissionPresets: readonly string[] | undefined;\n    readonly lockedApprovalPolicy: string | undefined;\n    readonly lockedGatewayBase: string | undefined;\n    readonly allowedModelIds: readonly string[] | undefined;\n    isPluginLocked(id: string, moduleName?: string): LockedPluginRule | undefined;\n    isConfigPathLocked(ns: string, path: readonly string[]): boolean;\n}',
+  },
+  {
+    name: 'SystemPolicySource',
+    declaration: 'export type SystemPolicySource = \'embedded\' | \'override\';',
   },
   {
     name: 'SystemPrompt',
@@ -14191,6 +14565,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface WorkspaceArchiveAllSessionsValue extends WorkspaceArchiveValue {\n    readonly newlyArchivedSessionIds: readonly SessionId[];\n}',
   },
   {
+    name: 'WorkspaceArchivedSessionsValue',
+    declaration: 'export interface WorkspaceArchivedSessionsValue {\n    readonly items: readonly ArchivedSessionView[];\n}',
+  },
+  {
     name: 'WorkspaceArchiveSessionRequest',
     declaration: 'export interface WorkspaceArchiveSessionRequest {\n    readonly sessionId: SessionId;\n    readonly stopActivity?: boolean;\n}',
   },
@@ -14225,6 +14603,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceCreateValue',
     declaration: 'export interface WorkspaceCreateValue {\n    readonly workspace: WorkspaceView;\n    readonly created: boolean;\n}',
+  },
+  {
+    name: 'WorkspaceDeleteArchivedSessionsRequest',
+    declaration: 'export interface WorkspaceDeleteArchivedSessionsRequest {\n    readonly sessionIds: readonly SessionId[];\n}',
+  },
+  {
+    name: 'WorkspaceDeleteArchivedSessionsValue',
+    declaration: 'export interface WorkspaceDeleteArchivedSessionsValue {\n    readonly deletedSessionIds: readonly SessionId[];\n    readonly archivedSessionIds: readonly SessionId[];\n}',
   },
   {
     name: 'WorkspaceDeleteRequest',
@@ -14324,7 +14710,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WorkspaceUnarchiveSessionRequest',
-    declaration: 'export interface WorkspaceUnarchiveSessionRequest {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface WorkspaceUnarchiveSessionRequest {\n    readonly sessionId: SessionId;\n    readonly targetWorkspaceId?: string;\n}',
   },
   {
     name: 'WorkspaceUnpinSessionRequest',

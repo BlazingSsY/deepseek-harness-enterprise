@@ -236,7 +236,7 @@ declare module '@deepseek-ai/cordis' {
      * @param request - the session about to be permanently deleted.
      * @mode parallel
      */
-    'workspace/session-evict'(request: SessionEvictionRequest): Promise<void> | void
+    'workspace/session-evict'(request: SessionActivityRequest): Promise<void> | void
   }
 }
 
@@ -639,7 +639,7 @@ export class WorkspaceRegistry extends Service {
       let events: readonly SessionEvent[] = []
       if (live !== undefined) {
         header = live.header
-        events = live.snapshotEvents()
+        events = await live.readEvents()
       } else {
         try {
           const snapshot = await this.ctx.sessionPersistence.stat(sessionId)

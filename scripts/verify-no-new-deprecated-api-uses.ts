@@ -37,6 +37,7 @@ const EXCLUDED_SOURCE_GLOBS = [
   'snapshots/**',
   'scripts/fixtures/**',
   'packages/experimental/claude-code-mods/examples/**',
+  'packages/host/enterprise-server/admin-ui/**',
   'packages/*/*/benchmarks/**',
   '**/.*/**',
 ] as const

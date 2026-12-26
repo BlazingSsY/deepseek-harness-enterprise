@@ -3,7 +3,7 @@
  * the aviation controlled-style canvas (LGN-01) with a right-floating light card.
  * The confidentiality banner (SEC-01) appears only on the main app after sign-in.
  */
-import { useId, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   EnterpriseAccountView, EnterpriseChangePasswordInput, EnterpriseCompanyOption, EnterpriseSignInAttemptId, EnterpriseSignInInput,
@@ -198,12 +198,12 @@ function CredentialsForm({ view, t, start, changePassword, retryStartupRefresh, 
     // The administrator signs in without a company: drop any earlier choice.
     if (next.trim() === ADMIN_USERNAME) setCompanyId('')
   }
-  const loadCompanies = (): void => {
+  const loadCompanies = useCallback((): void => {
     if (companies.length > 0 || loadingCompanies) return
     setLoadingCompanies(true)
     void refreshCompanies().catch(() => { /* The selector keeps its empty state; reopening retries. */ })
       .finally(() => { setLoadingCompanies(false) })
-  }
+  }, [companies.length, loadingCompanies, refreshCompanies])
   const [password, setPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')

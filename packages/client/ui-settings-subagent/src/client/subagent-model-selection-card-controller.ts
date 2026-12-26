@@ -357,7 +357,9 @@ export class SubagentModelSelectionCardController {
     const desired = allowedModelsLocked ? this.currentRoutes() : this.desiredRoutes()
     const desiredDefault = defaultModelLocked ? this.currentDefault() : this.desiredDefault()
     if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving
-      || (this.currentEnabled() === desiredEnabled && sameRoutes(this.currentRoutes(), desired) && sameDefault(this.currentDefault(), desiredDefault))
+      || (this.currentEnabled() === desiredEnabled
+        && sameRoutes(this.currentRoutes(), desired)
+        && sameDefault(this.currentDefault(), desiredDefault))
       || (desiredEnabled && desired.length === 0)) return
     if (this.draftRoutes !== undefined && snapshot.revision !== this.draftRevision) {
       this.conflicted = true

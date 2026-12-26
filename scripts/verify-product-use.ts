@@ -142,12 +142,16 @@ export function verifyProductUse(
       for (const target of Object.values(value)) if (typeof target === 'string') mount(target, path, reach)
     }
   }
+  const PREBUILT_VENDORED_PACKAGES = new Set(['@deepseek-ai/enterprise-style'])
+
   const reference = (specifier: string, from: string, reach: Reachability): void => {
     if (specifier.startsWith('cordis:')) return
     const normalized = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier
     const name = /^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? specifier
     const pkg = packages.get(name)
     if (pkg !== undefined) reach.packages.add(pkg.directory)
+    // Prebuilt vendored bundles ship compiled lib/ artifacts without a src/ tree.
+    if (PREBUILT_VENDORED_PACKAGES.has(name)) return
     // Typert Remote contributions contain generated descriptors and external codecs, with no workspace runtime imports.
     if (pkg?.generatedRemote && specifier === `${pkg.name}/remote`) return
     const target = resolveModule(normalized, from)

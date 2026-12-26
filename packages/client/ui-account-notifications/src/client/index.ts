@@ -28,8 +28,38 @@ type AccountNotificationsView = AccountNotificationBatch | null
 /** Narrow local view of the disabled public account Remote methods. */
 interface LegacyAccountRemote {
   getNotifications(client: unknown): Promise<{ ok: true; value: AccountNotificationsView } | { ok: false; error: unknown }>
-  getNotificationContent(id: AccountNotificationId, client: unknown): Promise<{ ok: true; value: AccountNotice } | { ok: false; error: unknown }>
-  reportNotificationEvent(id: AccountNotificationId, event: AccountNotificationEvent, client: unknown): Promise<{ ok: true; value: boolean } | { ok: false; error: unknown }>
+  getNotificationContent(
+    id: AccountNotificationId,
+    client: unknown,
+  ): Promise<{ ok: true; value: AccountNotice } | { ok: false; error: unknown }>
+  reportNotificationEvent(
+    id: AccountNotificationId,
+    event: AccountNotificationEvent,
+    client: unknown,
+  ): Promise<{ ok: true; value: boolean } | { ok: false; error: unknown }>
+}
+
+interface LegacyAccountContext {
+  on(event: 'account-ui/change', listener: (state: LegacyAccountUiState, reset: boolean) => void): () => void
+  on(event: 'account-ui/refresh', listener: () => void): () => void
+  accountUi: LegacyAccountUiService
+  remote: { account: LegacyAccountRemote }
+}
+
+interface LegacySlots {
+  inject(name: string, register: () => () => void): void
+  register(spec: Record<string, unknown>, component: unknown): () => void
+}
+
+function isLegacyAccountContext(value: object): value is LegacyAccountContext {
+  return 'on' in value && typeof value.on === 'function'
+    && 'accountUi' in value && typeof value.accountUi === 'object' && value.accountUi !== null
+    && 'remote' in value && typeof value.remote === 'object' && value.remote !== null
+}
+
+function isLegacySlots(value: object): value is LegacySlots {
+  return 'inject' in value && typeof value.inject === 'function'
+    && 'register' in value && typeof value.register === 'function'
 }
 
 /** Initial polling delay while the Host sends none; equals the Host schema default. */
@@ -43,12 +73,8 @@ export const inject = ['slots', 'locale', 'remote', 'remote.account', 'accountUi
  * @param config - Host-synced initial polling delay, read whenever a poll without a server-provided delay is scheduled.
  */
 export function apply(ctx: Context, config: SyncedConfig<AccountNotificationsConfig>): void {
-  const legacyCtx = ctx as unknown as {
-    on(event: 'account-ui/change', listener: (state: LegacyAccountUiState, reset: boolean) => void): () => void
-    on(event: 'account-ui/refresh', listener: () => void): () => void
-    accountUi: LegacyAccountUiService
-    remote: { account: LegacyAccountRemote }
-  }
+  if (!isLegacyAccountContext(ctx)) return
+  const legacyCtx = ctx
   ctx.effect(() => ctx.locale.register('account.notifications', { en, zh, ja, es, fr, de, ru, pt }), 'notifications: dictionaries')
   let snapshot: readonly AccountNotice[] = []
   const listeners = new Set<() => void>()
@@ -80,7 +106,7 @@ export function apply(ctx: Context, config: SyncedConfig<AccountNotificationsCon
   }
   ctx.effect(() => () => { controller.end() }, 'notifications: account lifetime')
   legacyCtx.on('account-ui/change', update)
-  legacyCtx.on('account-ui/refresh', () => controller.refresh())
+  legacyCtx.on('account-ui/refresh', () => { void controller.refresh() })
   ctx.on('locale/change', (state) => { void controller.setLocale(state.active) })
   update(legacyCtx.accountUi.getSnapshot(), true)
   const state = {
@@ -93,10 +119,9 @@ export function apply(ctx: Context, config: SyncedConfig<AccountNotificationsCon
     ctaClicked: (id) => { controller.ctaClicked(id) },
     dismiss: (id) => { controller.dismiss(id) },
   }
-  const slots = ctx.slots as unknown as {
-    inject(name: string, register: () => () => void): void
-    register(spec: Record<string, unknown>, component: unknown): () => void
-  }
+  const slotsValue: object = ctx.slots
+  if (!isLegacySlots(slotsValue)) return
+  const slots = slotsValue
   slots.inject('settings.launcher.notifications', () => slots.register({
     name: 'settings.launcher.notifications', locale: 'account.notifications',
     inject: () => injected,

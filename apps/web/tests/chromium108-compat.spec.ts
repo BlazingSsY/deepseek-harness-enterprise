@@ -149,7 +149,8 @@ function findUnprotectedModernColorDeclarations(
         colorMix: guard.colorMix || (isSupports && !isNegatedSupports && /color-mix\(/i.test(prelude)),
         lightDark: guard.lightDark || (isSupports && !isNegatedSupports && /light-dark\(/i.test(prelude)),
         anchor: guard.anchor || (isSupports && /anchor-name\s*:/i.test(prelude)),
-        subgridColumns: guard.subgridColumns || (isSupports && !isNegatedSupports && /grid-template-columns\s*:\s*subgrid\b/i.test(prelude)),
+        subgridColumns: guard.subgridColumns
+          || (isSupports && !isNegatedSupports && /grid-template-columns\s*:\s*subgrid\b/i.test(prelude)),
         subgridRows: guard.subgridRows || (isSupports && !isNegatedSupports && /grid-template-rows\s*:\s*subgrid\b/i.test(prelude)),
         nthOf: guard.nthOf || (isSupports && /selector\(:nth-(?:last-)?child\([^)]*\bof\b/i.test(prelude)),
       }
@@ -561,7 +562,11 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
           if (!/^client(?:\.[^.]+)?\.js$/.test(entry) || entry === 'client.node.js') continue
           const bundlePath = join(libDir, entry)
           const code = await readFile(bundlePath, 'utf8')
-          if (!/(?:color-mix|light-dark|anchor|anchor-size)\(|position-area\s*:|\bsubgrid\b|:nth-(?:last-)?child\([^)]*\bof\b/i.test(code)) continue
+          const modernPattern = new RegExp(
+            '(?:color-mix|light-dark|anchor|anchor-size)\\(|position-area\\s*:|\\bsubgrid\\b|:nth-(?:last-)?child\\([^)]*\\bof\\b',
+            'i',
+          )
+          if (!modernPattern.test(code)) continue
           checkedBundles.push(bundlePath)
           // Extract inlined plugin CSS string literals assigned to `const css = "..."`.
           for (const match of code.matchAll(/const css = ("(?:\\.|[^"\\])*");/g)) {

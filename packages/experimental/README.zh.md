@@ -58,6 +58,8 @@ kind: "package-group"
 | [`skill-badge`](skill-badge/README.zh.md) | powered-by-dsh 徽章技能 | — |
 | [`translator`](translator/README.zh.md) | 免登录 Google 与 Bing 文本翻译 | `ctx.translator` |
 | [`client-ui-cot-translation`](client-ui-cot-translation/README.zh.md) | 展开的思考内容翻译与原文控件 | `ctx.cotTranslation` |
+| [`client-ui-prompt-enhance`](client-ui-prompt-enhance/README.zh.md) | 将草稿一键改写为更清晰提示词的输入框控件 | — |
+| [`prompt-enhance-bundle`](prompt-enhance-bundle/README.zh.md) | 组合提示词增强功能的可开关组合包 | — |
 | [`cot-translation-bundle`](cot-translation-bundle/README.zh.md) | 默认禁用的思考内容翻译组合 | — |
 | [`speech-to-text`](speech-to-text/README.zh.md) | 具名语音识别 Provider | `ctx.speechToText` |
 | [`speech-to-text-sensevoice`](speech-to-text-sensevoice/README.zh.md) | 托管本地 SenseVoice 推理 | — |

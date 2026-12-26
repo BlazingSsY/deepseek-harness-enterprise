@@ -626,28 +626,28 @@ async function main(): Promise<void> {
   const sharedTextureDisabled = process.platform === 'linux' || isSoftwareRendering(app)
   const textures: DesktopSharedTextures = sharedTextureDisabled
     ? {
-        channel: {
-          attach: child => (message) => {
-            if (typeof message !== 'object' || message === null || !('type' in message)
-              || message.type !== 'shared-texture' || !('requestId' in message) || !Number.isSafeInteger(message.requestId)) {
-              return false
-            }
-            const req = 'request' in message && typeof message.request === 'object' && message.request !== null
-              ? message.request as { op?: unknown } : undefined
-            if (child.connected) {
-              const value = req?.op === 'adapter-luid'
-                ? null
-                : { supported: false, reason: 'disabled-on-linux-or-software-rendering', pid: process.pid }
-              child.send({ type: 'shared-texture', requestId: message.requestId, value })
-            }
-            return true
-          },
+      channel: {
+        attach: child => (message) => {
+          if (typeof message !== 'object' || message === null || !('type' in message)
+            || message.type !== 'shared-texture' || !('requestId' in message) || !Number.isSafeInteger(message.requestId)) {
+            return false
+          }
+          const req = 'request' in message && typeof message.request === 'object' && message.request !== null
+            ? message.request as { op?: unknown } : undefined
+          if (child.connected) {
+            const value = req?.op === 'adapter-luid'
+              ? null
+              : { supported: false, reason: 'disabled-on-linux-or-software-rendering', pid: process.pid }
+            child.send({ type: 'shared-texture', requestId: message.requestId, value })
+          }
+          return true
         },
-        reset: () => Promise.resolve(),
-        dispose: () => Promise.resolve(),
-        rendererImported: () => undefined,
-        rendererReleased: () => undefined,
-      }
+      },
+      reset: () => Promise.resolve(),
+      dispose: () => Promise.resolve(),
+      rendererImported: () => undefined,
+      rendererReleased: () => undefined,
+    }
     : createDesktopSharedTextures(app.getAppPath(), () => mainWindow)
   app.on('child-process-gone', (_event, details) => {
     // A new GPU process can composite on another adapter.
@@ -933,13 +933,17 @@ async function main(): Promise<void> {
     undefined,
     () => ({ configVersion, unlocked: channelState?.unlocked ?? false, bundledDshVersion: readBundledDshVersion() }),
   ) : undefined
+  const requireEnterpriseUpdater = (): EnterpriseDesktopUpdater => {
+    if (enterpriseUpdater === undefined) throw new Error('desktop updater: enterprise updater unavailable')
+    return enterpriseUpdater
+  }
   const updates: Pick<DesktopUpdateCoordinator, 'state' | 'revision' | 'check' | 'download' | 'install' | 'dispose'> = coordinator ?? {
-    get state() { return enterpriseUpdater!.state },
+    get state() { return requireEnterpriseUpdater().state },
     revision: 0,
-    check: manual => enterpriseUpdater!.check(manual),
-    download: version => enterpriseUpdater!.download(version),
-    install: version => enterpriseUpdater!.install(version),
-    dispose: () => { enterpriseUpdater!.dispose() },
+    check: manual => requireEnterpriseUpdater().check(manual),
+    download: version => requireEnterpriseUpdater().download(version),
+    install: version => requireEnterpriseUpdater().install(version),
+    dispose: () => { requireEnterpriseUpdater().dispose() },
   }
   prepareBeforeRestart = async () => {
     if (quitting) return false
@@ -1743,9 +1747,7 @@ async function main(): Promise<void> {
     if (backend.host === undefined || welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
     const state = await welcomeBackend.read()
     if (isQuitting() || backend.state.phase !== 'ready') return
-    if (state.themePreference === 'light' || state.themePreference === 'dark' || state.themePreference === 'system') {
-      nativeTheme.themeSource = state.themePreference
-    }
+    nativeTheme.themeSource = state.themePreference
     locale = resolveDesktopStartupLocale(state.localePreference, systemLanguages)
     writeDesktopLocaleCache(app.getPath('userData'), locale.id)
     documentLanguage = locale.id
@@ -1837,7 +1839,7 @@ async function main(): Promise<void> {
         () => mandatoryUI?.confirmationWindow ?? currentDialogWindow(),
         (event) => { console.info(`desktop policy authentication: ${event}`); updateJournal?.action(`policy-login-${event}`) })
     }
-    if ((process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux') || (process.arch !== 'x64' && process.arch !== 'arm64')) throw new Error('desktop policy: unsupported platform')
+    if (process.arch !== 'x64' && process.arch !== 'arm64') throw new Error('desktop policy: unsupported platform')
     let wasBlocking = false
     mandatoryPolicy = new DesktopMandatoryUpdatePolicy(policyConfig, {
       platform: process.platform, arch: process.arch,

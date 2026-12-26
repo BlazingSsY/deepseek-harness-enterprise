@@ -586,8 +586,16 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
               onChange={changeKey}
             />
             {credentialHint !== undefined
-              ? <p id={`${props.provider}-credential-hint`} className={styles[keyRemoval !== undefined || missingRefs ? 'notice' : detectedRef === undefined ? 'advancedHint' : 'savedNotice']}>{credentialHint}</p>
-              : customRouteDeclared && !protocolNeedsKeyHere && keyValue.length === 0 && detectedRef === undefined && props.credentialRequired !== true
+              ? (
+                <p
+                  id={`${props.provider}-credential-hint`}
+                  className={styles[keyRemoval !== undefined || missingRefs ? 'notice' : detectedRef === undefined ? 'advancedHint' : 'savedNotice']}
+                >
+                  {credentialHint}
+                </p>
+              )
+              : customRouteDeclared && !protocolNeedsKeyHere && keyValue.length === 0
+                && detectedRef === undefined && props.credentialRequired !== true
                 ? <p className={styles['advancedHint']}>{t('keyOptionalHint')}</p>
                 : null}
             {/* A key the protocol requires is a requirement still to meet, and a fault once a save was refused for it. */}

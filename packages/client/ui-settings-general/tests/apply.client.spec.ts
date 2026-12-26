@@ -359,12 +359,17 @@ describe('ui-settings-general apply', () => {
     const overlay = () => c.ctx.slots.entries('shell.overlay').find(row => row.options.id === 'host-release-change')
     expect(overlay()?.component).toBe(HostReleasePrompt)
     expect(overlay()?.locale).toBe(NS)
-    const face = overlay()!.inject!() as Record<string, unknown>
-    const { dismissRelease, reloadPage, hooks } = face
-    if (typeof dismissRelease !== 'function' || typeof reloadPage !== 'function' || typeof hooks !== 'object' || hooks === null) {
+    const face = overlay()!.inject!()
+    const isHostReleasePromptInjected = (value: object): value is HostReleasePromptInjected => {
+      if (!('dismissRelease' in value) || typeof value.dismissRelease !== 'function') return false
+      if (!('reloadPage' in value) || typeof value.reloadPage !== 'function') return false
+      if (!('hooks' in value) || typeof value.hooks !== 'object' || value.hooks === null) return false
+      return 'releaseChange' in value.hooks
+    }
+    if (!isHostReleasePromptInjected(face)) {
       throw new TypeError('host-release-change inject face is incomplete')
     }
-    const injected = { dismissRelease, reloadPage, hooks } as unknown as HostReleasePromptInjected
+    const injected = face
     expect(injected.hooks.releaseChange).toBe(c.ctx.modules.entries.releaseChange)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const release = { version: '2.0.0' }

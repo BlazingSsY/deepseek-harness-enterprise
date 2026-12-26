@@ -40,6 +40,7 @@ session 组让对话持久保存，恢复已发布的日志格式，并使已提
 | [`session-persistence-jsonl/`](session-persistence-jsonl/README.zh.md) | 随产品交付的后端：逐 Session 使用不可变规范 generation 文件名并排他发布后继；可选 Zstandard 压缩 | 注册到 `ctx.sessionPersistence` |
 | [`session-persistence-sqlite/`](session-persistence-sqlite/README.zh.md) | SQLite 后端：以每个会话事件一行存储，支持 SQL 查询、旧版 JSONL 导入与并发读写协调 | 注册到 `ctx.sessionPersistence` |
 | [`session-checkpoint-policy/`](session-checkpoint-policy/README.zh.md) | 让模型请求、顶层工具副作用与已完成步骤在下一步动作前持久化 | 包装 `ctx.llm` 与 `ctx.tools` |
+| [`session-audit-jsonl/`](session-audit-jsonl/README.zh.md) | 本地 JSONL 安全审计日志插件，记录身份、模型、shell、文件、审批、插件与策略事件 | — |
 | [`session-log-deepseek/`](session-log-deepseek/README.zh.md) | 把增量规范日志作为可选的官方 DeepSeek 请求元数据上传 | 贡献 `dsh_session_log` |
 
 ### 投影

@@ -13,6 +13,7 @@ Run `pnpm run gen-cli-help` to regenerate; run `pnpm run verify-cli-help` to che
 - [`dsh plugin`](#dsh-plugin)
 - [`dsh acp`](#dsh-acp)
 - [`dsh cua-mcp`](#dsh-cua-mcp)
+- [`dsh enterprise-server`](#dsh-enterprise-server)
 - [`dsh headless`](#dsh-headless)
 - [`dsh sdk`](#dsh-sdk)
 - [`dsh sdk-minimal`](#dsh-sdk-minimal)
@@ -116,6 +117,26 @@ Examples:
   dsh --profile cua-mcp                          serve one MCP client until it closes stdin
   DSH_CUA_CONSENT=allow dsh --profile cua-mcp    grant application access without a human
   DSH_CUA_WORKSPACE=/work dsh --profile cua-mcp  start programs in /work and let them write there
+
+```
+
+<a id="dsh-enterprise-server"></a>
+## `dsh enterprise-server`
+
+Invocations: `dsh enterprise-server --help`, `dsh --profile enterprise-server --help`
+
+```text
+Usage: dsh --profile enterprise-server [options]
+
+Serve the SQLite-backed enterprise server on its configured listener.
+
+Options:
+  -h, --help  show this help
+
+Examples:
+  dsh enterprise-server                        serve with environment-provided settings
+  DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=... dsh enterprise-server
+                                              first start initializes the enterprise database
 
 ```
 

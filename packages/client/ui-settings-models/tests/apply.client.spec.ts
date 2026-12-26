@@ -284,13 +284,13 @@ describe('pushed invalidations', () => {
       store: { getSnapshot: () => ({ status: 'ready' }) },
       load: () => { loads.push(1); return Promise.resolve() },
     }
-    refreshIfLoaded(controller as unknown as import('../src/client/store.ts').ModelsSettingsStore)
+    refreshIfLoaded(controller)
     expect(loads).toHaveLength(1)
     const idle = {
       store: { getSnapshot: () => ({ status: 'idle' }) },
       load: () => { loads.push(2); return Promise.resolve() },
     }
-    refreshIfLoaded(idle as unknown as import('../src/client/store.ts').ModelsSettingsStore)
+    refreshIfLoaded(idle)
     expect(loads).toHaveLength(1)
   })
 
@@ -359,10 +359,16 @@ describe('pushed invalidations', () => {
     await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({})).await()
     const entry = b.slots.entries('settings.section')
       .find(candidate => candidate.options.id === 'models')!
-    const injected = (
-      entry.inject as unknown as
-      () => import('../src/client/ModelsSection.tsx').ModelsSectionInjected
-    )()
+    const rawInjected: unknown = entry.inject?.()
+    const isModelsSectionInjected = (
+      value: unknown,
+    ): value is import('../src/client/ModelsSection.tsx').ModelsSectionInjected => (
+      typeof value === 'object' && value !== null && 'controller' in value && 'hooks' in value
+    )
+    if (!isModelsSectionInjected(rawInjected)) {
+      throw new TypeError('models section inject face is incomplete')
+    }
+    const injected = rawInjected
     await injected.controller.load()
     expect(injected.hooks.snapshot.getSnapshot().namespaces.get('llm-test')?.revision).toBe(1)
 

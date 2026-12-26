@@ -47,7 +47,7 @@ function groupCandidates(candidates: readonly SubagentModelCandidate[]) {
  * @returns the default model, model permission, and route choices inside the shared card.
  */
 export function SubagentModelSelectionFields(props: SubagentModelSelectionFieldsProps) {
-  const { t, state, selectDefault } = props
+  const { t, state, selectDefault, toggleEnabled } = props
   const defaultId = useId()
   const [open, setOpen] = useState(false)
   const disabled = !state.writable || state.saving
@@ -120,6 +120,9 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
     </>
   )
   const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const handleToggleEnabled = useCallback((): void => {
+    if (!enabledLocked) toggleEnabled()
+  }, [enabledLocked, toggleEnabled])
   const selectDefaultRoute = useCallback((key: string): void => {
     setOpen(false)
     if (key !== defaultKey) selectDefault(key === '' ? undefined : key)
@@ -162,7 +165,7 @@ export function SubagentModelSelectionFields(props: SubagentModelSelectionFields
             checked={state.enabled}
             label={t('subagentModelSelectionToggle')}
             disabled={!state.writable || state.saving || enabledLocked}
-            onChange={() => { if (!enabledLocked) props.toggleEnabled() }}
+            onChange={handleToggleEnabled}
           />
         </div>
         <p className={css.hint}>

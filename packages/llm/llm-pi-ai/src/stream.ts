@@ -247,6 +247,8 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number,
  * @param prefixDigest - request-context digest recorded for durable replay.
  * @param lastResponse - reads the last HTTP response pi-ai reported for this
  *   call when the stream ends in an error; see {@link mapStopReason}.
+ * @param providerFailure - optional callback returning a pre-normalized provider
+ *   failure for the terminal error chunk.
  * @returns the harness chunks, ending with `usage` then `finish`; throws
  *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event, or
  *   `INVALID_TOOL_ARGUMENTS` when completed tool arguments are invalid. Length-limited

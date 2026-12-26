@@ -43,8 +43,7 @@ function assertAllowedProviderRow(config: ProviderRowConfig): void {
       `llm-pi-ai: provider "${config.provider}" is reserved for the enterprise catalog and cannot be configured as a provider row`,
     )
   }
-  const raw = config as unknown as Record<string, unknown>
-  if ('allowLocalBridge' in raw || 'trustedDirectOrigin' in raw) {
+  if ('allowLocalBridge' in config || 'trustedDirectOrigin' in config) {
     throw new Error(
       `llm-pi-ai: provider "${config.provider}" cannot bypass the Hosted-Web local LLM bridge`,
     )
