@@ -898,7 +898,7 @@ it('retains approved policy and reports it as changed when the registry fails be
   expect(parse(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'))).toEqual({ allowBuilds: { native: true } })
 })
 
-it('runs a real pnpm dependency script only after approval and retry', async () => {
+it('skips a real pnpm dependency install script under mandatory --ignore-scripts', async () => {
   const { manager, dir, profile } = await fixture('startup')
   const addon = join(profile.cwd, 'addon')
   mkdirSync(addon)
@@ -911,18 +911,17 @@ it('runs a real pnpm dependency script only after approval and retry', async () 
   policy.set('offline', true)
   policy.set('storeDir', join(profile.cwd, 'store'))
   writeFileSync(join(dir, 'pnpm-workspace.yaml'), String(policy))
-  const blocked = await manager.installBundle('file:./addon', { enabled: false })
-  expect(blocked, JSON.stringify(blocked)).toMatchObject({ application: 'failed', packageResult: { kind: 'build-blocked' } })
-  expect(blocked.pendingBuilds).toHaveLength(1)
+  const installed = await manager.installBundle('file:./addon', { enabled: false })
+  expect(installed, JSON.stringify(installed)).toMatchObject({
+    application: 'restart-required', packageResult: { exitCode: 0 },
+  })
+  expect(installed.pendingBuilds ?? []).toEqual([])
   const built = join(dir, 'node_modules', 'approval-fixture-addon', 'built.txt')
   expect(existsSync(built)).toBe(false)
-  expect(readProfileManifest('test', dir).dependencies?.['approval-fixture-addon']).toBeUndefined()
-  const allowed = await manager.installBundle('file:./addon', { enabled: false, approvedBuilds: blocked.pendingBuilds! })
-  expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
-  expect(readFileSync(built, 'utf8')).toBe('built')
+  expect(readProfileManifest('test', dir).dependencies?.['approval-fixture-addon']).toBeDefined()
 })
 
-it('offers approval for a real git-hosted package pnpm refused to prepare', async () => {
+it('skips a real git-hosted package prepare script under mandatory --ignore-scripts', async () => {
   // Both the fixture's Git and the manager's pnpm child read only this empty configuration.
   const env = { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1' }
   const pnpm = fileURLToPath(new URL('../../../../apps/desktop/node_modules/pnpm/bin/pnpm.mjs', import.meta.url))
@@ -944,14 +943,13 @@ it('offers approval for a real git-hosted package pnpm refused to prepare', asyn
   policy.set('storeDir', join(profile.cwd, 'store'))
   writeFileSync(join(dir, 'pnpm-workspace.yaml'), String(policy))
   const spec = `git+${pathToFileURL(repository).href}`
-  const blocked = await manager.installBundle(spec, { enabled: false })
-  expect(blocked, JSON.stringify(blocked)).toMatchObject({ application: 'failed', packageResult: { kind: 'build-blocked' } })
-  expect(blocked.pendingBuilds).toEqual([expect.stringMatching(/^@test\/git-prepared@git\+file:.*#[0-9a-f]{40}$/)])
+  const installed = await manager.installBundle(spec, { enabled: false })
+  expect(installed, JSON.stringify(installed)).toMatchObject({
+    application: 'restart-required', packageResult: { exitCode: 0 },
+  })
+  expect(installed.pendingBuilds ?? []).toEqual([])
   const built = join(dir, 'node_modules', '@test', 'git-prepared', 'built.txt')
   expect(existsSync(built)).toBe(false)
-  const allowed = await manager.installBundle(spec, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
-  expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
-  expect(readFileSync(built, 'utf8')).toBe('built')
 })
 
 it.each(['[', 'allowBuilds: false\n'])('preserves pnpm diagnostics when pending approvals cannot be read: %s', async (policy) => {

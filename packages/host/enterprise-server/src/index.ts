@@ -22,6 +22,7 @@ import { hostedWebRoutes } from './http/hosted-web-routes.ts'
 import { localLlmTunnelUpgradeRoute } from './http/local-llm-tunnel-routes.ts'
 import { createClientNotificationsHandler } from './http/notification-routes.ts'
 import { createPortalStatic } from './http/portal-static.ts'
+import { pluginMarketRoutes } from './http/plugin-market-routes.ts'
 import { updateRoutes } from './http/update-routes.ts'
 import { AdminAuditRecorder, AuditLogService } from './services/audit-log-service.ts'
 import { AuthService } from './services/auth-service.ts'
@@ -32,6 +33,10 @@ import { ModelAdminService } from './services/model-admin-service.ts'
 import { NotificationAdminService } from './services/notification-service.ts'
 import { OrgAdminService } from './services/org-admin-service.ts'
 import { OverviewService } from './services/overview-service.ts'
+import {
+  PLUGIN_MARKET_MAX_CHUNK_BYTES, PLUGIN_MARKET_MAX_PACKAGE_BYTES, PLUGIN_MARKET_UPLOAD_TTL_MS,
+  PluginMarketService,
+} from './services/plugin-market-service.ts'
 import { ProxyService } from './services/proxy-service.ts'
 import {
   RELEASE_MAX_ARTIFACT_BYTES, RELEASE_MAX_CHUNK_BYTES, RELEASE_UPLOAD_TTL_MS, ReleaseService,
@@ -143,6 +148,25 @@ export interface Config extends EnterpriseDbConfig {
     /** Upload session lifetime in milliseconds. Default: 1 hour. */
     uploadTtlMs?: number
   }
+  /** Optional enterprise plugin market, built-in read-only npm registry, and standalone skills store. */
+  pluginMarket?: {
+    /** Mount `/npm/*`, `/plugin-market/*`, and `/admin/api/plugin-market/*`. Default: true. */
+    enabled?: boolean
+    /** Writable plugin market storage root. Defaults to `plugin-market` beside `dbPath`, or tmpdir for `:memory:`. */
+    dir?: string
+    /** Optional air-gapped seed directory overriding `DSH_PLUGIN_SEED_DIR`. */
+    seedDir?: string
+    /** Optional fallback public origin used for generated registry and download URLs. */
+    publicOrigin?: string
+    /** Supported DSH kernel versions for advisory compatibility hints. */
+    supportedKernels?: string[]
+    /** Maximum accepted compressed package size in bytes. Default: 512 MiB. */
+    maxPackageBytes?: number
+    /** Maximum accepted single upload chunk size in bytes. Default: 16 MiB. */
+    maxChunkBytes?: number
+    /** Upload session lifetime in milliseconds. Default: 1 hour. */
+    uploadTtlMs?: number
+  }
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }
@@ -185,6 +209,16 @@ export default class EnterpriseServer extends Service {
       maxArtifactBytes: z.natural().min(1).default(RELEASE_MAX_ARTIFACT_BYTES),
       maxChunkBytes: z.natural().min(1).default(RELEASE_MAX_CHUNK_BYTES),
       uploadTtlMs: z.natural().min(1).default(RELEASE_UPLOAD_TTL_MS),
+    }),
+    pluginMarket: z.object({
+      enabled: z.boolean().default(true),
+      dir: z.string().min(1),
+      seedDir: z.string().min(1),
+      publicOrigin: z.string().min(1),
+      supportedKernels: z.array(z.string().min(1)),
+      maxPackageBytes: z.natural().min(1).default(PLUGIN_MARKET_MAX_PACKAGE_BYTES),
+      maxChunkBytes: z.natural().min(1).default(PLUGIN_MARKET_MAX_CHUNK_BYTES),
+      uploadTtlMs: z.natural().min(1).default(PLUGIN_MARKET_UPLOAD_TTL_MS),
     }),
     clock: z.function(),
   })
@@ -321,6 +355,39 @@ export default class EnterpriseServer extends Service {
         })
         yield () => catalog.close()
         for (const route of downloadRoutes(catalog)) yield registerEnterpriseRoute(ctx, route)
+      }
+
+      if (config.pluginMarket?.enabled !== false) {
+        const pmConfig = config.pluginMarket ?? {}
+        const autoPmDir = pmConfig.dir === undefined && config.dbPath === ':memory:'
+        const pmDir = pmConfig.dir
+          ?? (autoPmDir
+            ? join(tmpdir(), 'dsh-enterprise-plugin-market-' + randomBytes(16).toString('hex'))
+            : join(dirname(resolve(config.dbPath)), 'plugin-market'))
+        await mkdir(pmDir, { recursive: true, mode: 0o700 })
+        if (autoPmDir) yield () => rm(pmDir, { recursive: true, force: true })
+        const resolvedPublicOrigin = pmConfig.publicOrigin ?? hostedWebConfig.gatewayBaseUrl
+        const pluginMarket = new PluginMarketService(db, {
+          dir: pmDir,
+          ...(pmConfig.seedDir === undefined ? {} : { seedDir: pmConfig.seedDir }),
+          ...(resolvedPublicOrigin === undefined ? {} : { publicOrigin: resolvedPublicOrigin }),
+          ...(pmConfig.supportedKernels === undefined ? {} : { supportedKernels: pmConfig.supportedKernels }),
+          maxPackageBytes: pmConfig.maxPackageBytes ?? PLUGIN_MARKET_MAX_PACKAGE_BYTES,
+          maxChunkBytes: pmConfig.maxChunkBytes ?? PLUGIN_MARKET_MAX_CHUNK_BYTES,
+          uploadTtlMs: pmConfig.uploadTtlMs ?? PLUGIN_MARKET_UPLOAD_TTL_MS,
+        }, now, ctx.logger)
+        await pluginMarket.syncSeedOnStartup()
+        for (const route of pluginMarketRoutes(auth, pluginMarket, config.maxJsonBodyBytes, audit, {
+          ...(resolvedPublicOrigin === undefined ? {} : { configuredPublicOrigin: resolvedPublicOrigin }),
+        })) {
+          yield registerEnterpriseRoute(ctx, route)
+        }
+        const uploadCleanupIntervalMs = Math.min(600_000, Math.max(1_000, config.cleanupIntervalMs))
+        yield ctx.interval(() => {
+          void pluginMarket.cleanupExpiredUploads().catch((error: unknown) => {
+            ctx.logger.warn('Plugin market upload cleanup failed', error)
+          })
+        }, uploadCleanupIntervalMs)
       }
 
       const adminStatic = await createAdminStatic(config.adminStaticDir ?? DEFAULT_ADMIN_STATIC_DIR)

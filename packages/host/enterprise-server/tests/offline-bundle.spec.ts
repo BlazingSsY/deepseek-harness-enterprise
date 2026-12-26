@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeAll, describe, expect, it, vi, type TestContext } from 'vitest'
 import { createTrustedProxyMatcher } from '../src/http/auth-routes.ts'
 interface BundleModule {
@@ -17,6 +18,22 @@ interface BundleModule {
     bundleDir: string,
     options?: { quarantineDir?: string; logger?: (message: string) => void },
   ) => string[]
+  assemblePluginSeed: (
+    bundleDir: string,
+    options?: {
+      pluginSeedDir?: string
+      pluginSeedSource?: string
+      allowEmptyPluginSeed?: boolean
+      logger?: (message: string) => void
+    },
+  ) => Promise<{
+    mode: string
+    outputDir: string
+    plugins: number
+    npmTarballs: number
+    skills: number
+    skillPackages: number
+  }>
 }
 
 interface HealthcheckDropDeps {
@@ -708,5 +725,394 @@ describe('offline container hardening assets', () => {
     expect(deployScript).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
     expect(readmeTmpl).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
     expect(dockerfile).not.toMatch(/node \/app\/register-client-key\.mjs[ \t]*$/mu)
+  })
+})
+
+interface SyntheticTarEntry {
+  readonly name: string
+  readonly content?: Buffer | string
+  readonly type?: 'file' | 'directory'
+}
+
+function buildSyntheticTarGz(entries: readonly SyntheticTarEntry[]): Buffer {
+  const chunks: Buffer[] = []
+  const mtimeOctal = '15000000000\0'
+  for (const entry of entries) {
+    const isDir = entry.type === 'directory'
+    const payload = isDir
+      ? Buffer.alloc(0)
+      : Buffer.isBuffer(entry.content)
+        ? entry.content
+        : Buffer.from(entry.content ?? '', 'utf8')
+    const header = Buffer.alloc(512)
+    Buffer.from(entry.name, 'utf8').copy(header, 0)
+    header.write(isDir ? '0000755\0' : '0000644\0', 100, 8, 'ascii')
+    header.write('0000000\0', 108, 8, 'ascii')
+    header.write('0000000\0', 116, 8, 'ascii')
+    header.write(payload.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii')
+    header.write(mtimeOctal, 136, 12, 'ascii')
+    header.fill(0x20, 148, 156)
+    header.write(isDir ? '5' : '0', 156, 1, 'ascii')
+    header.write('ustar\0', 257, 6, 'ascii')
+    header.write('00', 263, 2, 'ascii')
+    let sum = 0
+    for (let i = 0; i < 512; i += 1) sum += header[i] as number
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+    chunks.push(header)
+    if (payload.length > 0) {
+      chunks.push(payload)
+      const remainder = payload.length % 512
+      if (remainder !== 0) chunks.push(Buffer.alloc(512 - remainder))
+    }
+  }
+  chunks.push(Buffer.alloc(1024))
+  return gzipSync(Buffer.concat(chunks))
+}
+
+function sha256Buffer(buffer: Buffer): string {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
+function collectSymlinks(rootDir: string, prefix = ''): string[] {
+  const found: string[] = []
+  for (const entry of readdirSync(join(rootDir, prefix))) {
+    const rel = prefix === '' ? entry : `${prefix}/${entry}`
+    const info = lstatSync(join(rootDir, rel))
+    if (info.isSymbolicLink()) found.push(rel)
+    else if (info.isDirectory()) found.push(...collectSymlinks(rootDir, rel))
+  }
+  return found
+}
+
+function createSyntheticWarehouse(parent: string): {
+  warehouseDir: string
+  skillSha: string
+  pluginTarName: string
+  depTarName: string
+} {
+  const warehouseDir = join(parent, 'warehouse')
+  mkdirSync(join(warehouseDir, 'market'), { recursive: true })
+  mkdirSync(join(warehouseDir, 'seed'), { recursive: true })
+  mkdirSync(join(warehouseDir, 'skills', 'packages'), { recursive: true })
+
+  const depTgz = buildSyntheticTarGz([
+    {
+      name: 'package/package.json',
+      content: JSON.stringify({ name: 'tiny-dep', version: '1.0.0', main: 'index.js' }),
+    },
+    { name: 'package/index.js', content: 'export const ok = true\n' },
+  ])
+  const pluginTgz = buildSyntheticTarGz([
+    {
+      name: 'package/package.json',
+      content: JSON.stringify({
+        name: '@intranet/seed-demo',
+        version: '1.0.0',
+        description: 'Seed demo plugin',
+        main: 'index.js',
+        dependencies: { 'tiny-dep': '1.0.0' },
+        engines: { dsh: '>=0.2.1' },
+      }),
+    },
+    { name: 'package/index.js', content: "export { ok } from 'tiny-dep'\n" },
+  ])
+  const depTarName = 'tiny-dep-1.0.0.tgz'
+  const pluginTarName = 'seed-demo-1.0.0.tgz'
+  const registryStorageTar = buildSyntheticTarGz([
+    { name: `storage/tiny-dep/${depTarName}`, content: depTgz },
+    { name: `storage/@intranet/seed-demo/${pluginTarName}`, content: pluginTgz },
+  ])
+  writeFileSync(join(warehouseDir, 'seed', 'registry-storage.tar.gz'), registryStorageTar)
+
+  const skillArchive = buildSyntheticTarGz([
+    { name: 'office-helper', type: 'directory' },
+    {
+      name: 'office-helper/SKILL.md',
+      content: '---\nname: office-helper\ntitle: 公文助手\nversion: 1.0.0\ncategory: office\ndescription: 离线公文模板助手\n---\n\n# 公文助手\n',
+    },
+  ])
+  const skillSha = sha256Buffer(skillArchive)
+  writeFileSync(join(warehouseDir, 'skills', 'packages', `${skillSha}.tar.gz`), skillArchive)
+
+  writeFileSync(
+    join(warehouseDir, 'market', 'index.template.json'),
+    JSON.stringify({
+      format: 1,
+      plugins: [
+        {
+          name: '@intranet/seed-demo',
+          title: { zh: '演示插件', en: 'Demo Plugin' },
+          description: { zh: '离线种子演示插件', en: 'Offline seed demo plugin' },
+          metadata: { category: 'tools', labels: ['recommended'], keywords: ['demo'] },
+          versions: [{ version: '1.0.0', publishTimestamp: 1_763_600_000 }],
+        },
+      ],
+    }, null, 2) + '\n',
+    'utf8',
+  )
+  writeFileSync(
+    join(warehouseDir, 'market', 'skills.json'),
+    JSON.stringify({
+      schema: 1,
+      skills: [
+        {
+          name: 'office-helper',
+          title: { zh: '公文助手', en: 'Office Helper' },
+          description: { zh: '离线公文模板助手', en: 'Offline doc helper' },
+          category: 'office',
+          tags: ['office'],
+          recommended: true,
+          versions: [
+            {
+              version: '1.0.0',
+              sha256: skillSha,
+              bytes: skillArchive.length,
+              warehouse: { architectures: ['amd64'], runtimeCondition: 'local', requirements: '' },
+            },
+          ],
+        },
+      ],
+    }, null, 2) + '\n',
+    'utf8',
+  )
+
+  return { warehouseDir, skillSha, pluginTarName, depTarName }
+}
+
+describe('offline plugin market bundle and proxy assets', () => {
+  it('nginx exposes unbuffered /npm/, /plugin-market/, and /admin/api/plugin-market/uploads/ blocks', () => {
+    const nginx = readFileSync(join(deployDir, 'nginx-harness.jz.conf'), 'utf8')
+    const block = (locationExpr: string): string => {
+      const start = nginx.indexOf(`location ${locationExpr} {`)
+      expect(start, `missing location ${locationExpr}`).toBeGreaterThanOrEqual(0)
+      const end = nginx.indexOf('\n    }', start)
+      expect(end, `unclosed location ${locationExpr}`).toBeGreaterThan(start)
+      return nginx.slice(start, end)
+    }
+
+    const npmBlock = block('^~ /npm/')
+    const marketBlock = block('^~ /plugin-market/')
+    const uploadsBlock = block('^~ /admin/api/plugin-market/uploads/')
+
+    for (const [name, content] of [
+      ['/npm/', npmBlock],
+      ['/plugin-market/', marketBlock],
+      ['/admin/api/plugin-market/uploads/', uploadsBlock],
+    ] as const) {
+      expect(content, name).toContain('proxy_buffering off;')
+      expect(content, name).toContain('gzip off;')
+    }
+
+    for (const [name, content] of [
+      ['/npm/', npmBlock],
+      ['/plugin-market/', marketBlock],
+    ] as const) {
+      expect(content, name).toContain('limit_except GET HEAD { deny all; }')
+      expect(content, name).toContain('proxy_set_header Range $http_range;')
+      expect(content, name).toContain('proxy_set_header If-Range $http_if_range;')
+    }
+
+    expect(uploadsBlock).toContain('client_max_body_size 32m;')
+  })
+
+  it('docker-compose mounts plugin-seed read-only, sets DSH_PLUGIN_SEED_DIR, omits Verdaccio, and exposes only 443', () => {
+    const compose = readFileSync(join(deployDir, 'docker-compose.yml'), 'utf8')
+    expect(compose).toContain('./plugin-seed:/var/lib/dsh-enterprise/plugin-seed:ro')
+    expect(compose).toContain('DSH_PLUGIN_SEED_DIR')
+    expect(compose.toLowerCase()).not.toContain('verdaccio')
+
+    const activeLines = compose
+      .split('\n')
+      .filter(line => !line.trimStart().startsWith('#'))
+    const publishedPorts: string[] = []
+    let inPorts = false
+    let portsIndent = 0
+    for (const line of activeLines) {
+      const match = /^(\s*)ports:\s*$/u.exec(line)
+      if (match !== null) {
+        inPorts = true
+        portsIndent = (match[1] ?? '').length
+        continue
+      }
+      if (!inPorts) continue
+      if (line.trim() === '') continue
+      const indent = line.length - line.trimStart().length
+      if (indent <= portsIndent) {
+        inPorts = false
+        continue
+      }
+      publishedPorts.push(line.trim())
+    }
+    expect(publishedPorts).toEqual(['- "443:443"'])
+  })
+
+  it('load-and-deploy covers plugin-seed verification and uses LF line endings', (ctx: TestContext) => {
+    const script = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    expect(script).not.toContain('\r')
+    expect(script).toContain('plugin-seed')
+    expect(script).toContain('./plugin-seed/SEED_MANIFEST.json')
+    expect(script).toContain('-path "$DEPLOY_DIR/data"')
+    expect(script).toContain('-path "$DEPLOY_DIR/downloads"')
+    expect(script).not.toContain('-path "$DEPLOY_DIR/plugin-seed"')
+
+    const shell = detectRejectShell()
+    if (shell === undefined) {
+      ctx.skip()
+      return
+    }
+    const start = script.indexOf('reject_forbidden_ca_keys() {')
+    const end = script.indexOf('\n}\n', start)
+    const functionSource = script.slice(start, end + 3)
+    const normalizeStart = script.indexOf('DEPLOY_DIR="${DEPLOY_DIR%/}"')
+    const normalizeEnd = script.indexOf('\ncd "$DEPLOY_DIR"', normalizeStart)
+    const normalizeSource = script.slice(normalizeStart, normalizeEnd)
+
+    const runReject = (root: string) => spawnSync(shell, ['-c', [
+      'set -euo pipefail',
+      'DEPLOY_DIR="${PWD}"',
+      normalizeSource,
+      'die() { printf "[load-and-deploy] ERROR: %s\n" "$*" >&2; exit 1; }',
+      functionSource,
+      'reject_forbidden_ca_keys',
+    ].join('\n')], { cwd: root, encoding: 'utf8' })
+
+    const withSeedKey = makeTempParent()
+    mkdirSync(join(withSeedKey, 'plugin-seed'), { recursive: true })
+    writeFileSync(join(withSeedKey, 'plugin-seed', 'ca.key'), 'FORBIDDEN\n')
+    const keyResult = runReject(withSeedKey)
+    expect(keyResult.status).not.toBe(0)
+    expect(keyResult.stderr).toContain('plugin-seed/ca.key')
+
+    const withSeedLink = makeTempParent()
+    mkdirSync(join(withSeedLink, 'plugin-seed'), { recursive: true })
+    mkdirSync(join(withSeedLink, 'outside'), { recursive: true })
+    createDirectoryLink(join(withSeedLink, 'outside'), join(withSeedLink, 'plugin-seed', 'linked'))
+    const linkResult = runReject(withSeedLink)
+    expect(linkResult.status).not.toBe(0)
+    expect(linkResult.stderr).toContain('symbolic link')
+  })
+
+  it('build-offline-bundle checksums plugin-seed files and rejects symlinks and CA private keys inside plugin-seed', async () => {
+    const parent = makeTempParent()
+    const bundleDir = join(parent, 'bundle-with-seed')
+    mkdirSync(join(bundleDir, 'plugin-seed', 'npm', 'tiny-dep'), { recursive: true })
+    mkdirSync(join(bundleDir, 'plugin-seed', 'skills', 'packages'), { recursive: true })
+    writeFileSync(join(bundleDir, 'ca.pem'), 'PUBLIC CA\n')
+    writeFileSync(join(bundleDir, 'plugin-seed', 'SEED_MANIFEST.json'), '{"schema":1}\n')
+    writeFileSync(join(bundleDir, 'plugin-seed', 'index.template.json'), '{"format":1,"plugins":[]}\n')
+    writeFileSync(join(bundleDir, 'plugin-seed', 'skills.json'), '{"schema":1,"skills":[]}\n')
+    writeFileSync(join(bundleDir, 'plugin-seed', 'npm', 'tiny-dep', 'tiny-dep-1.0.0.tgz'), 'tgz-bytes')
+    const fakeSkill = `${'a'.repeat(64)}.tar.gz`
+    writeFileSync(join(bundleDir, 'plugin-seed', 'skills', 'packages', fakeSkill), 'skill-bytes')
+
+    const files = bundleModule.sanitizeAndWriteBundleChecksums(bundleDir)
+    const checksums = readFileSync(join(bundleDir, 'SHA256SUMS.txt'), 'utf8')
+    const expectedEntries = [
+      'plugin-seed/SEED_MANIFEST.json',
+      'plugin-seed/index.template.json',
+      'plugin-seed/skills.json',
+      'plugin-seed/npm/tiny-dep/tiny-dep-1.0.0.tgz',
+      `plugin-seed/skills/packages/${fakeSkill}`,
+    ]
+    for (const rel of expectedEntries) {
+      expect(files, rel).toContain(rel)
+      const digest = sha256Buffer(readFileSync(join(bundleDir, ...rel.split('/'))))
+      expect(checksums, rel).toContain(`${digest}  ${rel}`)
+    }
+
+    // Reject symlink inside plugin-seed/ during checksum generation.
+    const symlinkBundle = join(parent, 'bundle-seed-symlink')
+    mkdirSync(join(symlinkBundle, 'plugin-seed'), { recursive: true })
+    mkdirSync(join(parent, 'ext-target'), { recursive: true })
+    createDirectoryLink(join(parent, 'ext-target'), join(symlinkBundle, 'plugin-seed', 'bad-link'))
+    expect(() => bundleModule.sanitizeAndWriteBundleChecksums(symlinkBundle)).toThrow(/symbolic link/u)
+
+    // Quarantine CA private key inside plugin-seed/ and refuse it in assemblePluginSeed.
+    const caKeyBundle = join(parent, 'bundle-seed-cakey')
+    const caKeySeed = join(parent, 'seed-with-cakey')
+    mkdirSync(join(caKeyBundle, 'plugin-seed'), { recursive: true })
+    mkdirSync(caKeySeed, { recursive: true })
+    writeFileSync(join(caKeyBundle, 'plugin-seed', 'ca.key'), 'CA PRIVATE\n')
+    writeFileSync(join(caKeySeed, 'ca.key'), 'CA PRIVATE\n')
+    const quarantinedFiles = bundleModule.sanitizeAndWriteBundleChecksums(caKeyBundle, {
+      quarantineDir: join(parent, 'quarantine-seed'),
+    })
+    expect(quarantinedFiles).not.toContain('plugin-seed/ca.key')
+    expect(existsSync(join(caKeyBundle, 'plugin-seed', 'ca.key'))).toBe(false)
+    await expect(
+      bundleModule.assemblePluginSeed(join(parent, 'bundle-target'), { pluginSeedDir: caKeySeed }),
+    ).rejects.toThrow(/forbidden CA private key/iu)
+
+    const symlinkSeed = join(parent, 'seed-with-symlink')
+    mkdirSync(symlinkSeed, { recursive: true })
+    createDirectoryLink(join(parent, 'ext-target'), join(symlinkSeed, 'evil-link'))
+    await expect(
+      bundleModule.assemblePluginSeed(join(parent, 'bundle-target-link'), { pluginSeedDir: symlinkSeed }),
+    ).rejects.toThrow(/symbolic link/iu)
+  })
+
+  it('prepare-plugin-seed assembles a synthetic warehouse directory and passes --verify-only with zero symlinks', () => {
+    const parent = makeTempParent()
+    const { warehouseDir, skillSha, pluginTarName, depTarName } = createSyntheticWarehouse(parent)
+    const outputDir = join(parent, 'plugin-seed-out')
+    const prepareScript = join(deployDir, 'prepare-plugin-seed.mjs')
+
+    const buildRun = spawnSync(
+      process.execPath,
+      [prepareScript, '--output', outputDir, '--warehouse-dir', warehouseDir],
+      { encoding: 'utf8' },
+    )
+    expect(buildRun.status, buildRun.stderr + '\n' + buildRun.stdout).toBe(0)
+
+    expect(existsSync(join(outputDir, 'SEED_MANIFEST.json'))).toBe(true)
+    expect(existsSync(join(outputDir, 'index.template.json'))).toBe(true)
+    expect(existsSync(join(outputDir, 'skills.json'))).toBe(true)
+    expect(existsSync(join(outputDir, 'npm', 'tiny-dep', depTarName))).toBe(true)
+    expect(existsSync(join(outputDir, 'npm', '@intranet', 'seed-demo', pluginTarName))).toBe(true)
+    expect(existsSync(join(outputDir, 'skills', 'packages', `${skillSha}.tar.gz`))).toBe(true)
+    expect(collectSymlinks(outputDir)).toEqual([])
+
+    const manifest = JSON.parse(readFileSync(join(outputDir, 'SEED_MANIFEST.json'), 'utf8')) as {
+      schema: number
+      counts: { plugins: number; npmTarballs: number; skills: number; skillPackages: number }
+    }
+    expect(manifest.schema).toBe(1)
+    expect(manifest.counts).toMatchObject({
+      plugins: 1,
+      npmTarballs: 2,
+      skills: 1,
+      skillPackages: 1,
+    })
+
+    const verifyRun = spawnSync(
+      process.execPath,
+      [prepareScript, '--output', outputDir, '--verify-only'],
+      { encoding: 'utf8' },
+    )
+    expect(verifyRun.status, verifyRun.stderr + '\n' + verifyRun.stdout).toBe(0)
+    expect(verifyRun.stdout).toContain('verified plugin-seed OK')
+  })
+
+  it('docker-entrypoint skips plugin-seed alongside downloads in migrateStateOwnership', () => {
+    const parent = makeTempParent()
+    const dataDir = join(parent, 'data')
+    mkdirSync(join(dataDir, 'downloads'), { recursive: true })
+    mkdirSync(join(dataDir, 'plugin-seed', 'npm'), { recursive: true })
+    writeFileSync(join(dataDir, 'downloads', 'client.deb'), 'deb')
+    writeFileSync(join(dataDir, 'plugin-seed', 'npm', 'dep.tgz'), 'tgz')
+    writeFileSync(join(dataDir, 'real.txt'), 'real')
+
+    const chownCalls: string[] = []
+    const spyOps: EntrypointFsOps = {
+      lstatSync: path => lstatSync(path),
+      chownSync: (path) => { chownCalls.push(path) },
+      chmodSync: () => {},
+      readdirSync: path => readdirSync(path),
+    }
+
+    entrypointModule.migrateStateOwnership(dataDir, join(dataDir, 'missing.sqlite'), 1000, 1000, spyOps)
+    expect(chownCalls).toContain(join(dataDir, 'real.txt'))
+    expect(chownCalls.some(p => p.includes('downloads'))).toBe(false)
+    expect(chownCalls.some(p => p.includes('plugin-seed'))).toBe(false)
   })
 })

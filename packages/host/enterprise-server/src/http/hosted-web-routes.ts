@@ -375,6 +375,7 @@ export interface HostedWebRouteBundle {
  * @param maxJsonBodyBytes Maximum allowed JSON request body size in bytes.
  * @param clock Monotonic or wall-clock timestamp provider in milliseconds.
  * @param logger Optional structured logger for hosted web routing diagnostics.
+ * @param trustedProxies Optional matcher identifying trusted reverse proxy addresses for origin checks.
  * @returns HTTP routes and WebSocket upgrade handler bundle for `/app`.
  */
 export function hostedWebRoutes(

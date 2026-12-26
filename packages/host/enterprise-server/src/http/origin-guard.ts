@@ -31,7 +31,15 @@ function shouldTrustForwardedHeaders(options?: OriginGuardOptions): boolean {
   return matcher.isTrusted(options.remoteAddress)
 }
 
-function deriveRequestOrigin(
+/**
+ * Derive the public origin (`scheme://host[:port]`) of an incoming HTTP request.
+ * Forwarded host/proto headers are only honored when `trustForwardedHeaders` is true.
+ * @param headers - Incoming HTTP request headers.
+ * @param encryptedSocket - Whether the client connection itself is TLS encrypted.
+ * @param trustForwardedHeaders - Whether `x-forwarded-host` / `x-forwarded-proto` may be trusted.
+ * @returns The derived origin string, or undefined when headers are absent or invalid.
+ */
+export function deriveRequestOrigin(
   headers: IncomingHttpHeaders,
   encryptedSocket: boolean,
   trustForwardedHeaders: boolean,

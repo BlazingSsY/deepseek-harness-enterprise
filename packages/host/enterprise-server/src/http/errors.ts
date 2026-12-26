@@ -39,7 +39,19 @@ const ERRORS = {
   payload_too_large: { status: 413, message: '上传文件或分片超过大小限制' },
   too_many_requests: { status: 429, message: '请求过于频繁，请稍后重试' },
   cross_origin_api_key_required: { status: 400, message: '上游网关地址已跨源变更，请重新输入新 API Key 或勾选清空原密钥' },
+  missing_dependencies: { status: 422, message: '缺少必需的依赖包，请先上传对应依赖后再提交' },
+  unsafe_archive: { status: 400, message: '归档包含不安全路径、链接、重复条目或禁止的生命周期脚本' },
+  invalid_archive: { status: 400, message: '归档格式无效或清单校验失败' },
+  plugin_version_conflict: { status: 409, message: '该版本的归档已存在且校验和不一致，不允许覆盖' },
 } as const
+
+/** Dependency requirement reported when a plugin upload lacks required npm packages. */
+export interface MissingDependencyDetail {
+  /** Missing npm package name. */
+  readonly name: string
+  /** Required SemVer range declared by the plugin. */
+  readonly range: string
+}
 
 /** Stable error code carried on the enterprise HTTP wire. */
 export type EnterpriseErrorCode = keyof typeof ERRORS
@@ -50,6 +62,12 @@ export interface EnterpriseErrorDetails {
   readonly field?: string
   /** Whole seconds of lock or rate-limit time remaining for account_locked and too_many_requests. */
   readonly retryAfterSeconds?: number
+  /** Missing external dependencies reported for `missing_dependencies`. */
+  readonly missingDependencies?: readonly MissingDependencyDetail[]
+  /** Blocked lifecycle script names reported for `unsafe_archive`. */
+  readonly lifecycleScripts?: readonly string[]
+  /** Safe human-readable reason appended for archive validation errors. */
+  readonly reason?: string
   /** Internal cause retained by the caller and excluded from the response. */
   readonly cause?: unknown
 }
@@ -61,6 +79,8 @@ export interface EnterpriseErrorBody {
     message: string
     field?: string
     retryAfterSeconds?: number
+    missingDependencies?: MissingDependencyDetail[]
+    lifecycleScripts?: string[]
   }
 }
 
@@ -72,9 +92,18 @@ export interface EnterpriseErrorBody {
  */
 export function serializeEnterpriseError(code: EnterpriseErrorCode, details: EnterpriseErrorDetails = {}): Response {
   const { status, message } = ERRORS[code]
-  const body: EnterpriseErrorBody = { error: { code, message } }
+  const finalMessage = (code === 'unsafe_archive' || code === 'invalid_archive') && details.reason !== undefined && details.reason !== ''
+    ? details.reason
+    : message
+  const body: EnterpriseErrorBody = { error: { code, message: finalMessage } }
   if (code === 'invalid_request' && details.field !== undefined) {
     body.error.field = details.field
+  }
+  if (code === 'missing_dependencies' && details.missingDependencies !== undefined && details.missingDependencies.length > 0) {
+    body.error.missingDependencies = details.missingDependencies.map(dep => ({ name: dep.name, range: dep.range }))
+  }
+  if (code === 'unsafe_archive' && details.lifecycleScripts !== undefined && details.lifecycleScripts.length > 0) {
+    body.error.lifecycleScripts = [...details.lifecycleScripts]
   }
   const retryAfterSeconds = details.retryAfterSeconds
   if ((code === 'account_locked' || code === 'too_many_requests') && retryAfterSeconds !== undefined

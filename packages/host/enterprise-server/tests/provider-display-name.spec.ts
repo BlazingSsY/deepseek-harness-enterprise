@@ -147,7 +147,7 @@ describe('dynamic provider display name', () => {
     const legacy = await createV5Fixture()
     {
       using db = await openEnterpriseDb({ dbPath: legacy, bootstrapAdminUsername: 'admin' })
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
       expect(db.prepare("SELECT value FROM settings WHERE key = 'provider_display_name'").get()).toBeUndefined()
       expect(readSecuritySettings(db).providerDisplayName).toBe(DEFAULT_PROVIDER_DISPLAY_NAME)
       expect(readProviderDisplayName(db)).toBe(DEFAULT_PROVIDER_DISPLAY_NAME)

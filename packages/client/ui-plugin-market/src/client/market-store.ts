@@ -1,5 +1,5 @@
 /** Discover state: configured index sources, the selected index's query and loaded results, and source editing. */
-import { NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
+import { NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { LocalizedText } from '@deepseek-ai/dsh-package-manifest'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -66,6 +66,25 @@ export interface DetailRequest {
   readonly version: string
   /** Whether the version is an npm package; the Host reads those of the public registries from the npm file CDNs. */
   readonly npm: boolean
+  /** npm registry URL declared for the version; private registries skip public CDN probing. */
+  readonly registry?: string
+}
+
+/** Options controlling {@link DiscoverController} behavior. */
+export interface DiscoverControllerOptions {
+  /** When `false`, skips `remote.pluginRegistryProbe.fastest()` calls entirely. */
+  readonly registryProbeEnabled?: boolean
+}
+
+const PUBLIC_REGISTRY_HOSTS = new Set([
+  new URL(OFFICIAL_NPM_REGISTRY).host,
+  new URL(NPMMIRROR_REGISTRY).host,
+])
+
+function isPublicRegistry(registry?: string): boolean {
+  if (registry === undefined) return true
+  if (!URL.canParse(registry)) return false
+  return PUBLIC_REGISTRY_HOSTS.has(new URL(registry).host)
 }
 
 /** Why a detail read failed: the Host's `plugin-market/detail-unavailable` reason, or `other` for any other failure. */
@@ -188,8 +207,13 @@ export class DiscoverController {
   /**
    * @param ctx - the plugin context whose `remote.pluginMarket` namespace answers.
    * @param base - the application base URL that Host routes resolve against.
+   * @param options - optional behavior overrides, such as disabling public registry probing.
    */
-  constructor(private readonly ctx: ClientContext, private readonly base: () => string) {}
+  constructor(
+    private readonly ctx: ClientContext,
+    private readonly base: () => string,
+    private readonly options: DiscoverControllerOptions = {},
+  ) {}
 
   /** Stop publishing late settlements. */
   dispose(): void {
@@ -276,10 +300,13 @@ export class DiscoverController {
     // The remote is captured before any wait: the plugin's context may be disposed while the comparison runs.
     const { remote } = this.ctx
     const current = (): boolean => !this.disposed && this.detailReads.get(key) === read
-    // Only an npm version waits for the registry comparison; a Git version is read at once.
-    // npmmirror is asked first where its registry answered the Host's comparison fastest.
+    // Only a public npm version waits for the registry comparison when probing is enabled;
+    // private registries and disabled probing skip the probe and read details directly.
     let npmFileSources: 'npmmirror'[] = []
-    if (request.npm) {
+    const shouldProbe = this.options.registryProbeEnabled !== false
+      && request.npm
+      && isPublicRegistry(request.registry)
+    if (shouldProbe) {
       const fastest = await remote.pluginRegistryProbe.fastest()
       // A retry or reset started while the comparison ran settles the key instead.
       if (!current()) return

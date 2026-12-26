@@ -118,12 +118,14 @@ const DEFAULT_FS_OPS = { lstatSync, chownSync, chmodSync, readdirSync }
 
 export function migrateStateOwnership(dataDir, dbPath, uid, gid, ops = DEFAULT_FS_OPS) {
   const downloadsDir = join(dataDir, 'downloads')
+  const pluginSeedDir = join(dataDir, 'plugin-seed')
   const rootInfo = ops.lstatSync(dataDir)
   if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
     throw new Error(`${dataDir} is not a real directory; symlinked state paths are rejected`)
   }
   const walk = (target) => {
     if (target === downloadsDir || target.startsWith(downloadsDir + sep)) return
+    if (target === pluginSeedDir || target.startsWith(pluginSeedDir + sep)) return
     let info
     try {
       info = ops.lstatSync(target)

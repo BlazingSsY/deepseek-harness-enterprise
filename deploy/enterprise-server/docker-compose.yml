@@ -40,11 +40,16 @@ services:
       # modifying enterprise-server.env so SHA256SUMS.txt stays valid.
       # Override via host environment or .env if needed.
       DSH_HOSTED_WEB_GATEWAY_URL: "${DSH_HOSTED_WEB_GATEWAY_URL:-https://harness.jz}"
+      # Read-only plugin market seed directory imported idempotently on startup
+      # without overwriting administrator publish/unpublish states.
+      DSH_PLUGIN_SEED_DIR: "${DSH_PLUGIN_SEED_DIR:-/var/lib/dsh-enterprise/plugin-seed}"
     volumes:
       # SQLite database + Harness home survive upgrades on this bind mount.
       - ./data:/var/lib/dsh-enterprise
       # Client installers published by ops; read-only and hot-swappable without restart.
       - ./downloads:/var/lib/dsh-enterprise/downloads:ro
+      # Offline plugin market seed bundle (plugins, npm tarballs, standalone skills); read-only.
+      - ./plugin-seed:/var/lib/dsh-enterprise/plugin-seed:ro
       # Native TLS on the container listener (the enterprise server rejects
       # plain HTTP on non-loopback binds); nginx verifies this hop with ca.pem.
       - ./server.crt:/certs/server.crt:ro

@@ -689,6 +689,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionListRequest: 'session.md',
   SessionListValue: 'session.md',
   ModelCatalog: 'settings.md',
+  ModelCatalogClearedSelection: 'settings.md',
   DesktopFileOpenRequest: 'workspace.md',
   DesktopFileOpenValue: 'workspace.md',
   NativeFileApplication: 'workspace.md',

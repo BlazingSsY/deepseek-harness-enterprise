@@ -7,7 +7,7 @@ import type { EnterpriseDbConfig } from '../types.ts'
 import { seedEnterpriseDb } from './repository.ts'
 
 /** Enterprise SQLite layout version stored in PRAGMA user_version. */
-export const ENTERPRISE_SERVER_SCHEMA_VERSION = 8
+export const ENTERPRISE_SERVER_SCHEMA_VERSION = 9
 
 /** Default maximum password age in days before a forced change. */
 export const DEFAULT_PASSWORD_MAX_AGE_DAYS = 90
@@ -609,10 +609,147 @@ export function migrateV7ToV8(db: DatabaseSync): void {
   db.exec(CLIENT_RELEASE_TABLES_SQL)
 }
 
+/** Plugin market, npm registry, standalone skills, and chunked upload tables introduced in schema v9. */
+const PLUGIN_MARKET_TABLES_SQL = `
+  CREATE TABLE plugin_market_packages (
+    package_name TEXT PRIMARY KEY,
+    title_zh TEXT,
+    title_en TEXT,
+    description_zh TEXT,
+    description_en TEXT,
+    category TEXT NOT NULL DEFAULT 'tools',
+    labels_json TEXT NOT NULL DEFAULT '[]',
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    author TEXT,
+    homepage TEXT,
+    repository_url TEXT,
+    icon TEXT,
+    status TEXT NOT NULL CHECK(status IN ('published', 'unpublished')) DEFAULT 'published',
+    recommended INTEGER NOT NULL DEFAULT 0 CHECK(recommended IN (0, 1)),
+    admin_override_status INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_status IN (0, 1)),
+    admin_override_meta INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_meta IN (0, 1)),
+    admin_override_recommended INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_recommended IN (0, 1)),
+    source_origin TEXT NOT NULL CHECK(source_origin IN ('seed', 'upload')) DEFAULT 'upload',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX plugin_market_packages_status ON plugin_market_packages(status, category);
+
+  CREATE TABLE plugin_market_versions (
+    package_name TEXT NOT NULL REFERENCES plugin_market_packages(package_name) ON DELETE CASCADE,
+    version TEXT NOT NULL,
+    tarball_filename TEXT NOT NULL,
+    tarball_relpath TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    shasum TEXT NOT NULL,
+    integrity TEXT NOT NULL,
+    engines_dsh TEXT,
+    engines_node TEXT,
+    dependencies_json TEXT NOT NULL DEFAULT '{}',
+    peer_dependencies_json TEXT NOT NULL DEFAULT '{}',
+    publish_timestamp INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('published', 'unpublished')) DEFAULT 'published',
+    admin_override_status INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_status IN (0, 1)),
+    has_detail INTEGER NOT NULL DEFAULT 0 CHECK(has_detail IN (0, 1)),
+    detail_relpath TEXT,
+    source_origin TEXT NOT NULL CHECK(source_origin IN ('seed', 'upload')) DEFAULT 'upload',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (package_name, version)
+  ) STRICT;
+
+  CREATE INDEX plugin_market_versions_status ON plugin_market_versions(status);
+
+  CREATE TABLE plugin_market_npm_tarballs (
+    package_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('plugin', 'dependency')) DEFAULT 'dependency',
+    tarball_filename TEXT NOT NULL,
+    tarball_relpath TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    shasum TEXT NOT NULL,
+    integrity TEXT NOT NULL,
+    package_json_raw TEXT NOT NULL,
+    publish_timestamp INTEGER NOT NULL,
+    source_origin TEXT NOT NULL CHECK(source_origin IN ('seed', 'upload')) DEFAULT 'upload',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (package_name, version)
+  ) STRICT;
+
+  CREATE INDEX plugin_market_npm_tarballs_role ON plugin_market_npm_tarballs(role);
+
+  CREATE TABLE plugin_market_skills (
+    skill_name TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    title_zh TEXT,
+    title_en TEXT,
+    description_zh TEXT,
+    description_en TEXT,
+    category TEXT NOT NULL DEFAULT 'tools',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    architectures_json TEXT NOT NULL DEFAULT '["amd64"]',
+    runtime_condition TEXT,
+    prerequisites TEXT,
+    tarball_sha256 TEXT NOT NULL,
+    tarball_relpath TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('published', 'unpublished')) DEFAULT 'published',
+    recommended INTEGER NOT NULL DEFAULT 0 CHECK(recommended IN (0, 1)),
+    admin_override_status INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_status IN (0, 1)),
+    admin_override_meta INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_meta IN (0, 1)),
+    admin_override_recommended INTEGER NOT NULL DEFAULT 0 CHECK(admin_override_recommended IN (0, 1)),
+    source_origin TEXT NOT NULL CHECK(source_origin IN ('seed', 'upload')) DEFAULT 'upload',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX plugin_market_skills_status ON plugin_market_skills(status, category);
+
+  CREATE TABLE plugin_market_uploads (
+    upload_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('plugin', 'dependency', 'skill')),
+    filename TEXT NOT NULL,
+    declared_size_bytes INTEGER NOT NULL,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    next_part_index INTEGER NOT NULL DEFAULT 0,
+    expected_sha256 TEXT,
+    temp_relpath TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX plugin_market_uploads_expires ON plugin_market_uploads(expires_at);
+`
+
+/**
+ * Complete schema v9 layout. Exported so migration tests can inspect the fresh
+ * layout containing plugin market packages, versions, npm tarballs, skills, and uploads.
+ */
+export const SCHEMA_V9_SQL = `
+  ${SCHEMA_V8_SQL}
+
+  ${PLUGIN_MARKET_TABLES_SQL}
+`
+
+/**
+ * Apply the v8 -> v9 plugin market migration inside the caller's transaction:
+ * create the five plugin market tables and their indexes without touching any
+ * existing enterprise data.
+ * @param db - Open database with the v8 layout and an active transaction.
+ */
+export function migrateV8ToV9(db: DatabaseSync): void {
+  db.exec(PLUGIN_MARKET_TABLES_SQL)
+}
+
 function readSupportedVersion(db: DatabaseSync): number {
   const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
   if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5
-      && version !== 6 && version !== 7 && version !== ENTERPRISE_SERVER_SCHEMA_VERSION) {
+      && version !== 6 && version !== 7 && version !== 8 && version !== ENTERPRISE_SERVER_SCHEMA_VERSION) {
     throw new EnterpriseDbError(
       'schema-version-mismatch',
       'Enterprise database schema version ' + String(version)
@@ -948,7 +1085,7 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
           'Set bootstrapAdminPassword to initialize the enterprise database.',
         )
       }
-      db.exec(SCHEMA_V8_SQL)
+      db.exec(SCHEMA_V9_SQL)
       seedEnterpriseDb(db, bootstrapAdminUsername, bootstrapAdminPassword, config.upstreamTimeoutMs)
     } else if (version === 1) {
       migrateV1ToV2(db, config)
@@ -958,6 +1095,7 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
       migrateV5ToV6(db)
       migrateV6ToV7(db)
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
     } else if (version === 2) {
       migrateV2ToV3(db)
       migrateV3ToV4(db)
@@ -965,26 +1103,34 @@ function initializeSchema(db: DatabaseSync, config: EnterpriseDbConfig): void {
       migrateV5ToV6(db)
       migrateV6ToV7(db)
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
     } else if (version === 3) {
       migrateV3ToV4(db)
       migrateV4ToV5(db)
       migrateV5ToV6(db)
       migrateV6ToV7(db)
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
     } else if (version === 4) {
       migrateV4ToV5(db)
       migrateV5ToV6(db)
       migrateV6ToV7(db)
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
     } else if (version === 5) {
       migrateV5ToV6(db)
       migrateV6ToV7(db)
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
     } else if (version === 6) {
       migrateV6ToV7(db)
       migrateV7ToV8(db)
-    } else {
+      migrateV8ToV9(db)
+    } else if (version === 7) {
       migrateV7ToV8(db)
+      migrateV8ToV9(db)
+    } else {
+      migrateV8ToV9(db)
     }
     db.exec('PRAGMA user_version = ' + String(ENTERPRISE_SERVER_SCHEMA_VERSION))
     db.exec('COMMIT')

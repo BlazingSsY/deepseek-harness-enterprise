@@ -1432,14 +1432,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Verify one path through the composed filesystem and open it on the Host desktop.',
         parameters: [{ name: 'request', description: 'Host path, already resolved by a Session-aware caller, and the requested action.' }, { name: 'signal', description: 'caller lifetime; abort terminates the native command.' }],
         returns: 'confirmation after the native opener accepts the path.',
-        throws: ['RemoteError when the request is invalid, has no verified Host mapping, is cancelled, or the opener fails.'],
+        throws: ['RemoteError when the request is invalid, forbidden, has no verified Host mapping, is cancelled, or the opener fails.'],
       },
       {
         signature: '@Remote async applications( request: { readonly path: string }, signal: AbortSignal, ): Promise<readonly NativeFileApplication[]>',
         description: 'Query current file handlers on the serving desktop.',
         parameters: [{ name: 'request', description: 'file path in Host filesystem syntax.' }, { name: 'signal', description: 'caller lifetime, propagated to filesystem and desktop queries.' }],
         returns: 'OS application names, icons, and default selection; empty when desktop opening is unavailable.',
-        throws: ['RemoteError when the path is invalid, the query is cancelled, or native discovery fails.'],
+        throws: ['RemoteError when disabled in hosted mode, the path is invalid, the query is cancelled, or native discovery fails.'],
       },
     ],
   },
@@ -3640,13 +3640,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Global model selection API over the LLM registry and the configured Agent default.',
     methods: [
       {
+        signature: 'registerOfflineChecksBarrier(barrier: () => Promise<void>): () => void',
+        description: 'Register a barrier awaited before projecting the model catalog.',
+        parameters: [{ name: 'barrier', description: 'async callback waiting for in-flight offline model reconciliation.' }],
+        returns: 'disposer removing this barrier registration.',
+      },
+      {
+        signature: 'setClearedSelection(next: ModelCatalogClearedSelection | undefined): void',
+        description: 'Record or clear the most recently cleared offline enterprise default selection.',
+        parameters: [{ name: 'next', description: 'cleared selection metadata, or `undefined` to reset.' }],
+      },
+      {
         signature: '@Remote async initializeDefaultModel(): Promise<void>',
         description: 'Make the default an account model after login when no provider API key is configured. A saved default naming a listed account model is retained with its reasoning effort.',
         parameters: [],
         returns: 'after saving the first available model or retaining the existing default.',
       },
       {
-        signature: '@Remote catalog(): Promise<ModelCatalog>',
+        signature: '@Remote async catalog(): Promise<ModelCatalog>',
         description: 'Describe every currently routable model for Host-generation selectors.',
         parameters: [],
         returns: 'provider-grouped models, the deployment default, and isolated provider failures.',
@@ -4490,6 +4501,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Release every resident Agent, Session, and derived cache for one Session and its live subagent descendants, then broadcast one `api-session/removed` event per released identity so connected Clients drop the rows instead of reclassifying them as Ungrouped.',
         parameters: [{ name: 'sessionId', description: 'Session identity being permanently deleted.' }],
         returns: 'resolution after all resident state is released and announced.',
+      },
+      {
+        signature: 'async waitForOfflineModelChecks(): Promise<void>',
+        description: 'Wait until all scheduled offline model reconciliation checks settle, including checks appended concurrently while waiting.',
+        parameters: [],
+        returns: 'resolution after the offline-check queue drains.',
       },
       {
         signature: 'resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>',
@@ -11082,7 +11099,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalog',
-    declaration: 'export interface ModelCatalog {\n    readonly default: ModelCatalogSelection;\n    readonly routableProviders: readonly string[];\n    readonly groups: readonly ModelProviderGroup[];\n    readonly failures: readonly ModelCatalogFailure[];\n}',
+    declaration: 'export interface ModelCatalog {\n    readonly default: ModelCatalogSelection | null;\n    readonly routableProviders: readonly string[];\n    readonly groups: readonly ModelProviderGroup[];\n    readonly failures: readonly ModelCatalogFailure[];\n    readonly catalogStatus?: ModelCatalogStatus;\n    readonly clearedSelection?: ModelCatalogClearedSelection;\n}',
+  },
+  {
+    name: 'ModelCatalogClearedSelection',
+    declaration: 'export interface ModelCatalogClearedSelection {\n    readonly seq: number;\n    readonly provider: string;\n    readonly model: string;\n}',
   },
   {
     name: 'ModelCatalogFailure',
@@ -11090,11 +11111,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly inputModalities?: readonly ModelModality[];\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
   },
   {
     name: 'ModelCatalogSelection',
     declaration: 'export interface ModelCatalogSelection {\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'ModelCatalogStatus',
+    declaration: 'export type ModelCatalogStatus = \'ok\' | \'cached\' | \'signed-out\' | \'never-fetched\' | \'invalid-client-config\';',
   },
   {
     name: 'ModelMessageSource',

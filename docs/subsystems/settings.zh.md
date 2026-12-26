@@ -34,6 +34,19 @@ Global model selection API over the LLM registry and the configured Agent defaul
 
 ```ts cordis-catalog
 /**
+ * Register a barrier awaited before projecting the model catalog.
+ * @param barrier - async callback waiting for in-flight offline model reconciliation.
+ * @returns disposer removing this barrier registration.
+ */
+registerOfflineChecksBarrier(barrier: () => Promise<void>): () => void
+
+/**
+ * Record or clear the most recently cleared offline enterprise default selection.
+ * @param next - cleared selection metadata, or `undefined` to reset.
+ */
+setClearedSelection(next: ModelCatalogClearedSelection | undefined): void
+
+/**
  * Make the default an account model after login when no provider API key is configured.
  * A saved default naming a listed account model is retained with its reasoning effort.
  * @returns after saving the first available model or retaining the existing default.
@@ -44,7 +57,7 @@ Global model selection API over the LLM registry and the configured Agent defaul
  * Describe every currently routable model for Host-generation selectors.
  * @returns provider-grouped models, the deployment default, and isolated provider failures.
  */
-@Remote catalog(): Promise<ModelCatalog>
+@Remote async catalog(): Promise<ModelCatalog>
 ```
 
 Source: [`packages/api/settings-controller/src/models.ts`](../../packages/api/settings-controller/src/models.ts)

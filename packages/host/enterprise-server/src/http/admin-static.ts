@@ -14,7 +14,7 @@ const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self'; style-sr
   + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 function isReservedPath(path: string): boolean {
-  return /^\/(?:auth|v1|admin\/api|healthz|api\/downloads|downloads|portal-assets|updates)(?:\/|$)/u.test(path)
+  return /^\/(?:auth|v1|admin\/api|healthz|api\/downloads|downloads|portal-assets|updates|npm|plugin-market)(?:\/|$)/u.test(path)
 }
 
 /**

@@ -1205,6 +1205,13 @@ Host service backing the generated `ctx.remote.session` namespace.
 async evictSession(sessionId: SessionId): Promise<void>
 
 /**
+ * Wait until all scheduled offline model reconciliation checks settle,
+ * including checks appended concurrently while waiting.
+ * @returns resolution after the offline-check queue drains.
+ */
+async waitForOfflineModelChecks(): Promise<void>
+
+/**
  * Resolve or resume one ordinary Session for another Host API domain.
  * @param sessionId - Session identity whose Agent owns the operation.
  * @returns the live Agent or the stable Session-domain failure.

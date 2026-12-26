@@ -1,6 +1,6 @@
 /** Shared profile package operations used by dsh plugin and the running manager. */
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { execa } from 'execa'
@@ -161,6 +161,46 @@ const INSTALL_COMMANDS = new Set(['add', 'install', 'i'])
 export const STRICT_PEER_DEPENDENCIES_ARG = '--config.strict-peer-dependencies=false'
 
 const STRICT_PEER_CONFIG = /^--(?:config\.)?strict-peer-dependencies(?:=|$)/
+const CAFILE_CONFIG = /^--(?:config\.)?cafile(?:=|$)/
+const CA_COMMANDS = new Set([...INSTALL_COMMANDS, 'view'])
+
+/**
+ * Resolve a readable regular CA certificate file from `NODE_EXTRA_CA_CERTS` or `npm_config_cafile`.
+ * Invalid, missing, or non-file entries are ignored without throwing.
+ * @param env - process or child environment snapshot.
+ * @returns the verified certificate file path, or undefined when none is usable.
+ */
+export function resolveTrustedCaCertFile(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  for (const raw of [env.NODE_EXTRA_CA_CERTS, env.npm_config_cafile]) {
+    const candidate = raw?.trim()
+    if (candidate === undefined || candidate === '') continue
+    try {
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.R_OK)
+        return candidate
+      }
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+/**
+ * Return a copy of `env` propagating a verified CA certificate file to both Node and npm/pnpm.
+ * Never weakens TLS verification.
+ * @param env - source environment variables.
+ * @returns a new environment object with CA variables aligned when a trusted CA file exists.
+ */
+export function withTrustedCaEnvironment(env: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
+  const caPath = resolveTrustedCaCertFile(env)
+  if (caPath === undefined) return { ...env }
+  return {
+    ...env,
+    NODE_EXTRA_CA_CERTS: caPath,
+    npm_config_cafile: caPath,
+  }
+}
 
 /**
  * Add the peer-compatibility flag to a pnpm install/add invocation unless the caller already chose its own setting.
@@ -174,6 +214,25 @@ export function withPeerCompatibility(args: readonly string[]): string[] {
     return [...args]
   }
   return [...args, STRICT_PEER_DEPENDENCIES_ARG]
+}
+
+/**
+ * Combine peer compatibility with mandatory `--ignore-scripts` on installs and `--config.cafile` when a trusted CA
+ * file is present. Never disables TLS verification.
+ * @param args - pnpm arguments, before executable prefix arguments.
+ * @param caPath - verified CA certificate path, if available.
+ * @returns arguments hardened for enterprise package operations.
+ */
+export function withPnpmSecurityAndCaArgs(args: readonly string[], caPath?: string): string[] {
+  const next = withPeerCompatibility(args)
+  const command = next.find(argument => !argument.startsWith('-'))
+  if (command !== undefined && INSTALL_COMMANDS.has(command) && !next.includes('--ignore-scripts')) {
+    next.push('--ignore-scripts')
+  }
+  if (caPath !== undefined && command !== undefined && CA_COMMANDS.has(command) && !next.some(argument => CAFILE_CONFIG.test(argument))) {
+    next.push(`--config.cafile=${caPath}`)
+  }
+  return next
 }
 
 /** Bound on a pre-install registry lookup when the caller names none. */
@@ -208,11 +267,14 @@ async function namedSpecManifest(
     return existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8')) as object : undefined
   }
   if (parsed.kind !== 'registry') return undefined
-  const viewed = await execa(options.command ?? 'pnpm', [
-    ...options.args ?? [], 'view', parsed.spec, 'name', 'version', 'engines', 'peerDependencies', '--json',
+  const envWithCa = withTrustedCaEnvironment(environment)
+  const caPath = resolveTrustedCaCertFile(envWithCa)
+  const viewArgs = withPnpmSecurityAndCaArgs([
+    'view', parsed.spec, 'name', 'version', 'engines', 'peerDependencies', '--json',
     ...flags, '--config.fetch-retries=0',
-  ], {
-    cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
+  ], caPath)
+  const viewed = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...viewArgs], {
+    cwd: dir, env: envWithCa, extendEnv: false, reject: false, stdin: 'ignore',
     ...options.signal === undefined ? {} : { cancelSignal: options.signal },
     timeout: options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS,
   })
@@ -340,7 +402,9 @@ export async function runProfilePnpm(
     return { exitCode: 1, output: bytes.subarray(Math.max(0, bytes.length - options.outputBytes)).toString('utf8'), truncated: bytes.length > options.outputBytes, logPath }
   }
   const before = readProfileManifest('dsh', dir)
-  const runArgs = withPeerCompatibility(args)
+  const environment = withTrustedCaEnvironment({ ...(options.execution === 'cli' ? process.env : scrubbedParentEnv()), ...options.env })
+  const caPath = resolveTrustedCaCertFile(environment)
+  const runArgs = withPnpmSecurityAndCaArgs(args, caPath)
   const savedFiles = ['package.json', 'pnpm-lock.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }))
   const beforeDependencies = directDependencies(before)
   const installedBefore = new Map(Object.keys(beforeDependencies).map(name => [name, optionalFile(join(dir, 'node_modules', name, 'package.json'))]))
@@ -353,7 +417,6 @@ export async function runProfilePnpm(
       output = output.subarray(output.length - options.outputBytes)
     }
   }
-  const environment = { ...(options.execution === 'cli' ? process.env : scrubbedParentEnv()), ...options.env }
   const restore = async (): Promise<void> => {
     for (const file of savedFiles) {
       if (file.text === undefined) await rm(file.path, { force: true })
@@ -568,7 +631,7 @@ export async function runProfilePnpm(
         // from its restored manifest without creating one, which removes what this run added.
         await restore()
         const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined)
-        const repair = withPeerCompatibility(['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false'])
+        const repair = withPnpmSecurityAndCaArgs(['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false'], caPath)
         const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
           cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
           ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },
@@ -698,11 +761,14 @@ export function registryArguments(registry: Registry): string[] {
  * @returns pnpm's exit, output, and how the lookup ended.
  */
 export async function viewProfilePackage(dir: string, spec: string, options: PackageViewOptions): Promise<PackageViewResult> {
-  const result = await execa(options.command ?? 'pnpm', [
-    ...options.args ?? [], 'view', spec, ...options.fields, '--json',
+  const envWithCa = withTrustedCaEnvironment({ ...scrubbedParentEnv(), ...options.env })
+  const caPath = resolveTrustedCaCertFile(envWithCa)
+  const viewArgs = withPnpmSecurityAndCaArgs([
+    'view', spec, ...options.fields, '--json',
     ...registryArguments(options.registry ?? null), '--config.fetch-retries=0',
-  ], {
-    cwd: dir, env: { ...scrubbedParentEnv(), ...options.env }, extendEnv: false, reject: false, stdin: 'ignore',
+  ], caPath)
+  const result = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...viewArgs], {
+    cwd: dir, env: envWithCa, extendEnv: false, reject: false, stdin: 'ignore',
     timeout: options.timeoutMs, ...options.signal === undefined ? {} : { cancelSignal: options.signal },
   })
   const cause = result.exitCode === undefined && !result.timedOut && !result.isCanceled

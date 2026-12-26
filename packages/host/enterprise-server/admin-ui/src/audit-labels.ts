@@ -39,12 +39,19 @@ const ACTION_LABELS: Record<string, string> = {
   'release.rollback': '回滚客户端版本',
   'release.deprecate': '下线作废客户端版本',
   'release.delete': '删除客户端版本',
+  'plugin_market.plugin_update': '更新插件信息或状态',
+  'plugin_market.version_update': '调整插件版本上下架',
+  'plugin_market.skill_update': '更新独立 Skill 信息或状态',
+  'plugin_market.upload_init': '开始上传市场资源包',
+  'plugin_market.upload_complete': '校验市场资源包',
+  'plugin_market.upload_commit': '确认入库市场资源包',
+  'plugin_market.upload_cancel': '取消上传市场资源包',
 }
 
 const CATEGORIES: [string, string][] = [
   ['admin', '管理员认证'], ['user', '用户'], ['company', '组织单位'], ['department', '部门'], ['model', '模型与上游 Key'],
   ['client_key', '客户端密钥'], ['settings', '运行参数'], ['sessions', '会话维护'], ['notification', '通知推送'],
-  ['release', '客户端版本'],
+  ['release', '客户端版本'], ['plugin_market', '插件市场'],
 ]
 
 /** Grouped select options for every recorded action. */
@@ -99,6 +106,8 @@ const ERROR_LABELS: Record<string, string> = {
   release_exists: '版本号重复', release_not_editable: '版本已作废', release_has_no_artifacts: '版本无安装包',
   release_currently_active: '版本正在生效', upload_part_conflict: '分片序号冲突', checksum_mismatch: '校验和不匹配',
   payload_too_large: '文件超出大小限制',
+  missing_dependencies: '缺少必需依赖', unsafe_archive: '归档安全检查未通过',
+  invalid_archive: '归档格式无效', plugin_version_conflict: '插件版本冲突',
 }
 
 export function errorLabel(code: string | null): string {

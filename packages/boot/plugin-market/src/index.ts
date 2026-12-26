@@ -18,6 +18,7 @@ import {
 import type { NpmFileSource } from '@deepseek-ai/dsh-plugin-detail/types'
 import { DetailReader, repositoryOf, type DetailLocation, type RepositoryLocation } from './detail.ts'
 import { repositoryFiles, type RepositoryFileOptions } from './detail-files.ts'
+import { enterpriseMarketDetailFiles, isEnterpriseDetailIndex } from './enterprise-detail.ts'
 import { normalizeIndexUrl } from './index-url.ts'
 import { RepositoryCache } from './repository-cache.ts'
 import { parseIndexInWorker } from './parse-thread.ts'
@@ -89,6 +90,20 @@ const DETAIL_FILE_PATH = '/api/plugin-market/detail-file'
 
 /** Registries whose packages the public npm file CDNs serve. */
 const PUBLIC_REGISTRIES = new Set(['registry.npmjs.org', 'registry.npmmirror.com'])
+
+/**
+ * Derive the default enterprise plugin market index URL from `enterpriseConfig.authBase`.
+ * @param authBase - configured enterprise auth service base URL.
+ * @returns the normalized `<origin>/plugin-market/index.json` URL, or undefined when absent or invalid.
+ */
+export function defaultEnterpriseIndexUrl(authBase?: string): string | undefined {
+  if (authBase === undefined || authBase.trim() === '') return undefined
+  try {
+    return normalizeIndexUrl(new URL('/plugin-market/index.json', authBase).href)
+  } catch {
+    return undefined
+  }
+}
 
 /** Largest page `search` returns. */
 const MAX_LIMIT = 100
@@ -309,6 +324,16 @@ export default class PluginMarket extends TypertRemoteService {
       location = { files: repositoryFiles(ref, source.commit, this.detailRepositoryOptions()), dir, repository }
     } else if (source.registry === undefined || PUBLIC_REGISTRIES.has(new URL(source.registry).host)) {
       location = this.npmLocation(name, version, repository ?? 'manifest', options?.npmFileSources ?? [])
+    } else if (isEnterpriseDetailIndex(url, source.registry)) {
+      location = {
+        dir: '',
+        repository: undefined,
+        files: enterpriseMarketDetailFiles(url, name, version, {
+          timeoutMs: this.config.fetchTimeoutMs,
+          lifetime: this.lifetime.signal,
+          languages,
+        }),
+      }
     } else {
       location = { dir: '', repository }
     }
@@ -387,16 +412,31 @@ export default class PluginMarket extends TypertRemoteService {
    * and never fetched, and a repeated URL counts once.
    */
   private sources(): { readonly url: string; readonly error?: string }[] {
+    const entries: { readonly url: string; readonly error?: string }[] = []
     const seen = new Set<string>()
-    return this.config.indexes.get().flatMap((url) => {
-      if (seen.has(url)) return []
-      seen.add(url)
+    const enterpriseUrl = defaultEnterpriseIndexUrl(this.ctx.get('enterpriseConfig')?.authBase)
+    if (enterpriseUrl !== undefined) {
+      seen.add(enterpriseUrl)
+      entries.push({ url: enterpriseUrl })
+    }
+    for (const url of this.config.indexes.get()) {
+      let canonical: string | undefined
+      let error: string | undefined
       try {
-        return normalizeIndexUrl(url) === url ? [{ url }] : [{ url, error: `Index URL is not in canonical form; use ${normalizeIndexUrl(url)}` }]
-      } catch (error) {
-        return [{ url, error: messageOf(error) }]
+        const normalized = normalizeIndexUrl(url)
+        canonical = normalized
+        if (normalized !== url) {
+          error = `Index URL is not in canonical form; use ${normalized}`
+        }
+      } catch (err) {
+        error = messageOf(err)
       }
-    })
+      const key = canonical ?? url
+      if (seen.has(key)) continue
+      seen.add(key)
+      entries.push(error === undefined ? { url } : { url, error })
+    }
+    return entries
   }
 
   private configured(url: string): boolean {

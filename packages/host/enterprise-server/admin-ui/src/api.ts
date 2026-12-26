@@ -305,6 +305,10 @@ const FIELD_LABELS: Record<string, string> = {
   filename: '安装包文件名', sizeBytes: '文件大小', expectedSha256: '期望 SHA-256', partIndex: '分片序号', reason: '回滚原因',
   oldPassword: '当前密码', newPassword: '新密码', clearUpstreamApiKey: '清空原密钥', n: '候选回复数',
   max_tokens: '最大输出长度', max_completion_tokens: '最大输出长度',
+  kind: '资源类型', titleZh: '中文标题', titleEn: '英文标题', descriptionZh: '中文描述', descriptionEn: '英文描述',
+  category: '分类', labels: '标签', keywords: '关键词', tags: '标签', architectures: '适用架构',
+  runtimeCondition: '运行条件', prerequisites: '前置依赖说明', recommended: '精选推荐',
+  allowMissingDependencies: '允许缺失依赖',
 }
 
 export function fieldLabel(field: string): string {
@@ -350,6 +354,16 @@ const CODE_MESSAGES: Record<string, string> = {
   payload_too_large: '上传文件或分片超过大小限制',
   too_many_requests: '请求过于频繁，请稍后重试',
   cross_origin_api_key_required: '上游网关地址已跨源变更，请重新输入新 API Key 或勾选清空原密钥',
+  missing_dependencies: '缺少必需的运行依赖包，请先上传对应依赖后再提交',
+  unsafe_archive: '归档包含不安全路径、链接、重复条目或禁止的生命周期脚本',
+  invalid_archive: '归档格式无效或清单校验失败',
+  plugin_version_conflict: '该版本的归档已存在且校验和不一致，不允许覆盖',
+}
+
+/** Dependency requirement reported when a plugin upload lacks required npm packages. */
+export interface MissingDependencyDetail {
+  name: string
+  range: string
 }
 
 /** Failure reported by the administration API or by the network. */
@@ -360,20 +374,66 @@ export class ApiError extends Error {
     message: string,
     readonly field?: string,
     readonly retryAfterSeconds?: number,
+    readonly missingDependencies?: readonly MissingDependencyDetail[],
+    readonly lifecycleScripts?: readonly string[],
+    readonly reason?: string,
   ) {
     super(message)
   }
 }
 
+interface RawErrorPayload {
+  error?: {
+    code?: string
+    message?: string
+    field?: string
+    retryAfterSeconds?: number
+    missingDependencies?: { name?: string; range?: string }[]
+    lifecycleScripts?: string[]
+  }
+}
+
+function parseMissingDependencies(
+  items: readonly { name?: string; range?: string }[] | undefined,
+): MissingDependencyDetail[] | undefined {
+  if (!Array.isArray(items) || items.length === 0) return undefined
+  const result: MissingDependencyDetail[] = []
+  for (const item of items) {
+    if (typeof item.name === 'string' && item.name !== '' && typeof item.range === 'string') {
+      result.push({ name: item.name, range: item.range })
+    }
+  }
+  return result.length > 0 ? result : undefined
+}
+
+function parseLifecycleScripts(items: readonly string[] | undefined): string[] | undefined {
+  if (!Array.isArray(items) || items.length === 0) return undefined
+  const result = items.filter((item): item is string => typeof item === 'string' && item !== '')
+  return result.length > 0 ? result : undefined
+}
+
 async function toError(response: Response): Promise<ApiError> {
-  const body = await response.json().catch(() => undefined) as
-    { error?: { code?: string; message?: string; field?: string; retryAfterSeconds?: number } } | undefined
+  const body = await response.json().catch(() => undefined) as RawErrorPayload | undefined
   const error = body?.error
   const code = error?.code ?? 'unknown'
-  const message = code === 'invalid_request' && error?.field !== undefined
-    ? `“${fieldLabel(error.field)}”填写有误，请检查`
-    : CODE_MESSAGES[code] ?? error?.message ?? `请求失败（HTTP ${String(response.status)}）`
-  return new ApiError(response.status, code, message, error?.field, error?.retryAfterSeconds)
+  const missingDependencies = parseMissingDependencies(error?.missingDependencies)
+  const lifecycleScripts = parseLifecycleScripts(error?.lifecycleScripts)
+  const serverMessage = typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim() : undefined
+  const reason = (code === 'unsafe_archive' || code === 'invalid_archive') && serverMessage !== undefined && serverMessage !== CODE_MESSAGES[code]
+    ? serverMessage
+    : undefined
+  let message: string
+  if (code === 'invalid_request' && error?.field !== undefined) {
+    message = `“${fieldLabel(error.field)}”填写有误，请检查`
+  } else if (reason !== undefined && CODE_MESSAGES[code] !== undefined) {
+    message = `${CODE_MESSAGES[code]}：${reason}`
+  } else {
+    message = CODE_MESSAGES[code] ?? serverMessage ?? `请求失败（HTTP ${String(response.status)}）`
+  }
+  return new ApiError(
+    response.status, code, message, error?.field, error?.retryAfterSeconds,
+    missingDependencies, lifecycleScripts, reason,
+  )
 }
 
 export function errorText(error: unknown): string {
@@ -958,5 +1018,461 @@ export async function checkHealth(signal: AbortSignal): Promise<boolean> {
     return (await fetch('/healthz', { signal, cache: 'no-store' })).ok
   } catch {
     return false
+  }
+}
+
+export type PluginMarketStatus = 'published' | 'unpublished'
+export type PluginMarketSourceOrigin = 'seed' | 'upload'
+export type PluginMarketUploadKind = 'plugin' | 'dependency' | 'skill'
+
+/** Raw overview payload accepted from `/admin/api/plugin-market/overview` (supports canonical & alias keys). */
+export interface PluginMarketOverviewRaw {
+  totalPlugins?: number
+  publishedPlugins?: number
+  totalPluginVersions?: number
+  publishedPluginVersions?: number
+  totalSkills?: number
+  publishedSkills?: number
+  totalDependencies?: number
+  totalNpmTarballs?: number
+  lastUpdatedAt?: number | null
+  pluginsTotal?: number
+  pluginsPublished?: number
+  versionsTotal?: number
+  versionsPublished?: number
+  skillsTotal?: number
+  skillsPublished?: number
+  dependenciesTotal?: number
+  npmTarballsTotal?: number
+  updatedAt?: number | null
+}
+
+/** Normalized overview metrics displayed in the plugin market summary strip. */
+export interface PluginMarketOverviewDto {
+  pluginsTotal: number
+  pluginsPublished: number
+  versionsTotal: number
+  versionsPublished: number
+  skillsTotal: number
+  skillsPublished: number
+  dependenciesTotal: number
+  npmTarballsTotal: number
+  updatedAt: number | null
+}
+
+function pickNumber(primary: number | undefined, fallback: number | undefined): number {
+  if (typeof primary === 'number' && Number.isFinite(primary)) return primary
+  if (typeof fallback === 'number' && Number.isFinite(fallback)) return fallback
+  return 0
+}
+
+/** Normalize overview statistics from either server-canonical or alias keys. */
+export function normalizePluginMarketOverview(raw: PluginMarketOverviewRaw): PluginMarketOverviewDto {
+  const updatedAt = raw.lastUpdatedAt !== undefined
+    ? raw.lastUpdatedAt
+    : (raw.updatedAt !== undefined ? raw.updatedAt : null)
+  return {
+    pluginsTotal: pickNumber(raw.totalPlugins, raw.pluginsTotal),
+    pluginsPublished: pickNumber(raw.publishedPlugins, raw.pluginsPublished),
+    versionsTotal: pickNumber(raw.totalPluginVersions, raw.versionsTotal),
+    versionsPublished: pickNumber(raw.publishedPluginVersions, raw.versionsPublished),
+    skillsTotal: pickNumber(raw.totalSkills, raw.skillsTotal),
+    skillsPublished: pickNumber(raw.publishedSkills, raw.skillsPublished),
+    dependenciesTotal: pickNumber(raw.totalDependencies, raw.dependenciesTotal),
+    npmTarballsTotal: pickNumber(raw.totalNpmTarballs, raw.npmTarballsTotal),
+    updatedAt,
+  }
+}
+
+export interface KernelCompatibilityInfo {
+  compatible: boolean
+  enginesDsh: string | null
+  supportedKernels: string[]
+  message: string
+}
+
+export interface AdminPluginVersionDto {
+  version: string
+  tarballFilename: string
+  sizeBytes: number
+  sha256: string
+  shasum: string
+  integrity: string
+  enginesDsh: string | null
+  enginesNode: string | null
+  dependencies: Record<string, string>
+  peerDependencies: Record<string, string>
+  publishTimestamp: number
+  status: PluginMarketStatus
+  adminOverrideStatus: boolean
+  hasDetail: boolean
+  sourceOrigin: PluginMarketSourceOrigin
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AdminPluginDto {
+  packageName: string
+  titleZh: string | null
+  titleEn: string | null
+  descriptionZh: string | null
+  descriptionEn: string | null
+  category: string
+  labels: string[]
+  keywords: string[]
+  author: string | null
+  homepage: string | null
+  repositoryUrl: string | null
+  icon: string | null
+  status: PluginMarketStatus
+  recommended: boolean
+  adminOverrideStatus: boolean
+  adminOverrideMeta: boolean
+  adminOverrideRecommended: boolean
+  sourceOrigin: PluginMarketSourceOrigin
+  latestVersion: string | null
+  createdAt: number
+  updatedAt: number
+  versions: AdminPluginVersionDto[]
+}
+
+export interface AdminSkillDto {
+  skillName: string
+  version: string
+  titleZh: string | null
+  titleEn: string | null
+  descriptionZh: string | null
+  descriptionEn: string | null
+  category: string
+  tags: string[]
+  architectures: string[]
+  runtimeCondition: string | null
+  prerequisites: string | null
+  sha256: string
+  sizeBytes: number
+  status: PluginMarketStatus
+  recommended: boolean
+  adminOverrideStatus: boolean
+  adminOverrideMeta: boolean
+  adminOverrideRecommended: boolean
+  sourceOrigin: PluginMarketSourceOrigin
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AdminDependencyDto {
+  packageName: string
+  version: string
+  tarballFilename: string
+  sizeBytes: number
+  sha256: string
+  shasum: string
+  integrity: string
+  publishTimestamp: number
+  sourceOrigin: PluginMarketSourceOrigin
+  referencedBy: string[]
+}
+
+export interface PluginMarketListFilter {
+  q?: string
+  category?: string
+  status?: PluginMarketStatus
+  recommended?: boolean
+}
+
+export interface AdminPluginUpdateInput {
+  titleZh?: string | null
+  titleEn?: string | null
+  descriptionZh?: string | null
+  descriptionEn?: string | null
+  category?: string
+  labels?: string[]
+  keywords?: string[]
+  status?: PluginMarketStatus
+  recommended?: boolean
+}
+
+export interface AdminPluginVersionUpdateInput {
+  status: PluginMarketStatus
+}
+
+export interface AdminSkillUpdateInput {
+  titleZh?: string | null
+  titleEn?: string | null
+  descriptionZh?: string | null
+  descriptionEn?: string | null
+  category?: string
+  tags?: string[]
+  architectures?: string[]
+  runtimeCondition?: string | null
+  prerequisites?: string | null
+  status?: PluginMarketStatus
+  recommended?: boolean
+}
+
+export interface PluginMarketUploadInitInput {
+  kind: PluginMarketUploadKind
+  filename: string
+  sizeBytes: number
+  expectedSha256?: string
+}
+
+export interface PluginMarketUploadSession {
+  uploadId: string
+  chunkBytes: number
+  expiresAt: number
+}
+
+export interface PluginMarketUploadChunkResult {
+  uploadId: string
+  partIndex: number
+  receivedBytes: number
+  nextPartIndex: number
+}
+
+export interface UploadPreviewDefaults {
+  titleZh: string | null
+  titleEn: string | null
+  descriptionZh: string | null
+  descriptionEn: string | null
+  category: string
+  labels: string[]
+  tags: string[]
+  architectures: string[]
+  runtimeCondition: string | null
+  prerequisites: string | null
+}
+
+export interface UploadPreviewDto {
+  mode: 'preview'
+  uploadId: string
+  kind: PluginMarketUploadKind
+  name: string
+  version: string
+  sha256: string
+  shasum: string
+  integrity: string
+  sizeBytes: number
+  defaults: UploadPreviewDefaults
+  missingDependencies: MissingDependencyDetail[]
+  compatibility: KernelCompatibilityInfo
+  readonly isUpdate?: boolean
+  readonly existingRecommended?: boolean
+}
+
+export interface UploadCommitInput {
+  titleZh?: string
+  titleEn?: string
+  descriptionZh?: string
+  descriptionEn?: string
+  category?: string
+  labels?: string[]
+  tags?: string[]
+  architectures?: string[]
+  runtimeCondition?: string
+  prerequisites?: string
+  recommended?: boolean
+  publishNow?: boolean
+  allowMissingDependencies?: boolean
+}
+
+export interface UploadCommitDto {
+  mode: 'commit'
+  uploadId: string
+  kind: PluginMarketUploadKind
+  name: string
+  version: string
+  sha256: string
+  sizeBytes: number
+  status: PluginMarketStatus
+  compatibility: KernelCompatibilityInfo
+  missingDependencies: MissingDependencyDetail[]
+}
+
+/** Size of each uploaded plugin/skill/dependency slice: 8 MiB. */
+export const PLUGIN_MARKET_CHUNK_BYTES = 8 * 1024 * 1024
+
+export interface PluginMarketUploadProgress {
+  receivedBytes: number
+  totalBytes: number
+}
+
+/** Endpoint calls used by {@link uploadPluginMarketArchive}; injectable for tests. */
+export interface PluginMarketUploadClient {
+  init: typeof initPluginMarketUpload
+  chunk: typeof uploadPluginMarketChunk
+  complete: typeof completePluginMarketUpload
+  cancel: typeof cancelPluginMarketUpload
+}
+
+function pluginMarketQuery(filter: PluginMarketListFilter | undefined): string {
+  if (filter === undefined) return ''
+  const params = new URLSearchParams()
+  if (filter.q !== undefined && filter.q.trim() !== '') params.set('q', filter.q.trim())
+  if (filter.category !== undefined && filter.category.trim() !== '') params.set('category', filter.category.trim())
+  if (filter.status !== undefined) params.set('status', filter.status)
+  if (filter.recommended !== undefined) params.set('recommended', filter.recommended ? 'true' : 'false')
+  const query = params.toString()
+  return query === '' ? '' : '?' + query
+}
+
+function pluginMarketUploadPath(uploadId: string, action = ''): string {
+  return '/plugin-market/uploads/' + encodeURIComponent(uploadId) + action
+}
+
+/** Load summary counters for the enterprise plugin market warehouse. */
+export async function getPluginMarketOverview(signal?: AbortSignal): Promise<PluginMarketOverviewDto> {
+  const raw = await api<PluginMarketOverviewRaw>('/plugin-market/overview', signal === undefined ? {} : { signal })
+  return normalizePluginMarketOverview(raw)
+}
+
+/** List Harness plugins and their versions with optional filters. */
+export async function listAdminPlugins(
+  filter?: PluginMarketListFilter, signal?: AbortSignal,
+): Promise<AdminPluginDto[]> {
+  const result = await api<{ items: AdminPluginDto[] }>(
+    '/plugin-market/plugins' + pluginMarketQuery(filter), signal === undefined ? {} : { signal },
+  )
+  return result.items
+}
+
+/** Update metadata, publication status, or recommendation flag of one plugin package. */
+export function updateAdminPlugin(packageName: string, input: AdminPluginUpdateInput): Promise<AdminPluginDto> {
+  return api<AdminPluginDto>('/plugin-market/plugins/' + encodeURIComponent(packageName), { method: 'PATCH', body: input })
+}
+
+/** Toggle publication status of one specific plugin version. */
+export function updateAdminPluginVersion(
+  packageName: string, version: string, input: AdminPluginVersionUpdateInput,
+): Promise<AdminPluginVersionDto> {
+  return api<AdminPluginVersionDto>(
+    '/plugin-market/plugins/' + encodeURIComponent(packageName) + '/versions/' + encodeURIComponent(version),
+    { method: 'PATCH', body: input },
+  )
+}
+
+/** List standalone skills with optional filters. */
+export async function listAdminSkills(
+  filter?: PluginMarketListFilter, signal?: AbortSignal,
+): Promise<AdminSkillDto[]> {
+  const result = await api<{ items: AdminSkillDto[] }>(
+    '/plugin-market/skills' + pluginMarketQuery(filter), signal === undefined ? {} : { signal },
+  )
+  return result.items
+}
+
+/** Update metadata, publication status, or recommendation flag of one standalone skill. */
+export function updateAdminSkill(skillName: string, input: AdminSkillUpdateInput): Promise<AdminSkillDto> {
+  return api<AdminSkillDto>('/plugin-market/skills/' + encodeURIComponent(skillName), { method: 'PATCH', body: input })
+}
+
+/** List npm runtime dependency tarballs and their reverse plugin references. */
+export async function listAdminDependencies(query?: string, signal?: AbortSignal): Promise<AdminDependencyDto[]> {
+  const q = query?.trim() ?? ''
+  const suffix = q === '' ? '' : '?q=' + encodeURIComponent(q)
+  const result = await api<{ items: AdminDependencyDto[] }>(
+    '/plugin-market/dependencies' + suffix, signal === undefined ? {} : { signal },
+  )
+  return result.items
+}
+
+/** Open a chunked upload session for one plugin, dependency, or skill archive. */
+export function initPluginMarketUpload(input: PluginMarketUploadInitInput): Promise<PluginMarketUploadSession> {
+  return api<PluginMarketUploadSession>('/plugin-market/uploads/init', { method: 'POST', body: input })
+}
+
+/** Stream one raw binary slice to `/plugin-market/uploads/:uploadId/chunks/:index`. */
+export function uploadPluginMarketChunk(
+  uploadId: string, index: number, chunk: Blob, signal?: AbortSignal,
+): Promise<PluginMarketUploadChunkResult> {
+  const options: RequestOptions = { method: 'PUT', binary: chunk }
+  if (signal !== undefined) options.signal = signal
+  return api<PluginMarketUploadChunkResult>(pluginMarketUploadPath(uploadId, '/chunks/' + String(index)), options)
+}
+
+/** Complete an uploaded archive in preview mode to inspect metadata, compatibility, and dependencies. */
+export function completePluginMarketUpload(
+  uploadId: string, input: { mode: 'preview'; expectedSha256?: string } = { mode: 'preview' },
+): Promise<UploadPreviewDto> {
+  return api<UploadPreviewDto>(pluginMarketUploadPath(uploadId, '/complete'), { method: 'POST', body: input })
+}
+
+/** Commit an inspected upload session with administrator-confirmed metadata fields. */
+export function commitPluginMarketUpload(
+  uploadId: string, input: UploadCommitInput = {},
+): Promise<UploadCommitDto> {
+  return api<UploadCommitDto>(pluginMarketUploadPath(uploadId, '/commit'), { method: 'POST', body: input })
+}
+
+/** Cancel an unfinished upload session and remove its temporary file on the server. */
+export function cancelPluginMarketUpload(uploadId: string): Promise<{ cancelled: boolean }> {
+  return api<{ cancelled: boolean }>(pluginMarketUploadPath(uploadId), { method: 'DELETE' })
+}
+
+const DEFAULT_PLUGIN_MARKET_UPLOAD_CLIENT: PluginMarketUploadClient = {
+  init: initPluginMarketUpload,
+  chunk: uploadPluginMarketChunk,
+  complete: completePluginMarketUpload,
+  cancel: cancelPluginMarketUpload,
+}
+
+export interface UploadPluginMarketArchiveOptions {
+  kind: PluginMarketUploadKind
+  file: SliceableFile
+  expectedSha256?: string
+  signal?: AbortSignal
+  onProgress?: (progress: PluginMarketUploadProgress) => void
+}
+
+/**
+ * Stream a plugin, dependency, or skill archive in sequential <= 8 MiB `File.slice` chunks:
+ * init -> PUT every chunk (refreshing admin session before each chunk) -> complete(mode: 'preview').
+ * Any failure or cancellation after init automatically invokes DELETE to clean up server temp files.
+ */
+export async function uploadPluginMarketArchive(
+  options: UploadPluginMarketArchiveOptions,
+  client: PluginMarketUploadClient = DEFAULT_PLUGIN_MARKET_UPLOAD_CLIENT,
+): Promise<UploadPreviewDto> {
+  const { file, signal } = options
+  const totalBytes = file.size
+  if (totalBytes <= 0) throw new ApiError(0, 'invalid_request', '上传文件为空，请重新选择', 'sizeBytes')
+  if (isAborted(signal)) throw uploadCancelledError()
+  const initInput: PluginMarketUploadInitInput = {
+    kind: options.kind,
+    filename: file.name,
+    sizeBytes: totalBytes,
+  }
+  if (options.expectedSha256 !== undefined) initInput.expectedSha256 = options.expectedSha256
+  const session = await client.init(initInput)
+  const chunkBytes = session.chunkBytes > 0 && session.chunkBytes < PLUGIN_MARKET_CHUNK_BYTES
+    ? session.chunkBytes
+    : PLUGIN_MARKET_CHUNK_BYTES
+  try {
+    options.onProgress?.({ receivedBytes: 0, totalBytes })
+    let offset = 0
+    let chunkIndex = 0
+    while (offset < totalBytes) {
+      if (isAborted(signal)) throw uploadCancelledError()
+      const end = Math.min(offset + chunkBytes, totalBytes)
+      // Force token keepalive before every chunk so large uploads (e.g. 154 MiB+) never expire mid-flight.
+      await refreshAdminSession({ force: true })
+      if (isAborted(signal)) throw uploadCancelledError()
+      const result = await client.chunk(session.uploadId, chunkIndex, file.slice(offset, end), signal)
+      offset = end
+      chunkIndex += 1
+      options.onProgress?.({ receivedBytes: Math.min(Math.max(result.receivedBytes, offset), totalBytes), totalBytes })
+    }
+    if (isAborted(signal)) throw uploadCancelledError()
+    const completeBody: { mode: 'preview'; expectedSha256?: string } = { mode: 'preview' }
+    if (options.expectedSha256 !== undefined) completeBody.expectedSha256 = options.expectedSha256
+    return await client.complete(session.uploadId, completeBody)
+  } catch (error) {
+    try {
+      await client.cancel(session.uploadId)
+    } catch {
+      // Server also sweeps expired temporary uploads, so cleanup errors must not hide the original failure.
+    }
+    if (isAborted(signal)) throw uploadCancelledError()
+    throw error
   }
 }

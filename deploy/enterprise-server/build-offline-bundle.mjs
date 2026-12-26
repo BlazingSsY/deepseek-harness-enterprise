@@ -29,14 +29,15 @@
  *
  * Usage (from the repository root, workspace already built):
  *   node deploy/enterprise-server/build-offline-bundle.mjs \
- *     --bundle "D:\Application\Antigravity\Download\enterprise-server-deploy-harness.jz"
+ *     --bundle "/path/to/enterprise-server-deploy-harness.jz"
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertNoSymlinkInAncestors, preparePluginSeed, verifyPluginSeed } from './prepare-plugin-seed.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
@@ -157,7 +158,17 @@ function stageContext(nodeImageDigest) {
 
 function sha256File(path) {
   const hash = createHash('sha256')
-  hash.update(readFileSync(path))
+  const buffer = Buffer.allocUnsafe(4 * 1024 * 1024)
+  const fd = openSync(path, 'r')
+  try {
+    let bytesRead = 0
+    do {
+      bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+      if (bytesRead > 0) hash.update(buffer.subarray(0, bytesRead))
+    } while (bytesRead > 0)
+  } finally {
+    closeSync(fd)
+  }
   return hash.digest('hex')
 }
 
@@ -207,6 +218,8 @@ export function sanitizeAndWriteBundleChecksums(bundleDir, options = {}) {
     }
   }
 
+  // Intentionally includes `plugin-seed/` (every seed file is checked for
+  // symlinks and forbidden CA keys above, and hashed into SHA256SUMS.txt).
   const files = listFilesRecursively(bundleDir)
     .filter(file => file !== 'SHA256SUMS.txt')
     .filter(file => !isForbiddenBundleFile(file))
@@ -217,11 +230,130 @@ export function sanitizeAndWriteBundleChecksums(bundleDir, options = {}) {
   return files
 }
 
-function main() {
-  const args = process.argv.slice(2)
-  const bundleArg = args.find(a => !a.startsWith('--'))
-  const bundleDirArg = args.includes('--bundle') ? args[args.indexOf('--bundle') + 1] : undefined
-  const BUNDLE_DIR = resolve(bundleDirArg ?? bundleArg ?? 'D:/Application/Antigravity/Download/enterprise-server-deploy-harness.jz')
+const EMPTY_PLUGIN_SEED_README = `插件市场种子目录占位说明 / Plugin market seed placeholder
+============================================================
+
+本部署包在构建时启用了 --allow-empty-plugin-seed，未内置离线插件种子。
+
+1. 部署启动后，管理员可登录管理后台「插件市场」（https://harness.jz/admin/plugin-market），
+   直接通过分片上传功能上传插件 .tgz（支持 154 MiB+ 离线语音插件）及独立 Skills 归档。
+
+2. 如需预置种子，也可在构建离线包前使用 prepare-plugin-seed.mjs 生成标准 plugin-seed/
+   目录，或向 build-offline-bundle.mjs 传入 --plugin-seed / --plugin-seed-source。
+
+3. 本目录下的全部文件均参与 SHA256SUMS.txt 完整性校验，严禁放入符号链接或根 CA 私钥。
+`
+
+function parseBundleArgs(argv) {
+  const opts = {
+    allowEmptyPluginSeed: false,
+  }
+  const positionals = []
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--allow-empty-plugin-seed') {
+      opts.allowEmptyPluginSeed = true
+      continue
+    }
+    const readValue = (flag) => {
+      if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1)
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error(`option ${flag} requires a value`)
+      }
+      i += 1
+      return next
+    }
+    if (arg === '--bundle' || arg.startsWith('--bundle=')) {
+      opts.bundleDir = readValue('--bundle')
+      continue
+    }
+    if (arg === '--plugin-seed' || arg.startsWith('--plugin-seed=')) {
+      opts.pluginSeedDir = readValue('--plugin-seed')
+      continue
+    }
+    if (arg === '--plugin-seed-source' || arg.startsWith('--plugin-seed-source=')) {
+      opts.pluginSeedSource = readValue('--plugin-seed-source')
+      continue
+    }
+    if (arg.startsWith('--')) {
+      throw new Error(`unknown option: ${arg}`)
+    }
+    positionals.push(arg)
+  }
+  opts.positionalBundle = positionals[0]
+  return opts
+}
+
+/**
+ * Populate and verify `<bundleDir>/plugin-seed/` according to CLI options.
+ * Preserves an existing verified seed when no override flag is supplied.
+ */
+export async function assemblePluginSeed(bundleDir, options = {}) {
+  const logger = options.logger ?? (() => {})
+  const targetDir = join(bundleDir, 'plugin-seed')
+  assertNoSymlinkInAncestors(targetDir)
+
+  if (options.pluginSeedDir && options.pluginSeedSource) {
+    throw new Error('Specify only one of --plugin-seed or --plugin-seed-source')
+  }
+
+  if (options.pluginSeedDir) {
+    const sourceSeed = assertNoSymlinkInAncestors(options.pluginSeedDir)
+    logger(`verifying provided plugin-seed: ${sourceSeed}`)
+    verifyPluginSeed(sourceSeed, { logger })
+    if (existsSync(targetDir)) {
+      const targetInfo = lstatSync(targetDir)
+      if (targetInfo.isSymbolicLink()) throw new Error(`Refusing symbolic link at ${targetDir}`)
+      rmSync(targetDir, { recursive: true, force: true })
+    }
+    cpSync(sourceSeed, targetDir, { recursive: true, dereference: false })
+    const summary = verifyPluginSeed(targetDir, { logger })
+    return { mode: 'copied-seed', ...summary }
+  }
+
+  if (options.pluginSeedSource) {
+    const sourcePath = assertNoSymlinkInAncestors(options.pluginSeedSource)
+    if (!existsSync(sourcePath)) {
+      throw new Error(`--plugin-seed-source does not exist: ${sourcePath}`)
+    }
+    const srcInfo = lstatSync(sourcePath)
+    if (srcInfo.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link --plugin-seed-source: ${sourcePath}`)
+    }
+    logger(`preparing plugin-seed from source: ${sourcePath}`)
+    const summary = srcInfo.isDirectory()
+      ? await preparePluginSeed({ outputDir: targetDir, warehouseDir: sourcePath, replace: true, logger })
+      : await preparePluginSeed({ outputDir: targetDir, warehouseTar: sourcePath, replace: true, logger })
+    return { mode: 'prepared-from-source', ...summary }
+  }
+
+  if (existsSync(join(targetDir, 'SEED_MANIFEST.json'))) {
+    logger(`preserving existing verified plugin-seed: ${targetDir}`)
+    const summary = verifyPluginSeed(targetDir, { logger })
+    return { mode: 'preserved-existing', ...summary }
+  }
+
+  if (options.allowEmptyPluginSeed) {
+    mkdirSync(targetDir, { recursive: true })
+    writeFileSync(join(targetDir, 'README.txt'), EMPTY_PLUGIN_SEED_README, 'utf8')
+    logger('created empty plugin-seed/README.txt placeholder (--allow-empty-plugin-seed)')
+    return { mode: 'empty-placeholder', outputDir: targetDir, plugins: 0, npmTarballs: 0, skills: 0, skillPackages: 0 }
+  }
+
+  throw new Error(
+    'No plugin-seed found. Pass --plugin-seed <dir>, --plugin-seed-source <dir-or-tar>, '
+    + 'or --allow-empty-plugin-seed.',
+  )
+}
+
+async function main() {
+  const cli = parseBundleArgs(process.argv.slice(2))
+  const rawBundleDir = cli.bundleDir ?? cli.positionalBundle ?? process.env.DSH_ENTERPRISE_BUNDLE_DIR?.trim()
+  if (!rawBundleDir) {
+    die('Missing bundle directory. Pass --bundle <dir> or set DSH_ENTERPRISE_BUNDLE_DIR.')
+  }
+  const BUNDLE_DIR = resolve(rawBundleDir)
 
   // ---------------------------------------------------------------- run
   log(`repository root: ${REPO}`)
@@ -230,10 +362,19 @@ function main() {
   for (const output of REQUIRED_BUILD_OUTPUTS) {
     if (!existsSync(join(REPO, output))) die(`build output missing: ${output} — run the workspace build first`)
   }
-  for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs', 'bundle-readme.zh.tmpl']) {
+  for (const file of ['Dockerfile', 'docker-entrypoint.mjs', 'docker-compose.yml', 'nginx-harness.jz.conf', 'enterprise-server.env', 'load-and-deploy.sh', 'register-client-key.mjs', 'prepare-plugin-seed.mjs', 'bundle-readme.zh.tmpl']) {
     if (!existsSync(join(HERE, file))) die(`deploy asset missing: ${file}`)
   }
   if (!existsSync(BUNDLE_DIR)) die(`bundle directory does not exist: ${BUNDLE_DIR}`)
+
+  // Assemble or validate plugin-seed/ BEFORE building Docker images so bad
+  // seed paths fail fast.
+  const pluginSeedSummary = await assemblePluginSeed(BUNDLE_DIR, {
+    pluginSeedDir: cli.pluginSeedDir,
+    pluginSeedSource: cli.pluginSeedSource,
+    allowEmptyPluginSeed: cli.allowEmptyPluginSeed,
+    logger: log,
+  })
 
   // Base image pull + digest recording.
   log(`pulling ${PLATFORM} base image node:24-slim`)
@@ -314,6 +455,13 @@ function main() {
     builtAt: new Date().toISOString(),
     platform: PLATFORM,
     proxy: 'nginx:stable-alpine (TLS termination on 443, SSE unbuffered)',
+    pluginSeed: {
+      mode: pluginSeedSummary.mode,
+      plugins: pluginSeedSummary.plugins,
+      npmTarballs: pluginSeedSummary.npmTarballs,
+      skills: pluginSeedSummary.skills,
+      skillPackages: pluginSeedSummary.skillPackages,
+    },
     images: [
       {
         tag: SERVER_TAG,
@@ -348,4 +496,8 @@ function main() {
 }
 
 const entrypoint = process.argv[1]
-if (entrypoint !== undefined && resolve(entrypoint) === fileURLToPath(import.meta.url)) main()
+if (entrypoint !== undefined && resolve(entrypoint) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    die(error instanceof Error ? error.message : String(error))
+  })
+}

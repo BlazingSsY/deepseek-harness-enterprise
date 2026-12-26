@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh/profile-boot
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
@@ -252,19 +252,37 @@ export interface ResolvedProfileRuntime {
 
 let trustedEmbeddedCaPath: string | undefined
 
+function isReadableRegularFile(filePath: string): boolean {
+  try {
+    const linkInfo = lstatSync(filePath)
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) return false
+    const fileInfo = statSync(filePath)
+    if (!fileInfo.isFile()) return false
+    accessSync(filePath, constants.R_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function trustEmbeddedEnterpriseCa(embeddedConfigPath: string): void {
   const caPath = join(dirname(resolve(embeddedConfigPath)), 'ca.pem')
-  if (trustedEmbeddedCaPath === caPath || !existsSync(caPath)) return
-  const blocks = readFileSync(caPath, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
-  if (!blocks || blocks.length === 0) return
-  const merged = new Set<string>([
-    ...tls.getCACertificates('default'),
-    ...tls.getCACertificates('system'),
-    ...tls.getCACertificates('extra'),
-    ...blocks,
-  ])
-  tls.setDefaultCACertificates([...merged])
-  trustedEmbeddedCaPath = caPath
+  if (!isReadableRegularFile(caPath)) return
+  if (trustedEmbeddedCaPath !== caPath) {
+    const blocks = readFileSync(caPath, 'utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu)
+    if (!blocks || blocks.length === 0) return
+    const merged = new Set<string>([
+      ...tls.getCACertificates('default'),
+      ...tls.getCACertificates('system'),
+      ...tls.getCACertificates('extra'),
+      ...blocks,
+    ])
+    tls.setDefaultCACertificates([...merged])
+    trustedEmbeddedCaPath = caPath
+  }
+  if (process.env.NODE_EXTRA_CA_CERTS === undefined || process.env.NODE_EXTRA_CA_CERTS.trim() === '') {
+    process.env.NODE_EXTRA_CA_CERTS = caPath
+  }
 }
 
 /**

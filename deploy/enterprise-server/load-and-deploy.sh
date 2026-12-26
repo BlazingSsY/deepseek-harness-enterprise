@@ -43,6 +43,8 @@ reject_forbidden_ca_keys() {
       die "refusing to deploy: symbolic link found in bundle: $rel"
     fi
     die "refusing to deploy: forbidden CA private key found in bundle: $rel"
+  # Only ./data and ./downloads are pruned so ./plugin-seed is strictly
+  # covered by symlink and forbidden CA private key checks.
   done < <(find "$DEPLOY_DIR" \
     \( -path "$DEPLOY_DIR/data" -o -path "$DEPLOY_DIR/downloads" \) -prune \
     -o \( -type l -o \( -type f \( \
@@ -63,6 +65,7 @@ if [ -f SHA256SUMS.txt ] && grep -Eqi '[[:space:]](\*|\./)?([^[:space:]]*/)?(([^
 fi
 
 # ---------------------------------------------------------------- integrity
+# SHA256SUMS.txt covers every bundle file including all entries under ./plugin-seed/.
 log "verifying SHA256SUMS.txt against the bundle contents"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not available"
 sha256sum -c SHA256SUMS.txt || die "bundle integrity check FAILED - do not deploy this bundle"
@@ -137,6 +140,20 @@ if ! find ./downloads -maxdepth 1 -type f \( -name 'jz-harness_*.deb' -o -name '
   log "NOTE: ./downloads has no recognized client installers yet; the portal will show 暂未上传安装包 until packages are added"
 fi
 
+# Plugin market seed mount: ensure ./plugin-seed exists and stays readable
+# inside the container so docker compose up -d never fails on a missing bind path.
+mkdir -p ./plugin-seed
+chmod 755 ./plugin-seed 2>/dev/null || log "NOTE: could not chmod 755 ./plugin-seed on this host"
+find ./plugin-seed -type d -exec chmod 755 {} + 2>/dev/null \
+  || log "NOTE: could not chmod 755 directories in ./plugin-seed on this host"
+find ./plugin-seed -type f -exec chmod 644 {} + 2>/dev/null \
+  || log "NOTE: could not chmod 644 files in ./plugin-seed on this host"
+if [ -f ./plugin-seed/SEED_MANIFEST.json ]; then
+  log "detected ./plugin-seed/SEED_MANIFEST.json; server will import plugin seeds idempotently on startup"
+else
+  log "NOTE: ./plugin-seed has no SEED_MANIFEST.json yet; administrators can upload plugins and skills via https://harness.jz/admin/plugin-market"
+fi
+
 # -------------------------------------------------------------------- start
 log "starting docker compose up -d (no image pulls: pull_policy never)"
 docker compose up -d
@@ -176,6 +193,12 @@ Deployment complete. Next steps:
 
 4. Clients: auth base https://harness.jz/auth, gateway base https://harness.jz/v1.
    Client machines trust ca.pem (already embedded in the paired client builds).
+
+5. Plugin market (integrated single-port 443, zero Verdaccio):
+   - Catalog URL: https://harness.jz/plugin-market/index.json
+   - Admin console upload page: https://harness.jz/admin/plugin-market
+     (supports chunked uploads for large packages such as 154 MiB+ offline
+      voice plugins and standalone Skills archives).
 
 Health probe:
   curl --cacert ca.pem https://harness.jz/healthz

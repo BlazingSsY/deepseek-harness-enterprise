@@ -139,9 +139,9 @@ describe('Shipped enterprise-server profile', () => {
     await expectHealthy(fixture.start(), fixture.url)
 
     using db = new DatabaseSync(fixture.dbPath, { readOnly: true })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
-    expect(tableNames(db)).toEqual(['admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers', 'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users'])
+    expect(tableNames(db)).toEqual(['admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers', 'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models', 'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads', 'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users'])
     expect(db.prepare('SELECT username, role, status, must_change_password FROM users').all()).toEqual([
       { username: 'admin', role: 'admin', status: 'active', must_change_password: 1 },
     ])
@@ -156,11 +156,11 @@ describe('Shipped enterprise-server profile', () => {
     await writeFile(fixture.dbPath, '', { flag: 'wx', mode: 0o600 })
     {
       using db = new DatabaseSync(fixture.dbPath)
-      db.exec("CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 9")
+      db.exec("CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 10")
     }
     const before = await readFile(fixture.dbPath)
 
-    await expectFailedStartup(fixture.start(), /schema version\s+9\b[^\r\n]*supported version\s+8\b/iu)
+    await expectFailedStartup(fixture.start(), /schema version\s+10\b[^\r\n]*supported version\s+9\b/iu)
 
     expect(await readFile(fixture.dbPath)).toEqual(before)
     await expect(fetch(fixture.url, { signal: AbortSignal.timeout(750) })).rejects.toMatchObject({
@@ -210,7 +210,7 @@ describe('Shipped enterprise-server profile', () => {
     expect(remaining.nodeChildProcess.exitCode).toBeNull()
 
     using db = new DatabaseSync(fixture.dbPath, { readOnly: true, timeout: 5000 })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(db.prepare("SELECT username FROM users WHERE role = 'admin'").all()).toEqual([{ username: 'admin' }])
   }, caseTimeout)
 

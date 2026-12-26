@@ -196,7 +196,7 @@ test('T90 overview returns counts, service queue, runtime summary, and recent au
   expect(queue['staleClientKeys']).toEqual([])
   const runtime = overview['runtime'] as Record<string, unknown>
   expect(runtime['serviceVersion']).toBe('0.2.1')
-  expect(runtime['schemaVersion']).toBe(8)
+  expect(runtime['schemaVersion']).toBe(9)
   expect(runtime['healthy']).toBe(true)
   expect(runtime['settings']).toEqual({
     lockThreshold: 5, lockSeconds: 900, accessTtlSeconds: 900, refreshTtlSeconds: 2_592_000, upstreamTimeoutMs: 30_000,

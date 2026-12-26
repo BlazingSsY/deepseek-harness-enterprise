@@ -1457,6 +1457,25 @@ export interface Config extends EnterpriseDbConfig {
     /** Upload session lifetime in milliseconds. Default: 1 hour. */
     uploadTtlMs?: number
   }
+  /** Optional enterprise plugin market, built-in read-only npm registry, and standalone skills store. */
+  pluginMarket?: {
+    /** Mount `/npm/*`, `/plugin-market/*`, and `/admin/api/plugin-market/*`. Default: true. */
+    enabled?: boolean
+    /** Writable plugin market storage root. Defaults to `plugin-market` beside `dbPath`, or tmpdir for `:memory:`. */
+    dir?: string
+    /** Optional air-gapped seed directory overriding `DSH_PLUGIN_SEED_DIR`. */
+    seedDir?: string
+    /** Optional fallback public origin used for generated registry and download URLs. */
+    publicOrigin?: string
+    /** Supported DSH kernel versions for advisory compatibility hints. */
+    supportedKernels?: string[]
+    /** Maximum accepted compressed package size in bytes. Default: 512 MiB. */
+    maxPackageBytes?: number
+    /** Maximum accepted single upload chunk size in bytes. Default: 16 MiB. */
+    maxChunkBytes?: number
+    /** Upload session lifetime in milliseconds. Default: 1 hour. */
+    uploadTtlMs?: number
+  }
   /** Clock returning Unix milliseconds. Defaults to the system clock. */
   clock?: () => number
 }

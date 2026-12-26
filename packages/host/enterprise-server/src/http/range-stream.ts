@@ -25,6 +25,8 @@ export interface StreamFileOptions {
   readonly mtimeMs: number
   /** MIME type of the response body. */
   readonly contentType: string
+  /** Optional Cache-Control header value. Default: `no-cache`. */
+  readonly cacheControl?: string
 }
 
 /**
@@ -138,7 +140,7 @@ export async function streamFile(
   const commonHeaders: Record<string, string | number> = {
     'content-type': options.contentType,
     'content-disposition': contentDisposition(options.filename),
-    'cache-control': 'no-cache',
+    'cache-control': options.cacheControl ?? 'no-cache',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
     etag,

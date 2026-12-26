@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { App as AntApp, Button, Dropdown } from 'antd'
 import {
-  AppstoreOutlined, AuditOutlined, BarChartOutlined, CloudUploadOutlined, ControlOutlined, DashboardOutlined, HomeOutlined, KeyOutlined,
-  LogoutOutlined,
+  AppstoreAddOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, CloudUploadOutlined, ControlOutlined, DashboardOutlined,
+  HomeOutlined, KeyOutlined, LogoutOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, NotificationOutlined, SafetyOutlined, TeamOutlined, UserOutlined,
 } from '@ant-design/icons'
 import logoMark from './assets/logo-mark.png'
@@ -13,6 +13,7 @@ import { AuditPage } from './pages/Audit.tsx'
 import { ChangePasswordModal, LoginPage } from './pages/Login.tsx'
 import { ModelsPage } from './pages/Models.tsx'
 import { NotificationsPage } from './pages/Notifications.tsx'
+import { PluginMarketPage } from './pages/PluginMarket.tsx'
 import { QueuePage } from './pages/Queue.tsx'
 import { ReleasesPage } from './pages/Releases.tsx'
 import { SettingsPage } from './pages/Settings.tsx'
@@ -33,6 +34,7 @@ const NAV = [
     { path: '/admin/models', label: '模型目录', icon: <AppstoreOutlined />, page: ModelsPage },
     { path: '/admin/api-keys', label: 'API Key 中心', icon: <KeyOutlined />, page: ApiKeysPage },
     { path: '/admin/releases', label: '客户端版本', icon: <CloudUploadOutlined />, page: ReleasesPage },
+    { path: '/admin/plugin-market', label: '插件市场', icon: <AppstoreAddOutlined />, page: PluginMarketPage },
   ] },
   { group: '系统', items: [
     { path: '/admin/settings', label: '运行参数', icon: <ControlOutlined />, page: SettingsPage },

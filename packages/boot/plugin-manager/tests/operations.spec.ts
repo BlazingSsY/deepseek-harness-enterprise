@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
-import { anchorPathSpec, readProfileRegistry, runPluginCommand, runProfilePnpm, STRICT_PEER_DEPENDENCIES_ARG, viewProfilePackage, withPeerCompatibility } from '../src/operations.ts'
+import {
+  anchorPathSpec, readProfileRegistry, resolveTrustedCaCertFile, runPluginCommand, runProfilePnpm,
+  STRICT_PEER_DEPENDENCIES_ARG, viewProfilePackage, withPeerCompatibility, withPnpmSecurityAndCaArgs, withTrustedCaEnvironment,
+} from '../src/operations.ts'
 
 /** The manifest fields an inspection prints. */
 const VIEW_FIELDS = ['name', 'version', 'description', 'dsh'] as const
@@ -362,7 +365,7 @@ it.each([
   // The lookup could not judge the spec, so the run itself is what installs and checks it.
   expect(pnpm.views).toEqual(['plugin'])
   expect(command.run).toHaveBeenCalledTimes(2)
-  expect(command.run.mock.lastCall?.[1]).toEqual(['add', 'plugin', STRICT_PEER_DEPENDENCIES_ARG])
+  expect(command.run.mock.lastCall?.[1]).toEqual(['add', 'plugin', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'])
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['plugin'])
 })
 
@@ -373,7 +376,7 @@ it.each(['github:owner/repo', 'https://example.com/plugin.tgz'])(
       .toMatchObject({ exitCode: 0 })
     expect(pnpm.views).toEqual([])
     expect(command.run).toHaveBeenCalledTimes(1)
-    expect(command.run.mock.calls[0]?.[1]).toEqual(['add', spec, STRICT_PEER_DEPENDENCIES_ARG])
+    expect(command.run.mock.calls[0]?.[1]).toEqual(['add', spec, STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'])
   })
 
 it('injects peer compatibility for install commands and preserves a caller override', () => {
@@ -421,7 +424,7 @@ it.each([true, false])('rejects incompatible installed manifests before activati
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
   expect(readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe('original-lock\n')
   // The refused run replaced the installed tree, so the restored lockfile is reinstalled.
-  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.anything())
   expect(outcome.output).toContain('and node_modules')
 })
 
@@ -445,7 +448,7 @@ it.each([
   expect(outcome.output).toContain(`${name}@${version} is installed where extra@1.1.0 was expected`)
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
   expect(readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe('original-lock\n')
-  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.anything())
 })
 
 it('undoes a run that leaves the expected package at another version without changing it', async () => {
@@ -474,7 +477,7 @@ it('undoes a run whose expected package declares no bundle, with its modules', a
   expect(outcome).toMatchObject({ exitCode: 1, unmet: 'not-bundle' })
   expect(outcome.output).toContain('extra@1.1.0 declares no bundle')
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
-  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.anything())
 })
 
 it('undoes a run whose expected bundle patch cannot load, with its modules', async () => {
@@ -493,7 +496,7 @@ it('undoes a run whose expected bundle patch cannot load, with its modules', asy
   expect(outcome.unmet).toBeUndefined()
   expect(outcome.output).toContain('Cannot validate installed package extra')
   expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(manifestBefore)
-  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--frozen-lockfile', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.anything())
 })
 
 it('reports another package over a missing bundle declaration, and a run that installs nothing as unexpected', async () => {
@@ -530,7 +533,7 @@ it('repairs a profile that had no lockfile without creating one', async () => {
   const outcome = await runProfilePnpm(context, ['add', 'incompatible'], { execution: 'service', outputBytes: 8192 })
   expect(outcome.exitCode).toBe(1)
   expect(existsSync(join(dir, 'pnpm-lock.yaml'))).toBe(false)
-  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--config.lockfile=false', STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(command.run).toHaveBeenLastCalledWith(expect.anything(), ['install', '--config.lockfile=false', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.anything())
   expect(outcome.output).toContain('and node_modules')
 })
 
@@ -714,7 +717,7 @@ it('can install without activation and bounds output while retaining the complet
   expect(outcome).toMatchObject({ exitCode: 0, output: '6789', truncated: true })
   expect(readFileSync(outcome.logPath, 'utf8')).toBe('0123456789')
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual([])
-  expect(command.run.mock.calls[0]?.[1]).toEqual(['add', join(context.cwd, 'extra'), STRICT_PEER_DEPENDENCIES_ARG])
+  expect(command.run.mock.calls[0]?.[1]).toEqual(['add', join(context.cwd, 'extra'), STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'])
 })
 
 it.each([runPluginCommand, runProfilePnpm])('installs into the supplied application profile directory with %s', async (run) => {
@@ -724,7 +727,7 @@ it.each([runPluginCommand, runProfilePnpm])('installs into the supplied applicat
   pnpm.mutate = (target) => { install(target, 'extra') }
   const outcome = await run({ ...context, dir }, ['add', 'extra'], { execution: 'service', outputBytes: 100 })
   expect(outcome.exitCode).toBe(0)
-  expect(command.run).toHaveBeenCalledWith(expect.anything(), ['add', 'extra', STRICT_PEER_DEPENDENCIES_ARG], expect.objectContaining({ cwd: dir }))
+  expect(command.run).toHaveBeenCalledWith(expect.anything(), ['add', 'extra', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'], expect.objectContaining({ cwd: dir }))
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).toEqual(['extra'])
   expect(readProfileManifest('test', namedDir).dependencies).not.toHaveProperty('extra')
   expect(readProfileManifest('test', namedDir).dsh?.profile?.bundles).toEqual([])
@@ -1116,11 +1119,63 @@ it('uses application-owned executable arguments and environment for package oper
   const { dir, context } = fixture()
   const runtime = { command: '/app/electron', args: ['--expose-internals', '/app/pnpm.mjs'], env: { ELECTRON_RUN_AS_NODE: '1', PATH: '/app/bin' } }
   await runProfilePnpm(context, ['add', './extra'], { ...runtime, execution: 'service', outputBytes: 100, activateNewBundles: false })
-  expect(command.run.mock.calls[0]).toEqual([runtime.command, [...runtime.args, 'add', resolve(context.cwd, 'extra'), STRICT_PEER_DEPENDENCIES_ARG],
+  expect(command.run.mock.calls[0]).toEqual([runtime.command, [...runtime.args, 'add', resolve(context.cwd, 'extra'), STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown })])
   command.run.mockResolvedValueOnce(Object.assign({ exitCode: 0, failed: false }, { stdout: '{}', stderr: '', timedOut: false }))
   await viewProfilePackage(dir, 'example', { ...runtime, fields: VIEW_FIELDS, timeoutMs: 1000 })
   expect(command.run).toHaveBeenLastCalledWith(runtime.command,
     [...runtime.args, 'view', 'example', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'],
     expect.objectContaining({ env: expect.objectContaining(runtime.env) as unknown }))
+})
+
+it('propagates a verified CA certificate file to pnpm env and args without disabling TLS checks', async () => {
+  const { home, dir, context, pnpm } = fixture()
+  const caPath = join(home, 'ca.pem')
+  writeFileSync(caPath, '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n')
+  const missingCa = join(home, 'missing-ca.pem')
+
+  expect(resolveTrustedCaCertFile({ NODE_EXTRA_CA_CERTS: missingCa })).toBeUndefined()
+  expect(resolveTrustedCaCertFile({ NODE_EXTRA_CA_CERTS: dir })).toBeUndefined()
+  expect(resolveTrustedCaCertFile({ NODE_EXTRA_CA_CERTS: caPath })).toBe(caPath)
+  expect(resolveTrustedCaCertFile({ npm_config_cafile: caPath })).toBe(caPath)
+
+  const env = withTrustedCaEnvironment({ NODE_EXTRA_CA_CERTS: caPath })
+  expect(env.NODE_EXTRA_CA_CERTS).toBe(caPath)
+  expect(env.npm_config_cafile).toBe(caPath)
+  expect(env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined()
+
+  expect(withPnpmSecurityAndCaArgs(['add', 'demo'], caPath)).toEqual([
+    'add', 'demo', STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts', `--config.cafile=${caPath}`,
+  ])
+  expect(withPnpmSecurityAndCaArgs(['add', 'demo', '--ignore-scripts', '--cafile=/custom/ca.pem'], caPath)).toEqual([
+    'add', 'demo', '--ignore-scripts', '--cafile=/custom/ca.pem', STRICT_PEER_DEPENDENCIES_ARG,
+  ])
+  expect(withPnpmSecurityAndCaArgs(['view', 'demo', '--json'], caPath)).toEqual([
+    'view', 'demo', '--json', `--config.cafile=${caPath}`,
+  ])
+  expect(withPnpmSecurityAndCaArgs(['remove', 'demo'], caPath)).toEqual(['remove', 'demo'])
+
+  pnpm.mutate = (target) => { install(target, 'extra') }
+  await runProfilePnpm(context, ['add', 'extra'], {
+    execution: 'service', outputBytes: 8192, env: { NODE_EXTRA_CA_CERTS: caPath },
+  })
+  const viewCall = command.run.mock.calls[0]
+  const addCall = command.run.mock.calls[1]
+  expect(viewCall?.[1]).toContain(`--config.cafile=${caPath}`)
+  expect(addCall?.[1]).toContain('--ignore-scripts')
+  expect(addCall?.[1]).toContain(`--config.cafile=${caPath}`)
+  expect(addCall?.[1]).not.toContain('--config.strict-ssl=false')
+  expect((addCall?.[2] as { env: Record<string, string | undefined> }).env).toMatchObject({
+    NODE_EXTRA_CA_CERTS: caPath,
+    npm_config_cafile: caPath,
+  })
+  expect((addCall?.[2] as { env: Record<string, string | undefined> }).env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined()
+
+  await viewProfilePackage(dir, 'extra', { fields: VIEW_FIELDS, timeoutMs: 1000, env: { npm_config_cafile: caPath } })
+  const lastCall = command.run.mock.lastCall
+  expect(lastCall?.[1]).toContain(`--config.cafile=${caPath}`)
+  expect((lastCall?.[2] as { env: Record<string, string | undefined> }).env).toMatchObject({
+    NODE_EXTRA_CA_CERTS: caPath,
+    npm_config_cafile: caPath,
+  })
 })

@@ -6,7 +6,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { DetailReader } from '../src/detail.ts'
-import PluginMarket from '../src/index.ts'
+import PluginMarket, { defaultEnterpriseIndexUrl } from '../src/index.ts'
 import { RepositoryCache } from '../src/repository-cache.ts'
 import { parseIndexBody } from '../src/parse.ts'
 
@@ -67,7 +67,7 @@ const index = {
   ],
 }
 
-async function mount(options: { profile?: boolean; connection?: boolean } = {}) {
+async function mount(options: { profile?: boolean; connection?: boolean; indexes?: string[]; enterpriseAuthBase?: string } = {}) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   class Manager extends Service {
@@ -96,7 +96,15 @@ async function mount(options: { profile?: boolean; connection?: boolean } = {}) 
     }
     await ctx.plugin(Connection)
   }
-  await ctx.plugin(PluginMarket, { indexes: [INDEX], ...options.profile === true ? {} : { detailCacheDir: join(home, 'cache') } })
+  if (options.enterpriseAuthBase !== undefined) {
+    ctx.provide('enterpriseConfig', {
+      authBase: options.enterpriseAuthBase,
+      gatewayBase: options.enterpriseAuthBase,
+      clientKey: '<REDACTED>',
+      models: [],
+    })
+  }
+  await ctx.plugin(PluginMarket, { indexes: options.indexes ?? [INDEX], ...options.profile === true ? {} : { detailCacheDir: join(home, 'cache') } })
   return { market: ctx.pluginMarket, routes }
 }
 
@@ -181,4 +189,171 @@ it('serves images beside a read document and maps failures to statuses', async (
   } finally {
     image.mockRestore()
   }
+})
+
+it('prepends and deduplicates the default enterprise market index from enterpriseConfig.authBase', async () => {
+  expect(defaultEnterpriseIndexUrl(undefined)).toBeUndefined()
+  expect(defaultEnterpriseIndexUrl('   ')).toBeUndefined()
+  expect(defaultEnterpriseIndexUrl('https://portal.internal.local/auth')).toBe('https://portal.internal.local/plugin-market/index.json')
+  expect(defaultEnterpriseIndexUrl('ftp://portal.internal.local')).toBeUndefined()
+
+  const enterpriseUrl = 'https://portal.internal.local/plugin-market/index.json'
+  const extraUrl = 'https://extra.internal.local/index.json'
+  const { market } = await mount({
+    enterpriseAuthBase: 'https://portal.internal.local/api',
+    indexes: [enterpriseUrl, extraUrl],
+  })
+  expect(market.listIndexes().map(item => item.url)).toEqual([enterpriseUrl, extraUrl])
+
+  const zeroConfig = await mount({
+    enterpriseAuthBase: 'https://portal.internal.local/api',
+    indexes: [],
+  })
+  expect(zeroConfig.market.listIndexes().map(item => item.url)).toEqual([enterpriseUrl])
+})
+
+it('reads private enterprise npm details, prefers Chinese README, and streams same-origin assets', async () => {
+  const enterpriseOrigin = 'https://portal.internal.local'
+  const enterpriseIndexUrl = `${enterpriseOrigin}/plugin-market/index.json`
+  const encodedName = encodeURIComponent('@corp/demo')
+  const detailUrl = `${enterpriseOrigin}/plugin-market/packages/${encodedName}/1.2.3/detail.json`
+  const assetUrl = `${enterpriseOrigin}/plugin-market/assets/${encodedName}/1.2.3/assets/shot.png`
+  const pngBytes = new Uint8Array([137, 80, 78, 71])
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    expect(init?.redirect).toBe('error')
+    if (url === enterpriseIndexUrl) {
+      return Promise.resolve(new Response(JSON.stringify({
+        format: 1,
+        title: 'Enterprise Market',
+        plugins: [{
+          name: '@corp/demo',
+          versions: [{
+            version: '1.2.3',
+            publishTimestamp: 1,
+            source: { type: 'npm', registry: `${enterpriseOrigin}/npm/` },
+            engines: { dsh: '*' },
+          }],
+        }],
+      })))
+    }
+    if (url === detailUrl) {
+      return Promise.resolve(new Response(JSON.stringify({
+        name: '@corp/demo',
+        version: '1.2.3',
+        files: {
+          'README.zh-CN.md': '# 中文说明\n\n![截图](assets/shot.png)',
+          'README.md': '# English\n\n![shot](assets/shot.png)',
+        },
+        assets: ['assets/shot.png'],
+      })))
+    }
+    if (url === assetUrl) {
+      return Promise.resolve(new Response(pngBytes, { headers: { 'content-type': 'image/png' } }))
+    }
+    return Promise.resolve(new Response('unexpected', { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { market, routes } = await mount({
+    connection: true,
+    enterpriseAuthBase: enterpriseOrigin,
+    indexes: [],
+  })
+  const zhDetail = await market.readEntryDetail(enterpriseIndexUrl, '@corp/demo', '1.2.3', 'zh-CN')
+  expect(zhDetail).toMatchObject({ status: 'found', origin: 'readme', markdown: '# 中文说明\n\n![截图](assets/shot.png)' })
+  if (zhDetail.status !== 'found') throw new Error('expected detail document')
+  const enDetail = await market.readEntryDetail(enterpriseIndexUrl, '@corp/demo', '1.2.3', 'en-US')
+  expect(enDetail).toMatchObject({ status: 'found', origin: 'readme', markdown: '# English\n\n![shot](assets/shot.png)' })
+
+  const serve = routes.get('/api/plugin-market/detail-file')!
+  const imageResponse = await serve(new Request(`http://dsh.local/api/plugin-market/detail-file?document=${zhDetail.document}&path=assets%2Fshot.png`))
+  expect(imageResponse.status).toBe(200)
+  expect(imageResponse.headers.get('content-type')).toBe('image/png')
+  expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(pngBytes)
+
+  // Every request stayed on the enterprise origin (no public CDN or GitHub requests).
+  const calledUrls = fetchMock.mock.calls.map(([url]) => url)
+  expect(calledUrls.every(url => url.startsWith(enterpriseOrigin))).toBe(true)
+})
+
+it('reads locale meta.detail docs from enterprise market and never falls back to public repository URLs', async () => {
+  const enterpriseOrigin = 'https://portal.internal.local'
+  const enterpriseIndexUrl = `${enterpriseOrigin}/plugin-market/index.json`
+  const docEncoded = encodeURIComponent('@corp/doc-plugin')
+  const noReadmeEncoded = encodeURIComponent('@corp/no-readme')
+  const pngBytes = new Uint8Array([137, 80, 78, 71])
+  const fetchMock = vi.fn((url: string) => {
+    if (url === enterpriseIndexUrl) {
+      return Promise.resolve(new Response(JSON.stringify({
+        format: 1,
+        title: 'Enterprise Market',
+        plugins: [
+          {
+            name: '@corp/doc-plugin',
+            repository: { url: 'https://github.com/example/private-doc' },
+            versions: [{
+              version: '1.0.0',
+              publishTimestamp: 1,
+              source: { type: 'npm', registry: `${enterpriseOrigin}/npm/` },
+              engines: { dsh: '*' },
+            }],
+          },
+          {
+            name: '@corp/no-readme',
+            repository: { url: 'https://github.com/example/private-repo' },
+            versions: [{
+              version: '1.0.0',
+              publishTimestamp: 1,
+              source: { type: 'npm', registry: `${enterpriseOrigin}/npm/` },
+              engines: { dsh: '*' },
+            }],
+          },
+        ],
+      })))
+    }
+    if (url === `${enterpriseOrigin}/plugin-market/packages/${docEncoded}/1.0.0/detail.json`) {
+      return Promise.resolve(new Response(JSON.stringify({
+        name: '@corp/doc-plugin',
+        version: '1.0.0',
+        files: {
+          'locale/zh.json': JSON.stringify({ meta: { detail: 'docs/DETAIL.zh.md' } }),
+          'docs/DETAIL.zh.md': '# 子目录详情\n\n![架构](./arch.png)',
+        },
+        assets: ['docs/arch.png'],
+      })))
+    }
+    if (url === `${enterpriseOrigin}/plugin-market/assets/${docEncoded}/1.0.0/docs/arch.png`) {
+      return Promise.resolve(new Response(pngBytes, { headers: { 'content-type': 'image/png' } }))
+    }
+    if (url === `${enterpriseOrigin}/plugin-market/packages/${noReadmeEncoded}/1.0.0/detail.json`) {
+      return Promise.resolve(new Response(JSON.stringify({
+        name: '@corp/no-readme',
+        version: '1.0.0',
+        files: {},
+        assets: [],
+      })))
+    }
+    return Promise.resolve(new Response('unexpected', { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { market, routes } = await mount({
+    connection: true,
+    enterpriseAuthBase: enterpriseOrigin,
+    indexes: [],
+  })
+
+  const detail = await market.readEntryDetail(enterpriseIndexUrl, '@corp/doc-plugin', '1.0.0', 'zh-CN')
+  expect(detail).toMatchObject({ status: 'found', origin: 'locale', markdown: '# 子目录详情\n\n![架构](./arch.png)' })
+  if (detail.status !== 'found') throw new Error('expected locale detail')
+  const serve = routes.get('/api/plugin-market/detail-file')!
+  const imgResp = await serve(new Request(`http://dsh.local/api/plugin-market/detail-file?document=${detail.document}&path=.%2Farch.png`))
+  expect(imgResp.status).toBe(200)
+  expect(new Uint8Array(await imgResp.arrayBuffer())).toEqual(pngBytes)
+
+  // Private source without README must return none and never contact GitHub.
+  const missing = await market.readEntryDetail(enterpriseIndexUrl, '@corp/no-readme', '1.0.0', 'zh-CN')
+  expect(missing).toEqual({ status: 'none' })
+  const calledUrls = fetchMock.mock.calls.map(([url]) => url)
+  expect(calledUrls.some(url => url.includes('github.com') || url.includes('raw.githubusercontent.com'))).toBe(false)
 })

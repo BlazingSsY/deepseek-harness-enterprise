@@ -320,7 +320,7 @@ describe('DiscoverSection', () => {
     const { install, openPackage, actions } = renderTab()
     fireEvent.click(card('dsh-a').getByRole('button', { name: 'View Alpha' }))
     const detail = within(document.querySelector('[data-market-detail="dsh-a"]') as HTMLElement)
-    expect(actions.loadDetail).toHaveBeenCalledWith({ url: A, name: 'dsh-a', version: '1.0.0', npm: true }, 'en')
+    expect(actions.loadDetail).toHaveBeenCalledWith({ url: A, name: 'dsh-a', version: '1.0.0', npm: true, registry: 'https://r.example/' }, 'en')
     expect(detail.getByRole('status', { name: en.detailLoading })).toBeTruthy()
     expect(detail.getByRole('heading', { name: 'Alpha' })).toBeTruthy()
     expect(detail.getByText('dsh-a')).toBeTruthy()

@@ -16,14 +16,15 @@
 - `SHA256SUMS.txt`：全部署包完整性清单（覆盖全部 `.tar` 与配置/证书/脚本文件），目标服务器上 `sha256sum -c SHA256SUMS.txt` 校验。
 - `docker-compose.yml`：离线编排（`pull_policy: never`，任何联网拉镜像都是硬错误）；服务端不直接暴露主机端口，nginx 在 443 终结 TLS。
 - `enterprise-server.env`：容器环境变量（`DSH_ENTERPRISE_HOST=auto` 由镜像入口脚本自动解析容器内网 IPv4；数据库落在 `./data` 卷；容器内监听启用原生 TLS）。
-- `nginx-harness.jz.conf`：nginx 443 TLS 终结 + 上游 `https://enterprise-server:18088`（`proxy_ssl_verify` 用 `ca.pem` 校验）+ SSE 无缓冲流式转发配置。
-- `load-and-deploy.sh`：Linux 一键离线部署脚本（前置拒绝根 CA 私钥（fail-closed）检查 → 校验 SHA256 → `docker load` → 环境与证书检查 → `docker compose up -d` → 等待 `/healthz` 健康 → 打印后续步骤）。
+- `nginx-harness.jz.conf`：nginx 443 TLS 终结 + 上游 `https://enterprise-server:18088`（`proxy_ssl_verify` 用 `ca.pem` 校验）+ SSE 无缓冲流式转发 + 内置 `/npm/`、`/plugin-market/` 只读透传与 `/admin/api/plugin-market/uploads/` 分片上传路由。
+- `load-and-deploy.sh`：Linux 一键离线部署脚本（前置拒绝根 CA 私钥与符号链接检查，覆盖 `./plugin-seed` → 校验 SHA256（含 `./plugin-seed/`）→ `docker load` → 环境/证书/`./plugin-seed` 检查 → `docker compose up -d` → 等待 `/healthz` 健康 → 打印后续步骤）。
 - `register-client-key.mjs`：服务端首次建库后，将客户端安装包内置 `clientKey` 一键写入 SQLite 的零依赖脚本（Node 24 直接运行）。
 - `ca.pem`：自建根 CA 公钥证书（已内置进既有客户端安装包自动信任；根 CA 私钥 `ca.key` 已离线隔离保存，绝不随部署包分发）。
 - `server.crt` / `server.key`：`CN=harness.jz` 服务端 TLS 证书（`subjectAltName=DNS:harness.jz, IP:<SERVER_IP>`，10 年有效期），由上述根 CA 签发，nginx 与容器内监听共用。
 - `dnsmasq-harness.jz.conf` / `Corefile.harness.jz`：内网 DNS A 记录模板（`harness.jz -> 部署服务器IP`）。
 - `client-embed-metadata.json`：客户端包内嵌参数备案（含 `authBase`、`gatewayBase`、`clientKey` 明文与证书指纹）。
 - `downloads/`：门户下载页客户端安装包挂载目录（内含说明文件 `README.txt`；放入安装包后刷新门户自动识别，不参与 `SHA256SUMS.txt` 校验）。
+- `plugin-seed/`：只读插件市场离线种子目录（挂载至容器 `/var/lib/dsh-enterprise/plugin-seed:ro`；完整包含 `index.template.json`、`skills.json`、`npm/`、`skills/packages/` 及 `SEED_MANIFEST.json`，**全部纳入 `SHA256SUMS.txt` 校验**与根 CA 私钥/符号链接检查；若构建时使用 `--allow-empty-plugin-seed` 则仅含占位 `README.txt`，便于后续在后台手动上传建库）。
 
 ## 2. 前置条件（目标服务器，完全离线）
 
@@ -58,6 +59,13 @@ DSH_BOOTSTRAP_ADMIN_PASSWORD='<强密码，至少12位>' ./load-and-deploy.sh
 - `WebServer.Config` 拒绝 `0.0.0.0`/`::` 通配绑定，镜像入口脚本（`docker-entrypoint.mjs`）把 `DSH_ENTERPRISE_HOST=auto` 自动解析为容器非回环 IPv4（如 `172.x.x.x`）后启动。
 - 数据库与 Harness home 落在 `./data` 宿主目录（容器内 `/var/lib/dsh-enterprise`），升级镜像数据不丢。
 - `dsh-intranet` 为编排内私网，服务端监听不发布到主机；唯一入口是 nginx 发布的 443。
+- **单包单端口一体化融合架构**：插件市场目录（`/plugin-market/`）、离线 npm 源（`/npm/`）、后台分片上传（`/admin/api/plugin-market/uploads/`）全部内嵌在 `enterprise-server` 服务进程中，通过同一台 `nginx` 的 `443` 端口统一对外提供服务——**零 Verdaccio 容器、零额外端口**。
+
+### 插件种子（`plugin-seed/`）幂等入库与状态保护
+
+- 容器启动时，服务端以只读方式扫描 `DSH_PLUGIN_SEED_DIR`（默认 `/var/lib/dsh-enterprise/plugin-seed`），将 `index.template.json`、`skills.json`、`npm/` 与 `skills/packages/` 中的插件和独立 Skills **幂等导入** SQLite 与持久化插件存储。
+- **管理员上下架状态保护**：重复启动或升级容器时，已导入条目不会重复写入，管理员在管理后台调整过的上架/下架（启用/禁用）状态会完整保留，不会被 `plugin-seed/` 覆盖。
+- 离线打包脚本支持三种种子装配方式：`--plugin-seed <已生成的 plugin-seed 目录>`、`--plugin-seed-source <插件仓目录或 tar.gz 归档>`（内部自动调用 `prepare-plugin-seed.mjs` 流式生成并校验 `SEED_MANIFEST.json`），以及 `--allow-empty-plugin-seed`（仅写入占位 `README.txt`）。
 
 ### 首次初始化后的配对注册
 
@@ -110,6 +118,13 @@ curl -N --cacert ca.pem -H "Authorization: Bearer <访问令牌>" -H "X-DSH-Clie
 - 重启/停止：`docker compose restart` / `docker compose down`（数据在 `./data`，不会丢失）
 - 升级镜像：用新 `.tar` 执行 `docker load -i images/<新tar>` 后 `docker compose up -d`
 - 备份：备份 `./data`（SQLite 单文件，建议先 `docker compose stop enterprise-server`）
+
+### 插件市场与大体积插件分片上传运维
+
+- **客户端插件市场目录地址**：`https://harness.jz/plugin-market/index.json`（只读 `GET`/`HEAD`，无缓冲流式透传，支持 `Range`/`If-Range`/`If-None-Match`）。
+- **离线 npm 源路径**：`https://harness.jz/npm/`（只读 `GET`/`HEAD`，`3600s` 长超时、`proxy_max_temp_file_size 0`、`gzip off`，支持 `154 MiB+` 大包流式拉取）。
+- **管理后台上传入口**：`https://harness.jz/admin/plugin-market`（管理员登录后可管理插件与独立 Skills 的上架/下架状态，并上传新包）。
+- **后台分片上传通道**：`/admin/api/plugin-market/uploads/`（单片请求上限 `32m`，关闭代理请求/响应缓冲且 `3600s` 超时），支持稳妥上传 `154 MiB+` 离线语音插件（如 `dsh-sensevoice-intranet`）及独立 Skills 归档包。
 
 ### 升级与热修注意事项
 

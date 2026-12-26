@@ -15,7 +15,7 @@ import { DiscoverSection } from './DiscoverSection.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type PluginMarketLocaleKey } from './locales.ts'
 import { DiscoverController } from './market-store.ts'
 
-export type { DiscoverFace, DiscoverState } from './market-store.ts'
+export type { DiscoverControllerOptions, DiscoverFace, DiscoverState } from './market-store.ts'
 export type { PluginMarketLocaleKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -31,13 +31,27 @@ const NS = 'pluginMarket'
 /** Services the section reads. */
 export const inject = ['slots', 'locale', 'remote', 'remote.pluginMarket', 'remote.pluginRegistryProbe']
 
+/** Optional client plugin config; absent values preserve defaults. */
+export interface PluginMarketClientConfig {
+  readonly registryProbeEnabled?: boolean | { readonly get: () => boolean }
+}
+
 /**
  * Contribute Discover to the Plugins page and keep it current on Host changes.
  * @param ctx - the browser plugin context.
+ * @param config - optional runtime configuration.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: ClientContext, config?: PluginMarketClientConfig): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-plugin-market: dictionaries')
-  const controller = new DiscoverController(ctx, () => document.baseURI)
+  const probeSetting = config?.registryProbeEnabled
+  const registryProbeEnabled = typeof probeSetting === 'boolean'
+    ? probeSetting
+    : probeSetting?.get()
+  const controller = new DiscoverController(
+    ctx,
+    () => document.baseURI,
+    registryProbeEnabled === undefined ? undefined : { registryProbeEnabled },
+  )
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-market: controller')
   ctx.effect(() => {
     const disposers = [

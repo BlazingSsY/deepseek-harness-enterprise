@@ -6,7 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, assert, describe, expect, it } from 'vitest'
 import {
   DEFAULT_COMPANY_NAME, DEFAULT_DEPARTMENT_NAME, DEFAULT_PROVIDER_DISPLAY_NAME, ENTERPRISE_SERVER_SCHEMA_VERSION,
-  openEnterpriseDb, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL, SCHEMA_V7_SQL,
+  openEnterpriseDb, SCHEMA_V1_SQL, SCHEMA_V2_SQL, SCHEMA_V3_SQL, SCHEMA_V4_SQL, SCHEMA_V5_SQL, SCHEMA_V6_SQL,
+  SCHEMA_V7_SQL, SCHEMA_V8_SQL,
 } from '../src/db/schema.ts'
 import { resolvePasswordChangeRequirement } from '../src/db/repository.ts'
 import { serializeEnterpriseError } from '../src/http/errors.ts'
@@ -44,19 +45,20 @@ function tableNames(db: DatabaseSync) {
     .all().map(row => row['name'])
 }
 
-describe('enterprise SQLite schema v8', () => {
-  it('creates the v7 tables in WAL mode and seeds the organization, settings, and initial administrator', async () => {
+describe('enterprise SQLite schema v9', () => {
+  it('creates the v9 tables in WAL mode and seeds the organization, settings, and initial administrator', async () => {
     const config = bootstrapConfig(await freshDbPath())
 
     using db = await openEnterpriseDb(config)
 
-    expect(ENTERPRISE_SERVER_SCHEMA_VERSION).toBe(8)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(ENTERPRISE_SERVER_SCHEMA_VERSION).toBe(9)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     expect(db.prepare('SELECT id FROM models').all()).toEqual([])
     expect(db.prepare("SELECT name, type, \"notnull\" AS is_not_null FROM pragma_table_info('models') WHERE name = 'description'").get())
@@ -148,7 +150,7 @@ describe('enterprise SQLite schema v8', () => {
       bootstrapAdminUsername: config.bootstrapAdminUsername,
     })
 
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(readUsers(db)).toEqual(savedUsers)
     expect(readSettings(db)).toEqual(savedSettings)
   })
@@ -173,18 +175,18 @@ describe('enterprise SQLite schema v8', () => {
 
     {
       using db = new DatabaseSync(dbPath)
-      db.exec("CREATE TABLE future_data (value TEXT NOT NULL); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 9")
+      db.exec("CREATE TABLE future_data (value TEXT NOT NULL); INSERT INTO future_data VALUES ('retained'); PRAGMA user_version = 10")
     }
     const before = await readFile(dbPath)
 
     await expect((async () => {
       const db = await openEnterpriseDb(bootstrapConfig(dbPath))
       db.close()
-    })()).rejects.toThrow(/(?=.*\b9\b)(?=.*\b8\b)/su)
+    })()).rejects.toThrow(/(?=.*\b10\b)(?=.*\b9\b)/su)
 
     expect(await readFile(dbPath)).toEqual(before)
     using db = new DatabaseSync(dbPath, { readOnly: true })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
     expect(db.prepare('SELECT value FROM future_data').all()).toEqual([{ value: 'retained' }])
   })
 
@@ -227,7 +229,7 @@ describe('enterprise SQLite schema v8', () => {
     using db = await openEnterpriseDb(bootstrapConfig(dbPath))
     await expect(stat(dirname(dbPath)).then(info => info.mode & 0o777)).resolves.toBe(0o700)
     await expect(stat(dbPath).then(info => info.mode & 0o777)).resolves.toBe(0o600)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
   })
 })
 
@@ -274,11 +276,12 @@ function populateLegacyData(db: DatabaseSync, start: number): void {
 }
 
 function expectMigratedV6(db: DatabaseSync, start: number): void {
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
   expect(tableNames(db)).toEqual([
     'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
     'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-    'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+    'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+    'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
   ])
   expect(db.prepare('SELECT COUNT(*) AS count FROM admin_audit_logs').get()).toEqual({ count: 0 })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
@@ -393,7 +396,7 @@ describe('enterprise SQLite schema v1 -> v6 migration', () => {
     // Reopening a migrated database is a no-op.
     db.close()
     using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(again.prepare('SELECT COUNT(*) AS count FROM model_grants').get()).toEqual({ count: 2 })
   })
 
@@ -468,7 +471,7 @@ describe('enterprise SQLite schema v2 -> v6 migration', () => {
     }
 
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(db.prepare('SELECT id, status, visibility FROM models ORDER BY id').all()).toEqual([
       { id: 'orphan-department', status: 'offline', visibility: 'companies' },
       { id: 'orphan-user', status: 'offline', visibility: 'companies' },
@@ -521,11 +524,12 @@ describe('enterprise SQLite schema v3 -> v6 migration', () => {
 
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
 
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     expect(db.prepare('SELECT COUNT(*) AS count FROM system_notifications').get()).toEqual({ count: 0 })
     expect(db.prepare('SELECT COUNT(*) AS count FROM token_usage_daily').get()).toEqual({ count: 0 })
@@ -549,7 +553,7 @@ describe('enterprise SQLite schema v3 -> v6 migration', () => {
 
     db.close()
     using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
   })
 })
 
@@ -596,11 +600,12 @@ describe('enterprise SQLite schema v4 -> v6 migration', () => {
 
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
 
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     expect(db.prepare('SELECT id, name FROM companies').all()).toEqual([{ id: 'cmp_v4', name: 'C4' }])
     expect(db.prepare('SELECT id, company_id, name FROM departments').all()).toEqual([{ id: 'dept_v4', company_id: 'cmp_v4', name: 'D4' }])
@@ -620,7 +625,7 @@ describe('enterprise SQLite schema v4 -> v6 migration', () => {
 
     db.close()
     using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
   })
 })
 
@@ -655,11 +660,12 @@ describe('enterprise SQLite schema v5 -> v6 migration', () => {
     }
 
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     expect(db.prepare('SELECT id, display_name, description, supports_image, status FROM models').all()).toEqual([
       { id: 'M5', display_name: '模型 M5', description: '', supports_image: 1, status: 'online' },
@@ -697,11 +703,12 @@ describe('enterprise SQLite schema v6 -> v7 migration', () => {
 
     const before = Date.now()
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     const migrated = db.prepare(
       "SELECT password_changed_at AS passwordChangedAt FROM users WHERE id = 'usr_v6'",
@@ -739,7 +746,7 @@ describe('enterprise SQLite schema v6 -> v7 migration', () => {
     // Reopening a migrated database is a no-op and preserves the updated policy.
     db.close()
     using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(again.prepare("SELECT value FROM settings WHERE key = 'password_max_age_days'").get())
       .toEqual({ value: '3650' })
   })
@@ -775,11 +782,12 @@ describe('enterprise SQLite schema v7 -> v8 migration', () => {
     }
 
     using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tableNames(db)).toEqual([
       'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
       'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
-      'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
     ])
     expect(db.prepare('SELECT id, username, company, department FROM users').all())
       .toEqual([{ id: 'usr_v7', username: 'admin', company: 'C7', department: 'D7' }])
@@ -799,7 +807,90 @@ describe('enterprise SQLite schema v7 -> v8 migration', () => {
 
     db.close()
     using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
-    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+  })
+})
+
+describe('enterprise SQLite schema v8 -> v9 migration', () => {
+  it('adds the five STRICT plugin market tables and indexes losslessly in one transaction', async () => {
+    const dbPath = await freshDbPath()
+    const start = 1_763_600_000_000
+    {
+      await createEmptyDbFixture(dbPath)
+      using db = new DatabaseSync(dbPath)
+      db.exec(SCHEMA_V8_SQL)
+      db.prepare(`
+        INSERT INTO companies (id, name, parent_id, sort_order, created_at, updated_at)
+        VALUES ('cmp_v8', 'C8', NULL, 0, ?, ?)
+      `).run(start, start)
+      db.prepare(`
+        INSERT INTO departments (id, company_id, name, sort_order, created_at, updated_at)
+        VALUES ('dept_v8', 'cmp_v8', 'D8', 0, ?, ?)
+      `).run(start, start)
+      db.prepare(`
+        INSERT INTO users (id, username, display_name, employee_no, company_id, company, department_id, department, password_hash,
+          role, status, must_change_password, created_at, updated_at)
+        VALUES ('usr_v8', 'admin', '管理员', 'admin', 'cmp_v8', 'C8', 'dept_v8', 'D8', 'h', 'admin', 'active', 0, ?, ?)
+      `).run(start, start)
+      db.prepare("INSERT INTO settings (key, value) VALUES ('jwt_secret', ?)").run('a'.repeat(64))
+      db.prepare(`
+        INSERT INTO client_keys (id, name, key_hash, last4, status, created_at)
+        VALUES ('ck_v8', 'Key V8', '${'d'.repeat(64)}', 'wxyz', 'active', ?)
+      `).run(start)
+      db.prepare(`
+        INSERT INTO client_releases (id, app_version, revision, display_version, release_notes, status, created_by, created_at, updated_at)
+        VALUES ('rel_v8', '0.2.1', 0, '0.2.1', '保留版本', 'published', 'usr_v8', ?, ?)
+      `).run(start, start)
+      db.exec('PRAGMA user_version = 8')
+    }
+
+    using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+    expect(tableNames(db)).toEqual([
+      'admin_audit_logs', 'client_keys', 'client_release_artifacts', 'client_release_pointers',
+      'client_release_uploads', 'client_releases', 'companies', 'departments', 'model_grants', 'models',
+      'plugin_market_npm_tarballs', 'plugin_market_packages', 'plugin_market_skills', 'plugin_market_uploads',
+      'plugin_market_versions', 'refresh_tokens', 'settings', 'system_notifications', 'token_usage_daily', 'users',
+    ])
+    expect(db.prepare('SELECT id, username, company, department FROM users').all())
+      .toEqual([{ id: 'usr_v8', username: 'admin', company: 'C8', department: 'D8' }])
+    expect(db.prepare('SELECT id, name, key_hash FROM client_keys').all())
+      .toEqual([{ id: 'ck_v8', name: 'Key V8', key_hash: 'd'.repeat(64) }])
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'jwt_secret'").get()).toEqual({ value: 'a'.repeat(64) })
+    expect(db.prepare('SELECT id, display_version, release_notes, status FROM client_releases').all())
+      .toEqual([{ id: 'rel_v8', display_version: '0.2.1', release_notes: '保留版本', status: 'published' }])
+
+    const newTables = [
+      'plugin_market_packages',
+      'plugin_market_versions',
+      'plugin_market_npm_tarballs',
+      'plugin_market_skills',
+      'plugin_market_uploads',
+    ] as const
+    const tableList = db.prepare('PRAGMA table_list').all()
+    for (const table of newTables) {
+      expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 0 })
+      const entry = tableList.find(row => row['name'] === table)
+      expect(entry?.['strict']).toBe(1)
+    }
+    for (const index of [
+      'plugin_market_packages_status',
+      'plugin_market_versions_status',
+      'plugin_market_npm_tarballs_role',
+      'plugin_market_skills_status',
+      'plugin_market_uploads_expires',
+    ]) {
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?").get(index)).toEqual({ name: index })
+    }
+    // Verify STRICT enforcement rejects a non-integer string stored in an INTEGER column.
+    expect(() => db.prepare(
+      "INSERT INTO plugin_market_packages (package_name, recommended, created_at, updated_at) VALUES ('strict-check', 'not-an-int', ?, ?)",
+    ).run(start, start)).toThrow()
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+    db.close()
+    using again = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin' })
+    expect(again.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 })
   })
 })
 

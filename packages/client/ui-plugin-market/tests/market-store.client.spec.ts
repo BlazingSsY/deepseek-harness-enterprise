@@ -39,7 +39,7 @@ const ok = <T>(value: T): Promise<Answer<T>> => Promise.resolve({ ok: true, valu
 const fail = (code: string, message: string, details: object): Promise<Answer<never>> =>
   Promise.resolve({ ok: false, error: new RemoteError(code as never, message, details as never) })
 
-function setup(indexes: MarketIndexSummary[] = [{ url: A }, { url: B }]) {
+function setup(indexes: MarketIndexSummary[] = [{ url: A }, { url: B }], options?: { readonly registryProbeEnabled?: boolean }) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide('locale', new LocaleRuntime(ctx))
@@ -54,7 +54,7 @@ function setup(indexes: MarketIndexSummary[] = [{ url: A }, { url: B }]) {
   }
   const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
   new TestRemote(ctx, { pluginMarket: market, pluginRegistryProbe: probe })
-  const controller = new DiscoverController(ctx, () => 'https://dsh.example/prefix/')
+  const controller = new DiscoverController(ctx, () => 'https://dsh.example/prefix/', options)
   const face = controller.face(text => typeof text === 'string' ? text : text.en)
   return { controller, face, market, probe, state, snapshot: () => controller.store.getSnapshot() }
 }
@@ -563,6 +563,21 @@ describe('detail reads', () => {
     answer({ ok: true, value: FOUND })
     await new Promise((resolve) => { setTimeout(resolve, 0) })
     expect(controller.details.getSnapshot()[detailKey(BUNDLE, 'en')]).toEqual({ status: 'loading' })
+  })
+
+  it('skips registry probing for private registries and when probing is disabled', async () => {
+    const privateEntry = { url: A, name: 'corp-plugin', version: '1.0.0', npm: true, registry: 'https://npm.internal.local/' } as const
+    const { controller, face, market, probe } = setup()
+    face.loadDetail(privateEntry, 'zh-CN')
+    await vi.waitFor(() => { expect(controller.details.getSnapshot()[detailKey(privateEntry, 'zh-CN')]?.status).toBe('ready') })
+    expect(probe.fastest).not.toHaveBeenCalled()
+    expect(market.readEntryDetail).toHaveBeenCalledWith(A, 'corp-plugin', '1.0.0', 'zh-CN', { refresh: false, npmFileSources: [] })
+
+    const disabled = setup([{ url: A }], { registryProbeEnabled: false })
+    disabled.face.loadDetail(BUNDLE, 'en')
+    await vi.waitFor(() => { expect(disabled.controller.details.getSnapshot()[detailKey(BUNDLE, 'en')]?.status).toBe('ready') })
+    expect(disabled.probe.fastest).not.toHaveBeenCalled()
+    expect(disabled.market.readEntryDetail).toHaveBeenCalledWith(A, 'b', '1.0.0', 'en', { refresh: false, npmFileSources: [] })
   })
 
   it('addresses relative images through the Host route and leaves other destinations alone', () => {
