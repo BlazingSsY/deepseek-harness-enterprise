@@ -273,4 +273,115 @@ describe('web e2e: unstubbed enterprise-style model picker', () => {
     await dialog.getByRole('textbox', { name: 'Provider ID' }).waitFor({ state: 'visible', timeout: 10_000 })
     expect(tripwire.pageErrors).toEqual([])
   })
+
+  it('positions model picker popover via Chromium 108 anchor fallback when CSS anchor positioning is unsupported', async () => {
+    const viewport = { width: 1440, height: 900 }
+    const fallbackPage = await browser.newPage({ viewport, locale: ZH_BROWSER_LOCALE })
+    const fallbackTripwire = watchConsole(fallbackPage)
+    const fallbackConsoleErrors: string[] = []
+    fallbackPage.on('console', (message: ConsoleMessage) => {
+      if (message.type() === 'error') fallbackConsoleErrors.push(message.text())
+    })
+    try {
+      await fallbackPage.addInitScript(() => {
+        const originalSupports = CSS.supports.bind(CSS)
+        Object.defineProperty(CSS, 'supports', {
+          configurable: true,
+          value: (...args: unknown[]): boolean => {
+            const first = args[0]
+            if (typeof first === 'string' && first.includes('anchor-name')) return false
+            if (args.length >= 2 && typeof first === 'string' && typeof args[1] === 'string') {
+              return originalSupports(first, args[1])
+            }
+            return typeof first === 'string' ? originalSupports(first) : false
+          },
+        })
+      })
+      await fallbackPage.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+      await fallbackPage.waitForFunction(() => document.body.hasAttribute('data-dsh-claude-style'), { timeout: 25_000 })
+      expect(await fallbackPage.evaluate(() => CSS.supports('anchor-name', '--a'))).toBe(false)
+
+      await connectFreshWorkspaceZh(fallbackPage, scaffold.workspaceCwd, 'workspace', false)
+
+      const trigger = fallbackPage.locator('.dsh-claude-model-btn').first()
+      await trigger.waitFor({ state: 'visible', timeout: 15_000 })
+      await trigger.click()
+
+      const popover = fallbackPage.locator('.dsh-claude-model-popover[data-open="true"]').first()
+      await popover.waitFor({ state: 'visible', timeout: 10_000 })
+
+      const triggerBox = await trigger.boundingBox()
+      const popoverBox = await popover.boundingBox()
+      expect(triggerBox).not.toBeNull()
+      expect(popoverBox).not.toBeNull()
+      if (triggerBox === null || popoverBox === null) throw new Error('trigger or popover boundingBox was null')
+
+      expect(popoverBox.width).toBeGreaterThan(0)
+      expect(popoverBox.height).toBeGreaterThan(0)
+      expect(popoverBox.x === 0 && popoverBox.y === 0).toBe(false)
+      expect(popoverBox.x).toBeGreaterThanOrEqual(0)
+      expect(popoverBox.y).toBeGreaterThanOrEqual(0)
+      expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(viewport.width)
+      expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(viewport.height)
+      const verticalGap = Math.min(
+        Math.abs((popoverBox.y + popoverBox.height) - triggerBox.y),
+        Math.abs(popoverBox.y - (triggerBox.y + triggerBox.height)),
+      )
+      expect(verticalGap).toBeLessThanOrEqual(24)
+
+      // Verify chromium108-polyfills.ts runtime anchor positioner is active and positions a c108 target beside its anchor.
+      const fallbackMetrics = await fallbackPage.evaluate(async () => {
+        const anchorName = '--c108-e2e-probe'
+        const anchor = document.createElement('button')
+        anchor.type = 'button'
+        anchor.setAttribute('data-c108-anchor', anchorName)
+        anchor.style.cssText = 'position:fixed;left:420px;top:620px;width:120px;height:32px;'
+        const target = document.createElement('div')
+        target.setAttribute('data-c108-anchor-target', anchorName)
+        target.setAttribute('data-c108-placement', 'top-end')
+        target.style.cssText = 'width:200px;height:140px;'
+        document.body.append(anchor, target)
+        try {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })
+          })
+          const a = anchor.getBoundingClientRect()
+          const t = target.getBoundingClientRect()
+          return {
+            position: target.style.position,
+            left: target.style.left,
+            top: target.style.top,
+            maxHeight: target.style.maxHeight,
+            anchorTop: a.top,
+            targetLeft: t.left,
+            targetTop: t.top,
+            targetRight: t.right,
+            targetBottom: t.bottom,
+            targetWidth: t.width,
+            targetHeight: t.height,
+          }
+        } finally {
+          target.remove()
+          anchor.remove()
+        }
+      })
+      expect(fallbackMetrics.position).toBe('fixed')
+      expect(fallbackMetrics.left).not.toBe('')
+      expect(fallbackMetrics.top).not.toBe('')
+      expect(fallbackMetrics.maxHeight).not.toBe('')
+      expect(fallbackMetrics.targetWidth).toBeGreaterThan(0)
+      expect(fallbackMetrics.targetHeight).toBeGreaterThan(0)
+      expect(fallbackMetrics.targetLeft === 0 && fallbackMetrics.targetTop === 0).toBe(false)
+      expect(fallbackMetrics.targetLeft).toBeGreaterThanOrEqual(0)
+      expect(fallbackMetrics.targetTop).toBeGreaterThanOrEqual(0)
+      expect(fallbackMetrics.targetRight).toBeLessThanOrEqual(viewport.width)
+      expect(fallbackMetrics.targetBottom).toBeLessThanOrEqual(viewport.height)
+      expect(Math.abs(fallbackMetrics.anchorTop - fallbackMetrics.targetBottom)).toBeLessThanOrEqual(24)
+
+      expect(fallbackTripwire.pageErrors).toEqual([])
+      expect(fallbackConsoleErrors).toEqual([])
+    } finally {
+      await fallbackPage.close()
+    }
+  })
 })

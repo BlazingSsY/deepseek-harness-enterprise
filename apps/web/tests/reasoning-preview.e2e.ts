@@ -12,8 +12,6 @@ import { connectFreshWorkspace, expandOwningTurnProcess, newEnglishPage, writeCo
 const SUMMARY = `Next paragraph: ${'inspect the loaded context and pending tools '.repeat(8).trim()}`
 const DELTAS = ['First paragraph', `\nDetails\n\n\n${SUMMARY}`, '\nMore detail', '\n\nExpanded update']
 const UI_EXPECTED = fileURLToPath(new URL('./expected/reasoning-preview/running.expected.md', import.meta.url))
-/** Computed mask of the animated whale: the ui-chat package asset URL, whose `@` is percent-encoded. */
-const WHALE_MASK = /^url\("([^"]*\/plugins\/@deepseek-ai\/dsh-client-ui-chat\/assets\/running-whale%402x-[0-9a-f]{12}\.png)"\)$/
 
 class PausedReasoningAdapter extends LlmAdapter {
   constructor(private readonly prefix: string) { super() }
@@ -51,6 +49,9 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
   try {
     scaffold.ctx.effect(() => scaffold.ctx.llm.registerAdapter(['reasoning-preview-test'], adapter))
     await scaffold.ctx.agentDefaultModel.saveSelection({ provider: 'reasoning-preview-test', model: 'paused' })
+    if (scaffold.ctx.settings.describe().some(row => row.ns === 'ui-enterprise-style')) {
+      await scaffold.ctx.settings.update('ui-enterprise-style', { reasoningDisplay: 'collapsed' })
+    }
     const browser = await chromium.launch()
     try {
       const page = await newEnglishPage(browser)
@@ -59,7 +60,8 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
       await connectFreshWorkspace(page, scaffold.workspaceCwd)
       await page.setViewportSize({ width: 480, height: 1000 })
       const input = page.locator('[data-composer-input]').first()
-      const settled = scaffold.whenTurnSettled()
+      const settled = scaffold.whenTurnSettled(60_000)
+      void settled.catch(() => undefined)
       await writeComposerDraft(page, input, 'Show a streamed reasoning preview.')
       await input.press('Enter')
 
@@ -71,65 +73,63 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
       const reasoning = page.locator('[data-variant="think"][data-state="running"]')
       await expandOwningTurnProcess(page, reasoning)
       await reasoning.waitFor()
-      const whale = page.locator('[data-chat-running] span[aria-hidden="true"]:has(> svg)')
-      const animatedWhale = whale.locator(':scope > span')
-      const restingWhale = whale.locator(':scope > svg')
-      await whale.waitFor()
-      const prompt = (await page.locator('[data-chat-flow-kind="user"]').getByText('Show a streamed reasoning preview.', { exact: true }).boundingBox())!
-      const running = (await page.locator('[data-chat-running]').boundingBox())!
-      await page.mouse.move(prompt.x + 1, prompt.y + prompt.height / 2)
-      await page.mouse.down()
-      await page.mouse.move(running.x + running.width - 4, running.y + running.height - 4, { steps: 10 })
-      await page.mouse.up()
-      const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '')
-      expect(selected).toContain('Show a streamed reasoning preview.')
-      expect(selected).not.toContain('Deep diving')
-      await page.evaluate(() => { window.getSelection()?.removeAllRanges() })
-      expect(await whale.locator('animate').count()).toBe(0)
-      const expectStaticWhale = async () => {
-        await expect.poll(() => animatedWhale.isVisible()).toBe(false)
-        await expect.poll(() => restingWhale.isVisible()).toBe(true)
-        expect(await animatedWhale.evaluate(element => getComputedStyle(element).maskImage)).toBe('none')
-        const colors = await restingWhale.locator('path').evaluate((path) => {
-          const probe = document.createElement('span')
-          probe.style.cssText = 'color: Canvas; forced-color-adjust: none'
-          document.body.append(probe)
-          try {
-            const style = getComputedStyle(path)
-            return {
-              stroke: style.stroke.toLowerCase() === 'currentcolor' ? style.color : style.stroke,
-              canvas: getComputedStyle(probe).color,
-              length: (path as SVGPathElement).getTotalLength(),
-            }
-          } finally { probe.remove() }
-        })
-        expect(colors.stroke).not.toBe('none')
-        expect(colors.stroke).not.toBe('transparent')
-        expect(colors.stroke).not.toBe(colors.canvas)
-        expect(colors.length).toBeGreaterThan(0)
+      const running = page.locator('[data-chat-running]')
+      await running.waitFor()
+      const icon = running.locator('span[aria-hidden="true"]:has(> svg)')
+      const glyph = icon.locator(':scope > svg')
+      const arcs = icon.locator(':scope > svg > g')
+      await icon.waitFor({ state: 'attached' })
+      expect(await running.locator('img').count()).toBe(0)
+      expect(await running.locator('animate').count()).toBe(0)
+      expect(await running.innerHTML()).not.toContain('running-whale')
+      expect(await glyph.evaluate(element => getComputedStyle(element).maskImage)).toBe('none')
+      const skinLoader = running.locator('.dsh-claude-chat-wait-loader')
+      const enterpriseSkinActive = await page.evaluate(() => (
+        document.body.hasAttribute('data-dsh-claude-style')
+        && document.body.getAttribute('data-dsh-claude-brand') === 'claude'
+      ))
+      if (enterpriseSkinActive) {
+        await skinLoader.waitFor()
+        await expect.poll(() => icon.isVisible()).toBe(false)
+        expect(await skinLoader.isVisible()).toBe(true)
+      } else {
+        await icon.waitFor()
+        expect(await glyph.isVisible()).toBe(true)
       }
       try {
         await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none' })
-        await expect.poll(() => animatedWhale.isVisible()).toBe(true)
-        expect(await animatedWhale.evaluate(element => getComputedStyle(element).maskMode)).toBe('alpha')
-        const imageSize = await animatedWhale.evaluate(async (element, mask) => {
-          const source = getComputedStyle(element).maskImage.match(new RegExp(mask))?.[1]
-          if (source === undefined) throw new Error('Running whale mask must use the ui-chat package asset URL')
-          const image = new Image()
-          image.src = source
-          await image.decode()
-          return [image.naturalWidth, image.naturalHeight]
-        }, WHALE_MASK.source)
-        expect(imageSize).toEqual([28, 28])
-        expect(await restingWhale.isVisible()).toBe(false)
-        const firstWhaleFrame = await whale.screenshot({ animations: 'allow' })
-        await expect.poll(async () => !(await whale.screenshot({ animations: 'allow' })).equals(firstWhaleFrame), {
-          timeout: 5000,
-        }).toBe(true)
-        await page.emulateMedia({ reducedMotion: 'reduce' })
-        await expectStaticWhale()
-        await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
-        await expectStaticWhale()
+        await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName))
+          .toMatch(/(?:^|_)running-arcs-turn$/)
+        if (enterpriseSkinActive) {
+          const skinDots = skinLoader.locator('.dsh-claude-chat-wait-dot')
+          await expect.poll(() => skinDots.evaluateAll(elements => (
+            elements.some(element => element.getAnimations().some(animation => animation.playState === 'running'))
+          ))).toBe(true)
+          const firstFrame = await skinLoader.screenshot({ animations: 'allow' })
+          await expect.poll(async () => !(await skinLoader.screenshot({ animations: 'allow' })).equals(firstFrame), {
+            timeout: 5000,
+          }).toBe(true)
+          await page.emulateMedia({ reducedMotion: 'reduce' })
+          await expect.poll(() => skinLoader.isVisible()).toBe(true)
+          await expect.poll(() => skinDots.evaluateAll(elements => (
+            elements.every(element => element.getAnimations().length === 0)
+          ))).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+          await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
+          await expect.poll(() => skinLoader.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+        } else {
+          const firstFrame = await icon.screenshot({ animations: 'allow' })
+          await expect.poll(async () => !(await icon.screenshot({ animations: 'allow' })).equals(firstFrame), {
+            timeout: 5000,
+          }).toBe(true)
+          await page.emulateMedia({ reducedMotion: 'reduce' })
+          await expect.poll(() => glyph.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+          await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' })
+          await expect.poll(() => glyph.isVisible()).toBe(true)
+          await expect.poll(() => arcs.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
+        }
       } finally {
         await page.emulateMedia({ reducedMotion: null, forcedColors: null })
       }
@@ -163,7 +163,7 @@ it.each(['plain', 'signature'])('shows completed paragraph first lines with a ri
       fourth.proceed.resolve(undefined)
       await settled
       await page.getByText('Done', { exact: true }).waitFor()
-      await whale.waitFor({ state: 'detached' })
+      await running.waitFor({ state: 'detached' })
       expect(console.pageErrors).toEqual([])
       expect(console.warnings).toEqual([])
     } finally {

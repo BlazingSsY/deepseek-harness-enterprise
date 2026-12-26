@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { LlmAdapter, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
-  GenerateOptions, LlmModelInfo, LlmModelReasoningInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk,
+  GenerateOptions, LlmModelInfo, LlmModelReasoningInfo, LlmProviderInfo, LlmResolvedModelInfo, ModelModality, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { ModelController } from '../src/models.ts'
 import { configurationFixture } from '../../../settings/settings/tests/configuration-fixture.ts'
@@ -16,6 +16,7 @@ class CatalogAdapter extends LlmAdapter {
     private readonly models: readonly LlmModelInfo[] | Error,
     private readonly reasoning?: LlmModelReasoningInfo,
     private readonly exactError?: Error,
+    private readonly inputModalities?: readonly ModelModality[],
   ) {
     super()
   }
@@ -33,6 +34,7 @@ class CatalogAdapter extends LlmAdapter {
     return Promise.resolve({
       provider, id: model, name: model,
       ...this.reasoning === undefined ? {} : { reasoning: this.reasoning },
+      ...this.inputModalities === undefined ? {} : { inputModalities: [...this.inputModalities] },
     })
   }
 
@@ -136,7 +138,7 @@ describe('models catalog', () => {
       { provider: 'described-reasoning', id: 'reasoning-model', name: 'Reasoning Model' },
     ], {
       efforts: [{ id: brandString<ReasoningEffortId>('high'), name: 'High', description: 'More thinking' }],
-    }))
+    }, undefined, ['text', 'image']))
     ctx.llm.registerAdapter(['string-failure'], new class extends CatalogAdapter {
       override listModels(): Promise<readonly LlmModelInfo[]> {
         // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error provider normalization is the scenario.
@@ -156,6 +158,7 @@ describe('models catalog', () => {
           models: [{
             id: 'reasoning-model',
             name: 'Reasoning Model',
+            inputModalities: ['text', 'image'],
             reasoning: { efforts: [{ id: 'high', name: 'High', description: 'More thinking' }] },
           }],
         },
