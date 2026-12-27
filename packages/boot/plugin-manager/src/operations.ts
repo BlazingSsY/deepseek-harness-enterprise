@@ -631,7 +631,10 @@ export async function runProfilePnpm(
         // from its restored manifest without creating one, which removes what this run added.
         await restore()
         const hadLockfile = savedFiles.some(file => file.path.endsWith('pnpm-lock.yaml') && file.text !== undefined)
-        const repair = withPnpmSecurityAndCaArgs(['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false'], caPath)
+        const repair = withPnpmSecurityAndCaArgs(
+          ['install', hadLockfile ? '--frozen-lockfile' : '--config.lockfile=false', ...registryFlags],
+          caPath,
+        )
         const repairing = execa(options.command ?? 'pnpm', [...options.args ?? [], ...repair], {
           cwd: dir, env: environment, extendEnv: false, reject: false, stdin: 'ignore',
           ...options.idleTimeoutMs === undefined ? {} : { timeout: options.idleTimeoutMs },

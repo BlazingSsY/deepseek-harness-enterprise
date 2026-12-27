@@ -186,6 +186,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'pluginManager/setVersionExemption': 'owner-only', // owner plugin management
   'pluginManager/updateBundle': 'owner-only', // owner plugin management
   'pluginManager/waitForInstall': 'owner-only', // owner plugin management
+  'pluginMarket/checkInstalledUpdates': 'owner-only', // owner plugin market
   'pluginMarket/listIndexes': 'owner-only', // owner plugin market
   'pluginMarket/readEntryDetail': 'owner-only', // owner plugin market
   'pluginMarket/search': 'owner-only', // owner plugin market

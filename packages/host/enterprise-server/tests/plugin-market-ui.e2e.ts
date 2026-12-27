@@ -287,20 +287,13 @@ async function prepareInitialSeed(seedDir: string): Promise<{
   return { skillArchive, skillSha }
 }
 
-function buildUploadFixtures(): { uiDepTgz: Buffer; uiPluginTgz: Buffer } {
-  const uiDepTgz = buildTarGz([
-    {
-      name: 'package/package.json',
-      content: JSON.stringify({ name: UI_DEP_NAME, version: '1.0.0', main: 'index.js' }),
-    },
-    { name: 'package/index.js', content: 'export const uiDepValue = 7\n' },
-  ])
-  const uiPluginTgz = buildTarGz([
+function buildUploadPluginArchive(version: string): Buffer {
+  return buildTarGz([
     {
       name: 'package/package.json',
       content: JSON.stringify({
         name: UI_PLUGIN_NAME,
-        version: '1.0.0',
+        version,
         description: '通过管理后台分片上传并附带图文详情的插件',
         main: 'index.js',
         dependencies: { [UI_DEP_NAME]: '1.0.0' },
@@ -309,10 +302,12 @@ function buildUploadFixtures(): { uiDepTgz: Buffer; uiPluginTgz: Buffer } {
           title: UI_PLUGIN_ORIGINAL_TITLE,
           description: '通过管理后台分片上传并附带图文详情的插件',
           category: 'workflow',
+          bundle: { patch: './cordis.patch.yml' },
         },
       }),
     },
-    { name: 'package/index.js', content: `export { uiDepValue } from '${UI_DEP_NAME}'\n` },
+    { name: 'package/cordis.patch.yml', content: '[]\n' },
+    { name: 'package/index.js', content: `export { uiDepValue } from '${UI_DEP_NAME}'\nexport function apply() {}\n` },
     {
       name: 'package/README.zh-CN.md',
       content: [
@@ -330,7 +325,55 @@ function buildUploadFixtures(): { uiDepTgz: Buffer; uiPluginTgz: Buffer } {
     },
     { name: 'package/assets/demo.png', content: DEMO_PNG },
   ])
-  return { uiDepTgz, uiPluginTgz }
+}
+
+function buildUploadFixtures(): { uiDepTgz: Buffer; uiPluginTgz: Buffer; uiPluginV110Tgz: Buffer } {
+  const uiDepTgz = buildTarGz([
+    {
+      name: 'package/package.json',
+      content: JSON.stringify({ name: UI_DEP_NAME, version: '1.0.0', main: 'index.js' }),
+    },
+    { name: 'package/index.js', content: 'export const uiDepValue = 7\n' },
+  ])
+  return {
+    uiDepTgz,
+    uiPluginTgz: buildUploadPluginArchive('1.0.0'),
+    uiPluginV110Tgz: buildUploadPluginArchive('1.1.0'),
+  }
+}
+
+async function uploadAndCommitAdmin(
+  caPem: string,
+  origin: string,
+  token: string,
+  kind: 'plugin' | 'dependency',
+  filename: string,
+  payload: Buffer,
+  metadata: Record<string, unknown> = {},
+): Promise<void> {
+  const authHeaders = { authorization: 'Bearer ' + token }
+  const initResp = await caFetch(caPem, origin + '/admin/api/plugin-market/uploads/init', {
+    method: 'POST',
+    headers: { ...authHeaders, 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ kind, filename, sizeBytes: payload.length }),
+  })
+  expect(initResp.status).toBe(201)
+  const initBody = initResp.json()
+  assert(typeof initBody === 'object' && initBody !== null && 'uploadId' in initBody && typeof initBody.uploadId === 'string')
+
+  const chunkResp = await caFetch(caPem, `${origin}/admin/api/plugin-market/uploads/${initBody.uploadId}/chunks/0`, {
+    method: 'PUT',
+    headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+    body: new Uint8Array(payload),
+  })
+  expect(chunkResp.status).toBe(200)
+
+  const commitResp = await caFetch(caPem, `${origin}/admin/api/plugin-market/uploads/${initBody.uploadId}/commit`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(metadata),
+  })
+  expect(commitResp.status).toBe(200)
 }
 
 function launchEnterpriseServer(
@@ -415,6 +458,10 @@ async function startClientWebHost(options: {
     DSH_ENTERPRISE_DEPLOY_PATH: options.absentDeployPath,
     NODE_EXTRA_CA_CERTS: options.caFile,
     SSL_CERT_FILE: options.caFile,
+    npm_config_store_dir: join(options.homeDir, 'pnpm-store'),
+    npm_config_cache_dir: join(options.homeDir, 'pnpm-cache'),
+    XDG_CACHE_HOME: join(options.homeDir, 'pnpm-cache'),
+    npm_config_update_notifier: 'false',
   }
   const logs: string[] = []
   let child: ChildProcess | undefined
@@ -564,7 +611,7 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       ])
       const tls = await materializeTlsFixture(tlsDir)
       const { skillArchive, skillSha } = await prepareInitialSeed(seedDir)
-      const { uiDepTgz, uiPluginTgz } = buildUploadFixtures()
+      const { uiDepTgz, uiPluginTgz, uiPluginV110Tgz } = buildUploadFixtures()
 
       const serverPort = await freePort()
       const origin = `https://${host}:${String(serverPort)}`
@@ -793,6 +840,12 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       })
       await attachAirGapGuard(clientContext, [origin, webClient.url], external)
       const clientPage: Page = await clientContext.newPage()
+      const pageErrors: string[] = []
+      const consoleErrors: string[] = []
+      clientPage.on('pageerror', (error) => { pageErrors.push(String(error)) })
+      clientPage.on('console', (message) => {
+        if (message.type() === 'error') consoleErrors.push(message.text())
+      })
       const webOrigin = new URL(webClient.url).origin
 
       await clientPage.goto(webClient.url, { waitUntil: 'domcontentloaded' })
@@ -840,6 +893,146 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       expect(resolvedImgUrl.searchParams.get('path')).toBe('assets/demo.png')
 
       expect(external).toEqual([])
+
+      // =====================================================================
+      // Scenario D: Default vendor/enterprise-style offline update closed loop
+      // =====================================================================
+      // 1. Install v1.0.0 into the real `dsh web` profile via the Discover UI.
+      await detailView.getByRole('button', { name: '发现' }).click()
+      await entryCard.waitFor({ state: 'visible', timeout: 20_000 })
+      await entryCard.getByRole('button', { name: `安装 ${UI_PLUGIN_EDITED_TITLE}`, exact: true }).click()
+
+      const discoverConfirmDialog = clientPage.getByRole('dialog', { name: `安装「${UI_PLUGIN_EDITED_TITLE}」？` })
+      await discoverConfirmDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await discoverConfirmDialog.getByRole('button', { name: '安装', exact: true }).click()
+
+      // `installFrom` enters `checking` immediately and advances into `starting`/`running`/`done`
+      // without pausing at an idle confirmation footer unless inspection refuses or awaits confirmation.
+      const installPhase = clientPage.locator('[data-install-phase]').first()
+      await installPhase.waitFor({ state: 'visible', timeout: 20_000 })
+      const installDialog = clientPage.getByRole('dialog').filter({ has: clientPage.locator('[data-install-phase]') }).first()
+      let confirmedClickSent = false
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline) {
+        const phase = await installPhase.getAttribute('data-install-phase').catch(() => null)
+        if (phase === 'done') break
+        const dialogText = await installDialog.innerText().catch(() => '')
+        if (phase === 'failed' || phase === 'unknown' || dialogText.includes('无法安装此插件')) {
+          throw new Error(`Plugin install dialog reported an error (phase=${String(phase)}):\n${dialogText}`)
+        }
+        if (phase === 'idle' && !confirmedClickSent) {
+          const confirmBtn = installDialog.getByRole('button', { name: '安装', exact: true })
+          if (await confirmBtn.isVisible().catch(() => false)) {
+            await confirmBtn.click()
+            confirmedClickSent = true
+            continue
+          }
+        }
+        await clientPage.waitForTimeout(250)
+      }
+      const finalPhase = await installPhase.getAttribute('data-install-phase').catch(() => null)
+      if (finalPhase !== 'done') {
+        const dialogText = await installDialog.innerText().catch(() => '<dialog unavailable>')
+        throw new Error(`Plugin install did not reach phase="done" (last phase=${String(finalPhase)}):\n${dialogText}`)
+      }
+      await installDialog.getByRole('button', { name: '关闭', exact: true }).click()
+      await clientPage.locator('[data-install-phase="done"]').waitFor({ state: 'hidden', timeout: 15_000 })
+
+      const clientPluginManifestPath = join(clientHome, 'profiles', 'web', 'node_modules', '@intranet', 'ui-demo-plugin', 'package.json')
+      const readClientPluginVersion = async (): Promise<string> => {
+        const parsed: unknown = JSON.parse(await readFile(clientPluginManifestPath, 'utf8'))
+        assert(typeof parsed === 'object' && parsed !== null && 'version' in parsed && typeof parsed.version === 'string')
+        return parsed.version
+      }
+      expect(await readClientPluginVersion()).toBe('1.0.0')
+
+      // 2. Upload and publish v1.1.0 through the HTTPS admin API (strict CA verification).
+      await uploadAndCommitAdmin(tls.ca, origin, adminLogin.accessToken, 'plugin', 'ui-demo-plugin-1.1.0.tgz', uiPluginV110Tgz, {
+        titleZh: UI_PLUGIN_EDITED_TITLE,
+        descriptionZh: '通过管理后台分片上传并附带图文详情的插件',
+      })
+
+      // 3. Reload the client to trigger silent update checking and assert sidebar badge visibility under default enterprise-style.
+      await clientPage.reload({ waitUntil: 'domcontentloaded' })
+      const updateBadge = clientPage.locator('[data-testid="plugins-update-badge"]')
+      await updateBadge.waitFor({ state: 'visible', timeout: 30_000 })
+      expect(await updateBadge.isVisible()).toBe(true)
+      expect((await updateBadge.textContent())?.trim()).toBe('1')
+      const badgeStyles = await updateBadge.evaluate((el) => {
+        const styles = getComputedStyle(el)
+        return {
+          display: styles.display,
+          visibility: styles.visibility,
+          backgroundColor: styles.backgroundColor,
+        }
+      })
+      expect(badgeStyles.display).not.toBe('none')
+      expect(badgeStyles.visibility).toBe('visible')
+      expect(badgeStyles.backgroundColor).toBe('rgb(0, 129, 204)')
+      const badgeBox = await updateBadge.boundingBox()
+      assert(badgeBox !== null)
+      expect(badgeBox.width).toBeGreaterThan(0)
+      expect(badgeBox.height).toBeGreaterThan(0)
+
+      // 4. Open Plugins page, assert banner copy and direct "更新" button on the Discover card.
+      const sidebarPluginsBtn = clientPage.locator('button', { has: updateBadge }).first()
+      if (!(await sidebarPluginsBtn.isVisible().catch(() => false))) {
+        await clientPage.getByRole('button', { name: '设置', exact: true }).click()
+      }
+      await sidebarPluginsBtn.click()
+
+      const updateBanner = clientPage.locator('[data-testid="plugins-update-banner"]')
+      await updateBanner.waitFor({ state: 'visible', timeout: 20_000 })
+      expect(await updateBanner.innerText()).toContain('检测到 1 个已安装插件有新版本可用')
+
+      await clientPage.getByRole('tab', { name: '发现', exact: true }).click()
+      const updatedEntryCard = clientPage.locator(`[data-market-entry="${UI_PLUGIN_NAME}"]`)
+      await updatedEntryCard.waitFor({ state: 'visible', timeout: 20_000 })
+      const directUpdateBtn = updatedEntryCard.getByRole('button', { name: `将 ${UI_PLUGIN_EDITED_TITLE} 更新到 1.1.0`, exact: true })
+      await directUpdateBtn.waitFor({ state: 'visible', timeout: 20_000 })
+      expect((await directUpdateBtn.innerText()).trim()).toBe('更新')
+      expect(await updatedEntryCard.innerText()).not.toContain('有新版本')
+
+      // Click the Discover card's direct "更新" button to verify UpdateDialog confirmation opens, then cancel without updating.
+      await directUpdateBtn.click()
+      const updateConfirmDialog = clientPage.getByRole('dialog')
+      await updateConfirmDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      const updateConfirmText = await updateConfirmDialog.innerText()
+      expect(updateConfirmText).toContain(UI_PLUGIN_NAME)
+      expect(updateConfirmText).toContain('1.1.0')
+      await updateConfirmDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await updateConfirmDialog.waitFor({ state: 'hidden', timeout: 15_000 })
+      expect(await readClientPluginVersion()).toBe('1.0.0')
+
+      // 5. Trigger one-click update all, then verify badge/banner zero out and version advances to 1.1.0.
+      const updateAllBtn = clientPage.locator('[data-testid="plugins-update-all-button"]')
+      await updateAllBtn.waitFor({ state: 'visible', timeout: 15_000 })
+      await updateAllBtn.click()
+
+      await expect.poll(() => updateBadge.count(), { timeout: 90_000 }).toBe(0)
+      await expect.poll(async () => {
+        if ((await updateBanner.count()) === 0) return true
+        if (!(await updateBanner.isVisible().catch(() => false))) return true
+        const text = await updateBanner.innerText()
+        return !text.includes('检测到 1 个已安装插件有新版本可用') && !text.includes('有新版本可用')
+      }, { timeout: 30_000 }).toBe(true)
+
+      await clientPage.getByRole('tab', { name: '已安装', exact: true }).click()
+      await expect.poll(async () => {
+        const pageText = await clientPage.locator('body').innerText()
+        return pageText.includes(UI_PLUGIN_NAME) || pageText.includes(UI_PLUGIN_EDITED_TITLE)
+      }, { timeout: 20_000 }).toBe(true)
+      const installedCard = clientPage.locator(`[data-plugin-package="${UI_PLUGIN_NAME}"]`)
+      await installedCard.waitFor({ state: 'visible', timeout: 20_000 })
+      await installedCard.getByRole('button', { name: /^查看 /u }).click()
+      const installedDetail = clientPage.locator(`[data-plugin-detail="${UI_PLUGIN_NAME}"]`)
+      await installedDetail.waitFor({ state: 'visible', timeout: 20_000 })
+      await expect.poll(() => installedDetail.innerText(), { timeout: 20_000 }).toContain('1.1.0')
+      expect(await readClientPluginVersion()).toBe('1.1.0')
+
+      expect(external).toEqual([])
+      expect(pageErrors).toEqual([])
+      expect(consoleErrors).toEqual([])
     } catch (error) {
       const activePage = browser?.contexts().flatMap(ctx => ctx.pages()).at(-1)
       await activePage?.screenshot({
@@ -859,5 +1052,5 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       }
       await rm(root, { recursive: true, force: true }).catch(() => undefined)
     }
-  }, 300_000)
+  }, 420_000)
 })

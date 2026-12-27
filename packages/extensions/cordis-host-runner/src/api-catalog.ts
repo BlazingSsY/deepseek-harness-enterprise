@@ -3974,6 +3974,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{RemoteError} `plugin-market/invalid-query`, `plugin-market/unknown-index`, `plugin-market/invalid-index-url`, `plugin-market/fetch-failed`, or `plugin-market/invalid-index`.'],
       },
       {
+        signature: '@Remote async checkInstalledUpdates(options?: { refresh?: boolean }): Promise<InstalledPluginUpdateItem[]>',
+        description: 'Silently check configured market indexes for newer compatible versions of installed profile bundles. Unreachable, timed-out, or invalid index sources are skipped without throwing.',
+        parameters: [{ name: 'options', description: '`refresh` bypasses cached index documents when true.' }],
+        returns: 'upgrade candidates sorted by `packageName`, preferring the highest compatible stable version.',
+      },
+      {
         signature: 'async entry(url: string, name: string): Promise<MarketListingEntry | undefined>',
         description: 'Read one plugin of a configured index, using the cached document as `search` does.',
         parameters: [{ name: 'url', description: 'a configured index URL.' }, { name: 'name', description: 'the plugin\'s package name.' }],
@@ -10472,6 +10478,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'InstallBundleOptions',
     declaration: 'export interface InstallBundleOptions {\n    enabled?: boolean;\n    saveExact?: boolean;\n    requestId?: PluginInstallRequestId;\n    approvedBuilds?: string[];\n    registry?: Registry;\n    expected?: {\n        readonly name: string;\n        readonly version: string;\n    };\n}',
+  },
+  {
+    name: 'InstalledPluginUpdateItem',
+    declaration: 'export interface InstalledPluginUpdateItem {\n    readonly packageName: string;\n    readonly title: string;\n    readonly installedVersion: string;\n    readonly targetVersion: string;\n    readonly indexUrl: string;\n    readonly registry?: string;\n    readonly spec?: string;\n}',
   },
   {
     name: 'InstallSpecKind',

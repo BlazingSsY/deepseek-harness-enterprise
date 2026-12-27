@@ -72,11 +72,30 @@ export interface MarketListingVersion extends MarketVersion {
   readonly install: MarketInstallTarget
   readonly compatibility: MarketCompatibility
   /**
-   * Whether `pluginManager.updateBundle` accepts this version for the installed copy: the copy came from a Git commit
-   * (`pluginManager` lists it with `update: 'git'`), this version is newer, and it pins a commit in the same repository
-   * and `path:` directory. `compatibility` reports separately whether the running DSH accepts it.
+   * Whether `pluginManager.updateBundle` accepts this version for the installed copy: either the copy came from a Git
+   * commit (`pluginManager` lists it with `update: 'git'`), this version is newer, and it pins a commit in the same
+   * repository and `path:` directory; or the copy came from a registry (`update: 'registry'`) with a valid SemVer
+   * version and this version is a newer npm release. `compatibility` reports separately whether the running DSH accepts it.
    */
   readonly update: boolean
+}
+
+/** One installed profile bundle that has a newer compatible version in a configured market index. */
+export interface InstalledPluginUpdateItem {
+  /** npm package name of the installed plugin bundle. */
+  readonly packageName: string
+  /** Localized display title (preferring Chinese when available, falling back to English or package name). */
+  readonly title: string
+  /** Currently installed SemVer version in the profile. */
+  readonly installedVersion: string
+  /** Highest compatible target SemVer version available for update. */
+  readonly targetVersion: string
+  /** Market index URL that supplied the target version. */
+  readonly indexUrl: string
+  /** Optional npm registry URL for registry-backed updates. */
+  readonly registry?: string
+  /** Pinned Git install spec for Git-backed updates. */
+  readonly spec?: string
 }
 
 /** One index plugin with the profile-specific facts a market list displays. */

@@ -92,14 +92,16 @@ export interface PluginTabInstall {
   readonly version: string
 }
 
-/** A newer Git version of an installed bundle that a tab asks the Plugins page to update to. */
+/** A newer version of an installed bundle that a tab asks the Plugins page to update to. */
 export interface PluginTabUpdate {
   /** npm package name of the installed bundle. */
   readonly packageName: string
   /** The target version. */
   readonly version: string
-  /** The Git spec that installs `version`, pinned to a full commit of the repository directory the bundle came from. */
-  readonly spec: string
+  /** Pinned Git spec when updating a Git-installed bundle; omitted for registry bundles. */
+  readonly spec?: string
+  /** Optional npm registry URL (e.g. from MarketVersion.source.registry) asked first when updating a registry bundle. */
+  readonly registry?: string
 }
 
 /** Owner props of a page tab another plugin contributes, such as Discover. */
@@ -111,10 +113,11 @@ export interface PluginTabProps {
    */
   readonly install: (target: PluginTabInstall) => void
   /**
-   * Open the page's update dialog at its confirmation for a bundle the Host lists with `update: 'git'`, from the
-   * version the page lists; nothing opens before the page has listed the bundle or while another update runs. The
-   * update removes the installed version, installs the target, and installs the removed version again when that fails.
-   * @param target - the package, the target version, and its Git spec.
+   * Open the page's update dialog at its confirmation for an installed bundle listed with `update: 'git'` (when
+   * `target.spec` is provided) or `update: 'registry'` (when `target.spec` is omitted), from the version the page
+   * lists; nothing opens before the page has listed the bundle or while another update runs. The update removes the
+   * installed version, installs the target, and installs the removed version again when that fails.
+   * @param target - the package, the target version, and either its pinned Git spec or optional npm registry.
    */
   readonly update: (target: PluginTabUpdate) => void
   /**

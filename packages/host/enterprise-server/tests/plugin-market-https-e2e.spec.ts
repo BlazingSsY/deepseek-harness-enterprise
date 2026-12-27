@@ -21,6 +21,8 @@ import EnterpriseServer from '../src/index.ts'
 const START = 1_763_600_000_000
 const REPO_TSCONFIG = fileURLToPath(new URL('../../../../tsconfig.json', import.meta.url))
 const PLUGIN_MARKET_ENTRY = fileURLToPath(new URL('../../../boot/plugin-market/src/index.ts', import.meta.url))
+const PLUGIN_MANAGER_ENTRY = fileURLToPath(new URL('../../../boot/plugin-manager/src/index.ts', import.meta.url))
+const APP_BOOT_ENTRY = fileURLToPath(new URL('../../../boot/app-boot/src/index.ts', import.meta.url))
 
 // Minimal valid 1x1 PNG image bytes.
 const PREVIEW_PNG = Buffer.from(
@@ -217,6 +219,175 @@ function buildNpmTgz(files: readonly TarFileSpec[]): Buffer {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function buildUpgradeDemoTgz(version: string): Buffer {
+  return buildNpmTgz([
+    {
+      name: 'package/package.json',
+      content: JSON.stringify({
+        name: '@intranet/upgrade-demo',
+        version,
+        description: `Intranet upgrade demo plugin v${version}`,
+        main: 'index.js',
+        engines: { dsh: '>=0.2.1' },
+        dsh: {
+          title: '升级演示插件',
+          description: `用于跨重启 HTTPS 热升级验证的演示插件 v${version}`,
+          bundle: { patch: './cordis.patch.yml' },
+        },
+      }),
+    },
+    { name: 'package/cordis.patch.yml', content: '[]\n' },
+    { name: 'package/index.js', content: `export const demoVersion = ${JSON.stringify(version)}\nexport function apply() {}\n` },
+  ])
+}
+
+async function createStrictCaFetch(caPem: string): Promise<(url: string, init?: RequestInit) => Promise<Response>> {
+  const httpsNode = await import('node:https')
+  return (url: string, init: RequestInit = {}): Promise<Response> => new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const headers: Record<string, string> = {}
+    if (init.headers !== undefined) {
+      for (const [k, v] of new Headers(init.headers).entries()) headers[k] = v
+    }
+    const req = httpsNode.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port,
+      path: target.pathname + target.search,
+      method: init.method ?? 'GET',
+      headers,
+      ca: caPem,
+    }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      res.on('end', () => {
+        const responseHeaders = new Headers()
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (typeof value === 'string') responseHeaders.set(key, value)
+          else if (Array.isArray(value)) responseHeaders.set(key, value.join(', '))
+        }
+        resolve(new Response(Buffer.concat(chunks), {
+          status: res.statusCode ?? 0,
+          headers: responseHeaders,
+        }))
+      })
+    })
+    req.on('error', reject)
+    if (typeof init.body === 'string' || init.body instanceof Uint8Array) req.write(init.body)
+    req.end()
+  })
+}
+
+async function runRestartLifecycleProbe(options: {
+  readonly scriptPath: string
+  readonly origin: string
+  readonly caPemPath: string
+  readonly profileDir: string
+  readonly installAnchor: string
+  readonly homeDir: string
+  readonly overlayPath: string
+  readonly storeDir: string
+  readonly cacheDir: string
+  readonly marketCacheDir: string
+  readonly mode: 'install' | 'check-and-argless-upgrade' | 'explicit-upgrade-and-zero'
+}): Promise<Record<string, unknown>> {
+  const script = [
+    "import { Context, Service } from '@deepseek-ai/cordis'",
+    `import { loadProfileDirectory } from ${JSON.stringify(pathToFileURL(APP_BOOT_ENTRY).href)}`,
+    `import PluginManager from ${JSON.stringify(pathToFileURL(PLUGIN_MANAGER_ENTRY).href)}`,
+    `import PluginMarket from ${JSON.stringify(pathToFileURL(PLUGIN_MARKET_ENTRY).href)}`,
+    `const ORIGIN = ${JSON.stringify(options.origin)}`,
+    `const PROFILE_DIR = ${JSON.stringify(options.profileDir)}`,
+    `const INSTALL_ANCHOR = ${JSON.stringify(options.installAnchor)}`,
+    `const HOME_DIR = ${JSON.stringify(options.homeDir)}`,
+    `const OVERLAY_PATH = ${JSON.stringify(options.overlayPath)}`,
+    `const CA_PEM_PATH = ${JSON.stringify(options.caPemPath)}`,
+    `const STORE_DIR = ${JSON.stringify(options.storeDir)}`,
+    `const CACHE_DIR = ${JSON.stringify(options.cacheDir)}`,
+    `const MARKET_CACHE_DIR = ${JSON.stringify(options.marketCacheDir)}`,
+    `const MODE = ${JSON.stringify(options.mode)}`,
+    'const requestedUrls = []',
+    'const realFetch = globalThis.fetch',
+    'globalThis.fetch = async (input, init) => {',
+    '  const url = typeof input === "string" ? input : (input instanceof URL ? input.href : input.url)',
+    '  requestedUrls.push(url)',
+    '  if (!url.startsWith(ORIGIN + "/")) throw new Error("Unexpected external request: " + url)',
+    '  return realFetch(input, init)',
+    '}',
+    'const ctx = new Context()',
+    'const profile = {',
+    '  name: "e2e",',
+    '  startedBundles: loadProfileDirectory("e2e", PROFILE_DIR, INSTALL_ANCHOR).layers.map(layer => layer.packageName),',
+    '  dir: PROFILE_DIR,',
+    '  patchPath: PROFILE_DIR + "/cordis.patch.yml",',
+    '  installAnchor: INSTALL_ANCHOR,',
+    '  cwd: HOME_DIR,',
+    '  home: HOME_DIR,',
+    '  overlayPaths: [OVERLAY_PATH],',
+    '  telemetryDisabledEnv: undefined,',
+    '  packageManager: {',
+    '    command: "pnpm",',
+    '    env: {',
+    '      NODE_EXTRA_CA_CERTS: CA_PEM_PATH,',
+    '      npm_config_store_dir: STORE_DIR,',
+    '      npm_config_cache_dir: CACHE_DIR,',
+    '      XDG_CACHE_HOME: CACHE_DIR,',
+    '      npm_config_update_notifier: "false",',
+    '    },',
+    '  },',
+    '}',
+    'ctx.provide("profileContext", profile)',
+    'ctx.provide("loader", { *entries() {} })',
+    'const routes = new Map()',
+    'class Connection extends Service {',
+    '  fetch = { register: (route) => { routes.set(route.path, route.fetch); return () => Promise.resolve(void routes.delete(route.path)) } }',
+    '  constructor(inner) { super(inner, "connection") }',
+    '}',
+    'await ctx.plugin(Connection)',
+    'ctx.provide("enterpriseConfig", { authBase: ORIGIN, gatewayBase: ORIGIN, clientKey: "<REDACTED>", models: [] })',
+    'await ctx.plugin(PluginManager, {})',
+    'await ctx.plugin(PluginMarket, { indexes: [], detailCacheDir: MARKET_CACHE_DIR })',
+    'let payload = {}',
+    'try {',
+    '  if (MODE === "install") {',
+    '    const registries = await ctx.pluginManager.registries()',
+    '    const installResult = await ctx.pluginManager.installBundle("@intranet/upgrade-demo@1.0.0", { enabled: false })',
+    '    payload = { registries, installResult }',
+    '  } else if (MODE === "check-and-argless-upgrade") {',
+    '    const updates = await ctx.pluginMarket.checkInstalledUpdates({ refresh: true })',
+    '    const versionList = await ctx.pluginManager.listVersions("@intranet/upgrade-demo")',
+    '    const updateResult = await ctx.pluginManager.updateBundle("@intranet/upgrade-demo", "1.1.0")',
+    '    payload = { updates, versionList, updateResult }',
+    '  } else if (MODE === "explicit-upgrade-and-zero") {',
+    '    const updateResult = await ctx.pluginManager.updateBundle("@intranet/upgrade-demo", "1.2.0", { registry: ORIGIN + "/npm/" })',
+    '    const remainingUpdates = await ctx.pluginMarket.checkInstalledUpdates({ refresh: true })',
+    '    payload = { updateResult, remainingUpdates }',
+    '  }',
+    '} finally {',
+    '  await ctx.fiber.dispose()',
+    '}',
+    'console.log(JSON.stringify({ ...payload, requestedUrls }))',
+  ].join('\n')
+  await writeFile(options.scriptPath, script, 'utf8')
+
+  const childResult = await execa(process.execPath, ['--import', import.meta.resolve('tsx/esm'), options.scriptPath], {
+    cwd: options.homeDir,
+    env: {
+      ...process.env,
+      NODE_EXTRA_CA_CERTS: options.caPemPath,
+      TSX_TSCONFIG_PATH: REPO_TSCONFIG,
+    },
+    reject: false,
+    timeout: 90_000,
+  })
+  if (childResult.exitCode !== 0) {
+    throw new Error(`Restart lifecycle probe (${options.mode}) failed (exit ${String(childResult.exitCode)}): ${childResult.stderr}\n${childResult.stdout}`)
+  }
+  const parsed: unknown = JSON.parse(childResult.stdout.trim().split(/\r?\n/u).at(-1) ?? '{}')
+  assert(isRecord(parsed))
+  return parsed
 }
 
 async function uploadAndCommit(
@@ -531,4 +702,245 @@ describe('HTTPS plugin market closed loop with self-signed CA and real pnpm', ()
     expect(untrustedView.stderr + '\n' + untrustedView.stdout)
       .toMatch(/self[- ]signed|unable to verify|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_|SSL|TLS|certificate/iu)
   }, 90_000)
+
+  it('completes cross-restart self-signed HTTPS ca.pem silent check, argless listVersions, real pnpm hot upgrade, and zeroing', async () => {
+    const localRequests: string[] = []
+    const localTempRoot = await mkdtemp(join(tmpdir(), 'dsh-pm-https-restart-'))
+    const certDir = join(localTempRoot, 'certs')
+    const dbPath = join(localTempRoot, 'data', 'enterprise.sqlite')
+    const marketDir = join(localTempRoot, 'plugin-market')
+    const profileDir = join(localTempRoot, 'profiles', 'e2e')
+    const coreDir = join(profileDir, 'node_modules', 'core')
+    const storeDir = join(localTempRoot, 'pnpm-store')
+    const cacheDir = join(localTempRoot, 'pnpm-cache')
+    const marketCacheDir = join(localTempRoot, 'market-cache')
+    const installAnchor = join(localTempRoot, 'package.json')
+    const overlayPath = join(localTempRoot, 'overlay.patch.yml')
+    let localCtx: Context | undefined
+
+    try {
+      await Promise.all([
+        mkdir(certDir, { recursive: true }),
+        mkdir(coreDir, { recursive: true }),
+        mkdir(storeDir, { recursive: true }),
+        mkdir(cacheDir, { recursive: true }),
+        mkdir(marketCacheDir, { recursive: true }),
+      ])
+
+      const { caPem, serverCertPem, serverKeyPem } = createSelfSignedCaAndServerCert()
+      const localCaPemPath = join(certDir, 'ca.pem')
+      const certFile = join(certDir, 'server.crt')
+      const keyFile = join(certDir, 'server.key')
+      await Promise.all([
+        writeFile(localCaPemPath, caPem, 'utf8'),
+        writeFile(certFile, serverCertPem, 'utf8'),
+        writeFile(keyFile, serverKeyPem, 'utf8'),
+      ])
+
+      const adminPassword = randomBytes(24).toString('base64url')
+      {
+        using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword })
+        db.exec("UPDATE users SET must_change_password = 0 WHERE username = 'admin'")
+      }
+
+      localCtx = new Context()
+      await localCtx.plugin(Timer)
+      await localCtx.plugin(WebServer, {
+        host: '127.0.0.1',
+        port: 0,
+        tls: { certFile, keyFile },
+      })
+      await localCtx.plugin(EnterpriseServer, EnterpriseServer.Config({
+        dbPath,
+        bootstrapAdminUsername: 'admin',
+        bootstrapAdminPassword: adminPassword,
+        upstreamTimeoutMs: 30_000,
+        maxJsonBodyBytes: 2_097_152,
+        maxCsvBodyBytes: 10_485_760,
+        cleanupIntervalMs: 3_600_000,
+        hostedWeb: { enabled: false },
+        pluginMarket: { enabled: true, dir: marketDir },
+        clock: () => START,
+      }))
+
+      const localOrigin = localCtx.webServer.getOrigin()
+      const expectedEnterpriseRegistry = localOrigin + '/npm/'
+      expect(localOrigin.startsWith('https://127.0.0.1:')).toBe(true)
+
+      const rawServer: unknown = Reflect.get(localCtx.webServer, 'server')
+      if (rawServer instanceof EventEmitter) {
+        rawServer.on('request', (req: IncomingMessage) => {
+          if (typeof req.url === 'string') localRequests.push(`${req.method ?? 'GET'} ${req.url}`)
+        })
+      }
+
+      const caFetch = await createStrictCaFetch(caPem)
+      const loginResp = await caFetch(localOrigin + '/admin/api/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: adminPassword }),
+      })
+      expect(loginResp.status).toBe(200)
+      const loginBody: unknown = await loginResp.json()
+      assert(isRecord(loginBody) && typeof loginBody['accessToken'] === 'string')
+      const adminHeaders = { authorization: 'Bearer ' + loginBody['accessToken'] }
+
+      // Prepare an isolated profile initialized with a minimal core bundle and isolated pnpm store/cache.
+      await Promise.all([
+        writeFile(installAnchor, JSON.stringify({ name: 'e2e-installation', private: true, dependencies: {} }, null, 2) + '\n', 'utf8'),
+        writeFile(join(coreDir, 'package.json'), JSON.stringify({ name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }, null, 2) + '\n', 'utf8'),
+        writeFile(join(coreDir, 'cordis.patch.yml'), '[]\n', 'utf8'),
+        writeFile(join(profileDir, 'package.json'), JSON.stringify({
+          name: 'e2e-restart-profile',
+          private: true,
+          dependencies: {},
+          dsh: { profile: { bundles: ['core'] } },
+        }, null, 2) + '\n', 'utf8'),
+        writeFile(join(profileDir, 'cordis.yml'), '[]\n', 'utf8'),
+        writeFile(join(profileDir, 'cordis.patch.yml'), '[]\n', 'utf8'),
+        writeFile(overlayPath, '[]\n', 'utf8'),
+        writeFile(
+          join(profileDir, 'pnpm-workspace.yaml'),
+          `packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\nstoreDir: ${JSON.stringify(storeDir)}\ncacheDir: ${JSON.stringify(cacheDir)}\n`,
+          'utf8',
+        ),
+      ])
+
+      const assertNoExternalUrls = (probe: Record<string, unknown>): void => {
+        const urls = probe['requestedUrls']
+        assert(Array.isArray(urls))
+        for (const url of urls) {
+          expect(String(url).startsWith(localOrigin + '/')).toBe(true)
+        }
+      }
+
+      const installedManifestPath = join(profileDir, 'node_modules', '@intranet', 'upgrade-demo', 'package.json')
+      const readInstalledVersion = async (): Promise<string> => {
+        const parsed: unknown = JSON.parse(await readFile(installedManifestPath, 'utf8'))
+        assert(isRecord(parsed) && typeof parsed['version'] === 'string')
+        return parsed['version']
+      }
+
+      // Step 1: Upload v1.0.0 and install through child process A with zero explicit registry config.
+      await uploadAndCommit(localOrigin, caFetch, adminHeaders, 'plugin', 'intranet-upgrade-demo-1.0.0.tgz', buildUpgradeDemoTgz('1.0.0'), {
+        titleZh: '升级演示插件',
+        descriptionZh: '用于跨重启 HTTPS 热升级验证的演示插件',
+      })
+
+      const step1Probe = await runRestartLifecycleProbe({
+        scriptPath: join(localTempRoot, 'probe-step1-install.mjs'),
+        origin: localOrigin,
+        caPemPath: localCaPemPath,
+        profileDir,
+        installAnchor,
+        homeDir: localTempRoot,
+        overlayPath,
+        storeDir,
+        cacheDir,
+        marketCacheDir,
+        mode: 'install',
+      })
+      assertNoExternalUrls(step1Probe)
+      const registries = step1Probe['registries']
+      assert(isRecord(registries))
+      expect(registries['registry']).toBe(expectedEnterpriseRegistry)
+      expect(registries['fallbackRegistries']).toEqual([])
+
+      const installResult = step1Probe['installResult']
+      assert(isRecord(installResult))
+      expect(installResult['application']).not.toBe('failed')
+      expect(installResult['application']).not.toBe('cancelled')
+      expect(installResult['registries']).toEqual([expectedEnterpriseRegistry])
+      expect(await readInstalledVersion()).toBe('1.0.0')
+
+      // Step 2 is completed: child process A disposed PluginManager/PluginMarket and exited, clearing `installedFrom`.
+      // Step 3: Upload and publish v1.1.0 from the admin API.
+      await uploadAndCommit(localOrigin, caFetch, adminHeaders, 'plugin', 'intranet-upgrade-demo-1.1.0.tgz', buildUpgradeDemoTgz('1.1.0'), {
+        titleZh: '升级演示插件',
+        descriptionZh: '用于跨重启 HTTPS 热升级验证的演示插件',
+      })
+
+      // Step 4: Brand-new child process B checks silently, lists versions without registry arg, and hot-upgrades to 1.1.0.
+      const step4Probe = await runRestartLifecycleProbe({
+        scriptPath: join(localTempRoot, 'probe-step4-upgrade.mjs'),
+        origin: localOrigin,
+        caPemPath: localCaPemPath,
+        profileDir,
+        installAnchor,
+        homeDir: localTempRoot,
+        overlayPath,
+        storeDir,
+        cacheDir,
+        marketCacheDir,
+        mode: 'check-and-argless-upgrade',
+      })
+      assertNoExternalUrls(step4Probe)
+
+      const updates = step4Probe['updates']
+      assert(Array.isArray(updates))
+      expect(updates).toHaveLength(1)
+      expect(updates[0]).toMatchObject({
+        packageName: '@intranet/upgrade-demo',
+        installedVersion: '1.0.0',
+        targetVersion: '1.1.0',
+        registry: expectedEnterpriseRegistry,
+      })
+
+      const versionList = step4Probe['versionList']
+      assert(isRecord(versionList))
+      expect(versionList['status']).toBe('listed')
+      expect(versionList['registry']).toBe(expectedEnterpriseRegistry)
+      const listedVersions = versionList['versions']
+      assert(Array.isArray(listedVersions))
+      expect(listedVersions.some(item => isRecord(item) && item['version'] === '1.1.0')).toBe(true)
+
+      const updateTo110 = step4Probe['updateResult']
+      assert(isRecord(updateTo110))
+      const update110Outcome = updateTo110['result']
+      assert(isRecord(update110Outcome))
+      expect(update110Outcome['application']).not.toBe('failed')
+      expect(update110Outcome['application']).not.toBe('cancelled')
+      expect(await readInstalledVersion()).toBe('1.1.0')
+
+      // Publish v1.2.0 and verify explicit enterprise registry hot upgrade + silent check returning [].
+      await uploadAndCommit(localOrigin, caFetch, adminHeaders, 'plugin', 'intranet-upgrade-demo-1.2.0.tgz', buildUpgradeDemoTgz('1.2.0'), {
+        titleZh: '升级演示插件',
+        descriptionZh: '用于跨重启 HTTPS 热升级验证的演示插件',
+      })
+
+      const step4bProbe = await runRestartLifecycleProbe({
+        scriptPath: join(localTempRoot, 'probe-step4b-upgrade-120.mjs'),
+        origin: localOrigin,
+        caPemPath: localCaPemPath,
+        profileDir,
+        installAnchor,
+        homeDir: localTempRoot,
+        overlayPath,
+        storeDir,
+        cacheDir,
+        marketCacheDir,
+        mode: 'explicit-upgrade-and-zero',
+      })
+      assertNoExternalUrls(step4bProbe)
+
+      const updateTo120 = step4bProbe['updateResult']
+      assert(isRecord(updateTo120))
+      const update120Outcome = updateTo120['result']
+      assert(isRecord(update120Outcome))
+      expect(update120Outcome['application']).not.toBe('failed')
+      expect(update120Outcome['application']).not.toBe('cancelled')
+      expect(await readInstalledVersion()).toBe('1.2.0')
+      expect(step4bProbe['remainingUpdates']).toEqual([])
+
+      // Confirm real HTTPS packument and tarball downloads reached the intranet server.
+      expect(localRequests.some(line => /\/npm\/@intranet(?:%2f|\/)upgrade-demo(?:$|\?|\s)/iu.test(line))).toBe(true)
+      expect(localRequests.some(line => line.includes('/-/') && line.includes('upgrade-demo') && line.includes('.tgz'))).toBe(true)
+    } finally {
+      try {
+        await localCtx?.fiber.dispose()
+      } finally {
+        await rm(localTempRoot, { recursive: true, force: true })
+      }
+    }
+  }, 180_000)
 })

@@ -18,6 +18,7 @@ import { bundleDetailKey, type BundleDetailsState } from '../src/client/detail-s
 import { createNavigationStore } from '../src/client/navigation-store.ts'
 import { PluginManagerPage } from '../src/client/PluginManagerPage.tsx'
 import { PluginRefreshToast } from '../src/client/PluginRefreshToast.tsx'
+import { INITIAL_UPDATE_CHECKER_STATE, type UpdateCheckerState } from '../src/client/update-checker.ts'
 import type { PluginManagerPageProps } from '../src/client/index.ts'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
@@ -121,7 +122,9 @@ function renderTab(
   const tabLedger = createSnapshotStore<readonly PluginTab[]>(tabs)
   const bundleDetails = createSnapshotStore<BundleDetailsState>({})
   const clientSync = createSnapshotStore<ClientEntryState>({ syncing: false, failures: [] })
+  const updateChecker = createSnapshotStore<UpdateCheckerState>(INITIAL_UPDATE_CHECKER_STATE)
   const retryClient = vi.fn()
+  const openTabUpdate = vi.fn()
   const actions = {
     ensure: vi.fn(),
     refresh: vi.fn(),
@@ -150,11 +153,14 @@ function renderTab(
     checkVersions: vi.fn(),
     ensureVersions: vi.fn(),
     openUpdate: vi.fn(),
-    openGitUpdate: vi.fn(),
+    openTabUpdate,
+    openGitUpdate: openTabUpdate,
     runUpdate: vi.fn(),
     approveUpdateBuildsAndRetry: vi.fn(),
     closeUpdate: vi.fn(),
     toggleUpdateOutput: vi.fn(),
+    dismissUpdates: vi.fn(),
+    updateAll: vi.fn(),
     loadDetail: vi.fn(),
     retryDetail: vi.fn(),
     detailImage: vi.fn((name: string, document: string, destination: string, _fromNpm: boolean) =>
@@ -182,6 +188,7 @@ function renderTab(
     ...actions,
     useClientSync: bindSnapshotSelector(clientSync),
     retryClient,
+    useUpdateChecker: bindSnapshotSelector(updateChecker),
     usePluginManager: bindSnapshotSelector(store),
     useConfigLedger: bindSnapshotSelector(ledger),
     usePluginTabs: bindSnapshotSelector(tabLedger),
@@ -232,6 +239,7 @@ function renderTab(
     props,
     unmount,
     store,
+    updateChecker,
     actions,
     set: (next: Partial<PluginManagerState>) => { act(() => { store.set({ ...store.getSnapshot(), ...next }) }) },
     setDetails: (next: BundleDetailsState) => { act(() => { bundleDetails.set(next) }) },
@@ -3104,5 +3112,106 @@ describe('registry versions and updates', () => {
     set({ update: { ...base, phase: 'done', steps: ['checking', 'removing'], lost: 'socket closed' } })
     expect(within(dialog()).getByText(en.updateLost)).toBeTruthy()
     expect([...dialog().querySelectorAll('li')].map(item => item.getAttribute('data-state'))).toEqual(['done', 'unknown'])
+  })
+
+  it('shows the top update banner across both Installed and Discover tabs and invokes updateAll and dismissUpdates', () => {
+    const { actions, updateChecker } = renderTab(
+      { packages: [updatable()] },
+      {},
+      { 'plugins.tab:discover': () => <div data-testid="discover-body">Discover content</div> },
+      {},
+      [{ id: 'discover', label: 'Discover' }],
+    )
+    expect(screen.queryByTestId('plugins-update-banner')).toBeNull()
+    act(() => {
+      updateChecker.set({
+        updates: [{
+          packageName: 'dsh-better-sidebar',
+          title: 'Better Sidebar',
+          installedVersion: '1.3.0',
+          targetVersion: '1.4.0',
+          indexUrl: 'https://market.example/index.json',
+          registry: 'https://npm.intranet.example/',
+        }],
+        checking: false,
+        dismissed: false,
+        batch: { running: false, total: 0, completed: 0, succeeded: [], failed: [], restartRequiredCount: 0, finished: false },
+      })
+    })
+    expect(screen.getByTestId('plugins-update-banner')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Discover' }))
+    expect(screen.getByTestId('discover-body')).toBeTruthy()
+    expect(screen.getByTestId('plugins-update-banner')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('plugins-update-all-button'))
+    expect(actions.updateAll).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByTestId('plugins-update-banner-dismiss'))
+    expect(actions.dismissUpdates).toHaveBeenCalledOnce()
+  })
+
+  it('mutually disables single-package write actions while batch update is running and disables update-all while single writes are busy', () => {
+    const { actions, updateChecker, set } = renderTab(
+      { packages: [updatable()] },
+      {},
+      {
+        'plugins.tab:discover': (_view, owner) => {
+          const tab = owner as {
+            install: (target: { spec: string; title: string; version: string }) => void
+            update: (target: { packageName: string; version: string }) => void
+          }
+          return (
+            <div data-testid="discover-body">
+              <button type="button" data-testid="discover-install-btn" onClick={() => { tab.install({ spec: 'dsh-new', title: 'New', version: '1.0.0' }) }}>Install</button>
+              <button type="button" data-testid="discover-update-btn" onClick={() => { tab.update({ packageName: 'dsh-better-sidebar', version: '1.4.0' }) }}>Update</button>
+            </div>
+          )
+        },
+      },
+      {},
+      [{ id: 'discover', label: 'Discover' }],
+    )
+    act(() => {
+      updateChecker.set({
+        updates: [{
+          packageName: 'dsh-better-sidebar',
+          title: 'Better Sidebar',
+          installedVersion: '1.3.0',
+          targetVersion: '1.4.0',
+          indexUrl: 'https://market.example/index.json',
+        }],
+        checking: false,
+        dismissed: false,
+        batch: { running: false, total: 0, completed: 0, succeeded: [], failed: [], restartRequiredCount: 0, finished: false },
+      })
+    })
+
+    // Single-package write busy disables the top update-all button.
+    set({ busy: ['dsh-better-sidebar'] })
+    expect(screen.getByTestId('plugins-update-all-button').hasAttribute('disabled')).toBe(true)
+    set({ busy: [] })
+    expect(screen.getByTestId('plugins-update-all-button').hasAttribute('disabled')).toBe(false)
+
+    // Batch running disables package switch, Add Plugin button, and blocks Discover install/update pass-through.
+    act(() => {
+      updateChecker.set({
+        ...updateChecker.getSnapshot(),
+        batch: {
+          running: true,
+          total: 1,
+          completed: 0,
+          current: updateChecker.getSnapshot().updates[0]!,
+          succeeded: [],
+          failed: [],
+          restartRequiredCount: 0,
+          finished: false,
+        },
+      })
+    })
+    expect(screen.getByRole('button', { name: en.addPlugin }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('tab', { name: 'Discover' }))
+    fireEvent.click(screen.getByTestId('discover-install-btn'))
+    fireEvent.click(screen.getByTestId('discover-update-btn'))
+    expect(actions.installFrom).not.toHaveBeenCalled()
+    expect(actions.openTabUpdate).not.toHaveBeenCalled()
   })
 })

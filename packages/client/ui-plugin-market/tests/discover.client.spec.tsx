@@ -432,6 +432,46 @@ describe('DiscoverSection', () => {
     expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '1.2.0', spec: 'git+https://git.example/o/w.git#1.2.0' })
   })
 
+  it('updates an npm copy to a newer npm version from its card and detail version list without a git spec', () => {
+    const name = 'dsh-npm-up'
+    const registry = 'https://npm.intranet.example/'
+    const npmWithRegistry = (version: string, canUpdate: boolean): MarketListingVersion => release(name, version, {
+      source: { type: 'npm', registry },
+      install: { spec: `${name}@${version}`, registry },
+      update: canUpdate,
+    })
+    const npmDefault = (version: string, canUpdate: boolean): MarketListingVersion => release(name, version, {
+      source: { type: 'npm' },
+      install: { spec: `${name}@${version}` },
+      update: canUpdate,
+    })
+    const upgradable: MarketListingEntry = {
+      name,
+      title: 'NpmUpgrade',
+      versions: [npmWithRegistry('2.1.0', true), npmDefault('2.0.5', true), npmWithRegistry('2.0.0', false)],
+      defaultVersion: '2.1.0',
+      installation: { status: 'update-available', installedVersion: '2.0.0' },
+      metadata: { keywords: [], labels: [], sortKeys: {} },
+    }
+    const { install, update } = renderTab({
+      listing: { url: A, query: INITIAL_QUERY, status: 'ready', value: { ...LISTING, entries: [upgradable] }, answered: INITIAL_QUERY, failure: null },
+    })
+
+    fireEvent.click(card(name).getByRole('button', { name: 'Update NpmUpgrade to 2.1.0' }))
+    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '2.1.0', registry })
+    expect(update.mock.calls.at(-1)?.[0]).not.toHaveProperty('spec')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    fireEvent.click(card(name).getByRole('button', { name: 'View NpmUpgrade' }))
+    const row = (version: string) => within(document.querySelector(`[data-market-version="${version}"]`) as HTMLElement)
+    fireEvent.click(row('2.0.5').getByRole('button', { name: 'Update NpmUpgrade to 2.0.5' }))
+    expect(update).toHaveBeenLastCalledWith({ packageName: name, version: '2.0.5' })
+    expect(update.mock.calls.at(-1)?.[0]).not.toHaveProperty('spec')
+    expect(update.mock.calls.at(-1)?.[0]).not.toHaveProperty('registry')
+    expect(row('2.0.0').queryByRole('button')).toBeNull()
+    expect(install).not.toHaveBeenCalled()
+  })
+
   it('marks exempted versions and offers no version of a bundle DSH provides', () => {
     const name = 'dsh-x'
     const exempted = release(name, '2.0.0', { compatibility: { ...INCOMPATIBLE, exempted: true } })

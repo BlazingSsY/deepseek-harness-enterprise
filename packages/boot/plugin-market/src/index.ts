@@ -28,8 +28,8 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {
-  MarketCompatibility, MarketIndexSummary, MarketInstallation, MarketListingEntry, MarketListingVersion, MarketQuery, MarketSearchResult,
-  PluginDetail,
+  InstalledPluginUpdateItem, MarketCompatibility, MarketIndexSummary, MarketInstallation, MarketListingEntry,
+  MarketListingVersion, MarketQuery, MarketSearchResult, PluginDetail,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -266,6 +266,65 @@ export default class PluginMarket extends TypertRemoteService {
       total: matching.length,
       nextOffset: next < matching.length ? next : null,
     }
+  }
+
+  /**
+   * Silently check configured market indexes for newer compatible versions of installed profile bundles.
+   * Unreachable, timed-out, or invalid index sources are skipped without throwing.
+   * @param options - `refresh` bypasses cached index documents when true.
+   * @returns upgrade candidates sorted by `packageName`, preferring the highest compatible stable version.
+   */
+  @Remote
+  async checkInstalledUpdates(options?: { refresh?: boolean }): Promise<InstalledPluginUpdateItem[]> {
+    const sources = this.sources().filter(source => source.error === undefined)
+    if (sources.length === 0) return []
+    const bundles = await this.ctx.pluginManager.listBundles()
+    const updatable = new Map<string, BundleInfo & { readonly version: string }>()
+    for (const bundle of bundles) {
+      if (
+        bundle.installed
+        && bundle.availability === 'profile'
+        && !bundle.official
+        && bundle.readOnlyReason === undefined
+        && bundle.version !== undefined
+        && semver.valid(bundle.version) !== null
+      ) {
+        updatable.set(bundle.name, { ...bundle, version: bundle.version })
+      }
+    }
+    if (updatable.size === 0) return []
+    const { exemptions } = this.ctx.pluginManager.listVersionExemptions()
+    const runtimeVersion = getDshRuntimeVersion()
+    const best = new Map<string, InstalledPluginUpdateItem>()
+    for (const source of sources) {
+      let document: IndexDocument
+      try {
+        document = await this.document(source.url, options?.refresh === true)
+      } catch {
+        continue
+      }
+      for (const plugin of document.index.plugins) {
+        const bundle = updatable.get(plugin.name)
+        if (bundle === undefined) continue
+        const listing = listingOf(plugin, [bundle], exemptions, runtimeVersion)
+        const candidates = listing.versions.filter(version =>
+          version.update && (version.compatibility.compatible || version.compatibility.exempted))
+        if (candidates.length === 0) continue
+        const chosen = candidates.find(version => semver.prerelease(version.version) === null) ?? candidates[0]
+        if (chosen === undefined || !semver.gt(chosen.version, bundle.version)) continue
+        const existing = best.get(plugin.name)
+        if (existing !== undefined && !isBetterUpdateVersion(chosen.version, existing.targetVersion)) continue
+        best.set(plugin.name, {
+          packageName: plugin.name,
+          title: localizedTitleOf(plugin),
+          installedVersion: bundle.version,
+          targetVersion: chosen.version,
+          indexUrl: source.url,
+          ...updateInstallFields(chosen),
+        })
+      }
+    }
+    return [...best.values()].sort((left, right) => left.packageName.localeCompare(right.packageName))
   }
 
   /**
@@ -546,6 +605,33 @@ export default class PluginMarket extends TypertRemoteService {
   }
 }
 
+function isBetterUpdateVersion(candidate: string, existing: string): boolean {
+  const candidateStable = semver.prerelease(candidate) === null
+  const existingStable = semver.prerelease(existing) === null
+  if (candidateStable !== existingStable) return candidateStable
+  return semver.gt(candidate, existing)
+}
+
+function updateInstallFields(chosen: MarketListingVersion): { readonly spec?: string; readonly registry?: string } {
+  if (chosen.source.type === 'git') return { spec: chosen.install.spec }
+  if (chosen.install.registry !== undefined) return { registry: chosen.install.registry }
+  return {}
+}
+
+function localizedTitleOf(plugin: MarketPlugin): string {
+  const { title } = plugin
+  if (typeof title === 'string') return title.trim() !== '' ? title : plugin.name
+  if (title === undefined) return plugin.name
+  const entries = Object.entries(title)
+  for (const preferred of ['zh-cn', 'zh', 'en'] as const) {
+    const exact = title[preferred]
+    if (typeof exact === 'string' && exact.trim() !== '') return exact
+    const matched = entries.find(([locale, value]) => locale.toLowerCase() === preferred && typeof value === 'string' && value.trim() !== '')
+    if (matched !== undefined) return matched[1]
+  }
+  return plugin.name
+}
+
 function listingOf(
   plugin: MarketPlugin, bundles: readonly BundleInfo[], exemptions: Readonly<Record<string, readonly string[]>>, runtimeVersion: string,
 ): MarketListingEntry {
@@ -555,8 +641,14 @@ function listingOf(
   const installedVersion = bundle?.version
   const versions = plugin.versions.map((version): MarketListingVersion => {
     const install = marketInstallTarget(plugin.name, version)
-    const update = origin !== undefined && installedVersion !== undefined && semver.gt(version.version, installedVersion)
+    const gitUpdate = origin !== undefined && installedVersion !== undefined && semver.gt(version.version, installedVersion)
       && pinnedGitOrigin(install.spec) === origin
+    const registryUpdate = bundle?.update === 'registry'
+      && installedVersion !== undefined
+      && semver.valid(installedVersion) !== null
+      && version.source.type === 'npm'
+      && semver.gt(version.version, installedVersion)
+    const update = gitUpdate || registryUpdate
     return { ...version, install, compatibility: compatibilityOf(plugin.name, version, exemptions, runtimeVersion), update }
   })
   const compatible = versions.filter(version => version.compatibility.compatible)

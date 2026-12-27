@@ -595,6 +595,14 @@ Fetches, validates, and caches configured market indexes; annotates entries with
 @Remote async search(url: string, query: MarketQuery): Promise<MarketSearchResult>
 
 /**
+ * Silently check configured market indexes for newer compatible versions of installed profile bundles.
+ * Unreachable, timed-out, or invalid index sources are skipped without throwing.
+ * @param options - `refresh` bypasses cached index documents when true.
+ * @returns upgrade candidates sorted by `packageName`, preferring the highest compatible stable version.
+ */
+@Remote async checkInstalledUpdates(options?: { refresh?: boolean }): Promise<InstalledPluginUpdateItem[]>
+
+/**
  * Read one plugin of a configured index, using the cached document as `search` does.
  * @param url - a configured index URL.
  * @param name - the plugin's package name.

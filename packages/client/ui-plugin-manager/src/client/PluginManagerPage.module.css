@@ -2415,3 +2415,176 @@ button.versionSummary:focus-visible {
   align-self: safe start;
   justify-self: safe start;
 }
+
+/* Top update notification banner (Installed and Discover tabs). */
+.updateBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--dsw-radius-md);
+  background-color: light-dark(
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent),
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  box-sizing: border-box;
+}
+
+.updateBannerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.updateBannerContent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.updateBannerTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.updateBannerSummary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.updateBannerProgressTrack {
+  width: 100%;
+  max-width: 360px;
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 999px;
+  corner-shape: round;
+  background-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  overflow: hidden;
+}
+
+.updateBannerProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  corner-shape: round;
+  background-color: var(--dsw-alias-brand-primary);
+  transition: width 200ms ease;
+}
+
+.updateBannerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.updateBannerPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-button-primary-fill);
+  border-radius: var(--dsw-radius-sm);
+  background-color: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-on-color);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .updateBannerPrimary:hover:not(:disabled) {
+    background-color: var(--dsw-alias-button-primary-hover);
+    border-color: var(--dsw-alias-button-primary-hover);
+  }
+}
+
+.updateBannerPrimary:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.updateBannerDismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  border-radius: var(--dsw-radius-sm);
+  background-color: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .updateBannerDismiss:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.updateBannerDismiss:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.updateBannerDetails {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.updateBannerDetailsSummary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.updateBannerFailureList {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.updateBannerFailureItem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 18px;
+}
+
+.updateBannerFailureName {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.updateBannerFailureVersion {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.updateBannerFailureMessage {
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}

@@ -30,9 +30,11 @@ import { PluginManagerPage } from './PluginManagerPage.tsx'
 import { createPluginHeaderRef } from './header-scroll.ts'
 import { PluginRefreshToast, type PluginRefreshToastFace } from './PluginRefreshToast.tsx'
 import { PluginsPanelIcon } from './PluginsPanelIcon.tsx'
+import { PluginsUpdateBadge, type PluginsUpdateBadgeFace } from './PluginsUpdateBadge.tsx'
 import { configLedgerSource } from './config-ledger.ts'
 import { tabLedgerSource } from './tab-ledger.ts'
-import { PluginManagerController } from './manager-store.ts'
+import { hasActiveWrite, PluginManagerController } from './manager-store.ts'
+import { PluginUpdateChecker } from './update-checker.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type PluginManagerLocaleKey } from './locales.ts'
 import { createNavigationStore } from './navigation-store.ts'
 import type {} from './slot-contract.ts'
@@ -68,8 +70,14 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export type { PluginManagerPageProps } from './PluginManagerPage.tsx'
+export type { PluginsUpdateBadgeFace, PluginsUpdateBadgeProps } from './PluginsUpdateBadge.tsx'
+export type { PluginsUpdateBannerProps } from './PluginsUpdateBanner.tsx'
 export type { ConfigLedger, OfficialItem, SettingsSectionItem } from './config-ledger.ts'
 export type { PluginManagerFace } from './manager-store.ts'
+export type {
+  BatchUpdateFailure, BatchUpdateState, PluginMarketUpdateService, PluginUpdateCheckerOptions,
+  UpdateCheckerFace, UpdateCheckerState,
+} from './update-checker.ts'
 export type { PluginManagerLocaleKey } from './locales.ts'
 export type {
   ConfigPageForm, PluginActivationOwnerProps, PluginAddActionsProps, PluginTabInstall, PluginTabProps, PluginTabUpdate,
@@ -104,6 +112,10 @@ export function apply(ctx: ClientContext): void {
   installPluginReference(ctx, t)
   const controller = new PluginManagerController(ctx)
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-manager: controller')
+  const updateChecker = new PluginUpdateChecker(ctx, { onBatchComplete: () => controller.load() })
+  controller.setExternalBusyGuard(() => updateChecker.getSnapshot().batch.running)
+  updateChecker.setExternalBusyGuard(() => hasActiveWrite(controller.getSnapshot()))
+  ctx.effect(() => () => { updateChecker.dispose() }, 'ui-plugin-manager: update checker')
   ctx.provide('pluginChanges', { bundle: packageName => controller.observeChanges(packageName) })
   // The page is a global panel: it belongs to the profile, not to a Session,
   // and the sidebar's entry selects it. What is installed and switched on is
@@ -111,6 +123,7 @@ export function apply(ctx: ClientContext): void {
   // page declares here, so the page never names a configurable plugin.
   const configLedger = configLedgerSource(ctx)
   const face = controller.inject(configLedger, tabLedgerSource(ctx), text => ctx.locale.resolveText(text))
+  const updateCheckerFace = updateChecker.face()
   ctx.remoteAccess.whenAccess('pluginManager/listBundles', function* () {
     // The Host says when what is installed, enabled, or composed changed — from
     // this page, the CLI, or another browser — and streams install output.
@@ -127,6 +140,10 @@ export function apply(ctx: ClientContext): void {
     yield ctx.remote.$on('plugin-manager/install-state', (progress) => { controller.installProgress(progress) })
     yield ctx.remote.$on('plugin-manager/update-state', (progress) => { controller.updateProgress(progress) })
     yield ctx.on('connection/reset', refresh)
+    const marketFork = ctx.inject(['remote.pluginMarket'], (scope) => {
+      scope.effect(() => updateChecker.activate(scope), 'ui-plugin-manager: silent update checker')
+    })
+    yield () => { void marketFork.dispose() }
     yield ctx.slots.inject('shell.overlay', () => ctx.slots.register({
       name: 'shell.overlay', id: 'plugin-manager.refresh-toast', locale: NS,
       inject: (): PluginRefreshToastFace => ({
@@ -144,8 +161,13 @@ export function apply(ctx: ClientContext): void {
         store,
         inject: () => ({
           ...face,
+          ...updateCheckerFace,
           createHeaderRef: createPluginHeaderRef,
-          hooks: { ...face.hooks, clientSync: ctx.modules.entries.state },
+          hooks: {
+            ...face.hooks,
+            clientSync: ctx.modules.entries.state,
+            updateChecker: updateCheckerFace.hooks.updateChecker,
+          },
           retryClient: () => { void ctx.modules.entries.retry().catch((error: unknown) => { ctx.logger.error(error) }) },
         }),
         children: {
@@ -190,5 +212,13 @@ export function apply(ctx: ClientContext): void {
       label: () => t('panel'),
       locale: NS,
     }, PluginsPanelIcon))
+    yield ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+      name: 'sidebar.panellist.trailing',
+      id: PANEL_ID,
+      locale: NS,
+      inject: (): PluginsUpdateBadgeFace => ({
+        hooks: { updateChecker: updateCheckerFace.hooks.updateChecker },
+      }),
+    }, PluginsUpdateBadge))
   })
 }

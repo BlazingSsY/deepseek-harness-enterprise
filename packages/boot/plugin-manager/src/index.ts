@@ -33,7 +33,7 @@ import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm,
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
 import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
-import { attributeFailure, normalizeRegistry, NPMMIRROR_REGISTRY, registryPlan } from './registry.ts'
+import { attributeFailure, defaultEnterpriseNpmRegistry, normalizeRegistry, NPMMIRROR_REGISTRY, registryPlan } from './registry.ts'
 import { flatten, writePluginEnabled } from './patch.ts'
 import { incompatiblePlugin, ManagementFailure } from './failure.ts'
 import { PluginManagerError, readProfileState } from './error.ts'
@@ -396,9 +396,20 @@ export class PluginManager extends TypertRemoteService {
     this.pnpmCommand = (config as Required<Config>).pnpmCommand
     this.versionListLimit = (config as Required<Config>).versionListLimit
     this.versionLookupConcurrency = (config as Required<Config>).versionLookupConcurrency
+    const enterpriseRegistry = defaultEnterpriseNpmRegistry(ctx.get('enterpriseConfig')?.authBase)
+    const rawConfig: unknown = ctx.fiber.entry?.options.config ?? ctx.fiber.config
+    const hasExplicitFallbackRegistries = typeof rawConfig === 'object'
+      && rawConfig !== null
+      && 'fallbackRegistries' in rawConfig
+      && Object.hasOwn(rawConfig, 'fallbackRegistries')
+      && rawConfig.fallbackRegistries !== undefined
     this.configuredRegistries = {
-      registry: config.registry === undefined ? null : normalizeRegistry(config.registry),
-      fallbackRegistries: (config as Required<Config>).fallbackRegistries.map(normalizeRegistry),
+      registry: config.registry !== undefined
+        ? normalizeRegistry(config.registry)
+        : (enterpriseRegistry ?? null),
+      fallbackRegistries: enterpriseRegistry !== undefined && !hasExplicitFallbackRegistries
+        ? []
+        : (config as Required<Config>).fallbackRegistries.map(normalizeRegistry),
     }
     const required = config as Required<Config>
     this.detail = {

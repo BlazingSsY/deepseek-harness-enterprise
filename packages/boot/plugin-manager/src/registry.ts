@@ -37,6 +37,20 @@ export function normalizeRegistry(url: string): string {
 }
 
 /**
+ * Derive the default enterprise npm registry URL from `enterpriseConfig.authBase`.
+ * @param authBase - configured enterprise auth service base URL.
+ * @returns the normalized `<origin>/npm/` URL, or undefined when absent or invalid.
+ */
+export function defaultEnterpriseNpmRegistry(authBase?: string): string | undefined {
+  if (authBase === undefined || authBase.trim() === '') return undefined
+  try {
+    return normalizeRegistry(new URL('/npm/', authBase).href)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The registries one operation asks, first to last.
  *
  * The configured set is the configured first registry and the fallbacks; a

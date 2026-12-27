@@ -428,6 +428,25 @@ it.each([true, false])('rejects incompatible installed manifests before activati
   expect(outcome.output).toContain('and node_modules')
 })
 
+it('forwards --registry flags to rollback pnpm install after a post-install rejection', async () => {
+  const { dir, context, pnpm } = fixture()
+  const enterpriseRegistry = 'https://portal.intra.test/npm/'
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), 'original-lock\n')
+  pnpm.mutate = (target) => {
+    installGuarded(target, 'incompatible')
+    writeFileSync(join(target, 'pnpm-lock.yaml'), 'changed-lock\n')
+  }
+  const outcome = await runProfilePnpm(context, ['add', 'incompatible', `--registry=${enterpriseRegistry}`], {
+    execution: 'service', outputBytes: 8192, activateNewBundles: false,
+  })
+  expect(outcome.exitCode).toBe(1)
+  expect(command.run).toHaveBeenLastCalledWith(
+    expect.anything(),
+    ['install', '--frozen-lockfile', `--registry=${enterpriseRegistry}`, STRICT_PEER_DEPENDENCIES_ARG, '--ignore-scripts'],
+    expect.anything(),
+  )
+})
+
 it.each([
   ['another package', 'other', '1.1.0'],
   ['another version', 'extra', '1.0.5'],

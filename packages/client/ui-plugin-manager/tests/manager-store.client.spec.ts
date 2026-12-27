@@ -2484,6 +2484,58 @@ describe('version checks and updates', () => {
     await new Promise((resolve) => { setTimeout(resolve, 0) })
     expect(listVersions).not.toHaveBeenCalled()
   })
+
+  it('confirms and runs a registry update from another tab via openTabUpdate without prior listVersions', async () => {
+    const intranetRegistry = 'https://npm.intranet.example/'
+    const updateBundle = vi.fn(() => Promise.resolve(ok(UPDATED)))
+    const listVersions = vi.fn(() => Promise.resolve(ok(LISTED)))
+    const listBundles = vi.fn(() => Promise.resolve(ok([
+      { ...BUNDLE, name: 'dsh-registry', update: 'registry' as const },
+      { ...BUNDLE, name: 'dsh-git', update: 'git' as const, source: 'git+https://git.example/o/plugins.git#aaaaaaa' },
+    ])))
+    const { controller, face, state } = bench({ updateBundle, listVersions, listBundles })
+    await controller.load()
+
+    // Without spec, a Git bundle is ignored while a registry bundle opens immediately without listVersions.
+    face.openTabUpdate({ packageName: 'dsh-git', version: '0.17.0' })
+    expect(state().update).toBeNull()
+
+    face.openTabUpdate({ packageName: 'dsh-registry', version: '0.17.0', registry: intranetRegistry })
+    expect(state().update).toEqual({
+      packageName: 'dsh-registry',
+      from: '0.16.0',
+      to: '0.17.0',
+      source: { kind: 'registry', registry: intranetRegistry },
+      phase: 'confirm',
+      steps: [],
+      result: null,
+      outputOpen: false,
+    })
+    face.runUpdate()
+    const requestIdWithRegistry = state().update?.requestId as PluginInstallRequestId
+    expect(updateBundle).toHaveBeenLastCalledWith('dsh-registry', '0.17.0', {
+      registry: intranetRegistry,
+      requestId: requestIdWithRegistry,
+    })
+    await vi.waitFor(() => { expect(state().update?.phase).toBe('done') })
+    face.closeUpdate()
+
+    // Omitting registry keeps source.registry null and omits registry from updateBundle options so Host picks its default plan.
+    face.openTabUpdate({ packageName: 'dsh-registry', version: '0.18.0' })
+    expect(state().update).toMatchObject({
+      packageName: 'dsh-registry',
+      from: '0.16.0',
+      to: '0.18.0',
+      source: { kind: 'registry', registry: null },
+      phase: 'confirm',
+    })
+    face.runUpdate()
+    const requestIdDefault = state().update?.requestId as PluginInstallRequestId
+    expect(updateBundle).toHaveBeenLastCalledWith('dsh-registry', '0.18.0', {
+      requestId: requestIdDefault,
+    })
+    await vi.waitFor(() => { expect(state().update?.phase).toBe('done') })
+  })
 })
 
 

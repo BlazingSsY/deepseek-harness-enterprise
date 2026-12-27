@@ -181,7 +181,10 @@ function EntryCard({ entry, t, face, language, labels, onOpen, onInstall, onUpda
   )
 }
 
-/** One row of the version list: its state tags, and Update for a newer Git version of a Git copy or Install while nothing is installed. */
+/**
+ * One row of the version list: its state tags, and Update for a newer compatible version of an updatable copy
+ * or Install while nothing is installed.
+ */
 function VersionRow({ entry, version, title, t, language, onInstall, onUpdate }: {
   readonly entry: MarketListingEntry
   readonly version: MarketListingVersion
@@ -781,7 +784,15 @@ export function DiscoverSection(props: DiscoverSectionProps): ReactNode {
   const chooseInstall = useCallback((choice: InstallChoice) => { setConfirming(choice) }, [])
   /* The Plugins page confirms an update in its own dialog, which names both versions. */
   const updateChosen = useCallback(({ entry, version }: InstallChoice) => {
-    update({ packageName: entry.name, version: version.version, spec: version.install.spec })
+    if (version.source.type === 'git') {
+      update({ packageName: entry.name, version: version.version, spec: version.install.spec })
+      return
+    }
+    update({
+      packageName: entry.name,
+      version: version.version,
+      ...(version.install.registry === undefined ? {} : { registry: version.install.registry }),
+    })
   }, [update])
   const cancelInstall = useCallback(() => { setConfirming(null) }, [])
   const confirmInstall = useCallback(({ entry, version }: InstallChoice) => {

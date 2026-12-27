@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { parseInstallSpec } from '../src/install-spec.ts'
-import { attributeFailure, normalizeRegistry, OFFICIAL_NPM_REGISTRY, registryPlan, REGISTRY_URL } from '../src/registry.ts'
+import { attributeFailure, defaultEnterpriseNpmRegistry, normalizeRegistry, OFFICIAL_NPM_REGISTRY, registryPlan, REGISTRY_URL } from '../src/registry.ts'
 
 const MIRROR = 'https://registry.npmmirror.com/'
 const CORP = 'https://npm.corp.example/'
@@ -20,6 +20,18 @@ describe('normalizeRegistry', () => {
       expect(REGISTRY_URL.test(url), url).toBe(false)
     }
     expect(REGISTRY_URL.test(MIRROR)).toBe(true)
+  })
+})
+
+describe('defaultEnterpriseNpmRegistry', () => {
+  it('derives normalized <origin>/npm/ for http(s) authBase URLs and returns undefined otherwise', () => {
+    expect(defaultEnterpriseNpmRegistry('https://portal.intra.test/auth')).toBe('https://portal.intra.test/npm/')
+    expect(defaultEnterpriseNpmRegistry('http://PORTAL.intra.test:8080/api/v1')).toBe('http://portal.intra.test:8080/npm/')
+    expect(defaultEnterpriseNpmRegistry(undefined)).toBeUndefined()
+    expect(defaultEnterpriseNpmRegistry('')).toBeUndefined()
+    expect(defaultEnterpriseNpmRegistry('   ')).toBeUndefined()
+    expect(defaultEnterpriseNpmRegistry('ftp://portal.intra.test/auth')).toBeUndefined()
+    expect(defaultEnterpriseNpmRegistry('not a url')).toBeUndefined()
   })
 })
 
@@ -66,6 +78,13 @@ describe('registryPlan', () => {
     expect(registryPlan(undefined, mirrored)).toEqual([null])
     expect(registryPlan(MIRROR, mirrored)).toEqual([MIRROR])
     expect(registryPlan(undefined, { registry: null, fallbackRegistries: [MIRROR, CORP], resolved: MIRROR })).toEqual([null, CORP])
+  })
+
+  it('keeps an enterprise registry completely isolated even when pnpm resolves the public npm registry', () => {
+    const enterprise = 'https://portal.intra.test/npm/'
+    const configured = { registry: enterprise, fallbackRegistries: [], resolved: OFFICIAL_NPM_REGISTRY }
+    expect(registryPlan(undefined, configured)).toEqual([enterprise])
+    expect(registryPlan(enterprise, configured)).toEqual([enterprise])
   })
 
   it('lists each registry once', () => {

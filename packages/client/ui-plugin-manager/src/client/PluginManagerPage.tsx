@@ -37,7 +37,7 @@ import type { PluginHeaderLayoutFace } from './header-scroll.ts'
 import { rowConfigKey, type OfficialItem, type SettingsSectionItem } from './config-ledger.ts'
 import { INSTALL_GIT_EXAMPLE, INSTALL_PATH_EXAMPLE, type PluginManagerLocaleKey } from './locales.ts'
 import {
-  bundleBusy, asksMirror, githubRecoveryRegistry, isInstallPending, offeredRegistries, rowKey, updateCandidate,
+  bundleBusy, asksMirror, githubRecoveryRegistry, hasActiveWrite, isInstallPending, offeredRegistries, rowKey, updateCandidate,
   type InstallInputError, type InstallState, type InstallSubject, type PackageRow, type PackageView,
   type PluginManagerFace, type PluginManagerState, type RegistryChoice, type VersionCheck,
 } from './manager-store.ts'
@@ -51,6 +51,8 @@ import { BuildApproval } from './BuildApproval.tsx'
 import { BundleDetailSection } from './BundleDetailSection.tsx'
 import { ClientSyncNotice } from './ClientSyncNotice.tsx'
 import { FailureNotice } from './FailureNotice.tsx'
+import { PluginsUpdateBanner } from './PluginsUpdateBanner.tsx'
+import type { UpdateCheckerFace } from './update-checker.ts'
 import css from './PluginManagerPage.module.css'
 
 /** Full component props assembled by the main slot renderer. */
@@ -65,6 +67,7 @@ export type PluginManagerPageProps =
   & PropsRenderFactories
   & InjectFace<PluginManagerFace & PluginHeaderLayoutFace>
   & InjectFace<ClientSyncFace>
+  & InjectFace<UpdateCheckerFace>
   & PropsStore<ReturnType<typeof createNavigationStore>>
 
 /** This page's client plugin synchronization, read from the page's module system. */
@@ -1687,6 +1690,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
     return { state: form.getSnapshot(), mutate: (ops, revision) => form.mutate(ops, revision) }
   }
   const state = props.usePluginManager(snapshot => snapshot)
+  const updateCheckerState = props.useUpdateChecker(snapshot => snapshot)
   const ledger = props.useConfigLedger(snapshot => snapshot)
   // What is open; a package that leaves the list (uninstalled) drops back to the cards.
   const view = props.useStore(state => state.view), { setView, setTab } = props.actions
@@ -1803,7 +1807,18 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
   })
   const updates = updatesNote(mine, state, t)
   const updatePkg = state.update === null ? undefined : state.packages.find(pkg => pkg.name === state.update?.packageName)
-  const packageBusy = (pkg: PackageView): boolean => bundleBusy(state, pkg.name)
+  const batchUpdating = updateCheckerState.batch.running
+  const managerBusy = hasActiveWrite(state)
+  const runSingleUpdate = useCallback((): void => { if (!batchUpdating) props.runUpdate() }, [batchUpdating, props])
+  const approveSingleUpdateBuilds = useCallback((): void => {
+    if (!batchUpdating) props.approveUpdateBuildsAndRetry()
+  }, [batchUpdating, props])
+  const confirmSingleAction = useCallback((): void => { if (!batchUpdating) props.confirm() }, [batchUpdating, props])
+  let updateDialogTitle = ''
+  if (state.update !== null) {
+    updateDialogTitle = updatePkg === undefined ? state.update.packageName : packageText(updatePkg, resolveText).title
+  }
+  const packageBusy = (pkg: PackageView): boolean => batchUpdating || bundleBusy(state, pkg.name)
   const packageCard = (pkg: PackageView): ReactNode => (
     <PackageCard
       key={pkg.name}
@@ -1832,6 +1847,26 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
         <ul className={css.cards}>{cards}</ul>
       </section>
     )
+  }
+
+  let installedSection: ReactNode = null
+  if (loaded && installedCards) {
+    if (basicCards.length === 0 && mine.length === 0 && state.status !== 'error') {
+      installedSection = <div className={css.installedPanel} {...installedPanel}><p className={css.empty}>{t('empty')}</p></div>
+    } else {
+      const errorKey = state.refreshStatus === 'failed' ? 'refreshError' : 'error'
+      installedSection = (
+        <div className={css.installedPanel} {...installedPanel}>
+          {renderGroup('basic', t('basicTitle'), basicCards)}
+          {renderGroup('bundles', t('bundlesTitle'), mine.map(packageCard))}
+          {/* A failed package read trails the groups it left incomplete: right under the groups on a
+              first-load failure, and after the kept cards when a refresh fails over stale data. */}
+          {state.status === 'error' && !refreshing
+            ? <FailureNotice message={t(errorKey)} retryLabel={t('retry')} onRetry={props.refresh} />
+            : null}
+        </div>
+      )
+    }
   }
 
   return (
@@ -1868,7 +1903,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
                     </Button>
                   </Tooltip>
                   {state.install.requestId === undefined
-                    ? <AddPluginMenu t={t} disabled={!loaded} openInstall={props.openInstall} renderSlot={renderSlot} />
+                    ? <AddPluginMenu t={t} disabled={!loaded || batchUpdating} openInstall={props.openInstall} renderSlot={renderSlot} />
                     : (
                       <Tooltip label={t('installViewTask')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={!loaded}>
                         <Button variant="primary" size="sm" className={css.addButton} icon={<IconPlusOutlineRegular size={13} />}
@@ -1899,6 +1934,15 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
             </div>
           )}
         <ClientSyncNotice sync={props.useClientSync(snapshot => snapshot)} t={t} retry={props.retryClient} />
+        {showsMainList ? (
+          <PluginsUpdateBanner
+            state={updateCheckerState}
+            t={t}
+            externalBusy={managerBusy}
+            onUpdateAll={props.updateAll}
+            onDismiss={props.dismissUpdates}
+          />
+        ) : null}
         {contributedTab !== undefined
           && (
             <div className={tabPage === undefined ? css.tabPanel : css.tabPage} {...tabPanel}>
@@ -1912,8 +1956,8 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
                   />
                 )}
               {renderSlot('plugins.tab', {
-                install: props.installFrom,
-                update: props.openGitUpdate,
+                install: (target) => { if (!batchUpdating) props.installFrom(target) },
+                update: (target) => { if (!batchUpdating) props.openTabUpdate(target) },
                 openPackage: (name) => { setTab(INSTALLED_TAB); setView({ kind: 'package', name, returnTab: tab }) },
                 page: tabPage,
                 openPage: (page) => { setView({ kind: 'tabPage', tab, page }) },
@@ -1996,23 +2040,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
           ? <ItemDetail icon={rowIcons.get(openItem.id)} form={formFor(openItem.id)} item={openItem}
             t={t} renderSlot={renderSlot} onBack={backToList} />
           : null}
-        {loaded && installedCards
-          ? basicCards.length === 0 && mine.length === 0 && state.status !== 'error'
-            ? <div className={css.installedPanel} {...installedPanel}><p className={css.empty}>{t('empty')}</p></div>
-            : (
-              <div className={css.installedPanel} {...installedPanel}>
-                {renderGroup('basic', t('basicTitle'), basicCards)}
-                {renderGroup('bundles', t('bundlesTitle'), mine.map(packageCard))}
-                {/* A failed package read trails the groups it left incomplete: right under the groups on a
-                    first-load failure, and after the kept cards when a refresh fails over stale data. */}
-                {state.status === 'error' && !refreshing
-                  ? (
-                    <FailureNotice message={t(state.refreshStatus === 'failed' ? 'refreshError' : 'error')} retryLabel={t('retry')} onRetry={props.refresh} />
-                  )
-                  : null}
-              </div>
-            )
-          : null}
+        {installedSection}
         {onInstalled && activated !== undefined && !state.install.open
           ? renderSlot('plugins.bundle.activation', {
             packageName: activated.name,
@@ -2026,12 +2054,12 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
       {state.update === null ? null : (
         <UpdateDialog
           update={state.update}
-          title={updatePkg === undefined ? state.update.packageName : packageText(updatePkg, resolveText).title}
+          title={updateDialogTitle}
           t={t}
-          onRun={props.runUpdate}
+          onRun={runSingleUpdate}
           onClose={props.closeUpdate}
           onToggleOutput={props.toggleUpdateOutput}
-          onApproveBuilds={props.approveUpdateBuildsAndRetry}
+          onApproveBuilds={approveSingleUpdateBuilds}
         />
       )}
       <InstallDialog
@@ -2060,7 +2088,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
               resolveText,
             ).title}
             t={t}
-            onConfirm={props.confirm}
+            onConfirm={confirmSingleAction}
             onCancel={props.cancelConfirm}
           />
         )}

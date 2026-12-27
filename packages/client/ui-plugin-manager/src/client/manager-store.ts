@@ -55,6 +55,19 @@ export function bundleBusy(state: PluginManagerState, packageName: string): bool
 
 }
 
+/**
+ * Whether any single-package management write (install, update, remove, enable/disable) is in flight.
+ * @param state Current manager snapshot.
+ * @returns `true` while any single-package profile write is active.
+ */
+export function hasActiveWrite(state: PluginManagerState): boolean {
+  return state.busy.length > 0
+    || state.update?.phase === 'running'
+    || state.install.phase === 'checking'
+    || isInstallPending(state.install.phase)
+    || state.install.enabling
+}
+
 /** The action a failed notice names. */
 export type FailedAction = 'enable' | 'disable' | 'uninstall' | 'rowEnable' | 'rowDisable'
 
@@ -519,9 +532,15 @@ export interface PluginManagerFace {
   /** Ask before replacing a package's installed version with a listed newer one. */
   openUpdate: (packageName: string, version: string) => void
   /**
-   * Ask before replacing a Git copy with a newer Git version another tab names, such as a Discover entry, from the
-   * version the list holds; ignored unless the list holds the package as a Git copy, and while an update runs.
-   * @param target - the package, the target version, and its Git spec.
+   * Ask before replacing an installed bundle with a newer version another tab names, such as a Discover entry, from
+   * the version the list holds: accepts `update: 'git'` bundles when `target.spec` is present and `update: 'registry'`
+   * bundles when `target.spec` is omitted, without requiring prior `listVersions`; ignored while an update runs.
+   * @param target - the package, the target version, and either its pinned Git spec or optional npm registry.
+   */
+  openTabUpdate: (target: PluginTabUpdate) => void
+  /**
+   * Compatibility alias for {@link openTabUpdate}.
+   * @param target - the package, the target version, and either its pinned Git spec or optional npm registry.
    */
   openGitUpdate: (target: PluginTabUpdate) => void
   /** Start the confirmed update. */
@@ -713,6 +732,8 @@ export class PluginManagerController {
   private registryRead: RegistryRead | undefined
   /** A Discover entry chose the dialog's registry; that choice applies to this dialog only and is never remembered. */
   private transientRegistry = false
+  /** External write-operation guard returning `true` while a batch update is in flight. */
+  private externalBusyGuard: (() => boolean) | undefined
   /** Bundle detail documents the page shows. */
   readonly details: BundleDetailController
   /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
@@ -739,6 +760,19 @@ export class PluginManagerController {
    */
   getSnapshot(): PluginManagerState {
     return this.store.getSnapshot()
+  }
+
+  /**
+   * Register or clear an external write-operation guard (such as sequential batch updates)
+   * so single-package write actions never run concurrently with a batch run.
+   * @param guard - callback returning `true` when external writes are active.
+   */
+  setExternalBusyGuard(guard: (() => boolean) | undefined): void {
+    this.externalBusyGuard = guard
+  }
+
+  private isExternallyBusy(): boolean {
+    return this.externalBusyGuard?.() === true
   }
 
   /**
@@ -790,10 +824,12 @@ export class PluginManagerController {
       ensure: () => { if (this.getSnapshot().status === 'idle') void this.load() },
       refresh: () => { void this.refresh() },
       openInstall: () => {
+        if (this.getSnapshot().install.requestId === undefined && this.isExternallyBusy()) return
         this.ctx.get('productAnalytics')?.track('plugin_add_button_click', {})
         this.openDialog()
       },
       installFrom: ({ spec, registry, title, version }) => {
+        if (this.isExternallyBusy()) return
         // A hidden installation reopens as it is; only one installation runs at a time.
         if (!this.openDialog()) return
         this.transientRegistry = registry !== undefined
@@ -850,6 +886,7 @@ export class PluginManagerController {
       enableInstalled: () => { void this.enableInstalled() },
       clearHighlight: () => { if (this.getSnapshot().highlight !== null) this.patch({ highlight: null }) },
       setEnabled: (packageName, enabled) => {
+        if (this.isExternallyBusy()) return
         const pkg = this.getSnapshot().packages.find(pkg => pkg.name === packageName)
         if (enabled && pkg?.availability === 'missing' && pkg.installTarget !== undefined) {
           this.openCatalogInstall(pkg, pkg.installTarget, true)
@@ -862,6 +899,7 @@ export class PluginManagerController {
         })
       },
       update: (packageName) => {
+        if (this.isExternallyBusy()) return
         const pkg = this.getSnapshot().packages.find(pkg => pkg.name === packageName)
         const target = pkg?.installTarget
         if (pkg === undefined || target === undefined || pkg.availability === 'installation') return
@@ -883,6 +921,7 @@ export class PluginManagerController {
         })
       },
       uninstall: (packageName) => {
+        if (this.isExternallyBusy()) return
         this.pendingConfirm = () => this.run(packageName, { packageName, action: 'uninstall' }, async () => {
           this.ctx.get('productAnalytics')?.track('confirm_uninstall_plugin', { plugin_name: packageName })
           this.applied(await this.ctx.remote.pluginManager.removeBundle(packageName), packageName)
@@ -892,6 +931,7 @@ export class PluginManagerController {
       confirm: () => { void this.confirm() },
       cancelConfirm: () => { this.pendingConfirm = undefined; this.patch({ confirm: null }) },
       setRowEnabled: (entryId, enabled) => {
+        if (this.isExternallyBusy()) return
         void this.run(rowKey(entryId), { packageName: entryId, action: enabled ? 'rowEnable' : 'rowDisable' }, async () => {
           const result = await this.ctx.remote.pluginManager.setPluginEnabled(entryId, enabled)
           this.applied(result, entryId)
@@ -904,18 +944,41 @@ export class PluginManagerController {
         if (this.getSnapshot().versions[packageName] === undefined) void this.checkVersions(packageName)
       },
       openUpdate: (packageName, version) => {
+        if (this.isExternallyBusy()) return
         const check = this.getSnapshot().versions[packageName]
         if (this.getSnapshot().update?.phase === 'running' || check?.phase !== 'done' || check.list.status !== 'listed') return
         this.openUpdateDialog(packageName, check.list.installed, version, { kind: 'registry', registry: check.list.registry })
       },
-      openGitUpdate: ({ packageName, version, spec }) => {
+      openTabUpdate: ({ packageName, version, spec, registry }) => {
+        if (this.isExternallyBusy()) return
         const { packages, update } = this.getSnapshot()
         const pkg = packages.find(item => item.name === packageName)
-        if (update?.phase === 'running' || pkg?.update !== 'git' || pkg.version === undefined) return
-        this.openUpdateDialog(packageName, pkg.version, version, { kind: 'git', spec })
+        if (update?.phase === 'running' || pkg?.version === undefined) return
+        if (spec !== undefined) {
+          if (pkg.update !== 'git') return
+          this.openUpdateDialog(packageName, pkg.version, version, { kind: 'git', spec })
+          return
+        }
+        if (pkg.update !== 'registry') return
+        this.openUpdateDialog(packageName, pkg.version, version, { kind: 'registry', registry: registry ?? null })
+      },
+      openGitUpdate: (target) => {
+        if (this.isExternallyBusy()) return
+        const { packageName, version, spec, registry } = target
+        const { packages, update } = this.getSnapshot()
+        const pkg = packages.find(item => item.name === packageName)
+        if (update?.phase === 'running' || pkg?.version === undefined) return
+        if (spec !== undefined) {
+          if (pkg.update !== 'git') return
+          this.openUpdateDialog(packageName, pkg.version, version, { kind: 'git', spec })
+          return
+        }
+        if (pkg.update !== 'registry') return
+        this.openUpdateDialog(packageName, pkg.version, version, { kind: 'registry', registry: registry ?? null })
       },
       runUpdate: () => { void this.runUpdate() },
       approveUpdateBuildsAndRetry: () => {
+        if (this.isExternallyBusy()) return
         const update = this.getSnapshot().update
         const pending = update === null ? [] : pendingUpdateBuilds(update)
         if (pending.length > 0) void this.runUpdate(pending)
@@ -1003,14 +1066,19 @@ export class PluginManagerController {
    */
   private async runUpdate(approvedBuilds?: readonly string[]): Promise<void> {
     const update = this.getSnapshot().update
-    if (this.disposed || update === null || update.phase !== (approvedBuilds === undefined ? 'confirm' : 'done')) return
+    if (this.disposed || this.isExternallyBusy() || update === null || update.phase !== (approvedBuilds === undefined ? 'confirm' : 'done')) return
     const requestId = randomUUID() as PluginInstallRequestId
     const running: UpdateState = { ...update, phase: 'running', steps: [], requestId, result: null, outputOpen: false }
     this.patch({ update: running })
     const { source } = update
     const approval = approvedBuilds === undefined ? {} : { approvedBuilds: [...approvedBuilds] }
-    const answer = await this.ctx.remote.pluginManager.updateBundle(update.packageName, update.to,
-      source.kind === 'registry' ? { registry: source.registry, requestId, ...approval } : { spec: source.spec, requestId, ...approval })
+    let updateOptions: { registry?: Registry; spec?: string; requestId: PluginInstallRequestId; approvedBuilds?: string[] }
+    if (source.kind === 'registry') {
+      updateOptions = source.registry === null ? { requestId, ...approval } : { registry: source.registry, requestId, ...approval }
+    } else {
+      updateOptions = { spec: source.spec, requestId, ...approval }
+    }
+    const answer = await this.ctx.remote.pluginManager.updateBundle(update.packageName, update.to, updateOptions)
     // Nothing closes or replaces a running update before its answer; after disposal `patch` publishes nothing.
     const current = this.getSnapshot().update as UpdateState
     this.patch({ update: { ...current, phase: 'done', ...answer.ok ? { result: answer.value } : { lost: answer.error.message } } })
@@ -1204,6 +1272,7 @@ export class PluginManagerController {
   }
 
   private async confirm(): Promise<void> {
+    if (this.isExternallyBusy()) return
     const pending = this.pendingConfirm
     this.pendingConfirm = undefined
     this.patch({ confirm: null })
@@ -1250,6 +1319,7 @@ export class PluginManagerController {
    * reason; an accepted one becomes the subject shown while pnpm runs.
    */
   private async runInstall(): Promise<void> {
+    if (this.isExternallyBusy()) return
     const state = this.getSnapshot()
     const install = state.install
     const spec = install.spec.trim()
@@ -1440,6 +1510,7 @@ export class PluginManagerController {
    * spec again. Only the failed screen with pending names offers this.
    */
   private async approveBuildsAndRetry(): Promise<void> {
+    if (this.isExternallyBusy()) return
     const install = this.getSnapshot().install
     const pending = install.failure?.pendingBuilds
     if (install.phase !== 'failed' || install.subject === null || pending === undefined || pending.length === 0) return
@@ -1526,6 +1597,7 @@ export class PluginManagerController {
    * mark it in the list. A refusal toasts and still closes.
    */
   private async enableInstalled(): Promise<void> {
+    if (this.isExternallyBusy()) return
     const install = this.getSnapshot().install
     if (install.phase !== 'done' || install.enabling) return
     const name = install.installed

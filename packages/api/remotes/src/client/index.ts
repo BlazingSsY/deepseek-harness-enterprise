@@ -63,8 +63,9 @@ export type {} from '@deepseek-ai/dsh-plugin-market/remote'
 export type {} from '@deepseek-ai/dsh-action-cards/remote'
 export type {} from '@deepseek-ai/dsh-plugin-recommendations/remote'
 export type {
-  MarketCompatibility, MarketIndexSummary, MarketInstallation, MarketInstallationStatus, MarketListingEntry, MarketListingVersion,
-  MarketQuery, MarketSearchResult, MarketSort, PluginDetail, PluginDetailDocumentId, PluginDetailOrigin,
+  InstalledPluginUpdateItem, MarketCompatibility, MarketIndexSummary, MarketInstallation, MarketInstallationStatus,
+  MarketListingEntry, MarketListingVersion, MarketQuery, MarketSearchResult, MarketSort, PluginDetail,
+  PluginDetailDocumentId, PluginDetailOrigin,
 } from '@deepseek-ai/dsh-plugin-market/types'
 export type { PluginInventorySnapshot } from '@deepseek-ai/dsh-host-plugin-inventory/types'
 export type {} from '@deepseek-ai/dsh-agent-preset-registry/remote'

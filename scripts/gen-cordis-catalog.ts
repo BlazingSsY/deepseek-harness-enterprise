@@ -417,6 +417,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   MarketListingEntry: 'boot.md',
   MarketQuery: 'boot.md',
   MarketSearchResult: 'boot.md',
+  InstalledPluginUpdateItem: 'boot.md',
   MarketSort: 'boot.md',
   PluginDetail: 'boot.md',
   BundleDetail: 'boot.md',

@@ -1,0 +1,29 @@
+/* Sidebar trailing update badge: pure HTML span in airborne blue, zero SVG. */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  corner-shape: round;
+  background-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-on-color);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.compact {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  box-shadow: 0 0 0 1.5px var(--dsw-specific-sidebar-fill);
+}

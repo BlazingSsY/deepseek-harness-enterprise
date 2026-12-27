@@ -289,7 +289,141 @@ it('marks the versions newer than a Git copy, from the repository directory it p
   // The SSH form a profile saved has the HTTPS form's origin; another directory of the repository is another plugin.
   expect(by['from-git']?.versions.map(version => [version.version, version.update])).toEqual([['1.3.0', false], ['1.2.0', true], ['1.1.0', false], ['1.0.0', false], ['0.9.0', false]])
   expect(by['from-git']?.versions[1]?.install).toEqual({ spec: `git+https://git.example/o/plugins.git#${commit('c')}&path:/packages/p` })
-  for (const name of ['from-registry', 'no-source', 'no-version', 'unpinned']) expect(by[name]?.versions.some(version => version.update)).toBe(false)
+  // A registry copy accepts newer npm releases as updates, never Git releases or same/older versions.
+  expect(by['from-registry']?.versions.map(version => [version.version, version.update])).toEqual([['1.3.0', false], ['1.2.0', false], ['1.1.0', true], ['1.0.0', false], ['0.9.0', false]])
+  for (const name of ['no-source', 'no-version', 'unpinned']) expect(by[name]?.versions.some(version => version.update)).toBe(false)
+})
+
+it('silently checks installed updates across configured indexes, filtering ineligible/incompatible entries and preferring stable versions', async () => {
+  const commit = (digit: string): string => digit.repeat(40)
+  const runtime = getDshRuntimeVersion()
+  const gitPinned = `git+https://git.example/o/plugins.git#${commit('a')}&path:/packages/g`
+  const gitNext = `git+https://git.example/o/plugins.git#${commit('b')}&path:/packages/g`
+  const privateRegistry = 'https://portal.intra.test/npm/'
+  const urlC = 'https://broken.example.test/index.json'
+  const indexA = json(index([
+    entry('npm-upd', { title: { en: 'NPM Update', 'zh-cn': '插件更新' } }, [
+      release('2.0.0-rc.1', { source: { type: 'npm', registry: privateRegistry } }),
+      release('1.2.0', { source: { type: 'npm', registry: privateRegistry } }),
+      release('1.1.0', { source: { type: 'npm', registry: privateRegistry } }),
+    ]),
+    entry('git-upd', { title: { en: 'Git Update', zh: 'Git 插件' } }, [
+      release('1.1.0', { source: { type: 'git', url: 'https://git.example/o/plugins', commit: commit('b'), path: 'packages/g' } }),
+    ]),
+    entry('exempted-upd', { title: 'Exempted' }, [
+      release('1.2.0', { engines: { dsh: '0.0.1' }, source: { type: 'npm' } }),
+    ]),
+    entry('incompat-upd', {}, [
+      release('2.0.0', { engines: { dsh: '0.0.1' }, source: { type: 'npm' } }),
+    ]),
+    entry('official-upd', {}, [release('2.0.0')]),
+    entry('install-upd', {}, [release('2.0.0')]),
+    entry('locked-upd', {}, [release('2.0.0')]),
+    entry('bad-ver', {}, [release('2.0.0')]),
+    entry('same-ver', {}, [release('1.0.0')]),
+  ]))
+  const indexB = json(index([
+    entry('npm-upd', { title: { en: 'NPM Update', 'zh-cn': '插件更新高版本' } }, [
+      release('1.3.0', { source: { type: 'npm', registry: privateRegistry } }),
+    ]),
+  ]))
+  const bundles: BundleInfo[] = [
+    bundle('npm-upd', { version: '1.0.0', update: 'registry', source: 'npm-upd@1.0.0' }),
+    bundle('git-upd', { version: '1.0.0', update: 'git', source: gitPinned }),
+    bundle('exempted-upd', { version: '1.0.0', update: 'registry', source: 'exempted-upd@1.0.0' }),
+    bundle('incompat-upd', { version: '1.0.0', update: 'registry', source: 'incompat-upd@1.0.0' }),
+    bundle('official-upd', { version: '1.0.0', official: true, update: 'registry' }),
+    bundle('install-upd', { version: '1.0.0', availability: 'installation', update: 'registry' }),
+    bundle('locked-upd', { version: '1.0.0', readOnlyReason: 'policy-locked', update: 'registry' }),
+    bundle('bad-ver', { version: 'local', update: 'registry' }),
+    bundle('same-ver', { version: '1.0.0', update: 'registry' }),
+  ]
+  const fetchSpy = vi.fn((url: string) => {
+    if (url === URL_A) return Promise.resolve(indexA.clone())
+    if (url === URL_B) return Promise.resolve(indexB.clone())
+    return Promise.reject(new Error('network down'))
+  })
+  vi.stubGlobal('fetch', fetchSpy)
+  const { market } = await mount(
+    { indexes: [URL_A, URL_B, urlC] },
+    { bundles, exemptions: { 'exempted-upd@1.2.0': [runtime] } },
+  )
+  const updates = await market.checkInstalledUpdates()
+  expect(updates).toEqual([
+    {
+      packageName: 'exempted-upd',
+      title: 'Exempted',
+      installedVersion: '1.0.0',
+      targetVersion: '1.2.0',
+      indexUrl: URL_A,
+    },
+    {
+      packageName: 'git-upd',
+      title: 'Git 插件',
+      installedVersion: '1.0.0',
+      targetVersion: '1.1.0',
+      indexUrl: URL_A,
+      spec: gitNext,
+    },
+    {
+      packageName: 'npm-upd',
+      title: '插件更新高版本',
+      installedVersion: '1.0.0',
+      targetVersion: '1.3.0',
+      indexUrl: URL_B,
+      registry: privateRegistry,
+    },
+  ])
+  expect(fetchSpy).toHaveBeenCalledTimes(3)
+  await market.checkInstalledUpdates()
+  expect(fetchSpy).toHaveBeenCalledTimes(4) // only broken urlC retried
+  await market.checkInstalledUpdates({ refresh: true })
+  expect(fetchSpy).toHaveBeenCalledTimes(7)
+
+  const empty = await mount({ indexes: [] }, { bundles })
+  expect(await empty.market.checkInstalledUpdates()).toEqual([])
+
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+  const unreachable = await mount({ indexes: [urlC] }, { bundles })
+  expect(await unreachable.market.checkInstalledUpdates()).toEqual([])
+})
+
+it('prefers compatible stable updates over higher prereleases across multiple index sources regardless of order', async () => {
+  const indexA = json(index([
+    entry('stable-vs-pre', { title: 'Stable Vs Pre' }, [release('1.2.0')]),
+    entry('pre-only', { title: 'Pre Only' }, [release('1.5.0-beta.1')]),
+  ]))
+  const indexB = json(index([
+    entry('stable-vs-pre', { title: 'Stable Vs Pre' }, [release('2.0.0-rc.1')]),
+    entry('pre-only', { title: 'Pre Only' }, [release('1.5.0-rc.1')]),
+  ]))
+  const bundles: BundleInfo[] = [
+    bundle('stable-vs-pre', { version: '1.0.0', update: 'registry', source: 'stable-vs-pre@1.0.0' }),
+    bundle('pre-only', { version: '1.0.0', update: 'registry', source: 'pre-only@1.0.0' }),
+  ]
+  const expected = [
+    {
+      packageName: 'pre-only',
+      title: 'Pre Only',
+      installedVersion: '1.0.0',
+      targetVersion: '1.5.0-rc.1',
+      indexUrl: URL_B,
+    },
+    {
+      packageName: 'stable-vs-pre',
+      title: 'Stable Vs Pre',
+      installedVersion: '1.0.0',
+      targetVersion: '1.2.0',
+      indexUrl: URL_A,
+    },
+  ]
+  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve((url === URL_A ? indexA : indexB).clone())))
+
+  const forward = await mount({ indexes: [URL_A, URL_B] }, { bundles })
+  expect(await forward.market.checkInstalledUpdates()).toEqual(expected)
+
+  const reversed = await mount({ indexes: [URL_B, URL_A] }, { bundles })
+  expect(await reversed.market.checkInstalledUpdates()).toEqual(expected)
 })
 
 it('matches a copy pnpm saved as a known host\'s shortcut with the index\'s HTTPS versions', async () => {
