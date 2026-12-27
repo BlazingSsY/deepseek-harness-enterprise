@@ -378,7 +378,11 @@ export default class EnterpriseServer extends Service {
           maxChunkBytes: pmConfig.maxChunkBytes ?? PLUGIN_MARKET_MAX_CHUNK_BYTES,
           uploadTtlMs: pmConfig.uploadTtlMs ?? PLUGIN_MARKET_UPLOAD_TTL_MS,
         }, now, ctx.logger)
-        await pluginMarket.syncSeedOnStartup()
+        try {
+          await pluginMarket.syncSeedOnStartup()
+        } catch (error: unknown) {
+          ctx.logger.warn('Plugin market seed sync failed during startup', error)
+        }
         for (const route of pluginMarketRoutes(auth, pluginMarket, config.maxJsonBodyBytes, audit, {
           ...(resolvedPublicOrigin === undefined ? {} : { configuredPublicOrigin: resolvedPublicOrigin }),
         })) {

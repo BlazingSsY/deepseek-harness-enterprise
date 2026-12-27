@@ -10,6 +10,7 @@ import {
   DetailFailure, detailImage, languageChain, localFiles, npmFileSourceOrder, npmFiles, readPackageDocument,
   type DetailFiles, type NpmFileSource,
 } from '@deepseek-ai/dsh-plugin-detail'
+import { sanitizeExternalMarkdownImages } from '@deepseek-ai/dsh-plugin-market-index'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { BundleDetail, BundleInfo } from './types.ts'
 
@@ -23,6 +24,8 @@ export interface BundleDetailOptions {
   readonly timeoutMs: number
   /** The plugin manager's disposal. */
   readonly lifetime: AbortSignal
+  /** Disable public npm file CDNs for uninstalled offered bundles (enterprise mode). */
+  readonly disablePublicCdn?: boolean
 }
 
 /**
@@ -44,6 +47,7 @@ function filesOf(bundle: BundleInfo, preferred: readonly string[], options: Bund
     // `listBundles()` reports the version of every bundle whose manifest it read; one without is read as unversioned.
     return localFiles(dir, String(bundle.version))
   }
+  if (options.disablePublicCdn === true) return undefined
   const version = bundle.installTarget?.version
   if (version === undefined || semver.valid(version) !== version) return undefined
   const sources = npmFileSourceOrder(options.npmFileSources, preferred)
@@ -80,7 +84,11 @@ export async function readBundleDocument(
   const files = filesOf(bundle, preferred, options)
   if (files === undefined) return { status: 'none' }
   const document = await readPackageDocument(files, '', languages, options.maxDocumentBytes, options.lifetime).catch(remoteFailure)
-  return document === undefined ? { status: 'none' } : { status: 'found', ...document }
+  if (document === undefined) return { status: 'none' }
+  if (options.disablePublicCdn === true && /\.(?:md|markdown)$|(?:^|[\\/])readme$/iu.test(document.path)) {
+    return { status: 'found', ...document, markdown: sanitizeExternalMarkdownImages(document.markdown) }
+  }
+  return { status: 'found', ...document }
 }
 
 /**

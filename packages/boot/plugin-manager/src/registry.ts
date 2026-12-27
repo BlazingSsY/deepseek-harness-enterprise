@@ -50,6 +50,54 @@ export function defaultEnterpriseNpmRegistry(authBase?: string): string | undefi
   }
 }
 
+/** Known public npm registry hosts blocked in enterprise isolation mode. */
+const PUBLIC_REGISTRY_HOSTS: ReadonlySet<string> = new Set([
+  'registry.npmjs.org',
+  'registry.npmmirror.com',
+  'registry.yarnpkg.com',
+])
+
+/**
+ * Return the canonical `origin + pathname` (with trailing slash) used for enterprise registry allowlist checks.
+ * Invalid or non-http(s) URLs return `undefined`.
+ * @param url - candidate registry URL.
+ * @returns normalized `<origin><pathname>/` key, or `undefined` when invalid.
+ */
+export function registryAllowlistKey(url: string): string | undefined {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+    const pathname = parsed.pathname.endsWith('/') ? parsed.pathname : `${parsed.pathname}/`
+    return `${parsed.origin}${pathname}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Check whether a URL resolves to one of the known public npm registries (official npm, npmmirror, or yarnpkg),
+ * ignoring scheme (`http:`/`https:`), query string, hash fragment, and host case. Invalid URLs return `false`.
+ * @param url - candidate registry URL.
+ * @returns `true` for known public npm registry hosts.
+ */
+export function isPublicRegistryUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    return PUBLIC_REGISTRY_HOSTS.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+/** Options controlling {@link registryPlan} isolation behavior. */
+export interface RegistryPlanOptions {
+  /** When `true`, reject pnpm's default `null` registry and strip public npm registries from the plan. */
+  readonly enterprise?: boolean
+  /** Optional strict allowlist of permitted enterprise registry URLs (matched by normalized origin + pathname). */
+  readonly allowedRegistries?: readonly string[]
+}
+
 /**
  * The registries one operation asks, first to last.
  *
@@ -63,17 +111,35 @@ export function defaultEnterpriseNpmRegistry(authBase?: string): string | undefi
  * configuration already names is asked once.
  * @param requested - the caller's registry; undefined defers to the configured first one.
  * @param configured - the configured first registry, the fallbacks after it, and what pnpm's own configuration names.
+ * @param options - optional enterprise isolation mode and allowlist.
  * @returns the registries to ask, in order; never empty.
  */
-export function registryPlan(requested: Registry | undefined, configured: PluginRegistries): Registry[] {
+export function registryPlan(requested: Registry | undefined, configured: PluginRegistries, options?: RegistryPlanOptions): Registry[] {
+  const enterprise = options?.enterprise === true
+  const allowlist = enterprise && options.allowedRegistries !== undefined
+    ? new Set(
+      options.allowedRegistries
+        .map(registryAllowlistKey)
+        .filter((key): key is string => key !== undefined && !isPublicRegistryUrl(key)),
+    )
+    : undefined
+  const isEnterpriseAllowed = (registry: Registry): boolean => {
+    if (registry === null || isPublicRegistryUrl(registry)) return false
+    if (allowlist === undefined) return true
+    const key = registryAllowlistKey(registry)
+    return key !== undefined && allowlist.has(key)
+  }
   const own = configured.resolved === null ? null : normalizeRegistry(configured.resolved)
-  const fallbacks = configured.fallbackRegistries.map(normalizeRegistry)
+  const fallbacks = configured.fallbackRegistries
+    .map(normalizeRegistry)
+    .filter(url => !enterprise || isEnterpriseAllowed(url))
   const ownIsPublic = own !== null && (own === OFFICIAL_NPM_REGISTRY || fallbacks.includes(own))
   // What a registry is compared as: pnpm's own registry stands for the URL it names, once that is known.
   const keyOf = (registry: Registry): string | null => registry === null ? own : normalizeRegistry(registry)
   const known: Registry[] = []
   const keys: (string | null)[] = []
-  for (const registry of [configured.registry, ...configured.fallbackRegistries]) {
+  for (const registry of [configured.registry, ...fallbacks]) {
+    if (enterprise && !isEnterpriseAllowed(registry)) continue
     if (registry === null && !ownIsPublic) continue
     const key = keyOf(registry)
     if (keys.includes(key)) continue
@@ -81,6 +147,12 @@ export function registryPlan(requested: Registry | undefined, configured: Plugin
     keys.push(key)
   }
   const first = requested === undefined ? configured.registry : requested
+  if (enterprise && (first === null || isPublicRegistryUrl(first))) {
+    throw new Error('Public npm registries are disabled in enterprise mode')
+  }
+  if (enterprise && !isEnterpriseAllowed(first)) {
+    throw new Error(`Registry is not allowed in enterprise mode: ${first}`)
+  }
   const firstKey = keyOf(first)
   const normalizedFirst = first === null ? null : normalizeRegistry(first)
   // A private or unknown registry of pnpm's own, whichever way it was asked for, is asked alone.

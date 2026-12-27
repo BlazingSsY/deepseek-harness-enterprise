@@ -18,3 +18,17 @@ it('orders newer semver versions newest first and ignores time and tags that are
   ])
   expect(() => newerVersions(null, '1.0.0')).toThrow('pnpm view answered no versions')
 })
+
+it('treats -intranet.<N> revisions as newer stable releases and safely handles invalid installed versions', () => {
+  expect(newerVersions({
+    versions: ['0.6.1', '0.6.1-rc.1', '0.6.1-intranet.1', '0.6.1-intranet.3', '0.6.2-beta.1'],
+    time: {},
+    'dist-tags': {},
+  }, '0.6.1')).toEqual([
+    { version: '0.6.2-beta.1', tags: [], prerelease: true },
+    { version: '0.6.1-intranet.3', tags: [], prerelease: false },
+    { version: '0.6.1-intranet.1', tags: [], prerelease: false },
+  ])
+  expect(newerVersions({ versions: ['0.6.1', '0.6.1-intranet.2'], time: {}, 'dist-tags': {} }, '0.6.1-intranet.3')).toEqual([])
+  expect(newerVersions({ versions: ['1.0.0', '1.1.0'], time: {}, 'dist-tags': {} }, 'dev')).toEqual([])
+})

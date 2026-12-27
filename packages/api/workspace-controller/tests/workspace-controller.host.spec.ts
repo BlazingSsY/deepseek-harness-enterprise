@@ -1,8 +1,8 @@
 /* oxlint-disable typescript/no-unsafe-assignment -- Vitest asymmetric matchers are typed as any. */
 
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { type SessionId } from '@deepseek-ai/dsh-session'
@@ -56,9 +56,13 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean } = {}) {
+async function harness(options: { systemDocuments?: boolean; hosted?: boolean; workspaceRoot?: string } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
+  const workspaceRoot = options.workspaceRoot ?? (options.hosted === true ? join(root, 'workspace') : undefined)
+  if (options.hosted === true && options.workspaceRoot === undefined && workspaceRoot !== undefined) {
+    mkdirSync(workspaceRoot)
+  }
   const ctx = new Context()
   roots.push(ctx)
   await ctx.plugin(SessionStore)
@@ -78,8 +82,11 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
     resources: { register: vi.fn(() => dispose) },
   } as never)
   new RemoteAccessService(ctx)
-  const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
-  return { controller, ctx, root, storageDomain, remove }
+  const controller = new WorkspaceController(ctx, {
+    ...options.systemDocuments === true ? {} : { documentsDirectory: root },
+    ...workspaceRoot === undefined ? {} : { workspaceRoot },
+  })
+  return { controller, ctx, root, workspaceRoot, storageDomain, remove }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -112,6 +119,10 @@ function stageDir(root: string, name: string): string {
   const path = join(root, name)
   mkdirSync(path, { recursive: true })
   return path
+}
+
+const linkDirectory = (target: string, path: string): void => {
+  symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 }
 
 async function nextFrame(
@@ -428,6 +439,38 @@ describe('WorkspaceController commands', () => {
     await expect(controller.unpinSession({ sessionId: session.id }))
       .resolves.toEqual({ pinnedSessionIds: [] })
   })
+
+  it('rejects symlink and dangling-symlink escapes in hosted mode and registers canonical inside paths', async () => {
+    const { controller, root, workspaceRoot } = await harness({ hosted: true })
+    if (workspaceRoot === undefined) throw new Error('expected hosted workspace root')
+
+    const outsideTarget = join(root, 'outside-target')
+    mkdirSync(outsideTarget)
+    linkDirectory(outsideTarget, join(workspaceRoot, 'link-out'))
+    const symlinkEscape = `${workspaceRoot}${sep}link-out${sep}..${sep}escaped-via-link`
+    await expect(controller.create({ path: symlinkEscape })).rejects.toMatchObject({
+      code: 'workspace/invalid-path',
+      details: { path: symlinkEscape },
+    })
+    expect(existsSync(join(root, 'escaped-via-link'))).toBe(false)
+
+    linkDirectory(join(root, 'missing-target'), join(workspaceRoot, 'link-dangling'))
+    const danglingEscape = `${workspaceRoot}${sep}link-dangling${sep}..${sep}escaped-via-dangling`
+    await expect(controller.create({ path: danglingEscape })).rejects.toMatchObject({
+      code: 'workspace/invalid-path',
+      details: { path: danglingEscape },
+    })
+    expect(existsSync(join(root, 'escaped-via-dangling'))).toBe(false)
+
+    mkdirSync(join(workspaceRoot, 'real-inside'))
+    const canonicalInside = join(workspaceRoot, 'inside-via-link')
+    mkdirSync(canonicalInside)
+    linkDirectory(join(workspaceRoot, 'real-inside'), join(workspaceRoot, 'link-in'))
+    const insideLink = `${workspaceRoot}${sep}link-in${sep}..${sep}inside-via-link`
+    const created = await controller.create({ path: insideLink })
+    expect(created.created).toBe(true)
+    expect(created.workspace.path).toBe(canonicalInside)
+  })
 })
 
 describe('WorkspaceController follow', () => {
@@ -711,5 +754,32 @@ describe('first-use Remote', () => {
     vi.spyOn(ctx.workspaceRegistry, 'initializeDefault').mockRejectedValueOnce(new Error('permission denied'))
     await expect(controller.initializeDefault(new AbortController().signal))
       .rejects.toThrow('permission denied')
+  })
+
+  it('initializes the default Workspace directly at configured workspaceRoot', async () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-hosted-cfg-')))
+    tempDirs.push(base)
+    const hostedRoot = join(base, 'nested', 'tenant-root')
+    const { controller } = await harness({ workspaceRoot: hostedRoot })
+    const result = await controller.initializeDefault(new AbortController().signal)
+    expect(result?.workspace.path).toBe(resolve(hostedRoot))
+    expect(existsSync(resolve(hostedRoot))).toBe(true)
+  })
+
+  it('initializes the default Workspace directly at DSH_WORKSPACE_ROOT when workspaceRoot is omitted', async () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-hosted-env-')))
+    tempDirs.push(base)
+    const hostedRoot = join(base, 'env-tenant-root')
+    const previous = process.env['DSH_WORKSPACE_ROOT']
+    process.env['DSH_WORKSPACE_ROOT'] = `  ${hostedRoot}  `
+    try {
+      const { controller } = await harness({ systemDocuments: true })
+      const result = await controller.initializeDefault(new AbortController().signal)
+      expect(result?.workspace.path).toBe(resolve(hostedRoot))
+      expect(existsSync(resolve(hostedRoot))).toBe(true)
+    } finally {
+      if (previous === undefined) delete process.env['DSH_WORKSPACE_ROOT']
+      else process.env['DSH_WORKSPACE_ROOT'] = previous
+    }
   })
 })

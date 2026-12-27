@@ -102,66 +102,81 @@ async function stageSource(
   return { manifest, installSpec: fallbackDir, name, fallback: true }
 }
 
+const intranetRepoRoot = resolve(repoRoot, 'releases', 'plugins', '内网插件仓')
+const intranetRepoPresent = existsSync(intranetRepoRoot)
+const marketTemplatePath = join(intranetRepoRoot, 'market', 'index.template.json')
+const allowMissingSiblingReleases = process.env.DSH_ALLOW_MISSING_SIBLING_RELEASES === '1'
+const availableSources = SOURCES.filter(source => existsSync(source.path))
+
 describe('real 0.2.x plugin closed loop', () => {
-  it.each(SOURCES.filter(source => existsSync(source.path)))('$label: preflight → install → profile load → config → remove', async (source) => {
-    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'plugin-real-compat-')))
-    try {
-      const { manifest, installSpec, name } = await stageSource(source, home)
-      expect(manifest.name).toBe(name)
-      expect(manifest.engines).toMatchObject({ dsh: expect.stringContaining('0.2') as string })
-      expect(Object.keys(manifest.peerDependencies as Record<string, string>)).toEqual(
-        expect.arrayContaining([expect.stringMatching(/^@deepseek-ai\/dsh/) as string]),
-      )
-      // 1. Native compatibility preflight accepts the real 0.2.x manifest with no exemption.
-      expect(evaluatePluginCompatibility(manifest)).toBeUndefined()
+  if (!intranetRepoPresent && allowMissingSiblingReleases) {
+    it.skip('skips real plugin closed loop when sibling releases/plugins/内网插件仓 is absent and DSH_ALLOW_MISSING_SIBLING_RELEASES=1', () => {})
+  } else {
+    it('requires sibling intranet plugin sources to be present (never silently passes with 0 cases)', () => {
+      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
+      expect(availableSources.length, 'expected at least one real plugin source tarball/directory to exist').toBeGreaterThan(0)
+    })
 
-      const dir = join(home, 'profiles', 'test')
-      const installAnchor = join(home, 'package.json')
-      writeFileSync(installAnchor, JSON.stringify({ name: 'installation', dependencies: {} }))
-      initProfile(dir, [])
-      expect(readProfileVersionExemptions(dir)).toEqual({})
-      const context = { home, profile: 'test', dir, installAnchor, cwd: home }
+    it.each(availableSources)('$label: preflight → install → profile load → config → remove', async (source) => {
+      const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'plugin-real-compat-')))
+      try {
+        const { manifest, installSpec, name } = await stageSource(source, home)
+        expect(manifest.name).toBe(name)
+        expect(manifest.engines).toMatchObject({ dsh: expect.stringContaining('0.2') as string })
+        expect(Object.keys(manifest.peerDependencies as Record<string, string>)).toEqual(
+          expect.arrayContaining([expect.stringMatching(/^@deepseek-ai\/dsh/) as string]),
+        )
+        // 1. Native compatibility preflight accepts the real 0.2.x manifest with no exemption.
+        expect(evaluatePluginCompatibility(manifest)).toBeUndefined()
 
-      // 2. Install with the bundled pnpm without network access, through local path or tarball parsing.
-      const installed = await runPluginCommand(context, ['add', installSpec], pnpmOptions)
-      expect(installed.exitCode, installed.output).toBe(0)
-      expect(installed.incompatible).toBeUndefined()
-      const afterInstall = readProfileManifest('test', dir)
-      expect(afterInstall.dependencies).toHaveProperty(name)
-      expect(afterInstall.dsh?.profile?.bundles).toContain(name)
-      expect(existsSync(join(resolveBundleDir('dsh', name, installAnchor, dir), 'package.json'))).toBe(true)
+        const dir = join(home, 'profiles', 'test')
+        const installAnchor = join(home, 'package.json')
+        writeFileSync(installAnchor, JSON.stringify({ name: 'installation', dependencies: {} }))
+        initProfile(dir, [])
+        expect(readProfileVersionExemptions(dir)).toEqual({})
+        const context = { home, profile: 'test', dir, installAnchor, cwd: home }
 
-      // 3. Profile startup loading accepts and selects the installed bundle.
-      const loaded = loadProfileDirectory('dsh', dir, installAnchor)
-      expect(loaded.skippedBundles).toEqual([])
-      expect(loaded.layers.map(layer => layer.packageName)).toContain(name)
-      const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches])
-      const row = firstEntry(entries)
-      expect(row).toBeDefined()
-      expect(typeof row?.id).toBe('string')
+        // 2. Install with the bundled pnpm without network access, through local path or tarball parsing.
+        const installed = await runPluginCommand(context, ['add', installSpec], pnpmOptions)
+        expect(installed.exitCode, installed.output).toBe(0)
+        expect(installed.incompatible).toBeUndefined()
+        const afterInstall = readProfileManifest('test', dir)
+        expect(afterInstall.dependencies).toHaveProperty(name)
+        expect(afterInstall.dsh?.profile?.bundles).toContain(name)
+        expect(existsSync(join(resolveBundleDir('dsh', name, installAnchor, dir), 'package.json'))).toBe(true)
 
-      // 4. Read and write the plugin configuration through the profile's patch layer.
-      const rowId = String(row?.id)
-      writeFileSync(join(dir, 'cordis.patch.yml'), `- id: ${JSON.stringify(rowId)}\n  config:\n    compatibilityProbe: real-package\n`)
-      const configured = loadProfileDirectory('dsh', dir, installAnchor)
-      const configuredEntries = composeEntries([...configured.layers.map(layer => layer.patches), configured.patches])
-      expect(configuredEntries.find(entry => entry.id === rowId)?.config).toMatchObject({ compatibilityProbe: 'real-package' })
+        // 3. Profile startup loading accepts and selects the installed bundle.
+        const loaded = loadProfileDirectory('dsh', dir, installAnchor)
+        expect(loaded.skippedBundles).toEqual([])
+        expect(loaded.layers.map(layer => layer.packageName)).toContain(name)
+        const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches])
+        const row = firstEntry(entries)
+        expect(row).toBeDefined()
+        expect(typeof row?.id).toBe('string')
 
-      // 5. Removing the plugin cleans its dependency, selection, files and startup layer.
-      const removed = await runPluginCommand(context, ['remove', name], pnpmOptions)
-      expect(removed.exitCode, removed.output).toBe(0)
-      const afterRemove = readProfileManifest('test', dir)
-      expect(afterRemove.dependencies ?? {}).not.toHaveProperty(name)
-      expect(afterRemove.dsh?.profile?.bundles ?? []).not.toContain(name)
-      // pnpm removes tarball copies; a directory link may remain a dangling symlink, which loading ignores.
-      if (source.kind === 'tarball') expect(existsSync(join(dir, 'node_modules', name))).toBe(false)
-      const afterRemoval = loadProfileDirectory('dsh', dir, installAnchor)
-      expect(afterRemoval.layers.map(layer => layer.packageName)).not.toContain(name)
-      expect(afterRemoval.skippedBundles).toEqual([])
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  })
+        // 4. Read and write the plugin configuration through the profile's patch layer.
+        const rowId = String(row?.id)
+        writeFileSync(join(dir, 'cordis.patch.yml'), `- id: ${JSON.stringify(rowId)}\n  config:\n    compatibilityProbe: real-package\n`)
+        const configured = loadProfileDirectory('dsh', dir, installAnchor)
+        const configuredEntries = composeEntries([...configured.layers.map(layer => layer.patches), configured.patches])
+        expect(configuredEntries.find(entry => entry.id === rowId)?.config).toMatchObject({ compatibilityProbe: 'real-package' })
+
+        // 5. Removing the plugin cleans its dependency, selection, files and startup layer.
+        const removed = await runPluginCommand(context, ['remove', name], pnpmOptions)
+        expect(removed.exitCode, removed.output).toBe(0)
+        const afterRemove = readProfileManifest('test', dir)
+        expect(afterRemove.dependencies ?? {}).not.toHaveProperty(name)
+        expect(afterRemove.dsh?.profile?.bundles ?? []).not.toContain(name)
+        // pnpm removes tarball copies; a directory link may remain a dangling symlink, which loading ignores.
+        if (source.kind === 'tarball') expect(existsSync(join(dir, 'node_modules', name))).toBe(false)
+        const afterRemoval = loadProfileDirectory('dsh', dir, installAnchor)
+        expect(afterRemoval.layers.map(layer => layer.packageName)).not.toContain(name)
+        expect(afterRemoval.skippedBundles).toEqual([])
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+  }
 
   it('keeps an explicit fallback fixture when release packages are absent', async () => {
     const missing: RealSource = {
@@ -477,12 +492,55 @@ function readTarPackageJson(tgzPath: string): Promise<Record<string, unknown>> {
   })
 }
 
+interface MarketTemplateVersion {
+  readonly version: string
+  readonly engines?: Record<string, string>
+}
+
+interface MarketTemplatePlugin {
+  readonly name: string
+  readonly versions?: readonly MarketTemplateVersion[]
+}
+
+interface MarketTemplateDocument {
+  readonly plugins?: readonly MarketTemplatePlugin[]
+}
+
 const availableUpgradeSources = UPGRADE_SOURCES.filter(source => existsSync(source.path))
 
 describe('real 0.2.1 (0.3.0-rc.5 kernel) upgraded & intranet custom plugin verification', () => {
-  if (availableUpgradeSources.length === 0) {
-    it.skip('skips upgraded plugin verification when sibling release tarballs are absent', () => {})
+  if (!intranetRepoPresent && allowMissingSiblingReleases) {
+    it.skip('skips upgraded plugin verification when sibling releases/plugins/内网插件仓 is absent and DSH_ALLOW_MISSING_SIBLING_RELEASES=1', () => {})
   } else {
+    it('verifies sibling intranet upgrade tarballs are loaded without silent skipping', () => {
+      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
+      expect(availableUpgradeSources.length, 'expected non-zero upgrade tarball samples').toBeGreaterThan(0)
+      expect(availableUpgradeSources.length).toBe(UPGRADE_SOURCES.length)
+    })
+
+    it('asserts all 84 curated plugins in market/index.template.json pass evaluatePluginCompatibility', () => {
+      expect(existsSync(marketTemplatePath), `missing ${marketTemplatePath}`).toBe(true)
+      const parsed = JSON.parse(readFileSync(marketTemplatePath, 'utf8')) as MarketTemplateDocument
+      expect(Array.isArray(parsed.plugins)).toBe(true)
+      const plugins = parsed.plugins ?? []
+      expect(plugins.length).toBe(84)
+      const incompatible: string[] = []
+      for (const plugin of plugins) {
+        const latest = plugin.versions?.[0]
+        expect(latest, `missing versions[0] for ${plugin.name}`).toBeDefined()
+        const manifest = {
+          name: plugin.name,
+          version: latest?.version ?? '0.0.0',
+          ...(latest?.engines === undefined ? {} : { engines: latest.engines }),
+        }
+        const issue = evaluatePluginCompatibility(manifest)
+        if (issue !== undefined) {
+          incompatible.push(`${plugin.name}@${manifest.version}: ${JSON.stringify(issue.requirements)}`)
+        }
+      }
+      expect(incompatible).toEqual([])
+    })
+
     it.each(availableUpgradeSources)(
       '$label: compat preflight → offline load → config',
       { timeout: 60_000 },

@@ -1,6 +1,6 @@
 /** Shared profile package operations used by dsh plugin and the running manager. */
 import { once } from 'node:events'
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { execa } from 'execa'
@@ -53,6 +53,8 @@ export interface PackageOperationOptions {
   idleTimeoutMs?: number
   /** Bound on the pre-install registry lookup, in milliseconds; without one a fixed bound applies. */
   lookupTimeoutMs?: number
+  /** When `true`, isolate child pnpm processes from the user's `~/.npmrc` via an empty `userconfig` file. */
+  readonly isolateUserConfig?: boolean
   /**
    * The bundle package and manifest version the run must install. A run that leaves this package missing, at another
    * version, or without a bundle declaration or bundle patches that load, or that adds or changes another direct
@@ -159,10 +161,58 @@ const INSTALL_COMMANDS = new Set(['add', 'install', 'i'])
 
 /** Config flag that keeps pnpm from rejecting plugins whose peers target the host kernel's 0.2.x API. */
 export const STRICT_PEER_DEPENDENCIES_ARG = '--config.strict-peer-dependencies=false'
+/** Config flag disabling lifecycle scripts on pnpm commands rejecting `--ignore-scripts` (e.g. `pnpm remove` on pnpm 11). */
+export const IGNORE_SCRIPTS_CONFIG_ARG = '--config.ignore-scripts=true'
 
 const STRICT_PEER_CONFIG = /^--(?:config\.)?strict-peer-dependencies(?:=|$)/
+const IGNORE_SCRIPTS_CONFIG = /^--(?:config\.)?ignore-scripts(?:=|$)/
 const CAFILE_CONFIG = /^--(?:config\.)?cafile(?:=|$)/
-const CA_COMMANDS = new Set([...INSTALL_COMMANDS, 'view'])
+const CA_COMMANDS = new Set([...INSTALL_COMMANDS, 'remove', 'view'])
+const SCOPED_PACKAGE_RE = /^(@[a-z0-9][a-z0-9._~-]*)\//iu
+const SCOPED_REGISTRY_CONFIG_RE = /^--config\.@[^=\s]+:registry=/u
+const USERCONFIG_FLAG_RE = /^--(?:config\.)?userconfig(?:=|$)/
+const ISOLATED_USERCONFIG_FILENAME = '.dsh-empty.npmrc'
+
+/** Ensure an empty `.npmrc` file exists inside `dir` to isolate child pnpm calls from the user's `~/.npmrc`. */
+function ensureIsolatedUserConfig(dir: string): string {
+  const file = join(dir, ISOLATED_USERCONFIG_FILENAME)
+  let needsWrite = !existsSync(file)
+  if (!needsWrite) {
+    try {
+      needsWrite = readFileSync(file, 'utf8') !== ''
+    } catch {
+      needsWrite = true
+    }
+  }
+  if (needsWrite) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(file, '', { mode: 0o600 })
+  }
+  return file
+}
+
+/**
+ * When `isolate` is `true`, override `npm_config_userconfig` and append `--config.userconfig=<emptyNpmrc>`
+ * so any `@<scope>:registry` entries in the user's `~/.npmrc` cannot leak into pnpm calls.
+ */
+function withIsolatedUserConfig(
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+  args: readonly string[],
+  isolate: boolean | undefined,
+): { readonly env: Record<string, string | undefined>; readonly args: string[] } {
+  if (isolate !== true) return { env: { ...env }, args: [...args] }
+  const emptyNpmrc = ensureIsolatedUserConfig(dir)
+  const nextEnv: Record<string, string | undefined> = {
+    ...env,
+    npm_config_userconfig: emptyNpmrc,
+  }
+  const nextArgs = [...args]
+  if (!nextArgs.some(argument => USERCONFIG_FLAG_RE.test(argument))) {
+    nextArgs.push(`--config.userconfig=${emptyNpmrc}`)
+  }
+  return { env: nextEnv, args: nextArgs }
+}
 
 /**
  * Resolve a readable regular CA certificate file from `NODE_EXTRA_CA_CERTS` or `npm_config_cafile`.
@@ -217,7 +267,8 @@ export function withPeerCompatibility(args: readonly string[]): string[] {
 }
 
 /**
- * Combine peer compatibility with mandatory `--ignore-scripts` on installs and `--config.cafile` when a trusted CA
+ * Combine peer compatibility with mandatory lifecycle-script disabling (`--ignore-scripts` on installs,
+ * `--config.ignore-scripts=true` on `remove` for pnpm 11 compatibility) and `--config.cafile` when a trusted CA
  * file is present. Never disables TLS verification.
  * @param args - pnpm arguments, before executable prefix arguments.
  * @param caPath - verified CA certificate path, if available.
@@ -226,8 +277,12 @@ export function withPeerCompatibility(args: readonly string[]): string[] {
 export function withPnpmSecurityAndCaArgs(args: readonly string[], caPath?: string): string[] {
   const next = withPeerCompatibility(args)
   const command = next.find(argument => !argument.startsWith('-'))
-  if (command !== undefined && INSTALL_COMMANDS.has(command) && !next.includes('--ignore-scripts')) {
-    next.push('--ignore-scripts')
+  if (command !== undefined && !next.some(argument => IGNORE_SCRIPTS_CONFIG.test(argument))) {
+    if (INSTALL_COMMANDS.has(command)) {
+      next.push('--ignore-scripts')
+    } else if (command === 'remove') {
+      next.push(IGNORE_SCRIPTS_CONFIG_ARG)
+    }
   }
   if (caPath !== undefined && command !== undefined && CA_COMMANDS.has(command) && !next.some(argument => CAFILE_CONFIG.test(argument))) {
     next.push(`--config.cafile=${caPath}`)
@@ -269,12 +324,13 @@ async function namedSpecManifest(
   if (parsed.kind !== 'registry') return undefined
   const envWithCa = withTrustedCaEnvironment(environment)
   const caPath = resolveTrustedCaCertFile(envWithCa)
-  const viewArgs = withPnpmSecurityAndCaArgs([
+  const rawViewArgs = withPnpmSecurityAndCaArgs([
     'view', parsed.spec, 'name', 'version', 'engines', 'peerDependencies', '--json',
     ...flags, '--config.fetch-retries=0',
   ], caPath)
-  const viewed = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...viewArgs], {
-    cwd: dir, env: envWithCa, extendEnv: false, reject: false, stdin: 'ignore',
+  const isolated = withIsolatedUserConfig(dir, envWithCa, rawViewArgs, options.isolateUserConfig)
+  const viewed = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...isolated.args], {
+    cwd: dir, env: isolated.env, extendEnv: false, reject: false, stdin: 'ignore',
     ...options.signal === undefined ? {} : { cancelSignal: options.signal },
     timeout: options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS,
   })
@@ -402,9 +458,14 @@ export async function runProfilePnpm(
     return { exitCode: 1, output: bytes.subarray(Math.max(0, bytes.length - options.outputBytes)).toString('utf8'), truncated: bytes.length > options.outputBytes, logPath }
   }
   const before = readProfileManifest('dsh', dir)
-  const environment = withTrustedCaEnvironment({ ...(options.execution === 'cli' ? process.env : scrubbedParentEnv()), ...options.env })
-  const caPath = resolveTrustedCaCertFile(environment)
-  const runArgs = withPnpmSecurityAndCaArgs(args, caPath)
+  const baseEnvironment = {
+    ...withTrustedCaEnvironment({ ...(options.execution === 'cli' ? process.env : scrubbedParentEnv()), ...options.env }),
+    npm_config_ignore_scripts: 'true',
+  }
+  const caPath = resolveTrustedCaCertFile(baseEnvironment)
+  const isolated = withIsolatedUserConfig(dir, baseEnvironment, withPnpmSecurityAndCaArgs(args, caPath), options.isolateUserConfig)
+  const environment = isolated.env
+  const runArgs = isolated.args
   const savedFiles = ['package.json', 'pnpm-lock.yaml'].map(name => ({ path: join(dir, name), text: optionalFile(join(dir, name)) }))
   const beforeDependencies = directDependencies(before)
   const installedBefore = new Map(Object.keys(beforeDependencies).map(name => [name, optionalFile(join(dir, 'node_modules', name, 'package.json'))]))
@@ -445,8 +506,13 @@ export async function runProfilePnpm(
   // pnpm runs: an incompatible version is never installed, and the one already in use keeps working.
   const preflight: string[] = []
   const exemptions = readProfileVersionExemptions(dir)
-  // The run's own registry flags, so the lookup asks the registry the installation will use.
-  const registryFlags = runArgs.filter(argument => argument.startsWith('--registry='))
+  // The run's own registry flags, so the lookup and rollback install ask the same registry and scoped overrides.
+  const registryFlags = runArgs.filter(argument =>
+    argument.startsWith('--registry=')
+    || argument.startsWith('--config.registry=')
+    || SCOPED_REGISTRY_CONFIG_RE.test(argument)
+    || USERCONFIG_FLAG_RE.test(argument),
+  )
   for (const raw of namedSpecs(runArgs)) {
     // A spec whose manifest cannot be read or validated is left to the run itself and to the check
     // after installation, which reports what it could not validate.
@@ -721,6 +787,8 @@ export interface PackageViewOptions {
   timeoutMs: number
   /** The registry asked; null asks the one pnpm's own configuration names. */
   registry?: Registry
+  /** When `true`, isolate the pnpm lookup from the user's `~/.npmrc` via an empty `userconfig` file. */
+  readonly isolateUserConfig?: boolean
   /** The manifest fields printed, as `pnpm view` names them; registry-only fields such as `versions`, `time`, and `dist-tags` included. */
   fields: readonly string[]
 }
@@ -744,12 +812,26 @@ export async function readProfileRegistry(
 }
 
 /**
- * The argument that sends one pnpm command to a registry.
- * @param registry - the registry, or null for the one pnpm's own configuration names.
- * @returns `--registry=<url>` for a URL; nothing for null.
+ * Build pnpm arguments that send one command to `registry` and override any local `.npmrc` `@scope:registry` entries.
+ * Always pins `@deepseek-ai:registry` when `registry` is non-null, and pins `@<scope>:registry` when `spec` targets another scope.
+ * @param registry - the registry URL, or null for the one pnpm's own configuration names.
+ * @param spec - optional package name or install spec used to derive an additional `@scope:registry` override.
+ * @param mode - `'flag'` emits `--registry=<url>` (default, for `add`/`view`); `'config'` emits `--config.registry=<url>` (for `remove`).
+ * @returns registry configuration flags, or an empty array for `null`.
  */
-export function registryArguments(registry: Registry): string[] {
-  return registry === null ? [] : [`--registry=${registry}`]
+export function registryArguments(registry: Registry, spec?: string, mode: 'flag' | 'config' = 'flag'): string[] {
+  if (registry === null) return []
+  const args = [
+    mode === 'config' ? `--config.registry=${registry}` : `--registry=${registry}`,
+    `--config.@deepseek-ai:registry=${registry}`,
+  ]
+  if (spec !== undefined) {
+    const scope = SCOPED_PACKAGE_RE.exec(spec.trim())?.[1]?.toLowerCase()
+    if (scope !== undefined && scope !== '@deepseek-ai') {
+      args.push(`--config.${scope}:registry=${registry}`)
+    }
+  }
+  return args
 }
 
 /**
@@ -766,12 +848,13 @@ export function registryArguments(registry: Registry): string[] {
 export async function viewProfilePackage(dir: string, spec: string, options: PackageViewOptions): Promise<PackageViewResult> {
   const envWithCa = withTrustedCaEnvironment({ ...scrubbedParentEnv(), ...options.env })
   const caPath = resolveTrustedCaCertFile(envWithCa)
-  const viewArgs = withPnpmSecurityAndCaArgs([
+  const rawViewArgs = withPnpmSecurityAndCaArgs([
     'view', spec, ...options.fields, '--json',
-    ...registryArguments(options.registry ?? null), '--config.fetch-retries=0',
+    ...registryArguments(options.registry ?? null, spec), '--config.fetch-retries=0',
   ], caPath)
-  const result = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...viewArgs], {
-    cwd: dir, env: envWithCa, extendEnv: false, reject: false, stdin: 'ignore',
+  const isolated = withIsolatedUserConfig(dir, envWithCa, rawViewArgs, options.isolateUserConfig)
+  const result = await execa(options.command ?? 'pnpm', [...options.args ?? [], ...isolated.args], {
+    cwd: dir, env: isolated.env, extendEnv: false, reject: false, stdin: 'ignore',
     timeout: options.timeoutMs, ...options.signal === undefined ? {} : { cancelSignal: options.signal },
   })
   const cause = result.exitCode === undefined && !result.timedOut && !result.isCanceled

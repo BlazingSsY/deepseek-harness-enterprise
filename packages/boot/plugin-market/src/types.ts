@@ -39,6 +39,8 @@ export interface MarketIndexSummary {
   readonly description?: LocalizedText
   /** Failure message of the last read when it failed. */
   readonly error?: string
+  /** Whether the Host runs in authoritative enterprise isolation mode. */
+  readonly enterprise?: boolean
 }
 
 /**
@@ -181,6 +183,8 @@ export type PluginDetail =
     readonly markdown: string
     /** Relative image paths of the document resolve beside it through `GET /api/plugin-market/detail-file`. */
     readonly document: PluginDetailDocumentId
+    /** Whether the Host read this detail in authoritative enterprise isolation mode. */
+    readonly enterprise?: boolean
   }
   | { readonly status: 'none' }
 

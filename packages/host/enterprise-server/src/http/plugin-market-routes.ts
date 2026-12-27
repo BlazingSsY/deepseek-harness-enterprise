@@ -553,16 +553,21 @@ function createAdminPluginMarketHandler(
             recordAuditRejected(audit, adminUserId, action, uploadId, 'invalid_request')
             response = serializeEnterpriseError('invalid_request')
           } else {
-            const result = isCommit
-              ? await service.commitUpload(uploadId, body)
-              : await service.completeUpload(uploadId, body)
-            if (!result.ok) {
-              recordAuditRejected(audit, adminUserId, action, uploadId, result.error)
-              response = serviceFailure(result)
-            } else {
-              const target = result.value.name + '@' + result.value.version
-              recordAuditOk(audit, adminUserId, action, target)
-              response = Response.json(result.value)
+            try {
+              const result = isCommit
+                ? await service.commitUpload(uploadId, body)
+                : await service.completeUpload(uploadId, body)
+              if (!result.ok) {
+                recordAuditRejected(audit, adminUserId, action, uploadId, result.error)
+                response = serviceFailure(result)
+              } else {
+                const target = result.value.name + '@' + result.value.version
+                recordAuditOk(audit, adminUserId, action, target)
+                response = Response.json(result.value)
+              }
+            } catch {
+              recordAuditRejected(audit, adminUserId, action, uploadId, 'internal_error')
+              response = serializeEnterpriseError('internal_error')
             }
           }
         }

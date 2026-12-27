@@ -6,6 +6,7 @@ import { posix } from 'node:path'
 import { createGunzip } from 'node:zlib'
 import yaml from 'js-yaml'
 import semver from 'semver'
+import { sanitizeExternalMarkdownImages as sanitizeSharedExternalMarkdownImages } from '@deepseek-ai/dsh-plugin-market-index'
 
 /** Maximum accepted compressed archive size in bytes (512 MiB). */
 export const PLUGIN_MAX_COMPRESSED_BYTES = 512 * 1024 * 1024
@@ -112,6 +113,14 @@ export interface TarEntryInfo {
   readonly type: 'file' | 'directory'
   /** Exact entry payload size in bytes (always 0 for directories). */
   readonly size: number
+}
+
+/** Flow-control handle passed to streaming tar consumers that need disk-write backpressure. */
+export interface TarStreamControls {
+  /** Pause decompression and upstream reads until {@link resume} is called. */
+  pause(): void
+  /** Resume decompression and upstream reads after backpressure clears. */
+  resume(): void
 }
 
 /** Streaming consumer returning optional per-entry chunk handling. */
@@ -266,25 +275,44 @@ function parseTarSize(header: Buffer): number {
 }
 
 function parsePaxRecords(data: Buffer): Map<string, string> {
+  if (data.length === 0) {
+    throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头内容为空。')
+  }
   const records = new Map<string, string>()
   let offset = 0
   while (offset < data.length) {
     const space = data.indexOf(0x20, offset)
-    if (space === -1) break
+    if (space === -1) {
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头格式无效（缺少长度分隔空格）。')
+    }
     const lengthText = data.subarray(offset, space).toString('ascii')
     if (!/^[1-9]\d*$/u.test(lengthText)) {
-      throw new ArchiveInspectionError('invalid_archive', 'PAX 扩展头格式无效。')
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头记录长度无效。')
     }
     const recordLength = Number(lengthText)
     const end = offset + recordLength
-    if (!Number.isSafeInteger(recordLength) || end > data.length || data[end - 1] !== 0x0a) {
-      throw new ArchiveInspectionError('invalid_archive', 'PAX 扩展头长度越界。')
+    const minLength = (space - offset) + 3
+    if (!Number.isSafeInteger(recordLength) || recordLength < minLength || end > data.length) {
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头长度越界或截断。')
+    }
+    if (data[end - 1] !== 0x0a) {
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头记录缺少尾随换行符。')
     }
     const line = data.subarray(space + 1, end - 1).toString('utf8')
     const eq = line.indexOf('=')
-    if (eq > 0) {
-      records.set(line.slice(0, eq), line.slice(eq + 1))
+    if (eq <= 0) {
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头记录缺少等号或键名为空。')
     }
+    const key = line.slice(0, eq)
+    const value = line.slice(eq + 1)
+    const keyLower = key.toLowerCase()
+    if (keyLower.startsWith('gnu.sparse.') || keyLower === 'gnu.sparse' || keyLower.includes('.sparse.')) {
+      throw new ArchiveInspectionError('unsafe_archive', '归档包含禁止的 PAX 稀疏文件扩展头（GNU.sparse.*），已拒绝')
+    }
+    if (records.has(key)) {
+      throw new ArchiveInspectionError('unsafe_archive', 'PAX 扩展头包含重复键：' + key)
+    }
+    records.set(key, value)
     offset = end
   }
   return records
@@ -334,7 +362,7 @@ function recordEntryPath(
 export async function streamTarEntries(
   filePath: string,
   limits: ArchiveStreamLimits,
-  onEntry: (entry: TarEntryInfo) => TarEntryReceiver | void,
+  onEntry: (entry: TarEntryInfo, controls: TarStreamControls) => TarEntryReceiver | void,
 ): Promise<ArchiveDigests> {
   const maxCompressedBytes = limits.maxCompressedBytes ?? PLUGIN_MAX_COMPRESSED_BYTES
   const maxUnpackedBytes = limits.maxUnpackedBytes ?? PLUGIN_MAX_UNPACKED_BYTES
@@ -365,14 +393,37 @@ export async function streamTarEntries(
   let state: 'header' | 'body' | 'padding' | 'eof' = 'header'
   let remainder = Buffer.alloc(0)
   let remainingBytes = 0
-  let currentKind: 'entry' | 'pax-x' | 'pax-g' | 'gnu-l' = 'entry'
+  let currentKind: 'entry' | 'pax-x' | 'pax-g' | 'gnu-l' | 'gnu-k' = 'entry'
   let currentReceiver: TarEntryReceiver | undefined
   let metaChunks: Buffer[] = []
   let metaBytes = 0
   let paxGlobal = new Map<string, string>()
   let paxNext: Map<string, string> | undefined
   let gnuLongName: string | undefined
+  let gnuLongLink: string | undefined
   let zeroBlockCount = 0
+  let pauseDepth = 0
+  let gunzipWaitingDrain = false
+  const readStream = createReadStream(filePath, { highWaterMark: 128 * 1024 })
+  const gunzip = createGunzip({ chunkSize: 64 * 1024 })
+  let settledRef = false
+  const streamControls: TarStreamControls = {
+    pause: () => {
+      pauseDepth += 1
+      if (pauseDepth === 1 && !settledRef) {
+        gunzip.pause()
+        readStream.pause()
+      }
+    },
+    resume: () => {
+      if (pauseDepth === 0) return
+      pauseDepth -= 1
+      if (pauseDepth === 0 && !settledRef) {
+        gunzip.resume()
+        if (!gunzipWaitingDrain) readStream.resume()
+      }
+    },
+  }
 
   const processBlock = (block: Buffer): void => {
     if (state === 'eof') {
@@ -397,26 +448,44 @@ export async function streamTarEntries(
     const rawSize = parseTarSize(block)
 
     if (typeFlag === 'x' || typeFlag === 'g') {
+      if (rawSize === 0) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档禁止包含长度为 0 的 PAX 扩展头。')
+      }
       if (rawSize > MAX_PAX_BYTES) {
         throw new ArchiveInspectionError('payload_too_large', 'PAX 扩展头大小超出限制。')
+      }
+      if (typeFlag === 'x' && paxNext !== undefined) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档包含连续重复的 PAX x 扩展头。')
       }
       currentKind = typeFlag === 'x' ? 'pax-x' : 'pax-g'
       remainingBytes = rawSize
       metaChunks = []
       metaBytes = 0
-      state = rawSize === 0 ? 'header' : 'body'
+      state = 'body'
       return
     }
 
-    if (typeFlag === 'L') {
+    if (typeFlag === 'L' || typeFlag === 'K') {
+      if (rawSize === 0) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档禁止包含长度为 0 的 GNU 扩展头。')
+      }
       if (rawSize > MAX_LONG_LINK_BYTES) {
         throw new ArchiveInspectionError('payload_too_large', 'GNU 长路径头大小超出限制。')
       }
-      currentKind = 'gnu-l'
+      if (typeFlag === 'L' && gnuLongName !== undefined) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档包含连续重复的 GNU L 扩展头。')
+      }
+      if (typeFlag === 'K' && gnuLongLink !== undefined) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档包含连续重复的 GNU K 扩展头。')
+      }
+      if (paxNext !== undefined && (paxNext.has('path') || paxNext.has('linkpath'))) {
+        throw new ArchiveInspectionError('unsafe_archive', '归档禁止同时混用 PAX x 路径头与 GNU L/K 扩展头。')
+      }
+      currentKind = typeFlag === 'L' ? 'gnu-l' : 'gnu-k'
       remainingBytes = rawSize
       metaChunks = []
       metaBytes = 0
-      state = rawSize === 0 ? 'header' : 'body'
+      state = 'body'
       return
     }
 
@@ -434,12 +503,19 @@ export async function streamTarEntries(
     paxNext = undefined
     const effectiveLongName = gnuLongName
     gnuLongName = undefined
+    gnuLongLink = undefined
 
-    const magic = readAsciiCString(block, 257, 263)
-    const prefix = magic.startsWith('ustar') ? readAsciiCString(block, 345, 500) : ''
+    const magic = block.subarray(257, 263).toString('latin1')
+    const version = block.subarray(263, 265).toString('latin1')
+    const isPosixUstar = magic === 'ustar\0' && version === '00'
+    const prefixSlice = block.subarray(345, 500)
+    if (!isPosixUstar && !isAllZeroBlock(prefixSlice)) {
+      throw new ArchiveInspectionError('unsafe_archive', '非标准 POSIX ustar tar 头携带了非零 prefix 区域。')
+    }
+    const prefix = isPosixUstar ? readAsciiCString(block, 345, 500) : ''
     const baseName = readAsciiCString(block, 0, 100)
     const fallbackName = prefix !== '' ? prefix + '/' + baseName : baseName
-    const rawName = activePax?.get('path') ?? paxGlobal.get('path') ?? effectiveLongName ?? fallbackName
+    const rawName = activePax?.get('path') ?? effectiveLongName ?? fallbackName
 
     let size = rawSize
     const paxSizeText = activePax?.get('size') ?? paxGlobal.get('size')
@@ -478,7 +554,7 @@ export async function streamTarEntries(
     }
     recordEntryPath(normalized, entryType, seenPaths, seenPathsLower, filePaths, dirPaths)
 
-    const receiver = onEntry({ name: normalized, type: entryType, size }) ?? undefined
+    const receiver = onEntry({ name: normalized, type: entryType, size }, streamControls) ?? undefined
     if (size === 0) {
       receiver?.onEnd?.()
       state = 'header'
@@ -535,7 +611,7 @@ export async function streamTarEntries(
           currentReceiver?.onChunk?.(slice)
         } else {
           metaBytes += slice.length
-          if ((currentKind === 'gnu-l' && metaBytes > MAX_LONG_LINK_BYTES) || metaBytes > MAX_PAX_BYTES) {
+          if (((currentKind === 'gnu-l' || currentKind === 'gnu-k') && metaBytes > MAX_LONG_LINK_BYTES) || metaBytes > MAX_PAX_BYTES) {
             throw new ArchiveInspectionError('payload_too_large', '归档扩展头大小超出限制。')
           }
           metaChunks.push(Buffer.from(slice))
@@ -550,13 +626,30 @@ export async function streamTarEntries(
             metaChunks = []
             metaBytes = 0
             if (currentKind === 'pax-x') {
-              paxNext = parsePaxRecords(payload)
+              const nextPax = parsePaxRecords(payload)
+              if ((gnuLongName !== undefined || gnuLongLink !== undefined)
+                  && (nextPax.has('path') || nextPax.has('linkpath'))) {
+                throw new ArchiveInspectionError('unsafe_archive', '归档禁止同时混用 PAX x 路径头与 GNU L/K 扩展头。')
+              }
+              paxNext = nextPax
             } else if (currentKind === 'pax-g') {
               const nextGlobal = parsePaxRecords(payload)
+              if (nextGlobal.has('path') || nextGlobal.has('linkpath')) {
+                throw new ArchiveInspectionError('unsafe_archive', '全局 PAX g 扩展头禁止包含 path 或 linkpath。')
+              }
+              for (const [key, value] of nextGlobal) {
+                const existing = paxGlobal.get(key)
+                if (existing !== undefined && existing !== value) {
+                  throw new ArchiveInspectionError('unsafe_archive', '全局 PAX g 扩展头存在冲突键：' + key)
+                }
+              }
               paxGlobal = new Map([...paxGlobal, ...nextGlobal])
-            } else {
+            } else if (currentKind === 'gnu-l') {
               const text = payload.toString('utf8').replace(/\0+$/u, '')
               gnuLongName = text
+            } else {
+              const text = payload.toString('utf8').replace(/\0+$/u, '')
+              gnuLongLink = text
             }
           }
           enterPaddingOrHeader()
@@ -572,14 +665,12 @@ export async function streamTarEntries(
     }
   }
 
-  const readStream = createReadStream(filePath, { highWaterMark: 128 * 1024 })
-  const gunzip = createGunzip({ chunkSize: 64 * 1024 })
-
   await new Promise<void>((resolve, reject) => {
     let settled = false
     const fail = (error: unknown): void => {
       if (settled) return
       settled = true
+      settledRef = true
       readStream.destroy()
       gunzip.destroy()
       if (error instanceof ArchiveInspectionError) {
@@ -603,10 +694,16 @@ export async function streamTarEntries(
       sha1Hash.update(buf)
       sha512Hash.update(buf)
       if (!gunzip.write(buf)) {
-        readStream.pause()
-        gunzip.once('drain', () => {
-          if (!settled) readStream.resume()
-        })
+        if (!gunzipWaitingDrain) {
+          gunzipWaitingDrain = true
+          readStream.pause()
+          gunzip.once('drain', () => {
+            gunzipWaitingDrain = false
+            if (!settled && pauseDepth === 0) readStream.resume()
+          })
+        } else {
+          readStream.pause()
+        }
       }
     })
 
@@ -633,11 +730,16 @@ export async function streamTarEntries(
         fail(new ArchiveInspectionError('invalid_archive', '归档长度未按 512 字节对齐。'))
         return
       }
+      if (paxNext !== undefined || gnuLongName !== undefined || gnuLongLink !== undefined) {
+        fail(new ArchiveInspectionError('unsafe_archive', '归档末尾存在未消费的扩展头。'))
+        return
+      }
       if (entryCount === 0) {
         fail(new ArchiveInspectionError('invalid_archive', '归档为空，未包含任何文件。'))
         return
       }
       settled = true
+      settledRef = true
       resolve()
     })
   })
@@ -650,6 +752,18 @@ export async function streamTarEntries(
     shasum: sha1Hash.digest('hex'),
     integrity: 'sha512-' + sha512Hash.digest('base64'),
   }
+}
+
+/**
+ * Strip external `http(s)://`, protocol-relative `//`, and WHATWG backslash-protocol image references
+ * from Markdown README text while keeping relative package asset paths, inline `data:image/` URLs,
+ * and normal reference links intact.
+ * Delegates to the shared `mdast-util-from-markdown` + `gfm` sanitizer in `@deepseek-ai/dsh-plugin-market-index`.
+ * @param markdown - Raw README or detail Markdown content.
+ * @returns Sanitized Markdown text with external images replaced by their escaped alt text (or removed).
+ */
+export function sanitizeExternalMarkdownImages(markdown: string): string {
+  return sanitizeSharedExternalMarkdownImages(markdown)
 }
 
 function collectReferencedImagePaths(readmeRelPath: string, content: string): string[] {
@@ -762,6 +876,14 @@ export async function inspectNpmTarballFile(
     const rel = segments.slice(1).join('/')
     if (rel === '') return
 
+    if (rel.toLowerCase() === 'binding.gyp') {
+      throw new ArchiveInspectionError(
+        'unsafe_archive',
+        '归档包含隐式原生构建文件 binding.gyp（视同禁止生命周期脚本 install），已拒绝',
+        ['install'],
+      )
+    }
+
     if (rel === 'package.json') {
       if (entry.size > PLUGIN_MAX_MANIFEST_BYTES) {
         throw new ArchiveInspectionError('payload_too_large', 'package/package.json 超过 512 KiB 上限。')
@@ -867,7 +989,7 @@ export async function inspectNpmTarballFile(
   const decoder = new TextDecoder('utf-8', { fatal: false })
   for (const [rel, buf] of readmeBuffers) {
     const text = decoder.decode(buf)
-    files[rel] = text
+    files[rel] = sanitizeExternalMarkdownImages(text)
     markdownTexts.set(rel, text)
   }
 
@@ -893,7 +1015,7 @@ export async function inspectNpmTarballFile(
       const detailBuf = candidateMarkdownBuffers.get(actualKey)
       if (detailBuf === undefined) continue
       const detailText = decoder.decode(detailBuf)
-      files[actualKey] = detailText
+      files[actualKey] = sanitizeExternalMarkdownImages(detailText)
       markdownTexts.set(actualKey, detailText)
     } catch {
       // Malformed locale JSON is preserved as-is for caller diagnostics.

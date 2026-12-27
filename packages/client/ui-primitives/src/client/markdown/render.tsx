@@ -86,6 +86,41 @@ const DESKTOP_MEDIA_ROUTES = [
   'dsh-app://app/api/file?', 'dsh-app://app/api/plugin-market/detail-file?', 'dsh-app://app/api/plugin-manager/detail-file?',
 ]
 
+const EXTERNAL_IMAGE_PREFIX_RE = /^(?:https?:[\\/]|\/\/|\/\\|\\\/|\\\\)/iu
+const DATA_IMAGE_URL_RE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/iu
+const DETAIL_MEDIA_ROUTE_PATHS = ['/api/plugin-market/detail-file', '/api/plugin-manager/detail-file']
+
+/** Whether `url` is an `http(s)` URL sharing the current document's origin. */
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined') return false
+  const pageOrigin = window.location.origin
+  if (pageOrigin === '' || pageOrigin === 'null') return false
+  try {
+    const parsed = new URL(url)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === pageOrigin
+  } catch {
+    return false
+  }
+}
+
+/** Whether a rewritten image URL is safe to load when `blockExternalImages` is active. */
+function isAllowedWhenBlockingExternal(url: string): boolean {
+  const trimmed = url.trim()
+  if (trimmed === '') return false
+  if (DATA_IMAGE_URL_RE.test(trimmed)) return !trimmed.includes('\\')
+  if (trimmed.includes('\\')) return false
+  if (DESKTOP_MEDIA_ROUTES.some(route => trimmed.startsWith(route))) return true
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'blob:') return true
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (isSameOriginUrl(trimmed)) return true
+    return DETAIL_MEDIA_ROUTE_PATHS.some(path => parsed.pathname.endsWith(path))
+  } catch {
+    return false
+  }
+}
+
 /** Rewritten images may use Web media protocols or the Desktop application's media routes. */
 function vocabularyImageUrl(url: string): string | undefined {
   try {
@@ -102,15 +137,36 @@ function vocabularyImageUrl(url: string): string | undefined {
 
 /**
  * The displayable source for one image destination: absolute HTTP(S) as
- * authored, otherwise the context's local-path vocabulary when it vouches for
- * the destination. Either miss leaves the authored fallback (alt text) to the
- * caller.
+ * authored (unless `blockExternalImages` restricts it to same-origin,
+ * `data:image/`, and host-resolved package assets), otherwise the context's
+ * local-path vocabulary when it vouches for the destination. Either miss leaves
+ * the authored fallback (alt text) to the caller.
  * @param url - The authored markdown destination.
  * @param pathImages - Rewriting vocabulary, when the render pass has one.
  * @param load - The mounted image's load number for rewritten URLs.
+ * @param blockExternalImages - When true, blocks cross-origin `http(s)`, protocol-relative `//`, and backslash-protocol image URLs.
  * @returns The displayable image URL, or undefined.
  */
-function imageSource(url: string, pathImages: MarkdownPathImages | undefined, load: number): string | undefined {
+function imageSource(
+  url: string,
+  pathImages: MarkdownPathImages | undefined,
+  load: number,
+  blockExternalImages = false,
+): string | undefined {
+  if (blockExternalImages) {
+    const trimmed = url.trim()
+    if (DATA_IMAGE_URL_RE.test(trimmed) && !trimmed.includes('\\')) return trimmed
+    const normalized = normalizeUri(url)
+    if (!trimmed.includes('\\') && !normalized.includes('\\') && !/^(?:\/\/|\/\\|\\\/|\\\\)/u.test(trimmed)) {
+      const remote = remoteImageUrl(sanitizeUrl(normalized))
+      if (remote !== undefined && isSameOriginUrl(remote)) return remote
+    }
+    if (EXTERNAL_IMAGE_PREFIX_RE.test(trimmed) || trimmed.includes('\\')) return undefined
+    const rewritten = pathImages?.resolve(url)
+    const allowed = rewritten === undefined ? undefined : vocabularyImageUrl(rewritten)
+    if (allowed === undefined || !isAllowedWhenBlockingExternal(allowed)) return undefined
+    return freshImageUrl(allowed, load)
+  }
   const remote = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
   if (remote !== undefined) return remote
   const rewritten = pathImages?.resolve(url)
@@ -235,6 +291,8 @@ export interface MarkdownRenderContext {
   readonly pathImages: MarkdownPathImages | undefined
   /** Raw HTML renders nothing instead of literal text. */
   readonly omitHtml: boolean
+  /** When true, blocks cross-origin `http(s)`, protocol-relative `//`, and backslash-protocol `<img>` loads. */
+  readonly blockExternalImages?: boolean
   /** Inside an anchor's children: interactive mentions must not nest there. */
   readonly inLink?: boolean
   /** Reference targets visible to this pass. */
@@ -680,22 +738,32 @@ function inlineCodeHttpUrl(value: string): string | undefined {
 
 function renderImage(url: string, alt: string, key: Key, context: MarkdownRenderContext): ReactNode {
   return <MarkdownImage key={`${key}:${url}`} destination={url} alt={alt}
-    pathImages={context.pathImages} streaming={context.streaming} inLink={context.inLink === true} />
+    pathImages={context.pathImages} streaming={context.streaming} inLink={context.inLink === true}
+    blockExternalImages={context.blockExternalImages === true} />
 }
 
-function MarkdownImage({ destination, alt, pathImages, streaming, inLink }: {
+function MarkdownImage({ destination, alt, pathImages, streaming, inLink, blockExternalImages }: {
   destination: string
   alt: string
   pathImages: MarkdownPathImages | undefined
   streaming: boolean
   inLink: boolean
+  blockExternalImages: boolean
 }): ReactNode {
   const { fileImages } = useMarkdownDelegate()
   const [load] = useState(nextImageLoad)
   const file = streaming ? undefined : parseFileLink(destination)
   const resolved = file === undefined ? undefined : fileImages?.resolve(file.path)
-  const src = resolved === undefined ? imageSource(destination, pathImages, load) : freshImageUrl(resolved, load)
-  if (src === undefined) return <span className={css.imageAlt}>{alt}</span>
+  const safeResolved = resolved !== undefined && (!blockExternalImages || isAllowedWhenBlockingExternal(resolved))
+    ? resolved
+    : undefined
+  const src = safeResolved === undefined
+    ? imageSource(destination, pathImages, load, blockExternalImages)
+    : freshImageUrl(safeResolved, load)
+  if (src === undefined) {
+    if (blockExternalImages && alt === '') return null
+    return <span className={css.imageAlt}>{alt}</span>
+  }
   return <LoadedMarkdownImage key={src} src={src} alt={alt} destination={destination} preview={inLink ? undefined : fileImages} />
 }
 

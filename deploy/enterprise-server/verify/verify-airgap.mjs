@@ -6,20 +6,85 @@
  * --resolve harness.jz:443:127.0.0.1`).
  */
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import https from 'node:https'
+import { resolve } from 'node:path'
 
-const BUNDLE_DIR = 'D:/Application/Antigravity/Download/enterprise-server-deploy-harness.jz'
-const VERIFY_DIR = 'D:/dsh-offline-verify-tmp'
+function parseCliArgs(argv) {
+  const opts = {}
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const readValue = (flag) => {
+      if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1)
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error(`Option ${flag} requires a value`)
+      }
+      i += 1
+      return next
+    }
+    if (arg === '--bundle-dir' || arg.startsWith('--bundle-dir=')) {
+      opts.bundleDir = readValue('--bundle-dir')
+    } else if (arg === '--verify-dir' || arg.startsWith('--verify-dir=')) {
+      opts.verifyDir = readValue('--verify-dir')
+    } else if (arg === '--help' || arg === '-h') {
+      opts.help = true
+    } else {
+      throw new Error(`Unknown option: ${arg}`)
+    }
+  }
+  return opts
+}
+
+function generateStrongPassword() {
+  // Guarantees uppercase, lowercase, digit, symbol, and >= 24 characters.
+  return `E2e!${randomBytes(12).toString('base64url')}9aA`
+}
+
+function printUsage() {
+  console.error([
+    'Usage: node deploy/enterprise-server/verify/verify-airgap.mjs --bundle-dir <path> --verify-dir <path>',
+    'Environment variables:',
+    '  DSH_BUNDLE_DIR                    Path to exported offline bundle directory',
+    '  DSH_VERIFY_DIR                    Path to isolated verification compose directory',
+    '  DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD  Bootstrap admin password (must match overlay.yml env; random if unset)',
+    '  DSH_E2E_ADMIN_NEW_PASSWORD        Optional new admin password override',
+    '  DSH_E2E_USER_PASSWORD             Optional test user password override',
+  ].join('\n'))
+}
+
+let cli
+try {
+  cli = parseCliArgs(process.argv.slice(2))
+} catch (err) {
+  console.error(`[driver] ${err instanceof Error ? err.message : String(err)}`)
+  printUsage()
+  process.exit(1)
+}
+if (cli.help) {
+  printUsage()
+  process.exit(0)
+}
+
+const rawBundleDir = cli.bundleDir ?? process.env.DSH_BUNDLE_DIR?.trim()
+const rawVerifyDir = cli.verifyDir ?? process.env.DSH_VERIFY_DIR?.trim()
+if (!rawBundleDir || !rawVerifyDir) {
+  console.error('[driver] Missing required --bundle-dir (DSH_BUNDLE_DIR) or --verify-dir (DSH_VERIFY_DIR).')
+  printUsage()
+  process.exit(1)
+}
+
+const BUNDLE_DIR = resolve(rawBundleDir)
+const VERIFY_DIR = resolve(rawVerifyDir)
 const CA = readFileSync(`${VERIFY_DIR}/ca.pem`)
 const CLIENT_EMBED_METADATA = JSON.parse(readFileSync(`${BUNDLE_DIR}/client-embed-metadata.json`, 'utf8'))
 const CLIENT_KEY = CLIENT_EMBED_METADATA.clientKey
 
-const BOOTSTRAP_ADMIN_PASSWORD = 'E2E-Verify-Bootstrap-BootTest123!'
-const ADMIN_NEW_PASSWORD = 'E2E-Verify-Admin-New-BootTest123!'
+const BOOTSTRAP_ADMIN_PASSWORD = process.env.DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD || generateStrongPassword()
+const ADMIN_NEW_PASSWORD = process.env.DSH_E2E_ADMIN_NEW_PASSWORD || generateStrongPassword()
 const E2E_USER = 'e2e-user'
-const E2E_USER_PASSWORD = 'E2E-Verify-User-BootTest123!'
+const E2E_USER_PASSWORD = process.env.DSH_E2E_USER_PASSWORD || generateStrongPassword()
 const MODEL_ID = 'mock-gpt-e2e'
 
 const agent = new https.Agent({ ca: CA, keepAlive: true })
@@ -177,7 +242,10 @@ async function main() {
     '--key-id', keyId,
     '--key-hash', keyHash,
     '--last4', last4,
-  ], { encoding: 'utf8' })
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD: BOOTSTRAP_ADMIN_PASSWORD },
+  })
   check('4c. docker compose exec enterprise-server node /app/register-client-key.mjs -> registered',
     /已成功注册/.test(registerOutput), registerOutput.trim())
 

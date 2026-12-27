@@ -817,3 +817,61 @@ it('gives a new document a new fetch time within the same millisecond', async ()
   expect((await read(market, URL_A)).fetchedAt).toBe(1000)
   expect((await read(market, URL_A, true)).fetchedAt).toBe(1001)
 })
+
+it('ranks -intranet.N revisions above base release, never downgrades 0.6.1-intranet.3 to 0.6.1, and safely handles dev version', async () => {
+  serve(json(index([
+    entry('forward', { title: 'Forward' }, [release('1.0.2'), release('1.0.2-intranet.1'), release('1.0.2-intranet.2')]),
+    entry('intranet-installed', { title: 'Intranet' }, [release('0.6.1'), release('0.6.1-intranet.3')]),
+    entry('dev-installed', { title: 'Dev' }, [release('1.0.0')]),
+  ])))
+  const bundles: BundleInfo[] = [
+    bundle('forward', { version: '1.0.2', update: 'registry', source: 'forward@1.0.2' }),
+    bundle('intranet-installed', { version: '0.6.1-intranet.3', update: 'registry', source: 'intranet-installed@0.6.1-intranet.3' }),
+    bundle('dev-installed', { version: 'dev', update: 'registry', source: 'dev-installed@dev' }),
+  ]
+  const { market } = await mount({}, { bundles })
+  const listed = await read(market, URL_A)
+  const byName = new Map(listed.entries.map(item => [item.name, item]))
+  expect(byName.get('forward')?.defaultVersion).toBe('1.0.2-intranet.2')
+  expect(byName.get('forward')?.installation).toEqual({ status: 'update-available', installedVersion: '1.0.2' })
+  expect(byName.get('intranet-installed')?.defaultVersion).toBe('0.6.1-intranet.3')
+  expect(byName.get('intranet-installed')?.installation).toEqual({ status: 'installed', installedVersion: '0.6.1-intranet.3' })
+  expect(byName.get('intranet-installed')?.versions.every(v => !v.update)).toBe(true)
+  expect(byName.get('dev-installed')?.installation).toEqual({ status: 'different-version', installedVersion: 'dev' })
+  expect(byName.get('dev-installed')?.versions[0]?.update).toBe(false)
+
+  const updates = await market.checkInstalledUpdates()
+  expect(updates.map(item => [item.packageName, item.targetVersion])).toEqual([['forward', '1.0.2-intranet.2']])
+})
+
+it('limits background checkInstalledUpdates strictly to the enterprise default index (L12)', async () => {
+  const enterpriseUrl = 'https://portal.intra.test/plugin-market/index.json'
+  const externalUrl = 'https://external.example/index.json'
+  const fetchSpy = vi.fn((url: string) => {
+    if (url === enterpriseUrl) {
+      return Promise.resolve(json(index([entry('corp-plugin', { title: 'Corp' }, [release('1.1.0')])])))
+    }
+    throw new Error(`external index must not be polled silently: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchSpy)
+  const { market, ctx } = await mount(
+    { indexes: [externalUrl] },
+    { bundles: [bundle('corp-plugin', { version: '1.0.0', update: 'registry', source: 'corp-plugin@1.0.0' })] },
+  )
+  ctx.provide('enterpriseConfig', {
+    authBase: 'https://portal.intra.test/auth',
+    gatewayBase: 'https://portal.intra.test/auth',
+    clientKey: '<REDACTED>',
+    models: [],
+  })
+  const updates = await market.checkInstalledUpdates()
+  expect(updates).toEqual([{
+    packageName: 'corp-plugin',
+    title: 'Corp',
+    installedVersion: '1.0.0',
+    targetVersion: '1.1.0',
+    indexUrl: enterpriseUrl,
+  }])
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+  expect(fetchSpy).toHaveBeenCalledWith(enterpriseUrl, expect.anything())
+})

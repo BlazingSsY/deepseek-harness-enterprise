@@ -121,6 +121,13 @@ function requestJson({
       headers,
     );
 
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const hasOriginHeader = Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'origin');
+    const baseOrigin = new URL(baseUrl).origin;
+    if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && !hasOriginHeader && targetUrl.origin === baseOrigin) {
+      requestHeaders.Origin = baseOrigin;
+    }
+
     if (payload !== null) {
       requestHeaders['Content-Type'] = 'application/json';
       requestHeaders['Content-Length'] = Buffer.byteLength(payload, 'utf8');

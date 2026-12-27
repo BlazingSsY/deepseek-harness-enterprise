@@ -37,7 +37,8 @@ import type { PluginHeaderLayoutFace } from './header-scroll.ts'
 import { rowConfigKey, type OfficialItem, type SettingsSectionItem } from './config-ledger.ts'
 import { INSTALL_GIT_EXAMPLE, INSTALL_PATH_EXAMPLE, type PluginManagerLocaleKey } from './locales.ts'
 import {
-  bundleBusy, asksMirror, githubRecoveryRegistry, hasActiveWrite, isInstallPending, offeredRegistries, rowKey, updateCandidate,
+  bundleBusy, asksMirror, githubRecoveryRegistry, hasActiveWrite, isEnterpriseRegistries, isInstallPending, offeredRegistries, rowKey,
+  updateCandidate,
   type InstallInputError, type InstallState, type InstallSubject, type PackageRow, type PackageView,
   type PluginManagerFace, type PluginManagerState, type RegistryChoice, type VersionCheck,
 } from './manager-store.ts'
@@ -2022,7 +2023,10 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
               detail={(
                 <BundleDetailSection name={openPkg.name} version={openPkg.version} fromNpm={openPkg.availability === 'missing'}
                   language={language} details={bundleDetails} t={t}
-                  load={props.loadDetail} retry={props.retryDetail} image={props.detailImage} />
+                  load={props.loadDetail} retry={props.retryDetail} image={props.detailImage}
+                  blockExternalImages={
+                    props.isDetailExternalImagesBlocked?.() === true || isEnterpriseRegistries(state.install.registries)
+                  } />
               )}
               onBack={backFromPackage}
               onSetEnabled={setPackageEnabled}

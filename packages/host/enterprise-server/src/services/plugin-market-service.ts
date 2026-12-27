@@ -5,9 +5,11 @@ import {
   copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile,
 } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import type { IncomingMessage } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import { MAX_INLINE_ICON_BYTES, parseMarketIndex, type MarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
+import { MAX_INLINE_ICON_BYTES, parseMarketIndex, satisfiesMarketVersion, type MarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
 import semver from 'semver'
 import {
   compareWarehouseVersions,
@@ -60,10 +62,12 @@ import {
   isValidNpmPackageName,
   isValidSkillSlug,
   normalizeSafeRelativePath,
+  sanitizeExternalMarkdownImages,
   streamTarEntries,
   type ExtractedPackageDetail,
   type NpmTarballInspection,
   type SkillArchiveInspection,
+  type TarStreamControls,
 } from './plugin-archive-inspector.ts'
 
 /** Default maximum accepted plugin/dependency/skill upload size in bytes (512 MiB). */
@@ -85,6 +89,7 @@ export const DEFAULT_PLUGIN_SEED_DIR = '/var/lib/dsh-enterprise/plugin-seed'
 export const DEFAULT_SUPPORTED_KERNELS: readonly string[] = ['0.2.1', '0.3.0-rc.5']
 
 const MAX_CONCURRENT_PART_WRITES = 4
+const MAX_CONCURRENT_EXTRACT_WRITES = 8
 const MAX_DETAIL_JSON_BYTES = 6 * 1024 * 1024
 const PART_INDEX_PATTERN = /^(0|[1-9]\d*)$/u
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/u
@@ -92,6 +97,28 @@ const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/u
 const DATA_ICON_PATTERN = /^data:(?:image\/svg\+xml|image\/png|image\/jpeg|image\/webp);base64,([A-Za-z0-9+/]+={0,2})$/u
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const HOST_BUILTIN_EXEMPTIONS = new Set(['@deepseek-ai/schemastery', '@deepseek-ai/cosmokit'])
+const UNSUPPORTED_OFFLINE_DEP_PROTOCOL_PATTERN =
+  /^(?:git\+https?:|git\+ssh:|git:|ssh:|https?:|file:|link:|github:|gitlab:|bitbucket:|npm:|patch:)/iu
+const MAX_SEED_MANIFEST_BYTES = 16 * 1024 * 1024
+
+interface SeedManifestEntry {
+  readonly path: string
+  readonly sha256: string
+  readonly sizeBytes: number
+}
+
+interface PersistedDetailFilesResult {
+  readonly detailRel: string
+  readonly baseAbs: string
+  readonly createdDir: boolean
+  readonly createdFiles: readonly string[]
+}
+
+function isSafeSeedRelativePath(rawPath: string): boolean {
+  if (rawPath === '' || rawPath.includes('\0') || rawPath.includes('\\')) return false
+  if (rawPath.startsWith('/') || /^[A-Za-z]:/u.test(rawPath)) return false
+  return rawPath.split('/').every(part => part !== '' && part !== '.' && part !== '..')
+}
 
 const DEFAULT_CATEGORIES: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
   security: { zh: '安全与权限', en: 'Security & Permissions' },
@@ -661,7 +688,11 @@ async function hashFileSha256(filePath: string): Promise<string> {
   return hash.digest('hex')
 }
 
-async function verifyNoSymlinksOrHardlinks(rootDir: string): Promise<void> {
+async function verifyNoSymlinksOrHardlinks(
+  rootDir: string,
+  logger?: PluginMarketLogger,
+): Promise<Set<string>> {
+  const skippedHardlinks = new Set<string>()
   const rootStat = await lstat(rootDir)
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error('Seed directory must be a real directory, not a symlink.')
@@ -683,13 +714,16 @@ async function verifyNoSymlinksOrHardlinks(rootDir: string): Promise<void> {
         stack.push(fullPath)
       } else if (info.isFile()) {
         if (info.nlink > 1) {
-          throw new Error('Seed directory must not contain hardlinked files: ' + fullPath)
+          logger?.warn?.('plugin_market.seed.hardlink_skipped', { fullPath, nlink: info.nlink })
+          skippedHardlinks.add(fullPath)
         }
       } else {
-        throw new Error('Seed directory contains unsupported special file: ' + fullPath)
+        logger?.warn?.('plugin_market.seed.special_file_skipped', { fullPath })
+        skippedHardlinks.add(fullPath)
       }
     }
   }
+  return skippedHardlinks
 }
 
 async function collectFilesBySuffix(rootDir: string, suffix: string): Promise<string[]> {
@@ -832,11 +866,13 @@ export class PluginMarketService {
    */
   private async persistDetailFiles(
     packageName: string, version: string, detail: ExtractedPackageDetail,
-  ): Promise<string | null> {
+  ): Promise<PersistedDetailFilesResult | null> {
     const fileKeys = Object.keys(detail.files)
     if (fileKeys.length === 0 && detail.assets.size === 0) return null
     const baseRel = this.detailDirRelpath(packageName, version)
     const baseAbs = this.resolveStoredPath(baseRel)
+    const createdDir = (await lstat(baseAbs).catch(() => undefined)) === undefined
+    const createdFiles: string[] = []
     await mkdir(baseAbs, { recursive: true, mode: 0o700 })
     const savedAssets: string[] = []
     for (const [assetRel, buffer] of detail.assets) {
@@ -844,26 +880,55 @@ export class PluginMarketService {
       if (safeRel === undefined || imageMimeForPath(safeRel) === undefined) continue
       const assetAbs = resolve(baseAbs, 'assets', safeRel)
       if (!isContainedPath(join(baseAbs, 'assets'), assetAbs)) continue
+      const existed = (await lstat(assetAbs).catch(() => undefined)) !== undefined
       await mkdir(dirname(assetAbs), { recursive: true, mode: 0o700 })
       const tempAsset = assetAbs + '.' + randomBytes(8).toString('hex') + '.tmp'
       await writeFile(tempAsset, buffer, { mode: 0o600 })
       await rename(tempAsset, assetAbs)
+      if (!existed) createdFiles.push(assetAbs)
       savedAssets.push(safeRel)
     }
     savedAssets.sort((a, b) => a.localeCompare(b))
+    const sanitizedFiles: Record<string, string> = {}
+    for (const [key, value] of Object.entries(detail.files)) {
+      sanitizedFiles[key] = /\.(?:md|markdown)$|(?:^|[\\/])readme$/iu.test(key)
+        ? sanitizeExternalMarkdownImages(value)
+        : value
+    }
     const doc: PackageDetailDocument = {
       packageName,
       version,
       defaultReadme: detail.defaultReadme,
-      files: detail.files,
+      files: sanitizedFiles,
       assets: savedAssets,
     }
     const detailRel = baseRel + '/detail.json'
     const detailAbs = this.resolveStoredPath(detailRel)
+    const detailExisted = (await lstat(detailAbs).catch(() => undefined)) !== undefined
     const tempJson = detailAbs + '.' + randomBytes(8).toString('hex') + '.tmp'
     await writeFile(tempJson, JSON.stringify(doc), { encoding: 'utf8', mode: 0o600 })
     await rename(tempJson, detailAbs)
-    return detailRel
+    if (!detailExisted) createdFiles.push(detailAbs)
+    return { detailRel, baseAbs, createdDir, createdFiles }
+  }
+
+  private async rollbackPersistedFiles(
+    tarballRelpath: string,
+    tarballState: 'written' | 'exists',
+    persistedDetail: PersistedDetailFilesResult | null,
+  ): Promise<void> {
+    if (tarballState === 'written') {
+      await rm(this.resolveStoredPath(tarballRelpath), { force: true }).catch(() => undefined)
+    }
+    if (persistedDetail !== null) {
+      if (persistedDetail.createdDir) {
+        await rm(persistedDetail.baseAbs, { recursive: true, force: true }).catch(() => undefined)
+      } else {
+        for (const filePath of persistedDetail.createdFiles) {
+          await rm(filePath, { force: true }).catch(() => undefined)
+        }
+      }
+    }
   }
 
   private async writeImmutableFile(sourcePath: string, relpath: string, expectedSha256: string): Promise<'written' | 'exists' | 'conflict'> {
@@ -945,20 +1010,27 @@ export class PluginMarketService {
       const depName = current.name
       if (isHostBuiltinDependency(depName)) continue
       const range = current.range.trim()
-      if (range === '' || range.startsWith('workspace:') || range.startsWith('link:') || range.startsWith('file:')) continue
+      if (range === '' || range.startsWith('workspace:')) continue
+      if (UNSUPPORTED_OFFLINE_DEP_PROTOCOL_PATTERN.test(range)) {
+        recordMissing(depName, range)
+        continue
+      }
 
       const queryKey = depName + '\0' + range
       if (visitedQueries.has(queryKey)) continue
       visitedQueries.add(queryKey)
 
+      const validRange = semver.validRange(range, { includePrerelease: true })
+      if (validRange === null) {
+        recordMissing(depName, range)
+        continue
+      }
       const available = listNpmTarballsByPackage(this.db, depName)
       if (available.length === 0) {
         recordMissing(depName, range)
         continue
       }
-      const validRange = semver.validRange(range, { includePrerelease: true })
-      if (validRange === null) continue
-      const chosen = available.find(row => semver.satisfies(row.version, validRange, { includePrerelease: true }))
+      const chosen = available.find(row => satisfiesMarketVersion(row.version, range))
       if (chosen === undefined) {
         recordMissing(depName, range)
         continue
@@ -1163,133 +1235,255 @@ export class PluginMarketService {
       template?.versionTimestamps.get(inspected.version),
       currentTime,
     )
-    const detailRel = isPlugin
+    const persistedDetail = isPlugin
       ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
       : null
+    const detailRel = persistedDetail?.detailRel ?? null
 
-    runPluginMarketTransaction(this.db, () => {
-      if (existingTarball === undefined) {
-        insertNpmTarball(this.db, {
-          packageName: inspected.name,
-          version: inspected.version,
-          role: isPlugin ? 'plugin' : 'dependency',
-          tarballFilename: filename,
-          tarballRelpath: relpath,
-          sizeBytes: inspected.compressedBytes,
-          sha256: inspected.sha256,
-          shasum: inspected.shasum,
-          integrity: inspected.integrity,
-          packageJsonRaw: inspected.packageJsonRaw,
-          publishTimestamp,
-          sourceOrigin: 'seed',
-          createdAt: currentTime,
-          updatedAt: currentTime,
-        })
-      }
+    try {
+      runPluginMarketTransaction(this.db, () => {
+        if (existingTarball === undefined) {
+          insertNpmTarball(this.db, {
+            packageName: inspected.name,
+            version: inspected.version,
+            role: isPlugin ? 'plugin' : 'dependency',
+            tarballFilename: filename,
+            tarballRelpath: relpath,
+            sizeBytes: inspected.compressedBytes,
+            sha256: inspected.sha256,
+            shasum: inspected.shasum,
+            integrity: inspected.integrity,
+            packageJsonRaw: inspected.packageJsonRaw,
+            publishTimestamp,
+            sourceOrigin: 'seed',
+            createdAt: currentTime,
+            updatedAt: currentTime,
+          })
+        }
 
-      if (!isPlugin) return
+        if (!isPlugin) return
 
-      const existingPkg = findPluginPackage(this.db, inspected.name)
-      const defaults = extractDshPluginDefaults(inspected.manifest)
-      if (existingPkg === undefined) {
-        insertPluginPackage(this.db, {
-          packageName: inspected.name,
-          titleZh: template.titleZh ?? defaults.titleZh ?? inspected.name,
-          titleEn: template.titleEn ?? defaults.titleEn ?? inspected.name,
-          descriptionZh: template.descriptionZh ?? defaults.descriptionZh,
-          descriptionEn: template.descriptionEn ?? defaults.descriptionEn,
-          category: template.category || defaults.category,
-          labelsJson: JSON.stringify(template.labels),
-          keywordsJson: JSON.stringify(template.keywords.length > 0 ? template.keywords : defaults.keywords),
-          author: template.author ?? extractAuthor(inspected.manifest['author']),
-          homepage: template.homepage ?? (typeof inspected.manifest['homepage'] === 'string' ? inspected.manifest['homepage'] : null),
-          repositoryUrl: template.repositoryUrl ?? extractRepositoryUrl(inspected.manifest['repository']),
-          icon: template.icon,
-          status: 'published',
-          recommended: template.recommended ? 1 : 0,
-          adminOverrideStatus: 0,
-          adminOverrideMeta: 0,
-          adminOverrideRecommended: 0,
-          sourceOrigin: 'seed',
-          createdAt: currentTime,
-          updatedAt: currentTime,
-        })
-      } else {
-        // Strictly honor admin_override_* flags during idempotent seed merges.
-        updatePluginPackage(this.db, inspected.name, {
-          ...(existingPkg.adminOverrideMeta === 1 ? {} : {
-            titleZh: existingPkg.titleZh ?? template.titleZh ?? defaults.titleZh ?? inspected.name,
-            titleEn: existingPkg.titleEn ?? template.titleEn ?? defaults.titleEn ?? inspected.name,
-            descriptionZh: existingPkg.descriptionZh ?? template.descriptionZh ?? defaults.descriptionZh,
-            descriptionEn: existingPkg.descriptionEn ?? template.descriptionEn ?? defaults.descriptionEn,
-            category: template.category || existingPkg.category,
+        const existingPkg = findPluginPackage(this.db, inspected.name)
+        const defaults = extractDshPluginDefaults(inspected.manifest)
+        if (existingPkg === undefined) {
+          insertPluginPackage(this.db, {
+            packageName: inspected.name,
+            titleZh: template.titleZh ?? defaults.titleZh ?? inspected.name,
+            titleEn: template.titleEn ?? defaults.titleEn ?? inspected.name,
+            descriptionZh: template.descriptionZh ?? defaults.descriptionZh,
+            descriptionEn: template.descriptionEn ?? defaults.descriptionEn,
+            category: template.category || defaults.category,
             labelsJson: JSON.stringify(template.labels),
             keywordsJson: JSON.stringify(template.keywords.length > 0 ? template.keywords : defaults.keywords),
-          }),
-          ...(existingPkg.adminOverrideRecommended === 1 ? {} : {
-            recommended: template.recommended ? 1 : existingPkg.recommended,
-          }),
-          updatedAt: currentTime,
-        })
-      }
+            author: template.author ?? extractAuthor(inspected.manifest['author']),
+            homepage: template.homepage ?? (typeof inspected.manifest['homepage'] === 'string' ? inspected.manifest['homepage'] : null),
+            repositoryUrl: template.repositoryUrl ?? extractRepositoryUrl(inspected.manifest['repository']),
+            icon: template.icon,
+            status: 'published',
+            recommended: template.recommended ? 1 : 0,
+            adminOverrideStatus: 0,
+            adminOverrideMeta: 0,
+            adminOverrideRecommended: 0,
+            sourceOrigin: 'seed',
+            createdAt: currentTime,
+            updatedAt: currentTime,
+          })
+        } else {
+        // Strictly honor admin_override_* flags during idempotent seed merges.
+          updatePluginPackage(this.db, inspected.name, {
+            ...(existingPkg.adminOverrideMeta === 1 ? {} : {
+              titleZh: existingPkg.titleZh ?? template.titleZh ?? defaults.titleZh ?? inspected.name,
+              titleEn: existingPkg.titleEn ?? template.titleEn ?? defaults.titleEn ?? inspected.name,
+              descriptionZh: existingPkg.descriptionZh ?? template.descriptionZh ?? defaults.descriptionZh,
+              descriptionEn: existingPkg.descriptionEn ?? template.descriptionEn ?? defaults.descriptionEn,
+              category: template.category || existingPkg.category,
+              labelsJson: JSON.stringify(template.labels),
+              keywordsJson: JSON.stringify(template.keywords.length > 0 ? template.keywords : defaults.keywords),
+            }),
+            ...(existingPkg.adminOverrideRecommended === 1 ? {} : {
+              recommended: template.recommended ? 1 : existingPkg.recommended,
+            }),
+            updatedAt: currentTime,
+          })
+        }
 
-      const existingVersion = findPluginVersion(this.db, inspected.name, inspected.version)
-      if (existingVersion === undefined) {
-        insertPluginVersion(this.db, {
-          packageName: inspected.name,
-          version: inspected.version,
-          tarballFilename: filename,
-          tarballRelpath: relpath,
-          sizeBytes: inspected.compressedBytes,
-          sha256: inspected.sha256,
-          shasum: inspected.shasum,
-          integrity: inspected.integrity,
-          enginesDsh: inspected.enginesDsh,
-          enginesNode: inspected.enginesNode,
-          dependenciesJson: JSON.stringify(inspected.dependencies),
-          peerDependenciesJson: JSON.stringify(inspected.peerDependencies),
-          publishTimestamp,
-          status: 'published',
-          adminOverrideStatus: 0,
-          hasDetail: detailRel === null ? 0 : 1,
-          detailRelpath: detailRel,
-          sourceOrigin: 'seed',
-          createdAt: currentTime,
-          updatedAt: currentTime,
-        })
-      } else if (existingVersion.hasDetail === 0 && detailRel !== null) {
-        updatePluginVersionDetail(this.db, inspected.name, inspected.version, detailRel, currentTime)
-      }
-    })
+        const existingVersion = findPluginVersion(this.db, inspected.name, inspected.version)
+        if (existingVersion === undefined) {
+          insertPluginVersion(this.db, {
+            packageName: inspected.name,
+            version: inspected.version,
+            tarballFilename: filename,
+            tarballRelpath: relpath,
+            sizeBytes: inspected.compressedBytes,
+            sha256: inspected.sha256,
+            shasum: inspected.shasum,
+            integrity: inspected.integrity,
+            enginesDsh: inspected.enginesDsh,
+            enginesNode: inspected.enginesNode,
+            dependenciesJson: JSON.stringify(inspected.dependencies),
+            peerDependenciesJson: JSON.stringify(inspected.peerDependencies),
+            publishTimestamp,
+            status: 'published',
+            adminOverrideStatus: 0,
+            hasDetail: detailRel === null ? 0 : 1,
+            detailRelpath: detailRel,
+            sourceOrigin: 'seed',
+            createdAt: currentTime,
+            updatedAt: currentTime,
+          })
+        } else if (existingVersion.hasDetail === 0 && detailRel !== null) {
+          updatePluginVersionDetail(this.db, inspected.name, inspected.version, detailRel, currentTime)
+        }
+      })
+    } catch (error) {
+      await this.rollbackPersistedFiles(relpath, writeState, persistedDetail)
+      throw error
+    }
 
     return isPlugin ? 'plugin' : 'dependency'
+  }
+
+  private async loadSeedManifest(seedRoot: string): Promise<Map<string, SeedManifestEntry> | 'invalid' | undefined> {
+    const manifestPath = join(seedRoot, 'SEED_MANIFEST.json')
+    const info = await lstat(manifestPath).catch(() => undefined)
+    if (info === undefined) return undefined
+    if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_SEED_MANIFEST_BYTES) {
+      this.logger?.warn?.('plugin_market.seed.manifest_invalid', { manifestPath, reason: 'invalid_file_or_size' })
+      return 'invalid'
+    }
+    try {
+      const parsed: unknown = JSON.parse(await readFile(manifestPath, 'utf8'))
+      if (!isPlainRecord(parsed) || parsed['schema'] !== 1 || !Array.isArray(parsed['files'])) {
+        this.logger?.warn?.('plugin_market.seed.manifest_invalid', { manifestPath, reason: 'schema_mismatch' })
+        return 'invalid'
+      }
+      const entries = new Map<string, SeedManifestEntry>()
+      for (const item of parsed['files']) {
+        if (!isPlainRecord(item)) continue
+        const rel = typeof item['path'] === 'string' ? item['path'].replaceAll('\\', '/') : ''
+        const sha = typeof item['sha256'] === 'string' ? item['sha256'].toLowerCase() : ''
+        const sizeBytes = item['sizeBytes']
+        if (!isSafeSeedRelativePath(rel) || !HEX_SHA256_PATTERN.test(sha)
+            || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+          this.logger?.warn?.('plugin_market.seed.manifest_entry_invalid', { manifestPath, entry: item['path'] })
+          return 'invalid'
+        }
+        entries.set(rel, { path: rel, sha256: sha, sizeBytes })
+      }
+      return entries
+    } catch (error) {
+      this.logger?.warn?.('plugin_market.seed.manifest_parse_failed', { manifestPath, error })
+      return 'invalid'
+    }
+  }
+
+  private async verifySeedFileAgainstManifest(
+    seedRoot: string,
+    filePath: string,
+    manifest: ReadonlyMap<string, SeedManifestEntry> | undefined,
+  ): Promise<boolean> {
+    if (manifest === undefined) return true
+    const rel = relative(seedRoot, filePath).replaceAll(sep, '/')
+    const entry = manifest.get(rel)
+    if (entry === undefined) {
+      this.logger?.warn?.('plugin_market.seed.unlisted_file_skipped', { filePath, rel })
+      return false
+    }
+    const actualSha = await hashFileSha256(filePath)
+    if (actualSha !== entry.sha256) {
+      this.logger?.warn?.('plugin_market.seed.manifest_sha_mismatch', {
+        filePath, rel, expectedSha256: entry.sha256, actualSha256: actualSha,
+      })
+      return false
+    }
+    return true
   }
 
   private async extractSeedBundleTarballs(bundlePath: string, extractDir: string): Promise<string[]> {
     const extracted: string[] = []
     const writeDone: Promise<void>[] = []
+    const openStreams = new Set<{ readonly pass: PassThrough; readonly outStream: ReturnType<typeof createWriteStream> }>()
     await mkdir(extractDir, { recursive: true, mode: 0o700 })
     let counter = 0
-    await streamTarEntries(bundlePath, {}, (entry) => {
-      if (entry.type !== 'file' || !entry.name.toLowerCase().endsWith('.tgz')) return
-      counter += 1
-      const outPath = join(extractDir, String(counter) + '-' + (posix.basename(entry.name) || 'pkg.tgz'))
-      const outStream = createWriteStream(outPath, { mode: 0o600 })
-      const finished = new Promise<void>((resolve, reject) => {
-        outStream.once('finish', resolve)
-        outStream.once('error', reject)
-      })
-      writeDone.push(finished)
-      let failed = false
-      outStream.on('error', () => { failed = true })
-      extracted.push(outPath)
-      return {
-        onChunk: (chunk) => { if (!failed) outStream.write(chunk) },
-        onEnd: () => { outStream.end() },
+    let activeWrites = 0
+    let concurrencyPaused = false
+    let activeControls: TarStreamControls | undefined
+    const maybeResumeConcurrency = (): void => {
+      if (concurrencyPaused && activeWrites < MAX_CONCURRENT_EXTRACT_WRITES) {
+        concurrencyPaused = false
+        activeControls?.resume()
       }
-    })
-    await Promise.all(writeDone)
-    return extracted
+    }
+    try {
+      await streamTarEntries(bundlePath, {}, (entry, controls) => {
+        if (entry.type !== 'file' || !entry.name.toLowerCase().endsWith('.tgz')) return
+        activeControls = controls
+        counter += 1
+        const outPath = join(extractDir, String(counter) + '-' + (posix.basename(entry.name) || 'pkg.tgz'))
+        const pass = new PassThrough()
+        const outStream = createWriteStream(outPath, { mode: 0o600 })
+        const handle = { pass, outStream }
+        openStreams.add(handle)
+        activeWrites += 1
+        if (activeWrites >= MAX_CONCURRENT_EXTRACT_WRITES && !concurrencyPaused) {
+          concurrencyPaused = true
+          controls.pause()
+        }
+        const finished = pipeline(pass, outStream)
+        writeDone.push(finished)
+        let failed = false
+        let paused = false
+        const releasePause = (): void => {
+          if (paused) {
+            paused = false
+            controls.resume()
+          }
+        }
+        finished
+          .catch(() => {
+            failed = true
+            releasePause()
+          })
+          .finally(() => {
+            openStreams.delete(handle)
+            activeWrites -= 1
+            releasePause()
+            maybeResumeConcurrency()
+          })
+        extracted.push(outPath)
+        return {
+          onChunk: (chunk) => {
+            if (failed) return
+            if (!pass.write(chunk) && !paused) {
+              paused = true
+              controls.pause()
+              pass.once('drain', releasePause)
+            }
+          },
+          onEnd: () => {
+            releasePause()
+            pass.end()
+          },
+        }
+      })
+      await Promise.all(writeDone)
+      return extracted
+    } catch (error) {
+      for (const { pass, outStream } of openStreams) {
+        pass.destroy()
+        outStream.destroy()
+      }
+      await Promise.allSettled(writeDone)
+      throw error
+    } finally {
+      if (openStreams.size > 0) {
+        for (const { pass, outStream } of openStreams) {
+          pass.destroy()
+          outStream.destroy()
+        }
+        await Promise.allSettled(writeDone)
+      }
+    }
   }
 
   /**
@@ -1319,7 +1513,15 @@ export class PluginMarketService {
       }
     }
 
-    await verifyNoSymlinksOrHardlinks(seedRoot)
+    const skippedHardlinks = await verifyNoSymlinksOrHardlinks(seedRoot, this.logger)
+    const manifestResult = await this.loadSeedManifest(seedRoot)
+    if (manifestResult === 'invalid') {
+      return {
+        skipped: true, reason: 'invalid_manifest',
+        pluginsImported: 0, dependenciesImported: 0, skillsImported: 0, existingSkipped: 0, failed: 0,
+      }
+    }
+    const manifest = manifestResult
     const currentTime = this.now()
     const templates = await this.loadSeedTemplates(seedRoot)
 
@@ -1333,6 +1535,7 @@ export class PluginMarketService {
     const hasUnpackedNpm = (await lstat(unpackedNpmDir).catch(() => undefined))?.isDirectory() === true
     let tempExtractDir: string | undefined
     let tarballPaths: string[] = []
+    let extractedFromBundle = false
 
     try {
       if (hasUnpackedNpm) {
@@ -1345,14 +1548,36 @@ export class PluginMarketService {
         for (const candidate of bundleCandidate) {
           const info = await lstat(candidate).catch(() => undefined)
           if (info !== undefined && info.isFile()) {
+            if (skippedHardlinks.has(candidate)) {
+              failed += 1
+              break
+            }
+            if (!(await this.verifySeedFileAgainstManifest(seedRoot, candidate, manifest))) {
+              failed += 1
+              break
+            }
             tempExtractDir = join(this.rootDir, '.tmp', 'seed-extract-' + randomBytes(8).toString('hex'))
-            tarballPaths = await this.extractSeedBundleTarballs(candidate, tempExtractDir)
+            try {
+              tarballPaths = await this.extractSeedBundleTarballs(candidate, tempExtractDir)
+              extractedFromBundle = true
+            } catch (error) {
+              failed += 1
+              this.logger?.warn?.('plugin_market.seed.bundle_extract_failed', { bundlePath: candidate, error })
+            }
             break
           }
         }
       }
 
       for (const tarballPath of tarballPaths) {
+        if (skippedHardlinks.has(tarballPath)) {
+          failed += 1
+          continue
+        }
+        if (!extractedFromBundle && !(await this.verifySeedFileAgainstManifest(seedRoot, tarballPath, manifest))) {
+          failed += 1
+          continue
+        }
         try {
           const outcome = await this.ingestSeedTarball(tarballPath, templates.plugins, currentTime)
           if (outcome === 'plugin') pluginsImported += 1
@@ -1381,6 +1606,14 @@ export class PluginMarketService {
       for (const filePath of files) {
         if (seenSkillFiles.has(filePath)) continue
         seenSkillFiles.add(filePath)
+        if (skippedHardlinks.has(filePath)) {
+          failed += 1
+          continue
+        }
+        if (!(await this.verifySeedFileAgainstManifest(seedRoot, filePath, manifest))) {
+          failed += 1
+          continue
+        }
         try {
           const inspected = await inspectSkillArchiveFile(filePath)
           const meta = skillTemplateBySha.get(inspected.sha256)
@@ -1472,10 +1705,14 @@ export class PluginMarketService {
   }
 
   private isExposedNpmTarball(row: PluginMarketNpmTarballRow): boolean {
-    if (row.role !== 'plugin') return true
     const pkg = findPluginPackage(this.db, row.packageName)
-    const ver = findPluginVersion(this.db, row.packageName, row.version)
-    return pkg !== undefined && ver !== undefined && pkg.status === 'published' && ver.status === 'published'
+    if (pkg !== undefined) {
+      if (pkg.status !== 'published') return false
+      const ver = findPluginVersion(this.db, row.packageName, row.version)
+      if (ver !== undefined && ver.status !== 'published') return false
+      return row.role === 'plugin' ? ver !== undefined : true
+    }
+    return row.role !== 'plugin'
   }
 
   /**
@@ -1489,7 +1726,7 @@ export class PluginMarketService {
     if (!isValidNpmPackageName(packageName)) return undefined
     const rows = listNpmTarballsByPackage(this.db, packageName).filter(row => this.isExposedNpmTarball(row))
     if (rows.length === 0) return undefined
-    const origin = normalizeOrigin(requestOrigin ?? this.configuredPublicOrigin ?? 'http://127.0.0.1')
+    const origin = normalizeOrigin(this.configuredPublicOrigin ?? requestOrigin ?? 'http://127.0.0.1')
     const encodedPkg = encodeNpmPackageUrlSegment(packageName)
     const versions: Record<string, Record<string, unknown>> = {}
     const time: Record<string, string> = {}
@@ -1561,7 +1798,7 @@ export class PluginMarketService {
    * @returns Validated JSON bytes and strong SHA-256 ETag.
    */
   buildMarketIndex(requestOrigin?: string): CachedJsonPayload {
-    const origin = normalizeOrigin(requestOrigin ?? this.configuredPublicOrigin ?? 'http://127.0.0.1')
+    const origin = normalizeOrigin(this.configuredPublicOrigin ?? requestOrigin ?? 'http://127.0.0.1')
     const indexUrl = origin + '/plugin-market/index.json'
     const registryUrl = origin + '/npm/'
     const entries = listPluginPackagesWithVersions(this.db, { status: 'published' }, true)
@@ -1677,7 +1914,7 @@ export class PluginMarketService {
    * @returns Serialized JSON payload and strong SHA-256 ETag.
    */
   buildSkillsCatalog(requestOrigin?: string): CachedJsonPayload {
-    const origin = normalizeOrigin(requestOrigin ?? this.configuredPublicOrigin ?? 'http://127.0.0.1')
+    const origin = normalizeOrigin(this.configuredPublicOrigin ?? requestOrigin ?? 'http://127.0.0.1')
     const skills = listPluginSkills(this.db, { status: 'published' })
     const items: PublicSkillManifestItem[] = skills.map(skill => ({
       name: skill.skillName,
@@ -1746,7 +1983,31 @@ export class PluginMarketService {
     const info = await lstat(filePath).catch(() => undefined)
     if (info === undefined || info.isSymbolicLink() || !info.isFile()) return undefined
     if (info.size > MAX_DETAIL_JSON_BYTES) return undefined
-    const body = await readFile(filePath)
+    const rawBody = await readFile(filePath)
+    let body: Buffer = rawBody
+    try {
+      const parsed: unknown = JSON.parse(rawBody.toString('utf8'))
+      if (isPlainRecord(parsed) && isPlainRecord(parsed['files'])) {
+        let changed = false
+        const sanitizedFiles: Record<string, unknown> = {}
+        for (const [key, value] of Object.entries(parsed['files'])) {
+          if (typeof value === 'string' && /\.(?:md|markdown)$|(?:^|[\\/])readme$/iu.test(key)) {
+            const nextValue = sanitizeExternalMarkdownImages(value)
+            if (nextValue !== value) changed = true
+            sanitizedFiles[key] = nextValue
+          } else {
+            sanitizedFiles[key] = value
+          }
+        }
+        if (changed) {
+          body = Buffer.from(JSON.stringify({ ...parsed, files: sanitizedFiles }), 'utf8')
+        }
+      }
+    } catch (error) {
+      this.logger?.warn?.('plugin_market.detail.sanitize_failed', { packageName, version, filePath, error })
+      const emptyDoc: PackageDetailDocument = { packageName, version, defaultReadme: null, files: {}, assets: [] }
+      body = Buffer.from(JSON.stringify(emptyDoc), 'utf8')
+    }
     return { body, etag: '"' + sha256Hex(body) + '"' }
   }
 
@@ -2258,9 +2519,10 @@ export class PluginMarketService {
     if (moveState === 'conflict') return fail('plugin_version_conflict')
 
     const currentTime = this.now()
-    const detailRel = isPlugin
+    const persistedDetail = isPlugin
       ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
       : null
+    const detailRel = persistedDetail?.detailRel ?? null
     const defaults = extractDshPluginDefaults(inspected.manifest)
     const publishNow = input['publishNow'] === undefined ? true : input['publishNow'] === true
     const status: PluginMarketStatus = publishNow ? 'published' : 'unpublished'
@@ -2276,117 +2538,122 @@ export class PluginMarketService {
       .filter(label => recommended || label !== 'recommended')
     if (recommended && !labels.includes('recommended')) labels.push('recommended')
 
-    runPluginMarketTransaction(this.db, () => {
-      if (existingTarball === undefined) {
-        insertNpmTarball(this.db, {
-          packageName: inspected.name,
-          version: inspected.version,
-          role: isPlugin ? 'plugin' : 'dependency',
-          tarballFilename: filename,
-          tarballRelpath: relpath,
-          sizeBytes: inspected.compressedBytes,
-          sha256: inspected.sha256,
-          shasum: inspected.shasum,
-          integrity: inspected.integrity,
-          packageJsonRaw: inspected.packageJsonRaw,
-          publishTimestamp: currentTime,
-          sourceOrigin: 'upload',
-          createdAt: currentTime,
-          updatedAt: currentTime,
-        })
-      } else if (isPlugin && existingTarball.role !== 'plugin') {
-        updateNpmTarballRole(this.db, inspected.name, inspected.version, 'plugin', currentTime)
-      }
-
-      if (isPlugin) {
-        const existingPkg = findPluginPackage(this.db, inspected.name)
-        if (existingPkg === undefined) {
-          insertPluginPackage(this.db, {
-            packageName: inspected.name,
-            titleZh,
-            titleEn,
-            descriptionZh,
-            descriptionEn,
-            category,
-            labelsJson: JSON.stringify(labels),
-            keywordsJson: JSON.stringify(defaults.keywords),
-            author: extractAuthor(inspected.manifest['author']),
-            homepage: typeof inspected.manifest['homepage'] === 'string' ? inspected.manifest['homepage'] : null,
-            repositoryUrl: extractRepositoryUrl(inspected.manifest['repository']),
-            icon: null,
-            status,
-            recommended: recommended ? 1 : 0,
-            adminOverrideStatus: 1,
-            adminOverrideMeta: 1,
-            adminOverrideRecommended: recommended ? 1 : 0,
-            sourceOrigin: 'upload',
-            createdAt: currentTime,
-            updatedAt: currentTime,
-          })
-        } else {
-          const hasExplicitMeta = Object.hasOwn(input, 'titleZh') || Object.hasOwn(input, 'titleEn')
-            || Object.hasOwn(input, 'descriptionZh') || Object.hasOwn(input, 'descriptionEn')
-            || Object.hasOwn(input, 'category') || Object.hasOwn(input, 'labels')
-          const baseLabels = hasExplicitMeta ? labels : parseJsonStringArray(existingPkg.labelsJson)
-          const effectiveRecommended = hasExplicitRecommended ? recommended : existingPkg.recommended === 1
-          const nextLabels = [...new Set(baseLabels.filter(label => effectiveRecommended || label !== 'recommended'))]
-          if (effectiveRecommended && !nextLabels.includes('recommended')) nextLabels.push('recommended')
-          updatePluginPackage(this.db, inspected.name, {
-            ...(hasExplicitMeta ? {
-              titleZh,
-              titleEn,
-              descriptionZh,
-              descriptionEn,
-              category,
-              adminOverrideMeta: 1,
-            } : {}),
-            ...(hasExplicitMeta || hasExplicitRecommended ? {
-              labelsJson: JSON.stringify(nextLabels),
-            } : {}),
-            ...(hasExplicitRecommended ? {
-              recommended: recommended ? 1 : 0,
-              adminOverrideRecommended: 1,
-            } : {}),
-            ...(publishNow && existingPkg.status !== 'published' ? {
-              status: 'published',
-              adminOverrideStatus: 1,
-            } : {}),
-            updatedAt: currentTime,
-          })
-        }
-
-        const existingVersion = findPluginVersion(this.db, inspected.name, inspected.version)
-        if (existingVersion === undefined) {
-          insertPluginVersion(this.db, {
+    try {
+      runPluginMarketTransaction(this.db, () => {
+        if (existingTarball === undefined) {
+          insertNpmTarball(this.db, {
             packageName: inspected.name,
             version: inspected.version,
+            role: isPlugin ? 'plugin' : 'dependency',
             tarballFilename: filename,
             tarballRelpath: relpath,
             sizeBytes: inspected.compressedBytes,
             sha256: inspected.sha256,
             shasum: inspected.shasum,
             integrity: inspected.integrity,
-            enginesDsh: inspected.enginesDsh,
-            enginesNode: inspected.enginesNode,
-            dependenciesJson: JSON.stringify(inspected.dependencies),
-            peerDependenciesJson: JSON.stringify(inspected.peerDependencies),
+            packageJsonRaw: inspected.packageJsonRaw,
             publishTimestamp: currentTime,
-            status,
-            adminOverrideStatus: 1,
-            hasDetail: detailRel === null ? 0 : 1,
-            detailRelpath: detailRel,
             sourceOrigin: 'upload',
             createdAt: currentTime,
             updatedAt: currentTime,
           })
-        } else if (existingVersion.sha256 === inspected.sha256) {
-          updatePluginVersionStatus(this.db, inspected.name, inspected.version, status, 1, currentTime)
-          if (detailRel !== null) updatePluginVersionDetail(this.db, inspected.name, inspected.version, detailRel, currentTime)
+        } else if (isPlugin && existingTarball.role !== 'plugin') {
+          updateNpmTarballRole(this.db, inspected.name, inspected.version, 'plugin', currentTime)
         }
-      }
 
-      deletePluginUpload(this.db, upload.uploadId)
-    })
+        if (isPlugin) {
+          const existingPkg = findPluginPackage(this.db, inspected.name)
+          if (existingPkg === undefined) {
+            insertPluginPackage(this.db, {
+              packageName: inspected.name,
+              titleZh,
+              titleEn,
+              descriptionZh,
+              descriptionEn,
+              category,
+              labelsJson: JSON.stringify(labels),
+              keywordsJson: JSON.stringify(defaults.keywords),
+              author: extractAuthor(inspected.manifest['author']),
+              homepage: typeof inspected.manifest['homepage'] === 'string' ? inspected.manifest['homepage'] : null,
+              repositoryUrl: extractRepositoryUrl(inspected.manifest['repository']),
+              icon: null,
+              status,
+              recommended: recommended ? 1 : 0,
+              adminOverrideStatus: 1,
+              adminOverrideMeta: 1,
+              adminOverrideRecommended: recommended ? 1 : 0,
+              sourceOrigin: 'upload',
+              createdAt: currentTime,
+              updatedAt: currentTime,
+            })
+          } else {
+            const hasExplicitMeta = Object.hasOwn(input, 'titleZh') || Object.hasOwn(input, 'titleEn')
+            || Object.hasOwn(input, 'descriptionZh') || Object.hasOwn(input, 'descriptionEn')
+            || Object.hasOwn(input, 'category') || Object.hasOwn(input, 'labels')
+            const baseLabels = hasExplicitMeta ? labels : parseJsonStringArray(existingPkg.labelsJson)
+            const effectiveRecommended = hasExplicitRecommended ? recommended : existingPkg.recommended === 1
+            const nextLabels = [...new Set(baseLabels.filter(label => effectiveRecommended || label !== 'recommended'))]
+            if (effectiveRecommended && !nextLabels.includes('recommended')) nextLabels.push('recommended')
+            updatePluginPackage(this.db, inspected.name, {
+              ...(hasExplicitMeta ? {
+                titleZh,
+                titleEn,
+                descriptionZh,
+                descriptionEn,
+                category,
+                adminOverrideMeta: 1,
+              } : {}),
+              ...(hasExplicitMeta || hasExplicitRecommended ? {
+                labelsJson: JSON.stringify(nextLabels),
+              } : {}),
+              ...(hasExplicitRecommended ? {
+                recommended: recommended ? 1 : 0,
+                adminOverrideRecommended: 1,
+              } : {}),
+              ...(publishNow && existingPkg.status !== 'published' ? {
+                status: 'published',
+                adminOverrideStatus: 1,
+              } : {}),
+              updatedAt: currentTime,
+            })
+          }
+
+          const existingVersion = findPluginVersion(this.db, inspected.name, inspected.version)
+          if (existingVersion === undefined) {
+            insertPluginVersion(this.db, {
+              packageName: inspected.name,
+              version: inspected.version,
+              tarballFilename: filename,
+              tarballRelpath: relpath,
+              sizeBytes: inspected.compressedBytes,
+              sha256: inspected.sha256,
+              shasum: inspected.shasum,
+              integrity: inspected.integrity,
+              enginesDsh: inspected.enginesDsh,
+              enginesNode: inspected.enginesNode,
+              dependenciesJson: JSON.stringify(inspected.dependencies),
+              peerDependenciesJson: JSON.stringify(inspected.peerDependencies),
+              publishTimestamp: currentTime,
+              status,
+              adminOverrideStatus: 1,
+              hasDetail: detailRel === null ? 0 : 1,
+              detailRelpath: detailRel,
+              sourceOrigin: 'upload',
+              createdAt: currentTime,
+              updatedAt: currentTime,
+            })
+          } else if (existingVersion.sha256 === inspected.sha256) {
+            updatePluginVersionStatus(this.db, inspected.name, inspected.version, status, 1, currentTime)
+            if (detailRel !== null) updatePluginVersionDetail(this.db, inspected.name, inspected.version, detailRel, currentTime)
+          }
+        }
+
+        deletePluginUpload(this.db, upload.uploadId)
+      })
+    } catch (error) {
+      await this.rollbackPersistedFiles(relpath, moveState, persistedDetail)
+      throw error
+    }
 
     return ok({
       mode: 'commit',
@@ -2433,57 +2700,62 @@ export class PluginMarketService {
       : inspected.prerequisites
     const recommended = input['recommended'] === true
 
-    runPluginMarketTransaction(this.db, () => {
-      const existing = findPluginSkill(this.db, inspected.skillName)
-      if (existing === undefined) {
-        insertPluginSkill(this.db, {
-          skillName: inspected.skillName,
-          version: inspected.version,
-          titleZh,
-          titleEn,
-          descriptionZh,
-          descriptionEn,
-          category,
-          tagsJson: JSON.stringify(tags),
-          architecturesJson: JSON.stringify(architectures),
-          runtimeCondition,
-          prerequisites,
-          tarballSha256: inspected.sha256,
-          tarballRelpath: relpath,
-          sizeBytes: inspected.compressedBytes,
-          status,
-          recommended: recommended ? 1 : 0,
-          adminOverrideStatus: 1,
-          adminOverrideMeta: 1,
-          adminOverrideRecommended: recommended ? 1 : 0,
-          sourceOrigin: 'upload',
-          createdAt: currentTime,
-          updatedAt: currentTime,
-        })
-      } else {
-        updatePluginSkillArchive(
-          this.db, inspected.skillName, inspected.version, inspected.sha256, relpath, inspected.compressedBytes, currentTime, 'upload',
-        )
-        updatePluginSkill(this.db, inspected.skillName, {
-          titleZh,
-          titleEn,
-          descriptionZh,
-          descriptionEn,
-          category,
-          tagsJson: JSON.stringify(tags),
-          architecturesJson: JSON.stringify(architectures),
-          runtimeCondition,
-          prerequisites,
-          status,
-          recommended: recommended ? 1 : 0,
-          adminOverrideStatus: 1,
-          adminOverrideMeta: 1,
-          adminOverrideRecommended: recommended ? 1 : 0,
-          updatedAt: currentTime,
-        })
-      }
-      deletePluginUpload(this.db, upload.uploadId)
-    })
+    try {
+      runPluginMarketTransaction(this.db, () => {
+        const existing = findPluginSkill(this.db, inspected.skillName)
+        if (existing === undefined) {
+          insertPluginSkill(this.db, {
+            skillName: inspected.skillName,
+            version: inspected.version,
+            titleZh,
+            titleEn,
+            descriptionZh,
+            descriptionEn,
+            category,
+            tagsJson: JSON.stringify(tags),
+            architecturesJson: JSON.stringify(architectures),
+            runtimeCondition,
+            prerequisites,
+            tarballSha256: inspected.sha256,
+            tarballRelpath: relpath,
+            sizeBytes: inspected.compressedBytes,
+            status,
+            recommended: recommended ? 1 : 0,
+            adminOverrideStatus: 1,
+            adminOverrideMeta: 1,
+            adminOverrideRecommended: recommended ? 1 : 0,
+            sourceOrigin: 'upload',
+            createdAt: currentTime,
+            updatedAt: currentTime,
+          })
+        } else {
+          updatePluginSkillArchive(
+            this.db, inspected.skillName, inspected.version, inspected.sha256, relpath, inspected.compressedBytes, currentTime, 'upload',
+          )
+          updatePluginSkill(this.db, inspected.skillName, {
+            titleZh,
+            titleEn,
+            descriptionZh,
+            descriptionEn,
+            category,
+            tagsJson: JSON.stringify(tags),
+            architecturesJson: JSON.stringify(architectures),
+            runtimeCondition,
+            prerequisites,
+            status,
+            recommended: recommended ? 1 : 0,
+            adminOverrideStatus: 1,
+            adminOverrideMeta: 1,
+            adminOverrideRecommended: recommended ? 1 : 0,
+            updatedAt: currentTime,
+          })
+        }
+        deletePluginUpload(this.db, upload.uploadId)
+      })
+    } catch (error) {
+      await this.rollbackPersistedFiles(relpath, moveState, null)
+      throw error
+    }
 
     return ok({
       mode: 'commit',

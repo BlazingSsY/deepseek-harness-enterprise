@@ -71,17 +71,19 @@ export interface DetailDocumentLabels {
  * document once found, or the owner's failure message with a retry. Nothing renders for `none`. A document taller than
  * the section's height limit scrolls inside it, and the scroll region, named by `labels.title`, takes keyboard focus.
  * Raw HTML is omitted, relative links stay text, and only images the owner's `images` resolver accepts, or absolute
- * HTTP(S) images, load.
+ * HTTP(S) images (unless `blockExternalImages` is true), load.
  * @param props.state - the read to show.
  * @param props.labels - localized region name, placeholder name, retry text, and Markdown chrome; keep `markdown` reference-stable.
  * @param props.images - resolves the document's relative image destinations to displayable URLs.
+ * @param props.blockExternalImages - when true, blocks cross-origin `http(s)`, protocol-relative `//`, and backslash-protocol image loads.
  * @param props.onRetry - reads the document again after a failure.
  * @returns the section, or null.
  */
-export function DetailDocument({ state, labels, images, onRetry }: {
+export function DetailDocument({ state, labels, images, blockExternalImages = false, onRetry }: {
   readonly state: DetailDocumentState
   readonly labels: DetailDocumentLabels
   readonly images?: MarkdownPathImages | undefined
+  readonly blockExternalImages?: boolean
   readonly onRetry: () => void
 }): ReactNode {
   if (state.status === 'none') return null
@@ -90,7 +92,8 @@ export function DetailDocument({ state, labels, images, onRetry }: {
     case 'found':
       body = (
         <div className={css.document} role="region" aria-label={labels.title} tabIndex={0}>
-          <MarkdownText text={state.markdown} labels={labels.markdown} pathImages={images} omitHtml />
+          <MarkdownText text={state.markdown} labels={labels.markdown} pathImages={images} omitHtml
+            blockExternalImages={blockExternalImages} />
         </div>
       )
       break

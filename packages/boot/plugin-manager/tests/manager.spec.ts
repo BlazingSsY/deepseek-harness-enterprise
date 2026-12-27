@@ -1256,7 +1256,7 @@ it('removes a package with the registry it was installed from, so pnpm verifies 
   onTestFinished(() => { pnpm.mockRestore() })
   expect(await manager.installBundle('mirrored', { enabled: false, registry: corp })).toMatchObject({ application: 'applied' })
   expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'applied' })
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`])
+  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`, `--config.@deepseek-ai:registry=${corp}`, operations.IGNORE_SCRIPTS_CONFIG_ARG])
   // A failed installation records no registry, and a failed removal keeps the recorded one for the retry.
   pnpm.mockResolvedValueOnce({ exitCode: 1, output: 'failed', truncated: false, logPath: join(dir, 'pnpm.log') })
   expect(await manager.installBundle('failing', { enabled: false, registry: corp })).toMatchObject({ application: 'failed' })
@@ -1264,13 +1264,13 @@ it('removes a package with the registry it was installed from, so pnpm verifies 
   pnpm.mockResolvedValueOnce({ exitCode: 1, output: 'remove failed', truncated: false, logPath: join(dir, 'pnpm.log') })
   expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'failed' })
   expect(await manager.removeBundle('mirrored')).toMatchObject({ application: 'applied' })
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`])
+  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', `--config.registry=${corp}`, `--config.@deepseek-ai:registry=${corp}`, operations.IGNORE_SCRIPTS_CONFIG_ARG])
   // A package this manager did not install is removed with the registry an installation asks first.
   bundle('mirrored', [])
   const manifest = readProfileManifest('test', dir)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...manifest, dependencies: { ...manifest.dependencies, mirrored: '1.0.0' } }))
   await manager.removeBundle('mirrored')
-  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored'])
+  expect(pnpm.mock.calls.at(-1)?.[1]).toEqual(['remove', 'mirrored', operations.IGNORE_SCRIPTS_CONFIG_ARG])
 })
 
 it('streams pnpm output, reports the installation phases, and names the installed bundle', async () => {
@@ -1306,7 +1306,7 @@ it('streams pnpm output, reports the installation phases, and names the installe
   expect(changes).toEqual([{ reason: 'install' }])
   // A run without a request id streams too, unidentified.
   await manager.removeBundle('streamed')
-  expect(chunks.at(-1)).toMatchObject({ argv: ['pnpm', 'remove', 'streamed'], stream: 'stdout', exitCode: 0 })
+  expect(chunks.at(-1)).toMatchObject({ argv: ['pnpm', 'remove', 'streamed', operations.IGNORE_SCRIPTS_CONFIG_ARG], stream: 'stdout', exitCode: 0 })
   expect(chunks.at(-1)).not.toHaveProperty('requestId')
   expect(changes).toEqual([{ reason: 'install' }, { reason: 'remove' }])
 })
@@ -1697,7 +1697,7 @@ it('installs from the next registry after one is unreachable, restoring the file
   const result = await manager.installBundle('fallen', { enabled: false, requestId })
   expect(result).toMatchObject({ application: 'applied', bundle: 'fallen', registries: [null, MIRROR], packageResult: { exitCode: 0 } })
   expect(result.failedAt).toBeUndefined()
-  expect(install.mock.calls.map(call => call[1])).toEqual([['add', 'fallen', operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'fallen', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
+  expect(install.mock.calls.map(call => call[1])).toEqual([['add', 'fallen', operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'fallen', `--registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(phases).toEqual([
     { requestId, phase: 'installing', attempt: { registry: null, index: 1, total: 2 } },
     { requestId, phase: 'installing', attempt: { registry: MIRROR, index: 2, total: 2 } },
@@ -1705,7 +1705,7 @@ it('installs from the next registry after one is unreachable, restoring the file
   ])
   // Each attempt streams as its own run, the command line naming the registry it asked.
   expect(new Set(chunks.map(chunk => chunk.jobId)).size).toBe(2)
-  expect(chunks.at(-1)).toMatchObject({ requestId, argv: ['pnpm', 'add', 'fallen', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], exitCode: 0 })
+  expect(chunks.at(-1)).toMatchObject({ requestId, argv: ['pnpm', 'add', 'fallen', `--registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], exitCode: 0 })
 })
 
 it('does not ask the next registry after the manager terminated a silent run', async () => {
@@ -1765,7 +1765,7 @@ it('stops at a failure no registry changes, at a host the spec itself is fetched
     application: 'failed', registries: ['https://npm.corp.example/'], failedAt: 'registry', packageResult: { kind: 'network' },
   })
   expect(install).toHaveBeenCalledTimes(3)
-  expect(install).toHaveBeenLastCalledWith(expect.anything(), ['add', 'dsh-x', '--registry=https://npm.corp.example/', operations.STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
+  expect(install).toHaveBeenLastCalledWith(expect.anything(), ['add', 'dsh-x', '--registry=https://npm.corp.example/', '--config.@deepseek-ai:registry=https://npm.corp.example/', operations.STRICT_PEER_DEPENDENCIES_ARG], expect.anything())
   // Every configured registry unreachable: the failure is the last attempt's, and all of them are named.
   install.mockResolvedValue(failing('ERR_PNPM_META_FETCH_FAIL  GET https://registry/dsh-x: ETIMEDOUT'))
   expect(await manager.installBundle('dsh-x')).toMatchObject({ application: 'failed', registries: [null, MIRROR], failedAt: 'registry', packageResult: { kind: 'network' } })
@@ -2200,7 +2200,7 @@ it('updates a registry bundle by removing it and installing the exact newer vers
   expect(updated).toMatchObject({ from: '1.0.0', to: '1.2.0', step: 'install', result: { application: 'applied', version: '1.2.0', enabled: true } })
   expect(updated.restore).toBeUndefined()
   expect(steps).toEqual(['checking', 'removing', 'installing'])
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra', operations.IGNORE_SCRIPTS_CONFIG_ARG], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   // The run itself is undone unless it installs this package at this version.
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.2.0' } })
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.2.0')
@@ -2222,8 +2222,8 @@ it('installs the removed version again when the target fails to install', async 
   expect(pnpm.mock.calls.map(call => call[1])).toEqual([
     // The update starts at the registry the package came from; a 404 there may be a mirror not yet synced, so pnpm's
     // own registry is asked too before the installation gives up.
-    ['remove', 'extra', `--config.registry=${MIRROR}`], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'extra@1.2.0', '--save-exact', operations.STRICT_PEER_DEPENDENCIES_ARG],
-    ['add', 'extra@1.1.0', '--save-exact', `--registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG],
+    ['remove', 'extra', `--config.registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.IGNORE_SCRIPTS_CONFIG_ARG], ['add', 'extra@1.2.0', '--save-exact', `--registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', 'extra@1.2.0', '--save-exact', operations.STRICT_PEER_DEPENDENCIES_ARG],
+    ['add', 'extra@1.1.0', '--save-exact', `--registry=${MIRROR}`, `--config.@deepseek-ai:registry=${MIRROR}`, operations.STRICT_PEER_DEPENDENCIES_ARG],
   ])
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.1.0')
 })
@@ -2459,7 +2459,7 @@ it('updates a Git copy by removing it and installing the expected package from a
   expect(updated.restore).toBeUndefined()
   expect(steps).toEqual(['checking', 'removing', 'installing'])
   // The Git target names its own commit, so nothing is viewed on a registry and the save is not exact.
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra', operations.IGNORE_SCRIPTS_CONFIG_ARG], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.1.0' } })
   expect(view).not.toHaveBeenCalled()
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe(GIT_B)
@@ -2481,7 +2481,7 @@ it.each([
       packageResult: { unmet: 'unexpected-package', output: expect.stringContaining(`${installed.name}@${installed.version} is installed`) as string },
     },
   })
-  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra'], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', GIT_A, operations.STRICT_PEER_DEPENDENCIES_ARG]])
+  expect(pnpm.mock.calls.map(call => call[1])).toEqual([['remove', 'extra', operations.IGNORE_SCRIPTS_CONFIG_ARG], ['add', GIT_B, operations.STRICT_PEER_DEPENDENCIES_ARG], ['add', GIT_A, operations.STRICT_PEER_DEPENDENCIES_ARG]])
   expect(readProfileManifest('test', dir).dependencies).toEqual({ extra: GIT_A })
 })
 

@@ -100,17 +100,31 @@ export const PANEL_ID = 'plugins' as MainPanelId
 /** Services required by the sidebar registration, the Remote methods, and access; the inventory says whether the Host manages a profile. */
 export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager', 'remote.pluginInventory', 'remote.pluginRegistryProbe', 'configForms', 'layout', 'remoteAccess', 'modules']
 
+/** Optional browser-side runtime configuration matching `ui-plugin-manager` Host config. */
+export interface PluginManagerClientConfig {
+  /** When `false`, disables public CDN probing and blocks external detail images immediately on load. */
+  readonly registryProbeEnabled?: boolean | { readonly get: () => boolean }
+}
+
 /**
  * Contribute the Plugins entry to the sidebar with the management page it
  * opens, and keep it current on the Host's change events, while the current
  * Peer may list the installed bundles.
  * @param ctx - the browser plugin context.
+ * @param config - optional runtime configuration.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: ClientContext, config?: PluginManagerClientConfig): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-plugin-manager: dictionaries')
   const t = ctx.locale.bind(NS)
   installPluginReference(ctx, t)
-  const controller = new PluginManagerController(ctx)
+  const probeSetting = config?.registryProbeEnabled
+  const registryProbeEnabled = typeof probeSetting === 'boolean'
+    ? probeSetting
+    : probeSetting?.get()
+  const controller = new PluginManagerController(
+    ctx,
+    registryProbeEnabled === undefined ? undefined : { registryProbeEnabled },
+  )
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-manager: controller')
   const updateChecker = new PluginUpdateChecker(ctx, { onBatchComplete: () => controller.load() })
   controller.setExternalBusyGuard(() => updateChecker.getSnapshot().batch.running)

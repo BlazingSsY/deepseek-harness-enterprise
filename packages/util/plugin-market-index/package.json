@@ -22,6 +22,10 @@
       "types": "./lib/types/source.d.ts",
       "default": "./lib/types/source.js"
     },
+    "./versions": {
+      "types": "./lib/types/versions.d.ts",
+      "default": "./lib/types/versions.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
@@ -36,6 +40,9 @@
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh-package-manifest": "workspace:*",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "semver": "^7.8.5"
   },
   "peerDependencies": {
@@ -43,6 +50,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "workspace:~",
+    "@types/mdast": "^4.0.4",
     "@types/semver": "^7.8.0"
   }
 }

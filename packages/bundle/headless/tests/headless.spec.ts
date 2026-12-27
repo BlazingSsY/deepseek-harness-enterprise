@@ -69,6 +69,8 @@ interface BenchOptions {
   startupPermissionMode?: string
   approvalPolicy?: ApprovalPolicy
   startupApprovalPolicy?: ApprovalPolicy
+  /** Optional system policy injected into the runner context for defense-in-depth checks. */
+  systemPolicy?: { allowedPermissionPresets?: readonly string[]; lockedApprovalPolicy?: ApprovalPolicy }
   additionalWritableRoots?: string[]
   observe?: () => Promise<ObservationStub>
   /** Leave the query service unmounted to exercise the fail-loud path. */
@@ -247,6 +249,9 @@ async function bench(script: Script, options: BenchOptions = {}): Promise<{
   }
   if (options.omitPersistence !== true) {
     ctx.provide('sessionPersistence', {} as never)
+  }
+  if (options.systemPolicy !== undefined) {
+    ctx.provide('systemPolicy', options.systemPolicy as never)
   }
   return {
     ctx,
@@ -1363,5 +1368,68 @@ describe('headless runner', () => {
     expect(new Config({})).toEqual({})
     expect(new Config({ task: 'x', sessionId: 'session-x', json: true }))
       .toEqual({ task: 'x', sessionId: 'session-x', json: true })
+  })
+
+  it('rejects disallowed permissionMode directly in run() and emits permission.preset.rejected warn', async () => {
+    const test = await bench({ afterPrompt() { throw new Error('must not run') } }, {
+      permissionMode: 'danger-full-access',
+      systemPolicy: { allowedPermissionPresets: ['read-only', 'workspace-write'] },
+      useStdin: true,
+      readStdin() { throw new Error('must not read stdin') },
+    })
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    try {
+      const result = await test.run()
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('headless --permission-mode "danger-full-access" is disallowed by system policy')
+      expect(result.err).toContain('read-only, workspace-write')
+      expect(warn).toHaveBeenCalledWith(
+        'permission.preset.rejected preset="danger-full-access" source=cli reason="disallowed by system policy"',
+      )
+      expect(test.ctx.sessions.list()).toEqual([])
+    } finally {
+      warn.mockRestore()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('emits permission.preset.rejected warn when permissions.resolve() fails in run()', async () => {
+    const test = await bench({ afterPrompt() { throw new Error('must not run') } }, {
+      permissionMode: 'workspace-write',
+      systemPolicy: { allowedPermissionPresets: ['workspace-write'] },
+      useStdin: true,
+      readStdin() { throw new Error('must not read stdin') },
+    })
+    test.ctx.provide('permissionPresets', { resolve() { throw new Error('preset missing') } } as never)
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    try {
+      const result = await test.run()
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('preset missing')
+      expect(warn).toHaveBeenCalledWith(
+        'permission.preset.rejected preset="workspace-write" source=cli reason="preset missing"',
+      )
+    } finally {
+      warn.mockRestore()
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects approvalPolicy conflicting with lockedApprovalPolicy directly in run()', async () => {
+    const test = await bench({ afterPrompt() { throw new Error('must not run') } }, {
+      approvalPolicy: 'never',
+      systemPolicy: { lockedApprovalPolicy: 'ask' },
+      useStdin: true,
+      readStdin() { throw new Error('must not read stdin') },
+    })
+    try {
+      const result = await test.run()
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('headless --approval-policy "never" is disallowed by system policy')
+      expect(result.err).toContain('locked: "ask"')
+      expect(test.ctx.sessions.list()).toEqual([])
+    } finally {
+      await test.ctx.fiber.dispose()
+    }
   })
 })

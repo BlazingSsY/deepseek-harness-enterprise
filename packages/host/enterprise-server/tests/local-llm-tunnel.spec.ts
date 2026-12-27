@@ -719,7 +719,7 @@ describe('local model tunnel (way B)', () => {
     // Logout revokes the child's one-time bridge token.
     const logoutRes = await fetch(fixture.origin + '/app/session', {
       method: 'DELETE',
-      headers: { cookie: logoutUser.cookiePair },
+      headers: { cookie: logoutUser.cookiePair, origin: fixture.origin },
     })
     expect(logoutRes.status).toBe(200)
     const revoked = await postBridge(logoutUser.bridgeUrl, logoutUser.bridgeToken, bridgePayload(targetUrl))

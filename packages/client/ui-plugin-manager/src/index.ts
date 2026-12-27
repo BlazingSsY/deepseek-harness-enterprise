@@ -1,6 +1,6 @@
 /** Host registry-response probing for the plugin installation dialog. */
 
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -14,17 +14,27 @@ declare module '@deepseek-ai/cordis' {
 /** Registry-probe deadline and process-local cache policy. */
 export interface Config {
   /** Whether the dialog can compare the public npm registries. */
-  registryProbeEnabled: boolean
+  registryProbeEnabled: Volatile<boolean>
   /** Deadline for the parallel HTTPS probes, including response cleanup. */
   registryProbeTimeoutMs: number
   /** Lifetime of a winning registry or unavailable result. */
   registryProbeCacheTtlMs: number
 }
 
+/** Input shape accepted by {@link PluginRegistryProbe.Config}. */
+export interface ConfigInput {
+  /** Whether the dialog can compare the public npm registries. */
+  registryProbeEnabled?: boolean
+  /** Deadline for the parallel HTTPS probes, including response cleanup. */
+  registryProbeTimeoutMs?: number
+  /** Lifetime of a winning registry or unavailable result. */
+  registryProbeCacheTtlMs?: number
+}
+
 /** Compares public registry responses on the Host; the Client owns the initial selection. */
 export default class PluginRegistryProbe extends TypertRemoteService {
-  static Config: z<Partial<Config>, Config> = z.object({
-    registryProbeEnabled: z.boolean().default(false),
+  static Config: z<ConfigInput, Config> = z.object({
+    registryProbeEnabled: z.boolean().default(false).volatile(),
     registryProbeTimeoutMs: z.natural().min(1).max(MAX_TIMER_DELAY_MS).default(1500),
     registryProbeCacheTtlMs: z.natural().default(300000),
   })
@@ -50,7 +60,7 @@ export default class PluginRegistryProbe extends TypertRemoteService {
   @Remote
   async fastest(): Promise<string | null> {
     this.lifetime.signal.throwIfAborted()
-    if (!this.config.registryProbeEnabled) return null
+    if (!this.config.registryProbeEnabled.get()) return null
     if (this.cached !== undefined && this.cached.expiresAt > Date.now()) return this.cached.registry
     this.pending ??= this.probe().finally(() => { this.pending = undefined })
     return this.pending

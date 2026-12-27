@@ -1,0 +1,86 @@
+{
+  "generatedBy": "tools/build-fonts.mjs",
+  "license": "SIL OFL 1.1",
+  "faces": [
+    {
+      "family": "Inter",
+      "weight": 400,
+      "style": "normal",
+      "file": "inter-400.woff2",
+      "bytes": 15936,
+      "tables": 14
+    },
+    {
+      "family": "Inter",
+      "weight": 500,
+      "style": "normal",
+      "file": "inter-500.woff2",
+      "bytes": 16324,
+      "tables": 14
+    },
+    {
+      "family": "Inter",
+      "weight": 600,
+      "style": "normal",
+      "file": "inter-600.woff2",
+      "bytes": 16404,
+      "tables": 14
+    },
+    {
+      "family": "Inter",
+      "weight": 700,
+      "style": "normal",
+      "file": "inter-700.woff2",
+      "bytes": 16244,
+      "tables": 14
+    },
+    {
+      "family": "Portal Sans SC",
+      "weight": 400,
+      "style": "normal",
+      "file": "noto-sans-sc-400.woff2",
+      "bytes": 548184,
+      "tables": 16
+    },
+    {
+      "family": "Portal Sans SC",
+      "weight": 500,
+      "style": "normal",
+      "file": "noto-sans-sc-500.woff2",
+      "bytes": 556748,
+      "tables": 16
+    },
+    {
+      "family": "Portal Sans SC",
+      "weight": 600,
+      "style": "normal",
+      "file": "noto-sans-sc-600.woff2",
+      "bytes": 558592,
+      "tables": 16
+    },
+    {
+      "family": "Portal Sans SC",
+      "weight": 700,
+      "style": "normal",
+      "file": "noto-sans-sc-700.woff2",
+      "bytes": 562116,
+      "tables": 16
+    },
+    {
+      "family": "JetBrains Mono",
+      "weight": 400,
+      "style": "normal",
+      "file": "jetbrains-mono-400.woff2",
+      "bytes": 15628,
+      "tables": 14
+    },
+    {
+      "family": "JetBrains Mono",
+      "weight": 500,
+      "style": "normal",
+      "file": "jetbrains-mono-500.woff2",
+      "bytes": 16288,
+      "tables": 14
+    }
+  ]
+}

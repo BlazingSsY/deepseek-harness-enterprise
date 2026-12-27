@@ -574,10 +574,34 @@ describe('detail reads', () => {
     expect(market.readEntryDetail).toHaveBeenCalledWith(A, 'corp-plugin', '1.0.0', 'zh-CN', { refresh: false, npmFileSources: [] })
 
     const disabled = setup([{ url: A }], { registryProbeEnabled: false })
+    expect(disabled.face.blockExternalImages).toBe(true)
     disabled.face.loadDetail(BUNDLE, 'en')
     await vi.waitFor(() => { expect(disabled.controller.details.getSnapshot()[detailKey(BUNDLE, 'en')]?.status).toBe('ready') })
     expect(disabled.probe.fastest).not.toHaveBeenCalled()
     expect(disabled.market.readEntryDetail).toHaveBeenCalledWith(A, 'b', '1.0.0', 'en', { refresh: false, npmFileSources: [] })
+
+    const enterpriseIndexUrl = 'https://portal.intra.test/plugin-market/index.json'
+    const enterprise = setup([{ url: enterpriseIndexUrl }])
+    enterprise.face.ensure()
+    await vi.waitFor(() => { expect(enterprise.controller.store.getSnapshot().status).toBe('ready') })
+    expect(enterprise.controller.face(text => typeof text === 'string' ? text : text.en).blockExternalImages).toBe(true)
+
+    // R7Fix-Final: custom public-looking enterprise domain with omitted source.registry uses Host authoritative enterprise flag.
+    const corpUrl = 'https://apps.corp-cloud.example/catalog.json'
+    const corp = setup([{ url: corpUrl, enterprise: true }])
+    const corpFace = corp.controller.face(text => typeof text === 'string' ? text : text.en)
+    expect(corpFace.isExternalImagesBlocked?.()).toBe(false)
+    corpFace.ensure()
+    await vi.waitFor(() => { expect(corp.controller.store.getSnapshot().status).toBe('ready') })
+    expect(corpFace.isExternalImagesBlocked?.()).toBe(true)
+    expect(corp.controller.face(text => typeof text === 'string' ? text : text.en).blockExternalImages).toBe(true)
+    const omittedRegistryEntry = { url: corpUrl, name: 'corp-app', version: '1.0.0', npm: true } as const
+    corpFace.loadDetail(omittedRegistryEntry, 'en')
+    await vi.waitFor(() => {
+      expect(corp.controller.details.getSnapshot()[detailKey(omittedRegistryEntry, 'en')]?.status).toBe('ready')
+    })
+    expect(corp.probe.fastest).not.toHaveBeenCalled()
+    expect(corp.market.readEntryDetail).toHaveBeenCalledWith(corpUrl, 'corp-app', '1.0.0', 'en', { refresh: false, npmFileSources: [] })
   })
 
   it('addresses relative images through the Host route and leaves other destinations alone', () => {

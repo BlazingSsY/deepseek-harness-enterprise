@@ -1,5 +1,5 @@
 /** Read `pnpm view` answers about a package's published versions. */
-import semver from 'semver'
+import { isMarketPrerelease, isMarketVersionNewer, rcompareMarketVersions } from '@deepseek-ai/dsh-plugin-market-index'
 
 /** The fields a version listing prints for the package: every version, its publication times, and its dist-tags. */
 export const VERSION_LIST_FIELDS = ['versions', 'time', 'dist-tags'] as const
@@ -43,15 +43,15 @@ export function newerVersions(answer: unknown, installed: string): PublishedVers
   const time = recordOf(fields?.time) ?? {}
   const tags = Object.entries(recordOf(fields?.['dist-tags']) ?? {})
   return listed
-    .filter((version): version is string => typeof version === 'string' && semver.valid(version) !== null && semver.gt(version, installed))
-    .sort(semver.rcompare)
+    .filter((version): version is string => typeof version === 'string' && isMarketVersionNewer(version, installed))
+    .sort(rcompareMarketVersions)
     .map((version) => {
       const published = time[version]
       return {
         version,
         ...typeof published === 'string' ? { publishedAt: published } : {},
         tags: tags.filter(([, tagged]) => tagged === version).map(([tag]) => tag),
-        prerelease: semver.prerelease(version) !== null,
+        prerelease: isMarketPrerelease(version),
       }
     })
 }

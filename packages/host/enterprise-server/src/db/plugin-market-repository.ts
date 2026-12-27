@@ -1,6 +1,6 @@
 /** Synchronous SQLite repository for plugin market packages, versions, npm tarballs, skills, and chunked uploads. */
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
-import semver from 'semver'
+import { rcompareMarketVersions } from '@deepseek-ai/dsh-plugin-market-index'
 
 /** Publication state shared by plugin packages, versions, and standalone skills. */
 export type PluginMarketStatus = 'published' | 'unpublished'
@@ -395,44 +395,16 @@ function mapUploadRow(row: SqlRow): PluginMarketUploadRow {
   }
 }
 
-interface ParsedWarehouseVersion {
-  readonly base: string
-  readonly revision: number
-}
-
-function parseWarehouseVersion(version: string): ParsedWarehouseVersion {
-  const match = /^(.+)-intranet\.(\d+)$/u.exec(version)
-  if (match !== null) {
-    const base = match[1] as string
-    if (semver.valid(base) !== null) {
-      return { base, revision: Number(match[2]) }
-    }
-  }
-  return { base: version, revision: 0 }
-}
-
 /**
  * Compare two warehouse version strings in descending display/selection order so the newest
- * version sorts first (index 0). Stable versions precede prereleases on the same base range,
- * higher base SemVer versions sort first, and higher `-intranet.N` revisions sort before lower ones.
+ * version sorts first (index 0). Delegates directly to the shared {@link rcompareMarketVersions}
+ * comparator (`1.0.2-intranet.2 > 1.0.2-intranet.1 > 1.0.2 > 1.0.2-rc.1`).
  * @param a - First version string.
  * @param b - Second version string.
  * @returns Negative when `a` should sort before `b`, zero when equal, positive otherwise.
  */
 export function compareWarehouseVersions(a: string, b: string): number {
-  if (a === b) return 0
-  const left = parseWarehouseVersion(a)
-  const right = parseWarehouseVersion(b)
-  const leftValid = semver.valid(left.base)
-  const rightValid = semver.valid(right.base)
-  if (leftValid === null && rightValid === null) return b.localeCompare(a)
-  if (leftValid === null) return 1
-  if (rightValid === null) return -1
-  const stabilityDiff = Number(semver.prerelease(leftValid) !== null) - Number(semver.prerelease(rightValid) !== null)
-  if (stabilityDiff !== 0) return stabilityDiff
-  const baseDiff = semver.rcompare(leftValid, rightValid)
-  if (baseDiff !== 0) return baseDiff
-  return right.revision - left.revision
+  return rcompareMarketVersions(a, b)
 }
 
 /**

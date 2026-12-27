@@ -107,3 +107,96 @@ test('EnterpriseApiClient.createHostedSession enforces same-origin /app appUrl b
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('requestJson injects same-origin Origin on non-GET/HEAD requests without overriding explicit Origin', async () => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    request.resume();
+    seen.push({
+      method: request.method,
+      url: request.url,
+      origin: request.headers.origin,
+      cookie: request.headers.cookie,
+    });
+    const method = (request.method || 'GET').toUpperCase();
+    if (request.url === '/app/session' && method === 'DELETE') {
+      if (request.headers.origin !== `http://127.0.0.1:${server.address().port}`) {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'origin_forbidden' } }));
+        return;
+      }
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({
+      ok: true,
+      accessToken: 'acc',
+      refreshToken: 'ref',
+      companies: [],
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const client = new EnterpriseApiClient(() => ({
+    serverUrl: origin,
+    clientKey: 'k-test-key',
+    caPem: null,
+  }));
+
+  try {
+    // 1. Direct DELETE with wrong Origin is rejected by simulated origin-guard (403)
+    const unguarded = await requestJson({
+      baseUrl: origin,
+      method: 'DELETE',
+      pathname: '/app/session',
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(unguarded.status, 403);
+
+    // 2. deleteHostedSession injects exact same-origin Origin + Cookie and passes origin-guard (204)
+    await client.deleteHostedSession({ cookieValue: 'sess-token-123' });
+    const delReq = seen.find((item) => item.method === 'DELETE' && item.url === '/app/session' && item.cookie === 'dsh_hosted_session=sess-token-123');
+    assert.ok(delReq, 'expected DELETE /app/session with Cookie header');
+    assert.equal(delReq.origin, origin);
+
+    // 3. Other write methods inject same-origin Origin; GET does not
+    await client.fetchCompanies();
+    await client.login({ username: 'alice', password: 'secret' });
+    await client.changePassword({ accessToken: 'acc', oldPassword: 'old', newPassword: 'new' });
+    await client.refresh({ refreshToken: 'ref' });
+    await client.logout({ refreshToken: 'ref' });
+
+    const byKey = new Map(seen.map((item) => [`${item.method} ${item.url}`, item]));
+    assert.equal(byKey.get('GET /auth/companies').origin, undefined);
+    assert.equal(byKey.get('POST /auth/login').origin, origin);
+    assert.equal(byKey.get('POST /auth/change-password').origin, origin);
+    assert.equal(byKey.get('POST /auth/refresh').origin, origin);
+    assert.equal(byKey.get('POST /auth/logout').origin, origin);
+
+    // 4. Lowercase explicit origin header is preserved (not overwritten)
+    await requestJson({
+      baseUrl: origin,
+      method: 'POST',
+      pathname: '/auth/custom',
+      headers: { origin: 'https://caller.example' },
+      body: {},
+    });
+    const customReq = seen.find((item) => item.method === 'POST' && item.url === '/auth/custom');
+    assert.ok(customReq);
+    assert.equal(customReq.origin, 'https://caller.example');
+
+    // 5. createHostedSession also injects exact same-origin Origin
+    await assert.rejects(
+      () => client.createHostedSession({ accessToken: 'acc', refreshToken: 'ref' }),
+      /dsh_hosted_session/,
+    );
+    const createReq = seen.find((item) => item.method === 'POST' && item.url === '/app/session');
+    assert.ok(createReq);
+    assert.equal(createReq.origin, origin);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

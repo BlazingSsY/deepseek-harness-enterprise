@@ -290,7 +290,7 @@ it('keeps the running bundle resolution through later package operations without
     if (args[0] === 'add') {
       installOtherBundle(dir)
     } else {
-      expect(args).toEqual(['remove', 'other'])
+      expect(args).toEqual(['remove', 'other', '--config.ignore-scripts=true'])
       const manifest = readProfileManifest('test', dir)
       delete manifest.dependencies?.other
       writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
@@ -345,7 +345,7 @@ it('removes a running bundle after its plugin stops and then publishes', async (
   expect(previous?.state).toBe(FiberState.ACTIVE)
   const sibling: unknown = ctx.get('packageReloadSibling')
   const pnpm = mockPnpm(dir, trace, (args) => {
-    expect(args).toEqual(['remove', 'addon'])
+    expect(args).toEqual(['remove', 'addon', '--config.ignore-scripts=true'])
     expect(entry()).toBeUndefined()
     removeFiles(dir)
   })
@@ -373,7 +373,7 @@ it('removes and publishes a bundle that is not running without HMR', async () =>
   expect(ctx.pluginPackages.packageOf('addon', parentURL)?.version).toBe('1.0.0')
   const sibling: unknown = ctx.get('packageReloadSibling')
   const pnpm = mockPnpm(dir, trace, (args) => {
-    expect(args).toEqual(['remove', 'addon'])
+    expect(args).toEqual(['remove', 'addon', '--config.ignore-scripts=true'])
     removeFiles(dir)
   })
 

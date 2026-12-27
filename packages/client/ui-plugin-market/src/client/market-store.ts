@@ -81,10 +81,36 @@ const PUBLIC_REGISTRY_HOSTS = new Set([
   new URL(NPMMIRROR_REGISTRY).host,
 ])
 
-function isPublicRegistry(registry?: string): boolean {
+/**
+ * Whether `registry` points to a known public npm registry (`undefined` also counts as public).
+ * @param registry - Optional npm registry URL declared for a plugin version.
+ * @returns `true` when the registry is unset or matches official npm / npmmirror.
+ */
+export function isPublicRegistry(registry?: string): boolean {
   if (registry === undefined) return true
   if (!URL.canParse(registry)) return false
   return PUBLIC_REGISTRY_HOSTS.has(new URL(registry).host)
+}
+
+const PRIVATE_HOST_SUFFIXES = ['.local', '.internal', '.intra'] as const
+const RFC1918_HOST_RE = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/u
+
+/**
+ * Whether a market index URL points to an enterprise private source (such as `/plugin-market/index.json`
+ * or a loopback/RFC1918/private-suffix origin), so external images are blocked even when `source.registry` is omitted.
+ * @param url - Market index URL to inspect.
+ * @returns `true` when the index URL indicates a private enterprise market source.
+ */
+export function isEnterpriseMarketIndexUrl(url?: string): boolean {
+  if (url === undefined || url === '' || !URL.canParse(url)) return false
+  const parsed = new URL(url)
+  if (parsed.pathname === '/plugin-market/index.json' || parsed.pathname.endsWith('/plugin-market/index.json') || parsed.pathname.includes('/plugin-market/')) {
+    return true
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') return true
+  if (PRIVATE_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))) return true
+  return RFC1918_HOST_RE.test(host)
 }
 
 /** Why a detail read failed: the Host's `plugin-market/detail-unavailable` reason, or `other` for any other failure. */
@@ -126,6 +152,10 @@ export interface DetailFace {
    * @returns the authenticated Host URL, or undefined for an absolute, protocol-relative, or fragment destination.
    */
   readonly detailImage: (document: PluginDetailDocumentId, destination: string) => string | undefined
+  /** Whether detail documents should block external `<img>` loads at render time (true in enterprise mode). */
+  readonly blockExternalImages?: boolean
+  /** Live check for whether external images must be blocked, reflecting asynchronously loaded Host enterprise flags. */
+  readonly isExternalImagesBlocked?: () => boolean
 }
 
 /** What the Discover tab receives through injection. */
@@ -199,6 +229,8 @@ export class DiscoverController {
   private detailSequence = 0
   private indexRead = 0
   private listingRead = 0
+  /** Set when Host reports enterprise mode or any configured index is an enterprise source. */
+  private enterpriseMode = false
   /** Select the last source once the list it was added to arrives. */
   private selectAdded = false
   /** Runs the listing read that failed last. */
@@ -256,6 +288,17 @@ export class DiscoverController {
     }
   }
 
+  /**
+   * Whether external detail images must be blocked right now, reflecting client configuration,
+   * Host-reported enterprise mode, or configured enterprise market index URLs.
+   * @returns `true` when external images must be blocked and public registry probing skipped.
+   */
+  isExternalImagesBlocked(): boolean {
+    return this.options.registryProbeEnabled === false
+      || this.enterpriseMode
+      || this.state().indexes.some(index => index.enterprise === true || isEnterpriseMarketIndexUrl(index.url))
+  }
+
   /** Detail reads and image addressing of the entry detail section. */
   private detailFace(): DetailFace {
     return {
@@ -268,6 +311,8 @@ export class DiscoverController {
         if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(destination)) return undefined
         return new URL(`${DETAIL_FILE_ROUTE}?document=${encodeURIComponent(document)}&path=${encodeURIComponent(destination)}`, this.base()).href
       },
+      isExternalImagesBlocked: () => this.isExternalImagesBlocked(),
+      ...this.isExternalImagesBlocked() ? { blockExternalImages: true } : {},
     }
   }
 
@@ -303,7 +348,7 @@ export class DiscoverController {
     // Only a public npm version waits for the registry comparison when probing is enabled;
     // private registries and disabled probing skip the probe and read details directly.
     let npmFileSources: 'npmmirror'[] = []
-    const shouldProbe = this.options.registryProbeEnabled !== false
+    const shouldProbe = !this.isExternalImagesBlocked()
       && request.npm
       && isPublicRegistry(request.registry)
     if (shouldProbe) {
@@ -339,6 +384,9 @@ export class DiscoverController {
       return
     }
     const indexes = answer.value
+    if (indexes.some(index => index.enterprise === true || isEnterpriseMarketIndexUrl(index.url))) {
+      this.enterpriseMode = true
+    }
     const previous = this.state().selected
     const last = indexes.at(-1)
     const selected = this.selectAdded && last !== undefined
@@ -435,7 +483,12 @@ export class DiscoverController {
       if (index.url !== url) return index
       if (!answer.ok) return { ...index, error: answer.error.message }
       const { title, description } = answer.value
-      return { url, title, ...description === undefined ? {} : { description } }
+      return {
+        url,
+        title,
+        ...description === undefined ? {} : { description },
+        ...index.enterprise === true ? { enterprise: true } : {},
+      }
     })
     this.patch({ listing, indexes })
   }

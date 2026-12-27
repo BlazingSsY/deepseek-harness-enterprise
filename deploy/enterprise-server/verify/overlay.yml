@@ -5,7 +5,7 @@
 services:
   enterprise-server:
     environment:
-      DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: E2E-Verify-Bootstrap-BootTest123!
+      DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: "${DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD:?DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD must be set}"
 
   mock-upstream:
     image: node:24-slim

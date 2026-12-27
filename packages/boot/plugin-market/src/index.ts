@@ -3,9 +3,11 @@
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import semver from 'semver'
 import { evaluatePluginCompatibility, getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
-import { marketInstallTarget, type MarketIndex, type MarketPlugin, type MarketVersion } from '@deepseek-ai/dsh-plugin-market-index'
+import {
+  isMarketPrerelease, isMarketVersionNewer, isValidMarketVersion, marketInstallTarget,
+  type MarketIndex, type MarketPlugin, type MarketVersion,
+} from '@deepseek-ai/dsh-plugin-market-index'
 import { parseGitMarketIndexSource } from '@deepseek-ai/dsh-plugin-market-index/source'
 import type { BundleInfo } from '@deepseek-ai/dsh-plugin-manager/types'
 // Also declares the `pluginManager` service this one reads bundles from.
@@ -195,11 +197,13 @@ export default class PluginMarket extends TypertRemoteService {
    */
   @Remote
   listIndexes(): MarketIndexSummary[] {
+    const enterprise = this.ctx.get('enterpriseConfig') !== undefined
     return this.sources().map(({ url, error: invalid }) => {
       const index = this.cache.get(url)?.document.index
       const error = invalid ?? this.errors.get(url)
       return {
         url,
+        ...enterprise ? { enterprise: true } : {},
         ...index === undefined ? {} : { title: index.title, ...index.description === undefined ? {} : { description: index.description } },
         ...error === undefined ? {} : { error },
       }
@@ -216,6 +220,17 @@ export default class PluginMarket extends TypertRemoteService {
    */
   @Remote
   async setIndexes(urls: string[]): Promise<void> {
+    if (this.ctx.get('enterpriseConfig') !== undefined) {
+      for (const url of urls) {
+        if (!this.isSameOriginAsEnterprise(url)) {
+          throw new RemoteError(
+            'plugin-market/invalid-index-url',
+            `External index sources are disabled in enterprise mode: ${url}`,
+            { url, reason: 'enterprise-restricted' },
+          )
+        }
+      }
+    }
     const configured = new Set(this.config.indexes.get())
     const normalized = urls.map(url => configured.has(url) ? url : normalizeIndexUrl(url))
     // A kept URL compares by its canonical form when it has one, so a new spelling of it counts as a repeat.
@@ -276,7 +291,11 @@ export default class PluginMarket extends TypertRemoteService {
    */
   @Remote
   async checkInstalledUpdates(options?: { refresh?: boolean }): Promise<InstalledPluginUpdateItem[]> {
-    const sources = this.sources().filter(source => source.error === undefined)
+    const enterpriseConfig = this.ctx.get('enterpriseConfig')
+    const enterpriseUrl = defaultEnterpriseIndexUrl(enterpriseConfig?.authBase)
+    const sources = enterpriseConfig !== undefined
+      ? (enterpriseUrl === undefined ? [] : [{ url: enterpriseUrl }])
+      : this.sources().filter(source => source.error === undefined)
     if (sources.length === 0) return []
     const bundles = await this.ctx.pluginManager.listBundles()
     const updatable = new Map<string, BundleInfo & { readonly version: string }>()
@@ -287,7 +306,7 @@ export default class PluginMarket extends TypertRemoteService {
         && !bundle.official
         && bundle.readOnlyReason === undefined
         && bundle.version !== undefined
-        && semver.valid(bundle.version) !== null
+        && isValidMarketVersion(bundle.version)
       ) {
         updatable.set(bundle.name, { ...bundle, version: bundle.version })
       }
@@ -310,8 +329,8 @@ export default class PluginMarket extends TypertRemoteService {
         const candidates = listing.versions.filter(version =>
           version.update && (version.compatibility.compatible || version.compatibility.exempted))
         if (candidates.length === 0) continue
-        const chosen = candidates.find(version => semver.prerelease(version.version) === null) ?? candidates[0]
-        if (chosen === undefined || !semver.gt(chosen.version, bundle.version)) continue
+        const chosen = candidates.find(version => !isMarketPrerelease(version.version)) ?? candidates[0]
+        if (chosen === undefined || !isMarketVersionNewer(chosen.version, bundle.version)) continue
         const existing = best.get(plugin.name)
         if (existing !== undefined && !isBetterUpdateVersion(chosen.version, existing.targetVersion)) continue
         best.set(plugin.name, {
@@ -372,6 +391,26 @@ export default class PluginMarket extends TypertRemoteService {
     const found = declared === undefined ? undefined : repositoryOf(declared.url)
     let repository: RepositoryLocation | undefined = found === undefined ? undefined : { ...found, directory: declared?.directory ?? '' }
     const { source } = listed
+    const enterpriseMode = this.ctx.get('enterpriseConfig') !== undefined
+    if (enterpriseMode) {
+      if (source.type === 'git' || !this.isSameOriginAsEnterprise(url)) return { status: 'none' }
+      if (source.registry !== undefined
+        && (PUBLIC_REGISTRIES.has(new URL(source.registry).host.toLowerCase()) || !this.isSameOriginAsEnterprise(source.registry))) {
+        return { status: 'none' }
+      }
+      if (!isEnterpriseDetailIndex(url, source.registry)) return { status: 'none' }
+      const enterpriseLocation: DetailLocation = {
+        dir: '',
+        repository: undefined,
+        files: enterpriseMarketDetailFiles(url, name, version, {
+          timeoutMs: this.config.fetchTimeoutMs,
+          lifetime: this.lifetime.signal,
+          languages,
+        }),
+      }
+      const detail = await this.readDetail(enterpriseLocation, languages, options?.refresh === true)
+      return detail.status === 'found' ? { ...detail, enterprise: true } : detail
+    }
     let location: DetailLocation
     if (source.type === 'git') {
       const ref = repositoryOf(source.url)
@@ -465,19 +504,31 @@ export default class PluginMarket extends TypertRemoteService {
     return plugin => listingOf(plugin, bundles, exemptions, runtimeVersion)
   }
 
+  private isSameOriginAsEnterprise(candidateUrl: string): boolean {
+    const enterpriseUrl = defaultEnterpriseIndexUrl(this.ctx.get('enterpriseConfig')?.authBase)
+    if (enterpriseUrl === undefined || !URL.canParse(candidateUrl)) return false
+    try {
+      const candidate = new URL(candidateUrl)
+      if (candidate.protocol !== 'http:' && candidate.protocol !== 'https:') return false
+      return candidate.origin === new URL(enterpriseUrl).origin
+    } catch {
+      return false
+    }
+  }
+
   /**
    * The configured sources as written, each with the refusal that makes it unusable. Settings and profile files can
    * write a noncanonical address, so every use validates it. An unusable source is listed with its error
    * and never fetched, and a repeated URL counts once.
    */
   private sources(): { readonly url: string; readonly error?: string }[] {
+    const enterpriseConfig = this.ctx.get('enterpriseConfig')
+    const enterpriseUrl = defaultEnterpriseIndexUrl(enterpriseConfig?.authBase)
+    if (enterpriseConfig !== undefined) {
+      return enterpriseUrl === undefined ? [] : [{ url: enterpriseUrl }]
+    }
     const entries: { readonly url: string; readonly error?: string }[] = []
     const seen = new Set<string>()
-    const enterpriseUrl = defaultEnterpriseIndexUrl(this.ctx.get('enterpriseConfig')?.authBase)
-    if (enterpriseUrl !== undefined) {
-      seen.add(enterpriseUrl)
-      entries.push({ url: enterpriseUrl })
-    }
     for (const url of this.config.indexes.get()) {
       let canonical: string | undefined
       let error: string | undefined
@@ -606,10 +657,10 @@ export default class PluginMarket extends TypertRemoteService {
 }
 
 function isBetterUpdateVersion(candidate: string, existing: string): boolean {
-  const candidateStable = semver.prerelease(candidate) === null
-  const existingStable = semver.prerelease(existing) === null
+  const candidateStable = !isMarketPrerelease(candidate)
+  const existingStable = !isMarketPrerelease(existing)
   if (candidateStable !== existingStable) return candidateStable
-  return semver.gt(candidate, existing)
+  return isMarketVersionNewer(candidate, existing)
 }
 
 function updateInstallFields(chosen: MarketListingVersion): { readonly spec?: string; readonly registry?: string } {
@@ -641,19 +692,19 @@ function listingOf(
   const installedVersion = bundle?.version
   const versions = plugin.versions.map((version): MarketListingVersion => {
     const install = marketInstallTarget(plugin.name, version)
-    const gitUpdate = origin !== undefined && installedVersion !== undefined && semver.gt(version.version, installedVersion)
+    const gitUpdate = origin !== undefined && installedVersion !== undefined && isMarketVersionNewer(version.version, installedVersion)
       && pinnedGitOrigin(install.spec) === origin
     const registryUpdate = bundle?.update === 'registry'
       && installedVersion !== undefined
-      && semver.valid(installedVersion) !== null
+      && isValidMarketVersion(installedVersion)
       && version.source.type === 'npm'
-      && semver.gt(version.version, installedVersion)
+      && isMarketVersionNewer(version.version, installedVersion)
     const update = gitUpdate || registryUpdate
     return { ...version, install, compatibility: compatibilityOf(plugin.name, version, exemptions, runtimeVersion), update }
   })
   const compatible = versions.filter(version => version.compatibility.compatible)
-  const stable = plugin.versions.some(version => semver.prerelease(version.version) === null)
-  const defaultVersion = compatible.find(version => !stable || semver.prerelease(version.version) === null)?.version
+  const stable = plugin.versions.some(version => !isMarketPrerelease(version.version))
+  const defaultVersion = compatible.find(version => !stable || !isMarketPrerelease(version.version))?.version
   /* v8 ignore next -- parseMarketIndex guarantees a non-empty version list */
   const measured = defaultVersion ?? versions[0]?.version ?? ''
   return {
@@ -671,7 +722,7 @@ function installationOf(bundle: BundleInfo | undefined, version: string): Market
   if (bundle.version === undefined) return { status: 'different-version' }
   const installedVersion = bundle.version
   if (installedVersion === version) return { status: 'installed', installedVersion }
-  const newer = semver.valid(installedVersion) !== null && semver.gt(version, installedVersion)
+  const newer = isMarketVersionNewer(version, installedVersion)
   return { status: newer ? 'update-available' : 'different-version', installedVersion }
 }
 

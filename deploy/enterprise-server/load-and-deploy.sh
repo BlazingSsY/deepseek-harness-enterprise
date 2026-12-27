@@ -65,10 +65,56 @@ if [ -f SHA256SUMS.txt ] && grep -Eqi '[[:space:]](\*|\./)?([^[:space:]]*/)?(([^
 fi
 
 # ---------------------------------------------------------------- integrity
-# SHA256SUMS.txt covers every bundle file including all entries under ./plugin-seed/.
+# SHA256SUMS.txt covers every bundle file including all entries under ./images/ and ./plugin-seed/.
 log "verifying SHA256SUMS.txt against the bundle contents"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not available"
 sha256sum -c SHA256SUMS.txt || die "bundle integrity check FAILED - do not deploy this bundle"
+
+# Reverse completeness check: abort if images/ or plugin-seed/ contains any
+# regular file not registered in SHA256SUMS.txt.
+verify_no_unlisted_delivery_files() {
+  local listed_tmp
+  listed_tmp="$(mktemp)" || die "failed to create temporary file for checksum verification"
+  trap 'rm -f "${listed_tmp:-}"' EXIT
+  trap 'rm -f "${listed_tmp:-}"; trap - EXIT RETURN' RETURN
+  awk '
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (line ~ /^[0-9a-fA-F]{64}[ \t][ \t*]/) {
+        path = substr(line, 67)
+        if (substr(path, 1, 2) == "./") path = substr(path, 3)
+        print path
+      }
+    }
+  ' SHA256SUMS.txt > "$listed_tmp"
+
+  local missing=0
+  local dir
+  local hit
+  local rel
+  for dir in images plugin-seed; do
+    [ -d "$dir" ] || continue
+    while IFS= read -r -d '' hit; do
+      rel="${hit#./}"
+      case "$rel" in
+        *$'\n'*|*$'\r'*)
+          echo "[ERROR] 非法文件名包含换行/回车字符，已拒绝部署" >&2
+          exit 1
+          ;;
+      esac
+      if ! grep -Fxq -- "$rel" "$listed_tmp"; then
+        printf '[load-and-deploy] ERROR: unlisted file found outside SHA256SUMS.txt: %s\n' "$rel" >&2
+        missing=1
+      fi
+    done < <(find "$dir" -type f -print0)
+  done
+  rm -f "$listed_tmp"
+  if [ "$missing" -ne 0 ]; then
+    die "bundle contains unlisted files under images/ or plugin-seed/ not covered by SHA256SUMS.txt - aborting deployment"
+  fi
+}
+verify_no_unlisted_delivery_files
 
 # ------------------------------------------------------------------- images
 log "loading offline images from images/*.tar"

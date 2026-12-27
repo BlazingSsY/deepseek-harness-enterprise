@@ -43,6 +43,7 @@ const ERRORS = {
   unsafe_archive: { status: 400, message: '归档包含不安全路径、链接、重复条目或禁止的生命周期脚本' },
   invalid_archive: { status: 400, message: '归档格式无效或清单校验失败' },
   plugin_version_conflict: { status: 409, message: '该版本的归档已存在且校验和不一致，不允许覆盖' },
+  internal_error: { status: 500, message: '服务内部错误，请稍后重试' },
 } as const
 
 /** Dependency requirement reported when a plugin upload lacks required npm packages. */

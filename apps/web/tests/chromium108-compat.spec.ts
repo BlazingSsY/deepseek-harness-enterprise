@@ -512,8 +512,14 @@ describe('Chromium 108 entry & source gates', () => {
   })
 })
 
-describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates', () => {
+const SKIP_WEB_DIST_GATES = process.env['DSH_SKIP_WEB_DIST_GATES'] === '1'
+
+describe.skipIf(SKIP_WEB_DIST_GATES)('Chromium 108 built artifact gates', () => {
   it('verifies built apps/web/dist assets contain polyfills and zero unprotected color-mix()/light-dark()', async () => {
+    expect(
+      existsSync(DIST_ASSETS_DIR),
+      `${DIST_ASSETS_DIR} must exist (set DSH_SKIP_WEB_DIST_GATES=1 to skip explicitly)`,
+    ).toBe(true)
     const assets = await readdir(DIST_ASSETS_DIR)
     const cssAssets = assets.filter(name => name.endsWith('.css'))
     expect(cssAssets.length).toBeGreaterThan(0)
@@ -536,18 +542,18 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
       expect(polyfillCode).toContain('toSorted')
       expect(polyfillCode).toContain('getOrInsertComputed')
     } else {
-      expect(js).toContain('withResolvers')
+      expect(js, 'index bundle must inline Chromium 108 polyfills when no split chunk exists').toContain('withResolvers')
       expect(js).toContain('canParse')
+      expect(js).toContain('toSorted')
+      expect(js).toContain('getOrInsertComputed')
     }
 
-    if (existsSync(DIST_PREVIEW_DIR)) {
-      const previewFiles = await readdir(DIST_PREVIEW_DIR)
-      const workerJs = previewFiles.find(name => /^worker-.*\.js$/.test(name))
-      if (workerJs !== undefined) {
-        const workerCode = await readFile(join(DIST_PREVIEW_DIR, workerJs), 'utf8')
-        expect(workerCode).toContain('withResolvers')
-      }
-    }
+    expect(existsSync(DIST_PREVIEW_DIR), `${DIST_PREVIEW_DIR} must exist`).toBe(true)
+    const previewFiles = await readdir(DIST_PREVIEW_DIR)
+    const workerJs = previewFiles.find(name => /^worker-.*\.js$/.test(name))
+    expect(workerJs, `preview worker bundle must exist in ${DIST_PREVIEW_DIR}`).toBeDefined()
+    const workerCode = await readFile(join(DIST_PREVIEW_DIR, workerJs!), 'utf8')
+    expect(workerCode).toContain('withResolvers')
   })
 
   it('verifies built client.pdf.js prepends installChromium108Polyfills to its inlined PDF.js 6 worker', async () => {
@@ -596,7 +602,9 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
   })
 
   it('verifies built client plugin bundles protect every inlined CSS color-mix()/light-dark()', async () => {
+    expect(existsSync(CLIENT_PACKAGES_ROOT), `${CLIENT_PACKAGES_ROOT} must exist`).toBe(true)
     const bundleDirs = [CLIENT_PACKAGES_ROOT, EXPERIMENTAL_PACKAGES_ROOT, COMPUTER_USE_PACKAGES_ROOT, EXTENSIONS_PACKAGES_ROOT]
+    const foundClientBundles: string[] = []
     const checkedBundles: string[] = []
     for (const root of bundleDirs) {
       if (!existsSync(root)) continue
@@ -607,6 +615,7 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
         for (const entry of await readdir(libDir)) {
           if (!/^client(?:\.[^.]+)?\.js$/.test(entry) || entry === 'client.node.js') continue
           const bundlePath = join(libDir, entry)
+          foundClientBundles.push(bundlePath)
           const code = await readFile(bundlePath, 'utf8')
           const modernPattern = new RegExp(
             '(?:color-mix|light-dark|anchor|anchor-size)\\(|position-area\\s*:|\\bsubgrid\\b|:nth-(?:last-)?child\\([^)]*\\bof\\b',
@@ -625,6 +634,7 @@ describe.skipIf(!existsSync(DIST_ASSETS_DIR))('Chromium 108 built artifact gates
         }
       }
     }
+    expect(foundClientBundles.length).toBeGreaterThan(0)
     expect(checkedBundles.length).toBeGreaterThan(0)
   })
 })

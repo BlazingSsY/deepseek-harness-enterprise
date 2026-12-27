@@ -7,6 +7,7 @@ import {
   DetailFailure, encodePath, joinPath, README_NAMES,
   type DetailFiles, type FoundFile, type RemoteFileOptions,
 } from '@deepseek-ai/dsh-plugin-detail'
+import { sanitizeExternalMarkdownImages } from '@deepseek-ai/dsh-plugin-market-index'
 
 /** Payload returned by `GET <origin>/plugin-market/packages/<name>/<version>/detail.json`. */
 export interface EnterpriseDetailPayload {
@@ -24,9 +25,25 @@ export interface EnterpriseDetailOptions extends RemoteFileOptions {
 }
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/iu
+const MARKDOWN_EXT_RE = /\.(?:md|markdown)$|(?:^|[\\/])readme$/iu
 const ZH_README_NAMES: readonly string[] = ['README.zh-CN.md', 'README.zh-cn.md', 'README.zh.md', 'readme.zh.md', ...README_NAMES]
-const README_MD_RE = /^readme\.md$/iu
+const README_MD_RE = /^readme(?:\.(?:md|markdown))?$/iu
 const ENTERPRISE_INDEX_PATH_SUFFIX = '/plugin-market/index.json'
+/**
+ * Strip external `http(s)://`, protocol-relative `//`, and WHATWG backslash-protocol images
+ * (including reference images, multi-line inline images, nested badges, and HTML `<img>` tags)
+ * from a Markdown README document while keeping relative package paths, inline `data:image/` URIs,
+ * same-origin URLs, inline code spans, and fenced code blocks intact.
+ * Delegates to the shared `mdast-util-from-markdown` + `gfm` sanitizer in `@deepseek-ai/dsh-plugin-market-index`.
+ * @param markdown - raw Markdown content.
+ * @param allowedOrigin - optional same-origin URL (e.g. the enterprise market origin) permitted to remain.
+ * @returns sanitized Markdown text.
+ */
+export function sanitizeExternalImages(markdown: string, allowedOrigin?: string): string {
+  return allowedOrigin === undefined
+    ? sanitizeExternalMarkdownImages(markdown)
+    : sanitizeExternalMarkdownImages(markdown, { allowedOrigin })
+}
 
 /**
  * Determine whether a market index URL serves enterprise detail documents for a private npm version.
@@ -123,6 +140,11 @@ function encodeTextBounded(text: string, label: string, maxBytes: number): Uint8
   const bytes = new TextEncoder().encode(text)
   if (bytes.byteLength > maxBytes) throw tooLarge(label, maxBytes)
   return bytes
+}
+
+function encodeDetailFileBounded(content: string, path: string, maxBytes: number, allowedOrigin: string): Uint8Array {
+  const sanitized = MARKDOWN_EXT_RE.test(path) ? sanitizeExternalImages(content, allowedOrigin) : content
+  return encodeTextBounded(sanitized, path, maxBytes)
 }
 
 function parseDetailPayload(bytes: Uint8Array, url: string): EnterpriseDetailPayload {
@@ -244,12 +266,12 @@ export function enterpriseMarketDetailFiles(
         for (const candidate of ['README.zh-CN.md', 'README.zh-cn.md', 'README.zh.md', 'readme.zh.md']) {
           const localizedPath = joinPath(dir, candidate)
           const localized = pickFile(files, localizedPath)
-          if (localized !== undefined) return encodeTextBounded(localized.content, localized.path, maxBytes)
+          if (localized !== undefined) return encodeDetailFileBounded(localized.content, localized.path, maxBytes, origin)
         }
       }
 
       const matched = pickFile(files, normalized)
-      if (matched !== undefined) return encodeTextBounded(matched.content, matched.path, maxBytes)
+      if (matched !== undefined) return encodeDetailFileBounded(matched.content, matched.path, maxBytes, origin)
 
       const assets = detail.assets ?? []
       if (assets.includes(normalized) || IMAGE_EXT_RE.test(normalized)) {
@@ -272,7 +294,7 @@ export function enterpriseMarketDetailFiles(
           : joinPath(normalizedDir, candidate)
         const matched = pickFile(files, path)
         if (matched !== undefined) {
-          return { path: matched.path, bytes: encodeTextBounded(matched.content, matched.path, maxBytes) }
+          return { path: matched.path, bytes: encodeDetailFileBounded(matched.content, matched.path, maxBytes, origin) }
         }
       }
       return undefined

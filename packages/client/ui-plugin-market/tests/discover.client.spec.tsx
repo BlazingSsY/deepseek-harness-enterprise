@@ -598,4 +598,24 @@ describe('DiscoverSection', () => {
     expect(card('dsh-a').getByText(/^1\.0\.0 · Jane · 2026年9月/)).toBeTruthy()
     expect(card('dsh-b').getByText(zh.statusInstalled)).toBeTruthy()
   })
+
+  it('treats -intranet.N revisions as stable versions and never offers a downgrade update', () => {
+    const intranet = release('dsh-intranet', '0.6.1-intranet.3', { update: false })
+    const upstream = release('dsh-intranet', '0.6.1', { update: false })
+    const intranetEntry: MarketListingEntry = {
+      name: 'dsh-intranet',
+      title: 'Intranet Plugin',
+      versions: [intranet, upstream],
+      defaultVersion: '0.6.1-intranet.3',
+      installation: { status: 'installed', installedVersion: '0.6.1-intranet.3' },
+      metadata: { keywords: [], labels: [], sortKeys: {} },
+    }
+    const listing: MarketSearchResult = { ...LISTING, entries: [intranetEntry], total: 1 }
+    renderTab({ listing: { ...READY.listing as ListingState, value: listing } })
+    expect(card('dsh-intranet').queryByRole('button', { name: /Update/i })).toBeNull()
+    fireEvent.click(card('dsh-intranet').getByRole('button', { name: /^View Intranet Plugin$/i }))
+    const row = within(document.querySelector('[data-market-version="0.6.1-intranet.3"]') as HTMLElement)
+    expect(row.queryByText(en.versionPrerelease)).toBeNull()
+    expect(row.getByText(en.versionInstalled)).toBeTruthy()
+  })
 })

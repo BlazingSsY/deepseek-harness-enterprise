@@ -31,7 +31,7 @@ import type {
   Registry,
   RestartReason,
 } from '@deepseek-ai/dsh-api-remotes/client'
-import { normalizeRegistry, NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY, REGISTRY_URL } from '@deepseek-ai/dsh-plugin-manager/registry'
+import { isPublicRegistryUrl, normalizeRegistry, NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY, REGISTRY_URL } from '@deepseek-ai/dsh-plugin-manager/registry'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { LocalizedText, PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
@@ -185,15 +185,42 @@ export function registryKey(registry: Registry, resolved: string | null): string
 }
 
 /**
+ * Whether the Host's primary registry targets a valid private/enterprise registry instead of pnpm's default or a public npm mirror.
+ * @param registries - what the Host configured, or null while unread.
+ * @returns `true` when enterprise registry isolation applies.
+ */
+export function isEnterpriseRegistries(registries: PluginRegistries | null): boolean {
+  if (registries === null) return false
+  if (registries.enterprise === true) return true
+  if (registries.registry === null) return false
+  try {
+    normalizeRegistry(registries.registry)
+    return !isPublicRegistryUrl(registries.registry)
+  } catch {
+    return false
+  }
+}
+
+/**
  * The registries the dialog offers: the Host's first, its fallbacks, and pnpm's own, each once. pnpm's own
  * configuration stands for the registry it names, so it never repeats a registry the Host already offers.
+ * In enterprise mode, pnpm's default (`null`) and public npm registries are excluded.
  * @param registries - what the Host configured, or null while unread.
  * @returns the registries in the order the dialog lists them.
  */
 export function offeredRegistries(registries: PluginRegistries | null): Registry[] {
+  const enterprise = isEnterpriseRegistries(registries)
+  const candidates: Registry[] = registries === null
+    ? (enterprise ? [] : [null])
+    : enterprise
+      ? [
+        ...(registries.registry === null ? [] : [registries.registry]),
+        ...registries.fallbackRegistries.filter(url => !isPublicRegistryUrl(url)),
+      ]
+      : [registries.registry, ...registries.fallbackRegistries, null]
   const offered: Registry[] = []
   const keys: string[] = []
-  for (const registry of [...registries === null ? [] : [registries.registry, ...registries.fallbackRegistries], null]) {
+  for (const registry of candidates) {
     const key = registryKey(registry, registries?.resolved ?? null)
     if (keys.includes(key)) continue
     offered.push(registry)
@@ -322,6 +349,8 @@ export function isInstallPending(phase: InstallState['phase']): boolean {
  * this recovery does not apply; test for undefined, because null is a valid entry.
  */
 export function githubRecoveryRegistry(install: InstallState): Registry | undefined {
+  // Enterprise mode never recommends switching to the public npmmirror registry.
+  if (isEnterpriseRegistries(install.registries)) return undefined
   // The mirror recovery reopens the spec form, which a confirmed spec does not have.
   if (install.confirmed !== undefined || install.phase !== 'failed' || install.failure?.failedAt !== 'spec-host'
     || (install.failure.kind !== 'network' && install.failure.kind !== 'timeout')) return undefined
@@ -477,6 +506,8 @@ export interface PluginManagerFace {
   retryDetail: BundleDetailController['retry']
   /** The URL of an image beside a bundle's detail document, or undefined for a destination the page loads as written. */
   detailImage: BundleDetailController['image']
+  /** Whether detail documents should block external `<img>` loads at render time (true in enterprise isolation mode). */
+  isDetailExternalImagesBlocked?: () => boolean
   /** Read the Host once the tab first renders. */
   ensure: () => void
   /** Read the Host again, then check every registry package for newer versions. */
@@ -675,7 +706,18 @@ function specAgain(install: InstallState): InstallState {
  * longer offers is kept as a typed one.
  */
 function reconciled(remembered: RegistryChoice | null, registries: PluginRegistries): RegistryChoice {
+  const enterprise = isEnterpriseRegistries(registries)
   if (remembered === null) return { kind: 'offered', registry: registries.registry }
+  if (enterprise) {
+    if (remembered.kind === 'offered' && remembered.registry === null) {
+      return { kind: 'offered', registry: registries.registry }
+    }
+    const key = registryKey(remembered.kind === 'custom' ? remembered.url : remembered.registry, registries.resolved)
+    const offered = offeredRegistries(registries)
+      .find(registry => registryKey(registry, registries.resolved) === key)
+    if (offered !== undefined) return { kind: 'offered', registry: offered }
+    return { kind: 'offered', registry: registries.registry }
+  }
   if (remembered.kind === 'custom' || remembered.registry === null) return remembered
   const key = registryKey(remembered.registry, registries.resolved)
   const offered = offeredRegistries(registries)
@@ -712,6 +754,12 @@ interface InstallRequest {
   cancellation?: { waitingForStart: boolean } | undefined
 }
 
+/** Options controlling {@link PluginManagerController} behavior. */
+export interface PluginManagerControllerOptions {
+  /** When `false`, activates enterprise isolation immediately so installed detail views block external images on first render. */
+  readonly registryProbeEnabled?: boolean
+}
+
 /** Reads and mutates the profile's plugins through the `pluginManager` Remote. */
 export class PluginManagerController {
   private readonly store: SnapshotStore<PluginManagerState>
@@ -734,6 +782,8 @@ export class PluginManagerController {
   private transientRegistry = false
   /** External write-operation guard returning `true` while a batch update is in flight. */
   private externalBusyGuard: (() => boolean) | undefined
+  /** Locked `true` when client config explicitly sets `registryProbeEnabled: false`. */
+  private readonly enterpriseConfigLocked: boolean
   /** Bundle detail documents the page shows. */
   readonly details: BundleDetailController
   /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
@@ -743,11 +793,17 @@ export class PluginManagerController {
 
   /**
    * @param ctx - the tab plugin's context, whose `remote.pluginManager` and `remote.pluginInventory` namespaces answer.
+   * @param options - optional behavior overrides, such as disabling public registry probing in enterprise mode.
    */
   constructor(
     private readonly ctx: ClientContext,
+    private readonly options: PluginManagerControllerOptions = {},
   ) {
     this.details = new BundleDetailController(ctx, () => document.baseURI)
+    this.enterpriseConfigLocked = this.options.registryProbeEnabled === false
+    if (this.enterpriseConfigLocked) {
+      this.details.setDisablePublicCdn(true)
+    }
     this.store = createSnapshotStore<PluginManagerState>({
       status: 'idle', refreshStatus: 'idle', refreshProgress: null, packages: [], busy: [], notice: null,
       install: IDLE_INSTALL, confirm: null, highlight: null, versions: {}, update: null,
@@ -820,6 +876,7 @@ export class PluginManagerController {
       loadDetail: (name, version, language, fromNpm) => { details.load(name, version, language, fromNpm) },
       retryDetail: (name, version, language, fromNpm) => { details.retry(name, version, language, fromNpm) },
       detailImage: (name, document, destination, fromNpm) => details.image(name, document, destination, fromNpm),
+      isDetailExternalImagesBlocked: () => details.isPublicCdnDisabled(),
       configForm: id => this.ctx.configForms.get(id),
       ensure: () => { if (this.getSnapshot().status === 'idle') void this.load() },
       refresh: () => { void this.refresh() },
@@ -1137,10 +1194,13 @@ export class PluginManagerController {
     const answer = await this.ctx.remote.pluginManager.registries()
     const install = this.getSnapshot().install
     if (!this.currentRegistryRead(read) || !install.open || !answer.ok) return
+    const enterprise = this.enterpriseConfigLocked || isEnterpriseRegistries(answer.value)
+    this.details.setDisablePublicCdn(enterprise)
     const remembered = this.registryMemory.getSnapshot()
     const untouched = install.registry === read.choice && (install.phase === 'idle' || install.phase === 'checking')
     if (untouched) read.choice = reconciled(remembered, answer.value)
     this.patchInstall({ registries: answer.value, ...untouched ? { registry: read.choice } : {} })
+    if (enterprise) return
     const mirror = eligibleMirror(answer.value)
     if (!untouched || remembered !== null || mirror === undefined) return
     const fastest = await this.ctx.remote.pluginRegistryProbe.fastest()

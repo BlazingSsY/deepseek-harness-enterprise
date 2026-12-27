@@ -2,7 +2,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { BundleDetail, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
-import { NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
+import { isPublicRegistryUrl, normalizeRegistry, NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
 
 /** Why a bundle detail read failed: the Host's `plugin-manager/detail-unavailable` reason, or `other`. */
 export type BundleDetailFailure = 'too-large' | 'network' | 'denied' | 'git-unavailable' | 'invalid' | 'other'
@@ -43,6 +43,9 @@ export class BundleDetailController {
   private sequence = 0
   /** npm file CDNs to ask first, from the Host's latest registry comparison: npmmirror when its registry answered fastest. */
   private npmFileSources: 'npmmirror'[] = []
+  private disablePublicCdn = false
+  private enterpriseChecked = false
+  private enterpriseCheckPromise: Promise<boolean> | undefined
   private disposed = false
 
   /**
@@ -94,9 +97,67 @@ export class BundleDetailController {
     this.store.set(Object.fromEntries(Object.entries(this.store.getSnapshot()).filter(([, value]) => value.status === 'ready')))
   }
 
+  /**
+   * Enable or disable public CDN probing (for enterprise mode).
+   * @param disabled - when `true`, skips `pluginRegistryProbe.fastest()` and keeps `npmFileSources` empty.
+   */
+  setDisablePublicCdn(disabled: boolean): void {
+    const changed = this.disablePublicCdn !== disabled
+    this.disablePublicCdn = disabled
+    this.enterpriseChecked = true
+    if (disabled) this.npmFileSources = []
+    if (changed) {
+      // Notify subscribers so mounted BundleDetailSection components immediately apply the updated blockExternalImages prop.
+      this.store.set({ ...this.store.getSnapshot() })
+    }
+  }
+
+  /**
+   * Whether public CDN probing (and enterprise external-image blocking) is currently enabled.
+   * @returns `true` when enterprise isolation mode is active.
+   */
+  isPublicCdnDisabled(): boolean {
+    return this.disablePublicCdn
+  }
+
   /** Stop publishing late settlements. */
   dispose(): void {
     this.disposed = true
+  }
+
+  private ensureEnterpriseCheck(remote: ClientContext['remote']): Promise<boolean> {
+    if (this.disablePublicCdn) return Promise.resolve(true)
+    if (this.enterpriseChecked || typeof remote.pluginManager.registries !== 'function') {
+      return Promise.resolve(false)
+    }
+    this.enterpriseCheckPromise ??= (async () => {
+      try {
+        const registries = await remote.pluginManager.registries()
+        if (!registries.ok) return false
+        this.enterpriseChecked = true
+        const { enterprise, registry, resolved } = registries.value
+        const isPrivateUrl = (url: string): boolean => {
+          try {
+            normalizeRegistry(url)
+            return !isPublicRegistryUrl(url)
+          } catch {
+            // Invalid registry URL is left to the Host's own handling.
+            return false
+          }
+        }
+        const detected = enterprise === true
+          || (registry !== null && isPrivateUrl(registry))
+          || (registry === null && resolved !== null && isPrivateUrl(resolved))
+        if (detected) {
+          if (!this.disposed) this.setDisablePublicCdn(true)
+          return true
+        }
+        return false
+      } finally {
+        this.enterpriseCheckPromise = undefined
+      }
+    })()
+    return this.enterpriseCheckPromise
   }
 
   private async read(name: string, version: string | undefined, language: string, fromNpm: boolean): Promise<void> {
@@ -107,8 +168,14 @@ export class BundleDetailController {
     // The remote is captured before any wait: the plugin's context may be disposed while the comparison runs.
     const { remote } = this.ctx
     const current = (): boolean => !this.disposed && this.reads.get(key) === read
-    // Only a bundle read from the CDNs waits for the registry comparison.
-    if (fromNpm) {
+    // Check enterprise registries idempotently even for local installed bundles (`fromNpm === false`)
+    // so external images are blocked on the first render of any bundle document in enterprise deployments.
+    if (!this.isPublicCdnDisabled() && !this.enterpriseChecked && typeof remote.pluginManager.registries === 'function') {
+      await this.ensureEnterpriseCheck(remote)
+      if (!current()) return
+    }
+    // Only a bundle read from the CDNs waits for the registry comparison, and never in enterprise mode.
+    if (fromNpm && !this.isPublicCdnDisabled()) {
       const fastest = await remote.pluginRegistryProbe.fastest()
       // A retry or reset started while the comparison ran settles the key instead.
       if (!current()) return

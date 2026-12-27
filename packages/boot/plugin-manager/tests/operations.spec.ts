@@ -7,8 +7,9 @@ import { PassThrough } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { getDshRuntimeVersion, initProfile, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import {
-  anchorPathSpec, readProfileRegistry, resolveTrustedCaCertFile, runPluginCommand, runProfilePnpm,
-  STRICT_PEER_DEPENDENCIES_ARG, viewProfilePackage, withPeerCompatibility, withPnpmSecurityAndCaArgs, withTrustedCaEnvironment,
+  anchorPathSpec, IGNORE_SCRIPTS_CONFIG_ARG, readProfileRegistry, registryArguments, resolveTrustedCaCertFile,
+  runPluginCommand, runProfilePnpm, STRICT_PEER_DEPENDENCIES_ARG, viewProfilePackage,
+  withPeerCompatibility, withPnpmSecurityAndCaArgs, withTrustedCaEnvironment,
 } from '../src/operations.ts'
 
 /** The manifest fields an inspection prints. */
@@ -390,6 +391,64 @@ it('injects peer compatibility for install commands and preserves a caller overr
   expect(withPeerCompatibility(['add', 'plugin', '--strict-peer-dependencies'])).toEqual(['add', 'plugin', '--strict-peer-dependencies'])
   expect(withPeerCompatibility(['remove', 'plugin'])).toEqual(['remove', 'plugin'])
   expect(withPeerCompatibility(['--version'])).toEqual(['--version'])
+})
+
+it('overrides local .npmrc @scope:registry entries in registryArguments and hardens pnpm remove', () => {
+  const intra = 'https://portal.intra.test/npm/'
+  expect(registryArguments(null, '@foo/bar')).toEqual([])
+  expect(registryArguments(intra, 'dsh-plain')).toEqual([
+    `--registry=${intra}`,
+    `--config.@deepseek-ai:registry=${intra}`,
+  ])
+  expect(registryArguments(intra, '@deepseek-ai/dsh-tools@1.0.0')).toEqual([
+    `--registry=${intra}`,
+    `--config.@deepseek-ai:registry=${intra}`,
+  ])
+  expect(registryArguments(intra, '@foo/dsh-bar@1.2.3')).toEqual([
+    `--registry=${intra}`,
+    `--config.@deepseek-ai:registry=${intra}`,
+    `--config.@foo:registry=${intra}`,
+  ])
+  expect(registryArguments(intra, '@foo/dsh-bar', 'config')).toEqual([
+    `--config.registry=${intra}`,
+    `--config.@deepseek-ai:registry=${intra}`,
+    `--config.@foo:registry=${intra}`,
+  ])
+  expect(withPnpmSecurityAndCaArgs(['remove', '@foo/dsh-bar'], '/etc/ssl/intra.pem')).toEqual([
+    'remove', '@foo/dsh-bar', IGNORE_SCRIPTS_CONFIG_ARG, '--config.cafile=/etc/ssl/intra.pem',
+  ])
+})
+
+it('isolates userconfig in runProfilePnpm and viewProfilePackage when isolateUserConfig is true', async () => {
+  const { dir, context } = fixture()
+  const enterpriseRegistry = 'https://portal.intra.test/npm/'
+  await runProfilePnpm(context, ['add', '@other/pkg', `--registry=${enterpriseRegistry}`], {
+    execution: 'service',
+    outputBytes: 8192,
+    isolateUserConfig: true,
+    env: { npm_config_userconfig: '/home/user/.npmrc' },
+  })
+  const expectedNpmrc = join(dir, '.dsh-empty.npmrc')
+  expect(existsSync(expectedNpmrc)).toBe(true)
+  expect(readFileSync(expectedNpmrc, 'utf8')).toBe('')
+  const runCall = command.run.mock.calls.at(-1)
+  expect(runCall?.[1]).toContain(`--config.userconfig=${expectedNpmrc}`)
+  expect((runCall?.[2] as { env: Record<string, string | undefined> }).env.npm_config_userconfig).toBe(expectedNpmrc)
+  const viewCall = command.run.mock.calls.find(call => (call[1] as readonly string[])[0] === 'view')
+  expect(viewCall?.[1]).toContain(`--config.userconfig=${expectedNpmrc}`)
+  expect((viewCall?.[2] as { env: Record<string, string | undefined> }).env.npm_config_userconfig).toBe(expectedNpmrc)
+
+  command.run.mockClear()
+  await viewProfilePackage(dir, '@other/pkg', {
+    fields: VIEW_FIELDS,
+    timeoutMs: 5000,
+    registry: enterpriseRegistry,
+    isolateUserConfig: true,
+    env: { npm_config_userconfig: '/home/user/.npmrc' },
+  })
+  const standaloneView = command.run.mock.calls.at(-1)
+  expect(standaloneView?.[1]).toContain(`--config.userconfig=${expectedNpmrc}`)
+  expect((standaloneView?.[2] as { env: Record<string, string | undefined> }).env.npm_config_userconfig).toBe(expectedNpmrc)
 })
 
 it('makes no registry lookup for commands that are not installs', async () => {
@@ -1117,7 +1176,12 @@ it('asks the registry through pnpm view in the profile directory, without pnpm\'
   // A registry asked by URL goes on the command line; null leaves the choice to pnpm's own configuration.
   answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
   await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: 'https://registry.npmmirror.com/' })
-  expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--registry=https://registry.npmmirror.com/', '--config.fetch-retries=0'])
+  expect((command.run.mock.lastCall as unknown[])[1]).toEqual([
+    'view', 'x', 'name', 'version', 'description', 'dsh', '--json',
+    '--registry=https://registry.npmmirror.com/',
+    '--config.@deepseek-ai:registry=https://registry.npmmirror.com/',
+    '--config.fetch-retries=0',
+  ])
   answer({ exitCode: 0, stdout: '{"name":"x"}', stderr: '', timedOut: false, isCanceled: false })
   await viewProfilePackage(dir, 'x', { fields: VIEW_FIELDS, timeoutMs: 5, registry: null })
   expect((command.run.mock.lastCall as unknown[])[1]).toEqual(['view', 'x', 'name', 'version', 'description', 'dsh', '--json', '--config.fetch-retries=0'])
@@ -1172,7 +1236,12 @@ it('propagates a verified CA certificate file to pnpm env and args without disab
   expect(withPnpmSecurityAndCaArgs(['view', 'demo', '--json'], caPath)).toEqual([
     'view', 'demo', '--json', `--config.cafile=${caPath}`,
   ])
-  expect(withPnpmSecurityAndCaArgs(['remove', 'demo'], caPath)).toEqual(['remove', 'demo'])
+  expect(withPnpmSecurityAndCaArgs(['remove', 'demo'], caPath)).toEqual([
+    'remove', 'demo', IGNORE_SCRIPTS_CONFIG_ARG, `--config.cafile=${caPath}`,
+  ])
+  expect(withPnpmSecurityAndCaArgs(['remove', 'demo', '--config.ignore-scripts=true', '--cafile=/custom/ca.pem'], caPath)).toEqual([
+    'remove', 'demo', '--config.ignore-scripts=true', '--cafile=/custom/ca.pem',
+  ])
 
   pnpm.mutate = (target) => { install(target, 'extra') }
   await runProfilePnpm(context, ['add', 'extra'], {
@@ -1187,8 +1256,27 @@ it('propagates a verified CA certificate file to pnpm env and args without disab
   expect((addCall?.[2] as { env: Record<string, string | undefined> }).env).toMatchObject({
     NODE_EXTRA_CA_CERTS: caPath,
     npm_config_cafile: caPath,
+    npm_config_ignore_scripts: 'true',
   })
   expect((addCall?.[2] as { env: Record<string, string | undefined> }).env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined()
+
+  await runProfilePnpm(context, ['remove', 'extra', ...registryArguments('https://portal.intra.test/npm/', 'extra', 'config')], {
+    execution: 'service', outputBytes: 8192, env: { NODE_EXTRA_CA_CERTS: caPath, npm_config_ignore_scripts: 'false' },
+  })
+  const removeCall = command.run.mock.lastCall
+  expect(removeCall?.[1]).toEqual([
+    'remove', 'extra',
+    '--config.registry=https://portal.intra.test/npm/',
+    '--config.@deepseek-ai:registry=https://portal.intra.test/npm/',
+    IGNORE_SCRIPTS_CONFIG_ARG,
+    `--config.cafile=${caPath}`,
+  ])
+  expect(removeCall?.[1]).not.toContain('--ignore-scripts')
+  expect((removeCall?.[2] as { env: Record<string, string | undefined> }).env).toMatchObject({
+    NODE_EXTRA_CA_CERTS: caPath,
+    npm_config_cafile: caPath,
+    npm_config_ignore_scripts: 'true',
+  })
 
   await viewProfilePackage(dir, 'extra', { fields: VIEW_FIELDS, timeoutMs: 1000, env: { npm_config_cafile: caPath } })
   const lastCall = command.run.mock.lastCall

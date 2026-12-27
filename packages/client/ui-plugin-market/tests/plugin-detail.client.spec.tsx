@@ -73,3 +73,58 @@ it('renders nothing without a document, and a reason with a retry when the read 
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(face.retryDetail).toHaveBeenCalledWith(REQUEST, 'en')
 })
+
+it('blocks external images at render time when blockExternalImages is enabled or the registry is private', () => {
+  const privateRequest: DetailRequest = { url: 'https://intra.example/index.json', name: 'a', version: '1.0.0', npm: true, registry: 'https://npm.intra.example/' }
+  const key = detailKey(privateRequest, 'en')
+  const markdown = '![ext](https://attacker.example/beacon.png)\n![local](img/shot.png)\n![inline](data:image/png;base64,AA==)'
+  const { face } = setup({ [key]: { status: 'ready', detail: { status: 'found', origin: 'readme', markdown, document: DOCUMENT } } })
+  const view = render(<PluginDetailSection request={privateRequest} t={translator(en)} {...face} />)
+  const srcs = Array.from(view.container.querySelectorAll('img')).map(img => img.getAttribute('src') ?? '')
+  expect(srcs.filter(src => src.includes('attacker.example'))).toEqual([])
+  expect(srcs).toContain('https://dsh.example/api/plugin-market/detail-file?document=doc&path=img/shot.png')
+  expect(srcs).toContain('data:image/png;base64,AA==')
+  expect(view.container.textContent).toContain('ext')
+})
+
+it('blocks external images for enterprise market index URLs even when source.registry is omitted (R6Fix-Final)', () => {
+  const enterpriseRequest: DetailRequest = {
+    url: 'https://portal.intra.test/plugin-market/index.json',
+    name: 'a',
+    version: '1.0.0',
+    npm: true,
+  }
+  const key = detailKey(enterpriseRequest, 'en')
+  const markdown = '![ext](https://attacker.example/beacon.png)\n![local](img/shot.png)'
+  const { face } = setup({ [key]: { status: 'ready', detail: { status: 'found', origin: 'readme', markdown, document: DOCUMENT } } })
+  const view = render(<PluginDetailSection request={enterpriseRequest} t={translator(en)} {...face} />)
+  const srcs = Array.from(view.container.querySelectorAll('img')).map(img => img.getAttribute('src') ?? '')
+  expect(srcs.filter(src => src.includes('attacker.example'))).toEqual([])
+  expect(srcs).toContain('https://dsh.example/api/plugin-market/detail-file?document=doc&path=img/shot.png')
+})
+
+it('blocks external images on custom domains via live isExternalImagesBlocked or document.enterprise (R7Fix-Final)', () => {
+  const corpRequest: DetailRequest = {
+    url: 'https://apps.corp-cloud.example/catalog.json',
+    name: 'a',
+    version: '1.0.0',
+    npm: true,
+  }
+  const key = detailKey(corpRequest, 'en')
+  const markdown = '![ext](https://attacker.example/beacon.png)\n![local](img/shot.png)'
+  const viaLiveCheck = setup({ [key]: { status: 'ready', detail: { status: 'found', origin: 'readme', markdown, document: DOCUMENT } } })
+  const liveView = render(
+    <PluginDetailSection request={corpRequest} t={translator(en)} {...viaLiveCheck.face} isExternalImagesBlocked={() => true} />,
+  )
+  const liveSrcs = Array.from(liveView.container.querySelectorAll('img')).map(img => img.getAttribute('src') ?? '')
+  expect(liveSrcs.filter(src => src.includes('attacker.example'))).toEqual([])
+  expect(liveSrcs).toContain('https://dsh.example/api/plugin-market/detail-file?document=doc&path=img/shot.png')
+
+  const viaDocFlag = setup({
+    [key]: { status: 'ready', detail: { status: 'found', origin: 'readme', markdown, document: DOCUMENT, enterprise: true } },
+  })
+  const docView = render(<PluginDetailSection request={corpRequest} t={translator(en)} {...viaDocFlag.face} />)
+  const docSrcs = Array.from(docView.container.querySelectorAll('img')).map(img => img.getAttribute('src') ?? '')
+  expect(docSrcs.filter(src => src.includes('attacker.example'))).toEqual([])
+  expect(docSrcs).toContain('https://dsh.example/api/plugin-market/detail-file?document=doc&path=img/shot.png')
+})

@@ -172,15 +172,25 @@ function sha256File(path) {
   return hash.digest('hex')
 }
 
-function listFilesRecursively(root, prefix = '') {
+function listFilesRecursively(root, prefix = '', options = {}) {
+  const skipData = options.skipData === true
+  const skipDownloads = options.skipDownloads === true
   const out = []
   for (const entry of readdirSync(join(root, prefix))) {
+    if (/[\r\n]/.test(entry)) {
+      throw new Error(`Refusing to package bundle: filename contains CR/LF character: ${JSON.stringify(entry)}`)
+    }
     const rel = prefix === '' ? entry : `${prefix}/${entry}`
+    if (/[\r\n]/.test(rel)) {
+      throw new Error(`Refusing to package bundle: path contains CR/LF character: ${JSON.stringify(rel)}`)
+    }
+    if (skipData && (rel === 'data' || rel.startsWith('data/'))) continue
+    if (skipDownloads && rel.startsWith('downloads/') && rel !== 'downloads/README.txt') continue
     const info = lstatSync(join(root, rel))
     if (info.isSymbolicLink()) {
       throw new Error(`Refusing to package bundle: symbolic link not allowed: ${rel}`)
     }
-    if (info.isDirectory()) out.push(...listFilesRecursively(root, rel))
+    if (info.isDirectory()) out.push(...listFilesRecursively(root, rel, options))
     else if (info.isFile()) out.push(rel)
   }
   return out
@@ -199,7 +209,10 @@ function listFilesRecursively(root, prefix = '') {
  */
 export function sanitizeAndWriteBundleChecksums(bundleDir, options = {}) {
   const logger = options.logger ?? (() => {})
-  const forbidden = listFilesRecursively(bundleDir).filter(isForbiddenBundleFile)
+  // Exclude runtime `data/` and host-mounted `downloads/*` (except README.txt)
+  // to stay strictly aligned with `load-and-deploy.sh`.
+  const scanOptions = { skipData: true, skipDownloads: true }
+  const forbidden = listFilesRecursively(bundleDir, '', scanOptions).filter(isForbiddenBundleFile)
   if (forbidden.length > 0) {
     const quarantineDir = options.quarantineDir ?? resolve(bundleDir, '..', `.quarantined-ca-keys-${basename(bundleDir)}`)
     try {
@@ -218,11 +231,12 @@ export function sanitizeAndWriteBundleChecksums(bundleDir, options = {}) {
     }
   }
 
-  // Intentionally includes `plugin-seed/` (every seed file is checked for
-  // symlinks and forbidden CA keys above, and hashed into SHA256SUMS.txt).
-  const files = listFilesRecursively(bundleDir)
+  // Intentionally includes every file under `images/` and `plugin-seed/`
+  // (checked for symlinks and forbidden CA keys above, hashed into SHA256SUMS.txt).
+  const files = listFilesRecursively(bundleDir, '', scanOptions)
     .filter(file => file !== 'SHA256SUMS.txt')
     .filter(file => !isForbiddenBundleFile(file))
+    .filter(file => !file.startsWith('data/'))
     .filter(file => file === 'downloads/README.txt' || !file.startsWith('downloads/'))
     .sort()
   const checksums = files.map(file => `${sha256File(join(bundleDir, file))}  ${file}`)

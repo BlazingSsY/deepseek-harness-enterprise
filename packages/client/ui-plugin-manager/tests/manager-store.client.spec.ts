@@ -9,7 +9,7 @@ import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
-import { installable, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
+import { githubRecoveryRegistry, installable, isEnterpriseRegistries, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
 
 const INCOMPATIBLE = { name: 'dsh-late', version: '2.0.0', runtimeVersion: '0.1.0', requirements: { '@deepseek-ai/dsh': '^0.2.0' } }
 const ROW_ENTRY = 'include:sidebar' as PluginEntryId
@@ -2566,4 +2566,74 @@ it.each(['bundle', 'row'] as const)('publishes %s activity before dispatch and s
   const count = observations.length
   await f.controller.load()
   expect(observations).toHaveLength(count)
+})
+
+it('isolates enterprise registries: drops null/public options, ignores cached null/public localStorage, skips probe, and disables github mirror recovery', async () => {
+  const enterprise = { registry: 'https://portal.intra.test/npm/', fallbackRegistries: [MIRROR, OFFICIAL], resolved: OFFICIAL }
+  expect(isEnterpriseRegistries(enterprise)).toBe(true)
+  expect(isEnterpriseRegistries({ registry: OFFICIAL, fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
+  expect(isEnterpriseRegistries({ registry: 'https://registry.yarnpkg.com/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
+  expect(isEnterpriseRegistries({ registry: 'garbage', fallbackRegistries: [], resolved: null })).toBe(false)
+  expect(offeredRegistries(enterprise)).toEqual(['https://portal.intra.test/npm/'])
+
+  for (const cached of [
+    { kind: 'offered', registry: null },
+    { kind: 'custom', url: OFFICIAL },
+    { kind: 'custom', url: MIRROR },
+    { kind: 'custom', url: 'https://registry.yarnpkg.com/' },
+    { kind: 'custom', url: 'https://evil.example/npm/' },
+  ]) {
+    const storage = new Map([['dsh.plugin-manager.install-registry', JSON.stringify(cached)]])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value) },
+      removeItem: (key: string) => { storage.delete(key) },
+    })
+    try {
+      const fastest = vi.fn(() => Promise.resolve(ok(MIRROR)))
+      const { face, state, probe } = bench({ registries: vi.fn(() => Promise.resolve(ok(enterprise))), fastest })
+      face.openInstall()
+      await vi.waitFor(() => { expect(state().install.registries).toEqual(enterprise) })
+      expect(state().install.registry).toEqual({ kind: 'offered', registry: 'https://portal.intra.test/npm/' })
+      expect(probe.fastest).not.toHaveBeenCalled()
+      expect(githubRecoveryRegistry({
+        ...state().install,
+        phase: 'failed',
+        subject: { status: 'accepted', kind: 'git', bundle: null, spec: 'github:o/r', host: 'github.com', registry: 'https://portal.intra.test/npm/' },
+        failure: { reason: 'timeout', kind: 'timeout', failedAt: 'spec-host' },
+      })).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+})
+
+it('keeps enterprise detail blocking locked when opening install dialog receives non-enterprise registries (R7Fix-Final)', async () => {
+  expect(isEnterpriseRegistries({ enterprise: true, registry: null, fallbackRegistries: [], resolved: OFFICIAL })).toBe(true)
+  expect(offeredRegistries({ enterprise: true, registry: null, fallbackRegistries: [OFFICIAL], resolved: OFFICIAL })).toEqual([])
+
+  const fastest = vi.fn(() => Promise.resolve(ok(MIRROR)))
+  const registries = vi.fn(() => Promise.resolve(ok({ registry: null, fallbackRegistries: [], resolved: OFFICIAL })))
+  const ctx = {
+    get: () => ({ enabled: false, track: vi.fn() }),
+    configForms: { describe: () => ({ getSnapshot: () => ({ view: { namespaces: [] } }), subscribe: () => () => {} }), get: vi.fn() },
+    remote: {
+      pluginManager: {
+        listBundles: vi.fn(() => Promise.resolve(ok([]))),
+        listVersionExemptions: vi.fn(() => Promise.resolve(ok({ runtimeVersion: '1.0.0', exemptions: {} }))),
+        registries,
+      },
+      pluginInventory: { listEntries: vi.fn(() => Promise.resolve(ok([]))) },
+      pluginRegistryProbe: { fastest },
+    },
+  } as never
+  const controller = new PluginManagerController(ctx, { registryProbeEnabled: false })
+  onTestFinished(() => { controller.dispose() })
+  expect(controller.details.isPublicCdnDisabled()).toBe(true)
+  const face = controller.inject(NO_CONFIG, NO_TABS, text => typeof text === 'string' ? text : text.en)
+  face.openInstall()
+  await vi.waitFor(() => { expect(registries).toHaveBeenCalledTimes(1) })
+  await vi.waitFor(() => { expect(controller.getSnapshot().install.registries).not.toBeNull() })
+  expect(controller.details.isPublicCdnDisabled()).toBe(true)
+  expect(fastest).not.toHaveBeenCalled()
 })

@@ -10,6 +10,7 @@ import type {
   MarketCompatibility, MarketIndexSummary, MarketListingEntry, MarketListingVersion, MarketSearchResult, MarketSort,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
+import { isMarketPrerelease } from '@deepseek-ai/dsh-plugin-market-index/versions'
 import type { DiscoverFace, DiscoverState, ListingFailure, ListingState, SourceFailure } from './market-store.ts'
 import {
   displayDeclarations, indexLabel, indexMenuItems, presentedVersion, sourceFacts, withText,
@@ -80,9 +81,9 @@ function installable(compatibility: MarketCompatibility): boolean {
   return compatibility.compatible || compatibility.exempted
 }
 
-/** Whether a version carries a SemVer prerelease suffix. */
+/** Whether a version is a prerelease; enterprise `-intranet.<N>` revisions are formal stable releases. */
 function prerelease(version: string): boolean {
-  return version.split('+')[0]?.includes('-') === true
+  return isMarketPrerelease(version)
 }
 
 /** The version Update offers for an entry: the presented one when it updates the installed copy, else the newest stable update. */
@@ -291,6 +292,8 @@ function EntryDetail({ entry, listing, t, face, hooks, language, onBack, onInsta
           }}
           t={t}
           loadDetail={face.loadDetail} retryDetail={face.retryDetail} detailImage={face.detailImage}
+          {...face.isExternalImagesBlocked === undefined ? {} : { isExternalImagesBlocked: face.isExternalImagesBlocked }}
+          blockExternalImages={face.isExternalImagesBlocked?.() === true || face.blockExternalImages === true}
           useDetails={hooks.useDetails} useLocale={hooks.useLocale} />
       </div>
       <section className={css.detailSection}>

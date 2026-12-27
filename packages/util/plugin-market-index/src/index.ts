@@ -10,8 +10,18 @@ import type {
   MarketDeclaration, MarketEngines, MarketIndex, MarketIndexMetadata, MarketInstallTarget, MarketPlugin, MarketPluginMetadata,
   MarketRepository, MarketSortKeyDeclaration, MarketSource, MarketVersion,
 } from './types.ts'
+import { rcompareMarketVersions } from './versions.ts'
 
 export type * from './types.ts'
+export {
+  sanitizeExternalMarkdownImages,
+  type SanitizeExternalMarkdownImagesOptions,
+} from './markdown-images.ts'
+export {
+  compareMarketVersions, isMarketPrerelease, isMarketVersionNewer, isValidMarketVersion,
+  parseMarketVersion, rcompareMarketVersions, satisfiesMarketVersion,
+  type ParsedMarketVersion,
+} from './versions.ts'
 
 /** An index that violates format 1; `path` is the JSON path of the offending value, such as `$.plugins[0].versions[1].version`. */
 export class MarketIndexError extends Error {
@@ -266,7 +276,7 @@ function versions(value: unknown, path: string): MarketVersion[] {
     seen.add(entry.version)
     return entry
   })
-  return parsed.sort((left, right) => semver.rcompare(left.version, right.version))
+  return parsed.sort((left, right) => rcompareMarketVersions(left.version, right.version))
 }
 
 function plugin(value: unknown, path: string, index: MarketIndexMetadata, indexUrl: URL): MarketPlugin {

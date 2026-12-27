@@ -2431,10 +2431,14 @@ describe('PluginManagerPage', () => {
     // A remembered registry that does not parse as a URL reads as written.
     set({ install: { ...open, registry: { kind: 'offered', registry: 'garbage' } } })
     expect(screen.getByRole('button', { name: `${en.registryToggle} garbage` })).toBeTruthy()
-    // A registry the Host configured that the dictionary does not know reads by its host, listed first.
+    // A private enterprise primary registry excludes the official npm registry when no public fallback is configured.
     const corporate = { registry: 'https://npm.corp.example/', fallbackRegistries: [], resolved: OFFICIAL }
     set({ install: { ...open, registryOpen: true, registries: corporate, registry: { kind: 'offered', registry: 'https://npm.corp.example/' } } })
-    expect(screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['npm.corp.example', OFFICIAL_OPTION, en.registryCustom])
+    expect(screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['npm.corp.example', en.registryCustom])
+    // In non-enterprise mode, an unknown host configured as a fallback reads by its host alongside the official registry.
+    const nonEnterprise = { registry: null, fallbackRegistries: ['https://npm.corp.example/'], resolved: OFFICIAL }
+    set({ install: { ...open, registryOpen: true, registries: nonEnterprise, registry: { kind: 'offered', registry: null } } })
+    expect(screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual([OFFICIAL_OPTION, 'npm.corp.example', en.registryCustom])
     // pnpm's own configuration naming another registry reads by that host, never as npm's own.
     set({ install: { ...open, registryOpen: true, registries: { ...REGISTRIES, resolved: 'https://npm.corp.example/' } } })
     expect(screen.getByRole('radio', { name: 'npm.corp.example' })).toBeTruthy()

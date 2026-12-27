@@ -3,6 +3,7 @@ import { RemoteError, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import type { BundleDetail } from '@deepseek-ai/dsh-api-remotes/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { BundleDetailController, bundleDetailKey } from '../src/client/detail-store.ts'
+import { PluginManagerController } from '../src/client/manager-store.ts'
 
 type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: RemoteError<never> }
 const ok = <T>(value: T): Promise<Answer<T>> => Promise.resolve({ ok: true, value })
@@ -141,4 +142,110 @@ it('retains a displayed document during invalidation and replaces it after one f
   const replacement = { ...FOUND, markdown: '# Updated' }
   response.resolve({ ok: true, value: replacement })
   await vi.waitFor(() => { expect(state('a', '1.0.0', 'en')).toEqual({ status: 'ready', detail: replacement }) })
+})
+
+it('skips pluginRegistryProbe.fastest in enterprise mode even for fromNpm bundle reads (L11)', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  const manager = {
+    readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok({ status: 'none' })),
+    registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+      registry: 'https://portal.intra.test/npm/',
+      fallbackRegistries: [],
+      resolved: 'https://registry.npmjs.org/',
+    })),
+  }
+  const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
+  new TestRemote(ctx, { pluginManager: manager, pluginRegistryProbe: probe })
+  const controller = new BundleDetailController(ctx, () => 'https://dsh.example/prefix/')
+  controller.load('offered', '1.0.0', 'en', true)
+  await vi.waitFor(() => {
+    expect(controller.store.getSnapshot()[bundleDetailKey('offered', '1.0.0', 'en')]).toEqual({ status: 'ready', detail: { status: 'none' } })
+  })
+  expect(probe.fastest).not.toHaveBeenCalled()
+  expect(manager.readBundleDetail).toHaveBeenCalledWith('offered', 'en', { npmFileSources: [] })
+})
+
+it('blocks external images immediately for installed local bundles (fromNpm=false) in enterprise mode (R6Fix-Final)', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  const manager = {
+    readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
+    registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+      registry: 'https://portal.intra.test/npm/',
+      fallbackRegistries: [],
+      resolved: 'https://registry.npmjs.org/',
+    })),
+  }
+  const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
+  new TestRemote(ctx, { pluginManager: manager, pluginRegistryProbe: probe })
+  const controller = new BundleDetailController(ctx, () => 'https://dsh.example/prefix/')
+  const listener = vi.fn()
+  controller.store.subscribe(listener)
+  controller.load('installed', '1.0.0', 'en', false)
+  await vi.waitFor(() => {
+    expect(controller.store.getSnapshot()[bundleDetailKey('installed', '1.0.0', 'en')]).toEqual({ status: 'ready', detail: FOUND })
+  })
+  expect(controller.isPublicCdnDisabled()).toBe(true)
+  expect(manager.registries).toHaveBeenCalledTimes(1)
+  expect(probe.fastest).not.toHaveBeenCalled()
+  expect(listener).toHaveBeenCalled()
+  // Subsequent reads do not re-query registries().
+  controller.load('other', '1.0.0', 'en', false)
+  await vi.waitFor(() => {
+    expect(controller.store.getSnapshot()[bundleDetailKey('other', '1.0.0', 'en')]?.status).toBe('ready')
+  })
+  expect(manager.registries).toHaveBeenCalledTimes(1)
+
+  // PluginManagerController with registryProbeEnabled: false enables blocking synchronously on construction.
+  const entManager = new PluginManagerController(ctx, { registryProbeEnabled: false })
+  expect(entManager.details.isPublicCdnDisabled()).toBe(true)
+  entManager.dispose()
+
+  // Non-enterprise mode keeps blocking disabled.
+  const pubCtx = new Context()
+  onTestFinished(() => pubCtx.fiber.dispose())
+  new TestRemote(pubCtx, {
+    pluginManager: {
+      readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
+      registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+        registry: null,
+        fallbackRegistries: [],
+        resolved: 'https://registry.npmjs.org/',
+      })),
+    },
+    pluginRegistryProbe: probe,
+  })
+  const pubController = new BundleDetailController(pubCtx, () => 'https://dsh.example/prefix/')
+  pubController.load('installed', '1.0.0', 'en', false)
+  await vi.waitFor(() => {
+    expect(pubController.store.getSnapshot()[bundleDetailKey('installed', '1.0.0', 'en')]?.status).toBe('ready')
+  })
+  expect(pubController.isPublicCdnDisabled()).toBe(false)
+})
+
+it('activates enterprise blocking from authoritative enterprise flag or private resolved registry (R7Fix-Final)', async () => {
+  const cases = [
+    { enterprise: true, registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' },
+    { registry: null, fallbackRegistries: [], resolved: 'https://npm.corp-cloud.example/' },
+  ]
+  for (const registriesPayload of cases) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
+    new TestRemote(ctx, {
+      pluginManager: {
+        readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
+        registries: vi.fn(() => ok(registriesPayload)),
+      },
+      pluginRegistryProbe: probe,
+    })
+    const controller = new BundleDetailController(ctx, () => 'https://dsh.example/prefix/')
+    controller.load('installed', '1.0.0', 'en', false)
+    await vi.waitFor(() => {
+      expect(controller.store.getSnapshot()[bundleDetailKey('installed', '1.0.0', 'en')]?.status).toBe('ready')
+    })
+    expect(controller.isPublicCdnDisabled()).toBe(true)
+    expect(probe.fastest).not.toHaveBeenCalled()
+  }
 })

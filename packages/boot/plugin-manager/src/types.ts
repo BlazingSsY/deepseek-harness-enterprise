@@ -129,6 +129,8 @@ export interface PluginRegistries {
   readonly fallbackRegistries: readonly string[]
   /** The URL pnpm's own configuration names in the profile, read from pnpm; null when it could not be read. */
   readonly resolved: string | null
+  /** Whether the Host runs in authoritative enterprise isolation mode. */
+  readonly enterprise?: boolean
 }
 
 /** How a package operation failed, read off how it ended and what it printed. */

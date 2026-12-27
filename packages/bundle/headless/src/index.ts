@@ -28,6 +28,7 @@ import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 // the cmdline Context merge for the appExit host value, and the sessionQuery
 // and agentPresets Context merges for exact Session adoption.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-session-query'
@@ -312,12 +313,33 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   const approvalPolicy = startup?.approvalPolicy ?? config.approvalPolicy
   const approval = ctx.get('approval')
   const permissions = ctx.get('permissionPresets')
+  const systemPolicy = ctx.get('systemPolicy')
   if (permissionMode !== undefined) {
+    const allowedPresets = systemPolicy?.allowedPermissionPresets
+    if (allowedPresets !== undefined && !allowedPresets.includes(permissionMode)) {
+      ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(permissionMode)} source=cli reason="disallowed by system policy"`,
+      )
+      throw new Error(`headless --permission-mode ${JSON.stringify(permissionMode)} is disallowed by system policy (allowed: ${allowedPresets.join(', ') || 'none'})`)
+    }
     if (permissions === undefined) throw new Error('headless --permission-mode requires the permissionPresets service')
-    permissions.resolve(permissionMode)
+    try {
+      permissions.resolve(permissionMode)
+    } catch (error: unknown) {
+      ctx.logger.warn(
+        `permission.preset.rejected preset=${JSON.stringify(permissionMode)} source=cli reason=${JSON.stringify(error instanceof Error ? error.message : String(error))}`,
+      )
+      throw error
+    }
   }
-  if (approvalPolicy !== undefined && approval === undefined) {
-    throw new Error('headless --approval-policy requires the approval service')
+  if (approvalPolicy !== undefined) {
+    const lockedApproval = systemPolicy?.lockedApprovalPolicy
+    if (lockedApproval !== undefined && approvalPolicy !== lockedApproval) {
+      throw new Error(`headless --approval-policy ${JSON.stringify(approvalPolicy)} is disallowed by system policy (locked: ${JSON.stringify(lockedApproval)})`)
+    }
+    if (approval === undefined) {
+      throw new Error('headless --approval-policy requires the approval service')
+    }
   }
   const requestedRoots = startup?.additionalWritableRoots
   if (requestedRoots !== undefined && requestedRoots.length > 0) {

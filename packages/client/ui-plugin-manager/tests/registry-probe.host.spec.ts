@@ -1,14 +1,14 @@
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
-import PluginRegistryProbe, { type Config } from '../src/index.ts'
+import PluginRegistryProbe, { type ConfigInput } from '../src/index.ts'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
-async function mount(config: Partial<Config> = {}) {
+async function mount(config: ConfigInput = {}) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  await ctx.plugin(PluginRegistryProbe, PluginRegistryProbe.Config(config))
+  await ctx.plugin(PluginRegistryProbe, config)
   return { ctx, probe: ctx.pluginRegistryProbe }
 }
 
@@ -135,4 +135,12 @@ it.each([
   { registryProbeCacheTtlMs: -1 },
 ])('rejects invalid probe limits %j', (config) => {
   expect(() => PluginRegistryProbe.Config(config)).toThrow()
+})
+
+it('marks registryProbeEnabled as volatile so SyncedConfigPublisher projects it to browser clients (R7Fix-Final)', () => {
+  expect(PluginRegistryProbe.Config.dict?.registryProbeEnabled?.meta.volatile).toBe(true)
+  const parsed = PluginRegistryProbe.Config({ registryProbeEnabled: false })
+  expect(parsed.registryProbeEnabled.get()).toBe(false)
+  const enabled = PluginRegistryProbe.Config({ registryProbeEnabled: true })
+  expect(enabled.registryProbeEnabled.get()).toBe(true)
 })

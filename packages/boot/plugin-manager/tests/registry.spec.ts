@@ -2,7 +2,10 @@
 
 import { describe, expect, it } from 'vitest'
 import { parseInstallSpec } from '../src/install-spec.ts'
-import { attributeFailure, defaultEnterpriseNpmRegistry, normalizeRegistry, OFFICIAL_NPM_REGISTRY, registryPlan, REGISTRY_URL } from '../src/registry.ts'
+import {
+  attributeFailure, defaultEnterpriseNpmRegistry, isPublicRegistryUrl, normalizeRegistry, NPMMIRROR_REGISTRY,
+  OFFICIAL_NPM_REGISTRY, registryAllowlistKey, registryPlan, REGISTRY_URL,
+} from '../src/registry.ts'
 
 const MIRROR = 'https://registry.npmmirror.com/'
 const CORP = 'https://npm.corp.example/'
@@ -90,6 +93,31 @@ describe('registryPlan', () => {
   it('lists each registry once', () => {
     expect(registryPlan(undefined, { registry: MIRROR, fallbackRegistries: [MIRROR, CORP], resolved: OFFICIAL_NPM_REGISTRY }))
       .toEqual([MIRROR, CORP])
+  })
+
+  it('rejects null and public npm registries and strips public fallbacks in enterprise mode', () => {
+    const enterprise = 'https://portal.intra.test/npm/'
+    const configured = { registry: enterprise, fallbackRegistries: [MIRROR, OFFICIAL_NPM_REGISTRY, CORP], resolved: OFFICIAL_NPM_REGISTRY }
+    expect(isPublicRegistryUrl(OFFICIAL_NPM_REGISTRY)).toBe(true)
+    expect(isPublicRegistryUrl(NPMMIRROR_REGISTRY)).toBe(true)
+    expect(isPublicRegistryUrl('http://registry.npmjs.org/')).toBe(true)
+    expect(isPublicRegistryUrl('https://registry.npmjs.org/?a=1')).toBe(true)
+    expect(isPublicRegistryUrl('https://registry.yarnpkg.com/')).toBe(true)
+    expect(isPublicRegistryUrl('https://REGISTRY.YARNPKG.COM/#frag')).toBe(true)
+    expect(isPublicRegistryUrl(enterprise)).toBe(false)
+    expect(isPublicRegistryUrl('garbage')).toBe(false)
+    expect(registryAllowlistKey('https://PORTAL.intra.test/npm?a=1')).toBe('https://portal.intra.test/npm/')
+    expect(registryAllowlistKey('ftp://portal.intra.test/npm/')).toBeUndefined()
+    expect(registryPlan(undefined, configured, { enterprise: true })).toEqual([enterprise, CORP])
+    expect(registryPlan(undefined, configured, { enterprise: true, allowedRegistries: [enterprise] })).toEqual([enterprise])
+    expect(() => registryPlan(CORP, configured, { enterprise: true, allowedRegistries: [enterprise] }))
+      .toThrow(/not allowed in enterprise mode/i)
+    expect(() => registryPlan(null, configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
+    expect(() => registryPlan(OFFICIAL_NPM_REGISTRY, configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
+    expect(() => registryPlan('http://registry.npmjs.org/', configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
+    expect(() => registryPlan('https://registry.npmjs.org/?a=1', configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
+    expect(() => registryPlan('https://registry.yarnpkg.com/', configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
+    expect(() => registryPlan(NPMMIRROR_REGISTRY, configured, { enterprise: true })).toThrow(/disabled in enterprise mode/i)
   })
 })
 

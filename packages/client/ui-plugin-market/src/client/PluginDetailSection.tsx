@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import { DetailDocument, detailDocumentState, useDetailDocumentLabels, type MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { detailKey, type DetailFace, type DetailFailureKind, type DetailRequest } from './market-store.ts'
+import { detailKey, isEnterpriseMarketIndexUrl, isPublicRegistry, type DetailFace, type DetailFailureKind, type DetailRequest } from './market-store.ts'
 
 const FAILURE_KEYS = {
   'too-large': 'detailTooLarge',
@@ -44,5 +44,10 @@ export function PluginDetailSection(props: PluginDetailSectionProps): ReactNode 
     ? { status: 'error', message: t(FAILURE_KEYS[state.failure]) }
     : state === undefined || state.status === 'loading' ? state : { status: 'ready', markdown: detail?.status === 'found' ? detail.markdown : undefined })
   const retry = useCallback(() => { retryDetail(request, language) }, [retryDetail, request, language])
-  return <DetailDocument state={shown} labels={labels} images={images} onRetry={retry} />
+  const blockExternalImages = (detail?.status === 'found' && detail.enterprise === true)
+    || props.isExternalImagesBlocked?.() === true
+    || props.blockExternalImages === true
+    || isEnterpriseMarketIndexUrl(request.url)
+    || (request.npm && request.registry !== undefined && !isPublicRegistry(request.registry))
+  return <DetailDocument state={shown} labels={labels} images={images} blockExternalImages={blockExternalImages} onRetry={retry} />
 }

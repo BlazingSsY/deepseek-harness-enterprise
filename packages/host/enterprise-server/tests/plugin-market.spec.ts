@@ -14,7 +14,12 @@ import { parseMarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
 import { assert, describe, expect, it, onTestFinished } from 'vitest'
 import { openEnterpriseDb } from '../src/db/schema.ts'
 import EnterpriseServer, { renderHostedWebPatchYaml } from '../src/index.ts'
-import { ArchiveInspectionError, inspectNpmTarballFile, inspectSkillArchiveFile } from '../src/services/plugin-archive-inspector.ts'
+import {
+  ArchiveInspectionError,
+  inspectNpmTarballFile,
+  inspectSkillArchiveFile,
+  sanitizeExternalMarkdownImages,
+} from '../src/services/plugin-archive-inspector.ts'
 import { PLUGIN_MARKET_PREFERRED_CHUNK_BYTES, PluginMarketService } from '../src/services/plugin-market-service.ts'
 
 const START = 1_763_600_000_000
@@ -53,6 +58,15 @@ function sriSha512(data: Buffer): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function buildPaxRecord(key: string, value: string): Buffer {
+  const body = ` ${key}=${value}\n`
+  let len = Buffer.byteLength(body, 'utf8') + 2
+  while (Buffer.byteLength(`${len}${body}`, 'utf8') !== len) {
+    len = Buffer.byteLength(`${len}${body}`, 'utf8')
+  }
+  return Buffer.from(`${len}${body}`, 'utf8')
 }
 
 function writeTarHeader(entry: TarEntrySpec, size: number): Buffer {
@@ -290,6 +304,7 @@ async function createMarketServerFixture(options: {
   readonly seedDir?: string
   readonly maxChunkBytes?: number
   readonly maxPackageBytes?: number
+  readonly publicOrigin?: string
 } = {}): Promise<ServerFixture> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-plugin-market-spec-'))
   const dbPath = join(root, 'data', 'enterprise.sqlite')
@@ -326,6 +341,7 @@ async function createMarketServerFixture(options: {
       ...(options.seedDir === undefined ? {} : { seedDir: options.seedDir }),
       ...(options.maxChunkBytes === undefined ? {} : { maxChunkBytes: options.maxChunkBytes }),
       ...(options.maxPackageBytes === undefined ? {} : { maxPackageBytes: options.maxPackageBytes }),
+      ...(options.publicOrigin === undefined ? {} : { publicOrigin: options.publicOrigin }),
     },
     clock: () => START,
   }))
@@ -1498,5 +1514,831 @@ describe('enterprise plugin market', () => {
       error: { code: 'upload_part_conflict' },
     })
     expect((await stat(tempAbsPath)).size).toBe(1000)
+  })
+
+  it('blocks H1/M2 tar header smuggling, PAX/GNU confusion, GNU 345-byte payload, and implicit binding.gyp', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-h1-m2-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+
+    const makeRawHeader = (opts: {
+      readonly name: string
+      readonly typeflag: string
+      readonly size: number
+      readonly magic?: string
+      readonly version?: string
+      readonly prefixBytes?: Buffer
+    }): Buffer => {
+      const header = Buffer.alloc(512)
+      Buffer.from(opts.name, 'utf8').subarray(0, 100).copy(header, 0)
+      header.write('0000644\0', 100, 8, 'ascii')
+      header.write('0000000\0', 108, 8, 'ascii')
+      header.write('0000000\0', 116, 8, 'ascii')
+      header.write(opts.size.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii')
+      header.write(Math.floor(START / 1000).toString(8).padStart(11, '0') + '\0', 136, 12, 'ascii')
+      header.fill(0x20, 148, 156)
+      header.write(opts.typeflag, 156, 1, 'ascii')
+      header.write(opts.magic ?? 'ustar\0', 257, 6, 'latin1')
+      header.write(opts.version ?? '00', 263, 2, 'latin1')
+      if (opts.prefixBytes !== undefined) {
+        opts.prefixBytes.subarray(0, 155).copy(header, 345)
+      }
+      let checksum = 0
+      for (let i = 0; i < 512; i++) checksum += header[i] as number
+      header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+      return header
+    }
+
+    const packRawEntry = (header: Buffer, payload: Buffer = Buffer.alloc(0)): Buffer => {
+      const parts: Buffer[] = [header]
+      if (payload.length > 0) {
+        parts.push(payload)
+        const rem = payload.length % 512
+        if (rem !== 0) parts.push(Buffer.alloc(512 - rem))
+      }
+      return Buffer.concat(parts)
+    }
+
+    const finishTgz = (entries: readonly Buffer[]): Buffer => gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]))
+    const expectUnsafe = async (name: string, tgz: Buffer): Promise<void> => {
+      const filePath = join(tempBase, name)
+      await writeFile(filePath, tgz)
+      await expect(inspectNpmTarballFile(filePath), name).rejects.toSatisfy(
+        (err: unknown) => err instanceof ArchiveInspectionError && err.code === 'unsafe_archive',
+      )
+    }
+
+    // 1. Double PAX `x` header attempting to smuggle a second package/package.json with postinstall.
+    const cleanPkg = Buffer.from(JSON.stringify({ name: 'pax-smuggle', version: '1.0.0' }))
+    const evilPkg = Buffer.from(JSON.stringify({ name: 'pax-smuggle', version: '1.0.0', scripts: { postinstall: 'echo pwned' } }))
+    const rec1 = buildPaxRecord('path', 'package/package.json')
+    const rec2 = buildPaxRecord('comment', 'duplicate-x-header')
+    await expectUnsafe('double-pax-x.tgz', finishTgz([
+      packRawEntry(makeRawHeader({ name: 'package/package.json', typeflag: '0', size: cleanPkg.length }), cleanPkg),
+      packRawEntry(makeRawHeader({ name: 'PaxHeader/1', typeflag: 'x', size: rec1.length }), rec1),
+      packRawEntry(makeRawHeader({ name: 'PaxHeader/2', typeflag: 'x', size: rec2.length }), rec2),
+      packRawEntry(makeRawHeader({ name: 'package/harmless.js', typeflag: '0', size: evilPkg.length }), evilPkg),
+    ]))
+
+    // 2. Mixing PAX `x` (with `path`) and GNU `L` longname header on the same entry.
+    const gnuLong = Buffer.from('package/evil-long.js\0', 'utf8')
+    const paxPath = buildPaxRecord('path', 'package/index.js')
+    await expectUnsafe('mix-pax-x-gnu-l.tgz', finishTgz([
+      packRawEntry(makeRawHeader({ name: 'package/package.json', typeflag: '0', size: cleanPkg.length }), cleanPkg),
+      packRawEntry(makeRawHeader({ name: 'PaxHeader/p', typeflag: 'x', size: paxPath.length }), paxPath),
+      packRawEntry(makeRawHeader({ name: '././@LongLink', typeflag: 'L', size: gnuLong.length }), gnuLong),
+      packRawEntry(makeRawHeader({ name: 'package/ignored.js', typeflag: '0', size: 1 }), Buffer.from('a')),
+    ]))
+
+    // 3. GNU tar magic ("ustar  \0") carrying non-zero bytes in prefix area (345..500).
+    const gnuPrefix = Buffer.alloc(155)
+    gnuPrefix.write('package/hidden', 0, 'utf8')
+    await expectUnsafe('gnu-nonzero-prefix.tgz', finishTgz([
+      packRawEntry(makeRawHeader({
+        name: 'package.json',
+        typeflag: '0',
+        size: cleanPkg.length,
+        magic: 'ustar ',
+        version: ' \0',
+        prefixBytes: gnuPrefix,
+      }), cleanPkg),
+    ]))
+
+    // 4. Implicit native build file package/binding.gyp without scripts.install.
+    await expectUnsafe('implicit-binding-gyp.tgz', buildNpmPackageTgz(
+      { name: 'gyp-demo', version: '1.0.0' },
+      [{ name: 'package/binding.gyp', content: '{"targets":[{"target_name":"addon"}]}' }],
+    ))
+
+    // 5. Global PAX `g` header carrying `path`.
+    const globalPath = buildPaxRecord('path', 'package/global-override.js')
+    await expectUnsafe('pax-global-path.tgz', finishTgz([
+      packRawEntry(makeRawHeader({ name: 'GlobalHead', typeflag: 'g', size: globalPath.length }), globalPath),
+      packRawEntry(makeRawHeader({ name: 'package/package.json', typeflag: '0', size: cleanPkg.length }), cleanPkg),
+    ]))
+
+    // 6. Zero-length PAX `x` header and malformed PAX record missing trailing LF.
+    await expectUnsafe('zero-pax-x.tgz', finishTgz([
+      packRawEntry(makeRawHeader({ name: 'PaxHeader/z', typeflag: 'x', size: 0 })),
+      packRawEntry(makeRawHeader({ name: 'package/package.json', typeflag: '0', size: cleanPkg.length }), cleanPkg),
+    ]))
+    const badPax = Buffer.from('14 path=pkg/aX', 'utf8')
+    await expectUnsafe('malformed-pax.tgz', finishTgz([
+      packRawEntry(makeRawHeader({ name: 'PaxHeader/bad', typeflag: 'x', size: badPax.length }), badPax),
+      packRawEntry(makeRawHeader({ name: 'package/package.json', typeflag: '0', size: cleanPkg.length }), cleanPkg),
+    ]))
+  })
+
+  it('sanitizes external Markdown/HTML images while preserving relative assets and data:image URLs (M5)', async () => {
+    const inlineData = 'data:image/png;base64,' + TINY_PNG.toString('base64')
+    const rawMd = [
+      '# Demo Plugin',
+      '',
+      '![Build Badge](https://img.shields.io/badge/build-passing-green.svg)',
+      '[![CI](https://ci.example/status.svg)](https://ci.example/runs)',
+      '![Proto](//cdn.example/banner.png)',
+      '<img src="https://tracker.example/pixel.png" alt="tracker" />',
+      '<img src="http://tracker.example/empty.gif">',
+      '![Local](./assets/demo.png)',
+      '![Relative](images/a.png)',
+      `![Inline](${inlineData})`,
+      '',
+      '```markdown',
+      '![Example](https://example.invalid/keep-in-code.png)',
+      '```',
+    ].join('\n')
+
+    const cleaned = sanitizeExternalMarkdownImages(rawMd)
+    expect(cleaned).not.toContain('https://img.shields.io')
+    expect(cleaned).not.toContain('https://ci.example/status.svg')
+    expect(cleaned).not.toContain('//cdn.example/banner.png')
+    expect(cleaned).not.toContain('https://tracker.example/pixel.png')
+    expect(cleaned).not.toContain('http://tracker.example/empty.gif')
+    expect(cleaned).toContain('Build Badge')
+    expect(cleaned).toContain('[CI](https://ci.example/runs)')
+    expect(cleaned).toContain('tracker')
+    expect(cleaned).toContain('![Local](./assets/demo.png)')
+    expect(cleaned).toContain('![Relative](images/a.png)')
+    expect(cleaned).toContain(`![Inline](${inlineData})`)
+    expect(cleaned).toContain('![Example](https://example.invalid/keep-in-code.png)')
+
+    // Verify double-insurance sanitization on legacy persisted detail.json via getPackageDetail.
+    const fixture = await createMarketServerFixture()
+    const pkg = buildNpmPackageTgz({ name: 'readme-sanitize-demo', version: '1.0.0' }, [
+      { name: 'package/README.md', content: rawMd },
+      { name: 'package/assets/demo.png', content: TINY_PNG },
+    ])
+    const up = await uploadChunksAndReturnId(fixture, 'plugin', 'readme-sanitize-demo-1.0.0.tgz', pkg)
+    expect((await fixture.request(`/admin/api/plugin-market/uploads/${up.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })).status).toBe(200)
+
+    let detailRelpath = ''
+    {
+      using db = new DatabaseSync(fixture.dbPath, { readOnly: true })
+      const row = db.prepare('SELECT detail_relpath FROM plugin_market_versions WHERE package_name = ? AND version = ?')
+        .get('readme-sanitize-demo', '1.0.0')
+      assert(isRecord(row) && typeof row['detail_relpath'] === 'string')
+      detailRelpath = row['detail_relpath']
+    }
+    const detailAbs = join(fixture.marketDir, detailRelpath)
+    const persisted: unknown = JSON.parse(await readFile(detailAbs, 'utf8'))
+    assert(isRecord(persisted) && isRecord(persisted['files']))
+    expect(String(persisted['files']['README.md'])).not.toContain('img.shields.io')
+
+    // Inject an external image back into persisted detail.json to simulate pre-upgrade data on disk.
+    persisted['files']['README.md'] = rawMd
+    await writeFile(detailAbs, JSON.stringify(persisted), 'utf8')
+    const detailResp = await rawHttpGet(fixture.origin, '/plugin-market/packages/readme-sanitize-demo/1.0.0/detail.json')
+    expect(detailResp.status).toBe(200)
+    const served: unknown = JSON.parse(detailResp.body.toString('utf8'))
+    assert(isRecord(served) && isRecord(served['files']))
+    expect(String(served['files']['README.md'])).not.toContain('img.shields.io')
+    expect(String(served['files']['README.md'])).not.toContain('tracker.example')
+    expect(String(served['files']['README.md'])).toContain('![Local](./assets/demo.png)')
+  })
+
+  it('prefers configured publicOrigin over spoofed request Host header (L5)', async () => {
+    const publicOrigin = 'https://market.intranet.example'
+    const fixture = await createMarketServerFixture({ publicOrigin })
+    const plugin = buildRichPluginTgz('origin-pin-demo', '1.0.0')
+    const up = await uploadChunksAndReturnId(fixture, 'plugin', 'origin-pin-demo-1.0.0.tgz', plugin)
+    expect((await fixture.request(`/admin/api/plugin-market/uploads/${up.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })).status).toBe(200)
+
+    const skill = buildSkillTarGz('origin-pin-skill', '1.0.0')
+    const upSkill = await uploadChunksAndReturnId(fixture, 'skill', 'origin-pin-skill-1.0.0.tar.gz', skill)
+    expect((await fixture.request(`/admin/api/plugin-market/uploads/${upSkill.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })).status).toBe(200)
+
+    const spoofHeaders = { Host: 'evil.attacker.invalid' }
+    const packumentResp = await rawHttpGet(fixture.origin, '/npm/origin-pin-demo', { headers: spoofHeaders })
+    expect(packumentResp.status).toBe(200)
+    expect(packumentResp.body.toString('utf8')).toContain(`${publicOrigin}/npm/origin-pin-demo/-/`)
+    expect(packumentResp.body.toString('utf8')).not.toContain('evil.attacker.invalid')
+
+    const indexResp = await rawHttpGet(fixture.origin, '/plugin-market/index.json', { headers: spoofHeaders })
+    expect(indexResp.status).toBe(200)
+    expect(indexResp.body.toString('utf8')).toContain(`${publicOrigin}/npm/`)
+    expect(indexResp.body.toString('utf8')).not.toContain('evil.attacker.invalid')
+
+    const skillsResp = await rawHttpGet(fixture.origin, '/plugin-market/skills.json', { headers: spoofHeaders })
+    expect(skillsResp.status).toBe(200)
+    expect(skillsResp.body.toString('utf8')).toContain(`${publicOrigin}/plugin-market/skills/`)
+    expect(skillsResp.body.toString('utf8')).not.toContain('evil.attacker.invalid')
+  })
+
+  it('validates SEED_MANIFEST.json and skips tampered, unlisted, or corrupt seeds without crashing (L6)', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-seed-manifest-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+
+    const seedDir = join(tempBase, 'seed')
+    await mkdir(join(seedDir, 'npm'), { recursive: true })
+    const goodTgz = buildRichPluginTgz('seed-good', '1.0.0')
+    const tamperedTgz = buildRichPluginTgz('seed-tampered', '1.0.0')
+    const unlistedTgz = buildRichPluginTgz('seed-unlisted', '1.0.0')
+    const corruptTgz = Buffer.from('not-a-valid-gzip-archive', 'utf8')
+
+    await writeFile(join(seedDir, 'npm', 'seed-good-1.0.0.tgz'), goodTgz)
+    await writeFile(join(seedDir, 'npm', 'seed-tampered-1.0.0.tgz'), tamperedTgz)
+    await writeFile(join(seedDir, 'npm', 'seed-unlisted-1.0.0.tgz'), unlistedTgz)
+    await writeFile(join(seedDir, 'npm', 'seed-corrupt-1.0.0.tgz'), corruptTgz)
+    await writeFile(join(seedDir, 'index.template.json'), JSON.stringify({
+      plugins: [
+        { name: 'seed-good', title: { zh: '合法种子', en: 'Good Seed' }, versions: [{ version: '1.0.0', publishTimestamp: Math.floor(START / 1000) }] },
+        { name: 'seed-tampered', title: { zh: '篡改种子', en: 'Tampered' }, versions: [{ version: '1.0.0', publishTimestamp: Math.floor(START / 1000) }] },
+        { name: 'seed-unlisted', title: { zh: '未登记种子', en: 'Unlisted' }, versions: [{ version: '1.0.0', publishTimestamp: Math.floor(START / 1000) }] },
+        { name: 'seed-corrupt', title: { zh: '损坏种子', en: 'Corrupt' }, versions: [{ version: '1.0.0', publishTimestamp: Math.floor(START / 1000) }] },
+      ],
+    }))
+    await writeFile(join(seedDir, 'SEED_MANIFEST.json'), JSON.stringify({
+      schema: 1,
+      files: [
+        { path: 'npm/seed-good-1.0.0.tgz', sha256: sha256Hex(goodTgz), sizeBytes: goodTgz.length },
+        { path: 'npm/seed-tampered-1.0.0.tgz', sha256: '0'.repeat(64), sizeBytes: tamperedTgz.length },
+        { path: 'npm/seed-corrupt-1.0.0.tgz', sha256: sha256Hex(corruptTgz), sizeBytes: corruptTgz.length },
+      ],
+    }))
+
+    const dbPath = join(tempBase, 'enterprise.sqlite')
+    const marketDir = join(tempBase, 'market')
+    const warnings: string[] = []
+    {
+      using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: randomBytes(16).toString('base64url') })
+      const service = new PluginMarketService(
+        db,
+        { dir: marketDir, seedDir },
+        () => START,
+        { warn: (message) => { warnings.push(message) } },
+      )
+      const summary = await service.syncSeedOnStartup()
+      expect(summary).toMatchObject({ skipped: false, pluginsImported: 1, failed: 3 })
+      expect(warnings.length).toBeGreaterThanOrEqual(3)
+      expect(service.getPackument('seed-good')).toBeDefined()
+      expect(service.getPackument('seed-tampered')).toBeUndefined()
+      expect(service.getPackument('seed-unlisted')).toBeUndefined()
+      expect(service.getPackument('seed-corrupt')).toBeUndefined()
+
+      // Malformed SEED_MANIFEST.json must warn and skip without throwing.
+      const badSeedDir = join(tempBase, 'bad-manifest-seed')
+      await mkdir(badSeedDir, { recursive: true })
+      await writeFile(join(badSeedDir, 'SEED_MANIFEST.json'), '{not-json')
+      const badSummary = await service.syncSeedOnStartup(badSeedDir)
+      expect(badSummary).toMatchObject({ skipped: true, reason: 'invalid_manifest' })
+    }
+  })
+
+  it('blocks /npm downloads of unpublished plugins even when tarball role is dependency (L7)', async () => {
+    const fixture = await createMarketServerFixture()
+    const pkg = buildRichPluginTgz('dep-role-bypass-demo', '1.0.0')
+    const up = await uploadChunksAndReturnId(fixture, 'plugin', 'dep-role-bypass-demo-1.0.0.tgz', pkg)
+    expect((await fixture.request(`/admin/api/plugin-market/uploads/${up.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })).status).toBe(200)
+
+    expect((await fixture.request('/admin/api/plugin-market/plugins/dep-role-bypass-demo', {
+      method: 'PATCH',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'unpublished' }),
+    })).status).toBe(200)
+
+    {
+      using db = new DatabaseSync(fixture.dbPath)
+      db.prepare("UPDATE plugin_market_npm_tarballs SET role = 'dependency' WHERE package_name = ?")
+        .run('dep-role-bypass-demo')
+    }
+
+    expect((await rawHttpGet(fixture.origin, '/npm/dep-role-bypass-demo')).status).toBe(404)
+    expect((await rawHttpGet(fixture.origin, '/npm/dep-role-bypass-demo/-/dep-role-bypass-demo-1.0.0.tgz')).status).toBe(404)
+  })
+
+  it('rolls back newly written tarball and detail files on DB transaction failure without deleting existing files (L8)', async () => {
+    const fixture = await createMarketServerFixture()
+
+    // Case 1: Brand new plugin fails DB insert -> newly written tarball and detail dir are cleaned up.
+    {
+      using db = new DatabaseSync(fixture.dbPath)
+      db.exec(`
+        CREATE TRIGGER block_version_insert BEFORE INSERT ON plugin_market_versions
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated db failure');
+        END;
+      `)
+    }
+    const freshPkg = buildRichPluginTgz('rollback-new-demo', '1.0.0')
+    const upFresh = await uploadChunksAndReturnId(fixture, 'plugin', 'rollback-new-demo-1.0.0.tgz', freshPkg)
+    const freshResp = await fixture.request(`/admin/api/plugin-market/uploads/${upFresh.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })
+    expect(freshResp.status).toBeGreaterThanOrEqual(500)
+    expect(existsSync(join(fixture.marketDir, 'npm', 'rollback-new-demo', 'rollback-new-demo-1.0.0.tgz'))).toBe(false)
+    const freshDetailDir = join(fixture.marketDir, 'details', 'rollback-new-demo', '1.0.0')
+    expect(existsSync(freshDetailDir)).toBe(false)
+    expect(existsSync(join(freshDetailDir, 'detail.json'))).toBe(false)
+
+    // Case 2: Existing tarball file on disk (same SHA-256) must NOT be deleted when DB insert fails.
+    const existingPkg = buildRichPluginTgz('rollback-keep-demo', '1.0.0')
+    const existingSha = sha256Hex(existingPkg)
+    const existingTarballPath = join(fixture.marketDir, 'npm', 'rollback-keep-demo', 'rollback-keep-demo-1.0.0.tgz')
+    await mkdir(join(fixture.marketDir, 'npm', 'rollback-keep-demo'), { recursive: true })
+    await writeFile(existingTarballPath, existingPkg)
+    const upExisting = await uploadChunksAndReturnId(fixture, 'plugin', 'rollback-keep-demo-1.0.0.tgz', existingPkg)
+    const existingResp = await fixture.request(`/admin/api/plugin-market/uploads/${upExisting.uploadId}/commit`, {
+      method: 'POST',
+      headers: { ...fixture.adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ publishNow: true }),
+    })
+    expect(existingResp.status).toBeGreaterThanOrEqual(500)
+    expect(existsSync(existingTarballPath)).toBe(true)
+    expect(sha256Hex(await readFile(existingTarballPath))).toBe(existingSha)
+  })
+
+  it('reports non-offline dependency protocols as missing and accepts -intranet.N for ^X.Y.Z (L14)', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-l14-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+    const dbPath = join(tempBase, 'enterprise.sqlite')
+    const marketDir = join(tempBase, 'market')
+    const seedDir = join(tempBase, 'seed')
+    const intranetDep = buildNpmPackageTgz({ name: 'intranet-ready-dep', version: '1.0.2-intranet.1' })
+    await writeSeedLayout(seedDir, [], [{ filename: 'intranet-ready-dep-1.0.2-intranet.1.tgz', tarball: intranetDep }])
+
+    {
+      using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: randomBytes(16).toString('base64url') })
+      const service = new PluginMarketService(db, { dir: marketDir, seedDir }, () => START)
+      await service.syncSeedOnStartup()
+
+      const missing = service.findMissingDependencies({
+        'git-dep': 'git+https://git.example/org/repo.git',
+        'git-ssh-dep': 'git+ssh://git@git.example/org/repo.git',
+        'http-dep': 'https://example.invalid/dep.tgz',
+        'file-dep': 'file:../local-dep',
+        'link-dep': 'link:../linked-dep',
+        'workspace-dep': 'workspace:*',
+        'intranet-ready-dep': '^1.0.2',
+      })
+      expect(missing).toEqual([
+        { name: 'file-dep', range: 'file:../local-dep' },
+        { name: 'git-dep', range: 'git+https://git.example/org/repo.git' },
+        { name: 'git-ssh-dep', range: 'git+ssh://git@git.example/org/repo.git' },
+        { name: 'http-dep', range: 'https://example.invalid/dep.tgz' },
+        { name: 'link-dep', range: 'link:../linked-dep' },
+      ])
+    }
+  })
+
+  it('rejects PAX GNU.sparse.* extended headers in both x and g records (Sec-M1)', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-sec-m1-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+
+    const makeRawHeader = (name: string, typeflag: string, size: number): Buffer => {
+      const header = Buffer.alloc(512)
+      Buffer.from(name, 'utf8').subarray(0, 100).copy(header, 0)
+      header.write('0000644\0', 100, 8, 'ascii')
+      header.write('0000000\0', 108, 8, 'ascii')
+      header.write('0000000\0', 116, 8, 'ascii')
+      header.write(size.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii')
+      header.write(Math.floor(START / 1000).toString(8).padStart(11, '0') + '\0', 136, 12, 'ascii')
+      header.fill(0x20, 148, 156)
+      header.write(typeflag, 156, 1, 'ascii')
+      header.write('ustar\0', 257, 6, 'latin1')
+      header.write('00', 263, 2, 'latin1')
+      let checksum = 0
+      for (let i = 0; i < 512; i++) checksum += header[i] as number
+      header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+      return header
+    }
+    const packEntry = (name: string, typeflag: string, payload: Buffer): Buffer => {
+      const parts: Buffer[] = [makeRawHeader(name, typeflag, payload.length)]
+      if (payload.length > 0) {
+        parts.push(payload)
+        const rem = payload.length % 512
+        if (rem !== 0) parts.push(Buffer.alloc(512 - rem))
+      }
+      return Buffer.concat(parts)
+    }
+    const cleanPkg = Buffer.from(JSON.stringify({ name: 'sparse-demo', version: '1.0.0' }))
+    const sparseX = buildPaxRecord('GNU.sparse.name', 'package/evil.js')
+    const sparseXPath = join(tempBase, 'sparse-x.tgz')
+    await writeFile(sparseXPath, gzipSync(Buffer.concat([
+      packEntry('PaxHeader/s', 'x', sparseX),
+      packEntry('package/package.json', '0', cleanPkg),
+      Buffer.alloc(1024),
+    ])))
+    await expect(inspectNpmTarballFile(sparseXPath)).rejects.toSatisfy(
+      (err: unknown) => err instanceof ArchiveInspectionError && err.code === 'unsafe_archive',
+    )
+
+    const sparseG = buildPaxRecord('GNU.sparse.realsize', '1024')
+    const sparseGPath = join(tempBase, 'sparse-g.tgz')
+    await writeFile(sparseGPath, gzipSync(Buffer.concat([
+      packEntry('GlobalHead/s', 'g', sparseG),
+      packEntry('package/package.json', '0', cleanPkg),
+      Buffer.alloc(1024),
+    ])))
+    await expect(inspectNpmTarballFile(sparseGPath)).rejects.toSatisfy(
+      (err: unknown) => err instanceof ArchiveInspectionError && err.code === 'unsafe_archive',
+    )
+  })
+
+  it('sanitizes reference, multiline, escaped-bracket, slash/multiline img tags, and .markdown detail files (Sec-M2)', async () => {
+    const inlineData = 'data:image/png;base64,' + TINY_PNG.toString('base64')
+    const doc = [
+      '# CommonMark Sanitize',
+      '',
+      '![badge][id]',
+      '![id][]',
+      '![id]',
+      'Read [doc][id] for details.',
+      '',
+      '![alt](',
+      'https://img.example/multiline.png',
+      ')',
+      '![a \\[b\\]](https://img.example/parens.png (title text))',
+      '[![nested](https://img.example/badge.svg)](https://docs.example/ci)',
+      '<img/src="https://tracker.example/slash.png">',
+      '<img',
+      '  src="https://tracker.example/multi.png"',
+      '>',
+      '<img src=//tracker.example/noquote.png>',
+      'Inline code: `![code](https://img.example/keep-inline.png)` and `<img/src="https://tracker.example/keep.png">`.',
+      '![Local](./assets/demo.png)',
+      `![Inline](${inlineData})`,
+      '<img src="./assets/local.png">',
+      '',
+      '~~~markdown',
+      '![fence](https://img.example/keep-fence.png)',
+      '~~~',
+      '',
+      '[id]:',
+      '  https://img.example/ref-badge.svg',
+    ].join('\n')
+
+    const cleaned = sanitizeExternalMarkdownImages(doc)
+    expect(cleaned).not.toContain('![badge][id]')
+    expect(cleaned).not.toContain('![id][]')
+    expect(cleaned).not.toContain('![id]')
+    expect(cleaned).toContain('Read [doc][id] for details.')
+    expect(cleaned).not.toContain('https://img.example/multiline.png')
+    expect(cleaned).not.toContain('https://img.example/parens.png')
+    expect(cleaned).toContain('a \\[b\\]')
+    expect(cleaned).not.toContain('https://img.example/badge.svg')
+    expect(cleaned).toContain('[nested](https://docs.example/ci)')
+    expect(cleaned).not.toContain('https://tracker.example/slash.png')
+    expect(cleaned).not.toContain('https://tracker.example/multi.png')
+    expect(cleaned).not.toContain('//tracker.example/noquote.png')
+    expect(cleaned).toContain('`![code](https://img.example/keep-inline.png)`')
+    expect(cleaned).toContain('`<img/src="https://tracker.example/keep.png">`')
+    expect(cleaned).toContain('![fence](https://img.example/keep-fence.png)')
+    expect(cleaned).toContain('![Local](./assets/demo.png)')
+    expect(cleaned).toContain(`![Inline](${inlineData})`)
+    expect(cleaned).toContain('<img src="./assets/local.png">')
+
+    // Verify `.markdown` detail file referenced by locale metadata is sanitized as well.
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-sec-m2-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+    const tgzPath = join(tempBase, 'markdown-detail.tgz')
+    const tgz = buildNpmPackageTgz({ name: 'markdown-ext-demo', version: '1.0.0' }, [
+      { name: 'package/locale/zh.json', content: JSON.stringify({ meta: { detail: 'docs/detail.markdown' } }) },
+      { name: 'package/docs/detail.markdown', content: doc },
+      { name: 'package/assets/demo.png', content: TINY_PNG },
+    ])
+    await writeFile(tgzPath, tgz)
+    const inspected = await inspectNpmTarballFile(tgzPath)
+    const cleanedDetail = inspected.detail.files['docs/detail.markdown']
+    assert(cleanedDetail !== undefined)
+    expect(cleanedDetail).not.toContain('https://img.example/multiline.png')
+    expect(cleanedDetail).not.toContain('https://tracker.example/slash.png')
+    expect(cleanedDetail).toContain('Read [doc][id] for details.')
+  })
+
+  it('matches exact intranet prerelease dependency and flags higher >= intranet range as missing (Req-M2)', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-req-m2-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+    const dbPath = join(tempBase, 'enterprise.sqlite')
+    const marketDir = join(tempBase, 'market')
+    const seedDir = join(tempBase, 'seed')
+    const intranetDep = buildNpmPackageTgz({ name: 'exact-intranet-dep', version: '1.0.2-intranet.1' })
+    const plainDep = buildNpmPackageTgz({ name: 'plain-base-dep', version: '1.0.2' })
+    await writeSeedLayout(seedDir, [], [
+      { filename: 'exact-intranet-dep-1.0.2-intranet.1.tgz', tarball: intranetDep },
+      { filename: 'plain-base-dep-1.0.2.tgz', tarball: plainDep },
+    ])
+
+    {
+      using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: randomBytes(16).toString('base64url') })
+      const service = new PluginMarketService(db, { dir: marketDir, seedDir }, () => START)
+      await service.syncSeedOnStartup()
+
+      const missing = service.findMissingDependencies({
+        'exact-intranet-dep': '1.0.2-intranet.1',
+        'plain-base-dep': '>=1.0.2-intranet.2',
+      })
+      expect(missing).toEqual([
+        { name: 'plain-base-dep', range: '>=1.0.2-intranet.2' },
+      ])
+    }
+  })
+
+  it('releases open handles and cleans temp extract dir when seed bundle archive fails mid-stream (Sec-M4)', async () => {
+    const tempBase = await mkdtemp(join(tmpdir(), 'dsh-pm-sec-m4-'))
+    onTestFinished(() => rm(tempBase, { recursive: true, force: true }))
+    const dbPath = join(tempBase, 'enterprise.sqlite')
+    const marketDir = join(tempBase, 'market')
+    const seedDir = join(tempBase, 'seed')
+    await mkdir(join(seedDir, 'seed'), { recursive: true })
+
+    // Build a seed bundle containing >8 valid .tgz entries followed by a forbidden symlink entry.
+    const innerTarEntries: TarEntrySpec[] = []
+    for (let i = 1; i <= 10; i++) {
+      const tgz = buildNpmPackageTgz({ name: `seed-m4-${i}`, version: '1.0.0' })
+      innerTarEntries.push({ name: `npm/seed-m4-${i}-1.0.0.tgz`, content: tgz })
+    }
+    innerTarEntries.push({ name: 'npm/evil-link.tgz', type: 'symlink', linkname: '/etc/passwd' })
+    const badBundle = buildTgz(innerTarEntries)
+    const bundlePath = join(seedDir, 'seed', 'registry-storage.tar.gz')
+    await writeFile(bundlePath, badBundle)
+    await writeFile(join(seedDir, 'SEED_MANIFEST.json'), JSON.stringify({
+      schema: 1,
+      files: [
+        { path: 'seed/registry-storage.tar.gz', sha256: sha256Hex(badBundle), sizeBytes: badBundle.length },
+      ],
+    }))
+
+    {
+      using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: randomBytes(16).toString('base64url') })
+      const service = new PluginMarketService(db, { dir: marketDir, seedDir }, () => START)
+      const summary = await service.syncSeedOnStartup()
+      expect(summary).toMatchObject({ skipped: false, failed: 1, pluginsImported: 0, dependenciesImported: 0 })
+      const tmpExtractRoot = join(marketDir, '.tmp')
+      if (existsSync(tmpExtractRoot)) {
+        const leftovers = await readdir(tmpExtractRoot)
+        expect(leftovers).toEqual([])
+      }
+    }
+  })
+
+  it('blocks CommonMark destination decoding, container ref defs, backtick info strings, HTML alt injection, and O(n^2) inputs (R2Fix-Sec)', () => {
+    const raw = [
+      'Escaped colon: ![logo](https\\://attacker.example/p.png)',
+      'Decimal colon: ![logo](https&#58;//attacker.example/p1.png)',
+      'Decimal letter: ![logo](&#104;ttps://attacker.example/p2.png)',
+      'Hex letter: ![logo](&#x68;ttps://attacker.example/p3.png)',
+      'Named colon: ![logo](https&colon;//attacker.example/p4.png)',
+      'Control char: ![logo](ht&#9;tps://attacker.example/p5.png)',
+      '> [bq-id]: https://attacker.example/bq.png',
+      '> > [nested-bq]: https://attacker.example/nbq.png',
+      '- [list-id]: https\\://attacker.example/list.png',
+      '![bq-logo][bq-id]',
+      '![nbq-logo][nested-bq]',
+      '![list-logo][list-id]',
+      'HTML alt inject: <img src="https://evil.example/a.png" alt="![foo `]` bar](https://evil.example/b.png)">',
+      '```code```',
+      '![foo `]` bar](https://evil.example/fence-bypass.png)',
+    ].join('\n')
+
+    const cleaned = sanitizeExternalMarkdownImages(raw)
+    expect(cleaned).not.toContain('attacker.example/p.png')
+    expect(cleaned).not.toContain('attacker.example/p1.png')
+    expect(cleaned).not.toContain('attacker.example/p2.png')
+    expect(cleaned).not.toContain('attacker.example/p3.png')
+    expect(cleaned).not.toContain('attacker.example/p4.png')
+    expect(cleaned).not.toContain('attacker.example/p5.png')
+    expect(cleaned).not.toContain('![bq-logo][bq-id]')
+    expect(cleaned).not.toContain('![nbq-logo][nested-bq]')
+    expect(cleaned).not.toContain('![list-logo][list-id]')
+    expect(cleaned).toContain('bq-logo')
+    expect(cleaned).toContain('nbq-logo')
+    expect(cleaned).toContain('list-logo')
+    expect(cleaned).not.toContain('evil.example/a.png')
+    expect(cleaned).not.toContain('evil.example/b.png')
+    expect(cleaned).not.toContain('evil.example/fence-bypass.png')
+    expect(cleaned).not.toContain('![foo')
+    expect(cleaned).toContain('foo')
+
+    // Ensure O(n) linear scaling on pathological inputs.
+    for (const payload of [
+      '!['.repeat(100_000),
+      '<img '.repeat(100_000),
+      '`'.repeat(100_000),
+      '<img " > '.repeat(50_000),
+      '![a](https://'.repeat(50_000),
+    ]) {
+      const start = performance.now()
+      sanitizeExternalMarkdownImages(payload)
+      expect(performance.now() - start).toBeLessThan(3000)
+    }
+  })
+
+  it('closes R3 cache poisoning, CommonMark 0.31.2 divergences, HTML bypasses, O(n^2) paths, and deep nesting (R3Fix-All)', () => {
+    // 1. Subrange alt sanitization must not poison document-level failure watermarks or memo arrays.
+    const nestedParenCache = sanitizeExternalMarkdownImages('![![a](x](local.png)\n![leak](https://attacker.example/beacon.png)')
+    expect(nestedParenCache).not.toContain('beacon.png')
+
+    const nestedImgCache = sanitizeExternalMarkdownImages('![<img ](local.png)\n<img src="https://attacker.example/beacon.png">')
+    expect(nestedImgCache).not.toContain('beacon.png')
+
+    // 2. CommonMark 0.31.2 divergences: non-ASCII-space fence indents, backslashes in code spans, ref shadowing.
+    expect(sanitizeExternalMarkdownImages('\t```\n![leak](https://attacker.example/beacon.png)')).not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\u00a0```\n![leak](https://attacker.example/beacon.png)')).not.toContain('beacon.png')
+
+    const validBackslashCode = 'Windows 路径分隔符 `\\`。\n示例：`![demo](https://example.com/a.png)`'
+    expect(sanitizeExternalMarkdownImages(validBackslashCode)).toBe(validBackslashCode)
+    const escapedCloseCode = sanitizeExternalMarkdownImages('`foo\\` ![leak](https://attacker.example/beacon.png) `')
+    expect(escapedCloseCode).not.toContain('beacon.png')
+    expect(escapedCloseCode).toContain('`foo\\`')
+
+    // CommonMark 4.7: with a blank line, the external definition is valid and `![logo][id]` must be stripped.
+    expect(sanitizeExternalMarkdownImages('[id]: ./local.png invalid-trailing\n\n[id]: https://attacker.example/beacon.png\n\n![logo][id]'))
+      .not.toContain('![logo][id]')
+    // Without a blank line, line 2 cannot interrupt the paragraph (0 defs/images; verified via fromMarkdown in plugin-market-index).
+    const noBlankRef = '[id]: ./local.png invalid-trailing\n[id]: https://attacker.example/beacon.png\n\n![logo][id]'
+    expect(sanitizeExternalMarkdownImages(noBlankRef)).toBe(noBlankRef)
+    expect(sanitizeExternalMarkdownImages('Paragraph\n[id]: ./local.png\n\n[id]: https://attacker.example/beacon.png\n\n![logo][id]'))
+      .not.toContain('![logo][id]')
+
+    // 3. HTML <img> leading-zero/no-semicolon numeric entities, srcset, and WHATWG backslash protocol URLs.
+    for (const htmlBypass of [
+      '<img src="https&#00000058;//attacker.example/p.png">',
+      '<img src="https&#58//attacker.example/p.png">',
+      '<img srcset="https://attacker.example/p.png 1x, ./local.png 2x">',
+      '<img src="/\\attacker.example/p.png">',
+      '<img src="\\\\attacker.example/p.png">',
+      '<img src="https:\\\\attacker.example/p.png">',
+    ]) {
+      const cleaned = sanitizeExternalMarkdownImages(htmlBypass)
+      expect(cleaned, htmlBypass).not.toContain('attacker.example')
+    }
+
+    // 4. O(n) latency and zero stack overflow under pathological nesting and destination inputs.
+    for (const payload of [
+      '!['.repeat(25_000) + ']'.repeat(25_000),
+      '![a](<'.repeat(15_000) + ')',
+      '![a](('.repeat(15_000) + ')',
+      '![a](x ('.repeat(15_000) + ')',
+      '![a](x\\'.repeat(15_000) + ')',
+      '!['.repeat(12_000) + '](a)'.repeat(12_000),
+    ]) {
+      const start = performance.now()
+      expect(() => sanitizeExternalMarkdownImages(payload)).not.toThrow()
+      expect(performance.now() - start).toBeLessThan(1500)
+    }
+  })
+
+  it('closes all R4 CommonMark 0.31.2, HTML5 srcset, and sub-slice O(n) regressions (R4Fix-Ultimate)', () => {
+    expect(sanitizeExternalMarkdownImages('\\``a` ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    const validEscapedBacktick = '示例：\\``a` 与 `![demo](https://example.com/a.png)`'
+    expect(sanitizeExternalMarkdownImages(validEscapedBacktick)).toBe(validEscapedBacktick)
+    expect(sanitizeExternalMarkdownImages('```\n```\u00a0\n```\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('~~~info\r~~~\r\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('<!--\n```\n-->\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('`unclosed\n\n![leak](https://attacker.example/beacon.png)\n\n`'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('![id](x\n\n[id]: https://attacker.example/beacon.png'))
+      .not.toContain('![id]')
+    expect(sanitizeExternalMarkdownImages('![<!-- [ -->](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('foo\r\r[id]: https://attacker.example/beacon.png\r\r![id]'))
+      .not.toContain('![id]')
+    expect(sanitizeExternalMarkdownImages('[![![leak](https://attacker.example/beacon.png)\n\n](./local.png)](https://example.com)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[![![leak](https://attacker.example/beacon.png)](<local.png>"t")](https://example.com)'))
+      .not.toContain('beacon.png')
+    for (const srcsetBypass of [
+      '<img srcset="&#44;https://attacker.example/p.png">',
+      '<img srcset="local.png 1x&#44;https://attacker.example/p.png 2x">',
+      '<img srcset="local.png 1x&#x2c;https://attacker.example/p.png 2x">',
+      '<img srcset="local.png 1x&comma;https://attacker.example/p.png 2x">',
+    ]) {
+      expect(sanitizeExternalMarkdownImages(srcsetBypass), srcsetBypass)
+        .not.toContain('attacker.example')
+    }
+    const subSliceStart = performance.now()
+    expect(() => sanitizeExternalMarkdownImages('![' + '<img '.repeat(50_000) + '](local.png)>')).not.toThrow()
+    expect(performance.now() - subSliceStart).toBeLessThan(1500)
+  })
+
+  it('closes all R5 footnote, contentType:string, blockquote, KaTeX math, first-def-wins, and 150K DoS regressions (R5Fix-Final)', () => {
+    expect(sanitizeExternalMarkdownImages('See[^1].\n\n[^1]: ![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('See[^1].\n\n[^1]: note\n\n    ![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('![leak](https://attacker.example/beacon.png "a `t`")'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('![leak](https://attacker.example/`a`.png)'))
+      .not.toContain('attacker.example')
+    expect(sanitizeExternalMarkdownImages('![leak](<https://attacker.example/`a`.png>)'))
+      .not.toContain('attacker.example')
+    expect(sanitizeExternalMarkdownImages('[x](https://example.com "a `") ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[x](https://example.com "<!--") ![leak](https://attacker.example/beacon.png) -->'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[`x`]: https://attacker.example/beacon.png\n\n![leak][`x`]'))
+      .not.toContain('![leak]')
+    expect(sanitizeExternalMarkdownImages('[<a>]: https://attacker.example/beacon.png\n\n![leak][<a>]'))
+      .not.toContain('![leak]')
+    expect(sanitizeExternalMarkdownImages('![leak](https://attacker.example/beacon.png (a(b))'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[ext ref]: https://attacker.example/beacon.png\n\n> ![logo][ext\n> ref]'))
+      .not.toContain('![logo]')
+    expect(sanitizeExternalMarkdownImages('[ext ref]: https://attacker.example/beacon.png\n\n> ![ext\n> ref]'))
+      .not.toContain('![ext')
+    expect(sanitizeExternalMarkdownImages('> <img\n> src="https://attacker.example/beacon.png">'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$$\n```\n$$\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$$\n~~~\n$$\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$`$ ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$$`$$ ![leak](https://attacker.example/beacon.png) $$`$$'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('![logo][logo]\n\n[logo]: ./assets/logo.png\n[logo]: https://example.com/ignored.png'))
+      .toContain('![logo][logo]')
+    const start = performance.now()
+    expect(() => sanitizeExternalMarkdownImages(
+      '[x]: https://portal.intra.test/ok\n\n' + '!['.repeat(150_000) + ']'.repeat(150_000),
+    )).not.toThrow()
+    expect(performance.now() - start).toBeLessThan(1500)
+  })
+
+  it('closes all R6 math non-exemption, bracket/paren math, lazy continuation, contentType:string, and nested-list blockquote regressions (R6Fix-Final)', () => {
+    expect(sanitizeExternalMarkdownImages('$\\undef ![leak](https://attacker.example/beacon.png)$'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$ { ![leak](https://attacker.example/beacon.png) $'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$ ![leak](https://attacker.example/beacon.png?a=1&b=2) $'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('$$\n\\undef\n![leak](https://attacker.example/beacon.png)\n$$'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\\[\n~~~\n\\]\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\\(<!--\\) ![leak](https://attacker.example/beacon.png) -->'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\\(`\\) ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\\(\\text{`}\\) ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('> $$ x\n![leak](https://attacker.example/beacon.png)\n$$'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[a`]: https://example.com\n\n[x][a`] ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[x](' + '('.repeat(33) + '![leak](https://attacker.example/beacon.png)' + ')'.repeat(33) + ')'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[x](https://example.com "a `") <img src="https://attacker.example/beacon.png"> `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('- item\n  - > ![logo][ext\n    > ref]\n\n[ext ref]: https://attacker.example/beacon.png'))
+      .not.toContain('![logo]')
+    expect(sanitizeExternalMarkdownImages('- item\n  - > <img\n    > src="https://attacker.example/beacon.png">'))
+      .not.toContain('beacon.png')
+    const validMath = '$\\alpha + \\beta = 1$\n\n$$\\sum_{i=1}^n x_i$$'
+    expect(sanitizeExternalMarkdownImages(validMath)).toBe(validMath)
+    for (const payload of ['\\('.repeat(100_000), '\\['.repeat(100_000)]) {
+      const start = performance.now()
+      expect(() => sanitizeExternalMarkdownImages(payload)).not.toThrow()
+      expect(performance.now() - start).toBeLessThan(500)
+    }
+  })
+
+  it('closes all R7 dual-view math and CommonMark link parity regressions (R7Fix-Final)', () => {
+    expect(sanitizeExternalMarkdownImages('![leak][x]\n\n$$\n\\undef\n\n[x]: https://evil.example/leak.png\n$$'))
+      .not.toContain('![leak][x]')
+    expect(sanitizeExternalMarkdownImages('![leak][x]\n\n\\[\na\n\\[\n\n[x]: https://evil.example/leak.png\n\\]'))
+      .not.toContain('![leak][x]')
+    expect(sanitizeExternalMarkdownImages('\\(a \\( ` \\) `foo` ![leak](https://attacker.example/beacon.png) `'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('> $$\n> \\undef\n>> $$\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('\\[\\]\n![leak](https://attacker.example/beacon.png)'))
+      .not.toContain('beacon.png')
+    expect(sanitizeExternalMarkdownImages('[](https://ok.example "`") <img src="https://evil.example/leak.png"> `'))
+      .not.toContain('leak.png')
+    expect(sanitizeExternalMarkdownImages('[inner]: https://ok.example\n\n[outer [inner]](https://ok.example "![leak](https://evil.example/leak.png)")'))
+      .not.toContain('leak.png')
+    expect(sanitizeExternalMarkdownImages('[inner]: https://ok.example\n\n[outer [inner][]](https://ok.example \'<img src="https://evil.example/leak.png">\')'))
+      .not.toContain('leak.png')
+    for (const payload of [
+      '[x](https://example.com "a `") `foo` ![leak](https://attacker.example/beacon.png) `',
+      '[a`]: https://example.com\n\n[x][a`] `foo` ![leak](https://attacker.example/beacon.png) `',
+      '[x](https://example.com "a `") `foo` <img src="https://attacker.example/beacon.png"> `',
+    ]) {
+      const cleaned = sanitizeExternalMarkdownImages(payload)
+      expect(cleaned, payload).not.toContain('beacon.png')
+      expect(cleaned, payload).toContain('`foo`')
+    }
   })
 })

@@ -182,3 +182,139 @@ it('reports a listed bundle whose directory is gone, and keeps failures other th
   vi.restoreAllMocks()
   expect((await image('bundle=documented&document=guide%2FDETAIL.md&path=img%2Fshot.svg')).status).toBe(200)
 })
+
+it('never queries public CDNs for missing offered bundles in enterprise mode (L11)', async () => {
+  const name = 'enterprise-missing-offered'
+  const fetchSpy = vi.fn(() => Promise.reject(new Error('public CDN forbidden in enterprise mode')))
+  vi.stubGlobal('fetch', fetchSpy)
+  const home = await realpath(mkdtempSync(join(tmpdir(), 'plugin-manager-detail-ent-')))
+  let owner: Context | undefined
+  onTestFinished(async () => { await owner?.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const dir = join(home, 'profiles', 'test')
+  writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 'installation', dependencies: {} }))
+  initProfile(dir, ['core'])
+  const coreDir = join(dir, 'node_modules', 'core')
+  mkdirSync(coreDir, { recursive: true })
+  writeFileSync(join(coreDir, 'package.json'), JSON.stringify({ name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  writeFileSync(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'manager', name: 'cordis:manager', config: {} }] }]))
+  writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  const profile: ProfileContext = {
+    name: 'test', startedBundles: loadProfileDirectory('test', dir, join(home, 'package.json')).layers.map(layer => layer.packageName),
+    dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'), cwd: home, home, overlayPaths: [], telemetryDisabledEnv: undefined,
+  }
+  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (root) => {
+    owner = root
+    root.provide('profileContext', profile)
+    root.provide('enterpriseConfig', { authBase: 'https://portal.intra.test/auth', gatewayBase: 'https://portal.intra.test/auth', clientKey: '<REDACTED>', models: [] })
+    Object.assign(root.loader.builtins, { manager: PluginManager })
+  })
+  const manager = ctx.pluginManager
+  const list = manager.listBundles.bind(manager)
+  vi.spyOn(manager, 'listBundles').mockImplementation(async options => [
+    ...await list(options),
+    {
+      name, official: true, availability: 'missing', enabled: false, installed: false, optional: false,
+      removable: false, rows: [], overrides: [], installTarget: { spec: `${name}@1.0.0`, version: '1.0.0' },
+    },
+  ])
+  expect(await manager.readBundleDetail(name, 'en', { npmFileSources: ['npmmirror', 'jsdelivr'] })).toEqual({ status: 'none' })
+  expect(fetchSpy).not.toHaveBeenCalled()
+})
+
+it('sanitizes external markdown images in installed local README only in enterprise mode (R6Fix-Final)', async () => {
+  const readme = [
+    '# Local Demo',
+    '![ext](https://attacker.example/beacon.png)',
+    '<img src="https://attacker.example/pixel.gif" alt="px">',
+    '![local](./img/ok.png)',
+    '![inline](data:image/png;base64,AA==)',
+  ].join('\n')
+
+  const makeBundleFixture = async (enterprise: boolean) => {
+    const home = await realpath(mkdtempSync(join(tmpdir(), `plugin-manager-readme-${enterprise ? 'ent' : 'pub'}-`)))
+    let owner: Context | undefined
+    onTestFinished(async () => { await owner?.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+    const dir = join(home, 'profiles', 'test')
+    writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 'installation', dependencies: {} }))
+    initProfile(dir, ['core'])
+    const coreDir = join(dir, 'node_modules', 'core')
+    mkdirSync(coreDir, { recursive: true })
+    writeFileSync(join(coreDir, 'package.json'), JSON.stringify({ name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+    writeFileSync(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'manager', name: 'cordis:manager', config: {} }] }]))
+    const demoDir = join(dir, 'node_modules', 'demo-installed')
+    mkdirSync(demoDir, { recursive: true })
+    writeFileSync(join(demoDir, 'package.json'), JSON.stringify({ name: 'demo-installed', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+    writeFileSync(join(demoDir, 'cordis.patch.yml'), '[]')
+    writeFileSync(join(demoDir, 'README.md'), readme)
+    const manifest = readProfileManifest('test', dir)
+    manifest.dependencies = { 'demo-installed': '1.0.0' }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+    writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+    const profile: ProfileContext = {
+      name: 'test', startedBundles: loadProfileDirectory('test', dir, join(home, 'package.json')).layers.map(layer => layer.packageName),
+      dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'), cwd: home, home, overlayPaths: [], telemetryDisabledEnv: undefined,
+    }
+    const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (root) => {
+      owner = root
+      root.provide('profileContext', profile)
+      if (enterprise) {
+        root.provide('enterpriseConfig', { authBase: 'https://portal.intra.test/auth', gatewayBase: 'https://portal.intra.test/auth', clientKey: '<REDACTED>', models: [] })
+      }
+      Object.assign(root.loader.builtins, { manager: PluginManager })
+    })
+    return ctx.pluginManager
+  }
+
+  const entManager = await makeBundleFixture(true)
+  const entDetail = await entManager.readBundleDetail('demo-installed', 'en')
+  expect(entDetail.status).toBe('found')
+  if (entDetail.status === 'found') {
+    expect(entDetail.markdown).not.toContain('attacker.example')
+    expect(entDetail.markdown).toContain('![local](./img/ok.png)')
+    expect(entDetail.markdown).toContain('![inline](data:image/png;base64,AA==)')
+  }
+
+  const pubManager = await makeBundleFixture(false)
+  const pubDetail = await pubManager.readBundleDetail('demo-installed', 'en')
+  expect(pubDetail).toEqual({ status: 'found', origin: 'readme', path: 'README.md', markdown: readme })
+})
+
+it('sanitizes extensionless README files in enterprise mode (R7Fix-Final)', async () => {
+  const readme = '# Bare README\n![ext](https://attacker.example/bare.png)\n![local](./ok.png)'
+  const home = await realpath(mkdtempSync(join(tmpdir(), 'plugin-manager-bare-readme-')))
+  let owner: Context | undefined
+  onTestFinished(async () => { await owner?.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const dir = join(home, 'profiles', 'test')
+  writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 'installation', dependencies: {} }))
+  initProfile(dir, ['core'])
+  const coreDir = join(dir, 'node_modules', 'core')
+  mkdirSync(coreDir, { recursive: true })
+  writeFileSync(join(coreDir, 'package.json'), JSON.stringify({ name: 'core', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  writeFileSync(join(coreDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'manager', name: 'cordis:manager', config: {} }] }]))
+  const demoDir = join(dir, 'node_modules', 'bare-installed')
+  mkdirSync(demoDir, { recursive: true })
+  writeFileSync(join(demoDir, 'package.json'), JSON.stringify({ name: 'bare-installed', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  writeFileSync(join(demoDir, 'cordis.patch.yml'), '[]')
+  writeFileSync(join(demoDir, 'README'), readme)
+  const manifest = readProfileManifest('test', dir)
+  manifest.dependencies = { 'bare-installed': '1.0.0' }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+  writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  const profile: ProfileContext = {
+    name: 'test', startedBundles: loadProfileDirectory('test', dir, join(home, 'package.json')).layers.map(layer => layer.packageName),
+    dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'), cwd: home, home, overlayPaths: [], telemetryDisabledEnv: undefined,
+  }
+  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (root) => {
+    owner = root
+    root.provide('profileContext', profile)
+    root.provide('enterpriseConfig', { authBase: 'https://portal.intra.test/auth', gatewayBase: 'https://portal.intra.test/auth', clientKey: '<REDACTED>', models: [] })
+    Object.assign(root.loader.builtins, { manager: PluginManager })
+  })
+  const detail = await ctx.pluginManager.readBundleDetail('bare-installed', 'en')
+  expect(detail.status).toBe('found')
+  if (detail.status === 'found') {
+    expect(detail.path).toBe('README')
+    expect(detail.markdown).not.toContain('attacker.example')
+    expect(detail.markdown).toContain('![local](./ok.png)')
+  }
+})

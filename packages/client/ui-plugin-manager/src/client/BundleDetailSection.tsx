@@ -27,6 +27,8 @@ export interface BundleDetailSectionProps {
   readonly load: (name: string, version: string | undefined, language: string, fromNpm: boolean) => void
   readonly retry: (name: string, version: string | undefined, language: string, fromNpm: boolean) => void
   readonly image: (name: string, document: string, destination: string, fromNpm: boolean) => string | undefined
+  /** Whether external `<img>` loads should be blocked at render time (true in enterprise isolation mode). */
+  readonly blockExternalImages?: boolean
 }
 
 /**
@@ -35,7 +37,7 @@ export interface BundleDetailSectionProps {
  * @returns the section, or null when the bundle has no document.
  */
 export function BundleDetailSection(props: BundleDetailSectionProps): ReactNode {
-  const { name, version, fromNpm, language, details, t, load, retry, image } = props
+  const { name, version, fromNpm, language, details, t, load, retry, image, blockExternalImages = false } = props
   const key = bundleDetailKey(name, version, language)
   const state = details[key]
   useEffect(() => { load(name, version, language, fromNpm) }, [key, details])
@@ -54,5 +56,5 @@ export function BundleDetailSection(props: BundleDetailSectionProps): ReactNode 
     : state === undefined || state.status === 'loading' ? state : { status: 'ready', markdown: detail?.status === 'found' ? detail.markdown : undefined })
   const retryDetail = useCallback((): void => { retry(name, version, language, fromNpm) },
     [fromNpm, language, name, retry, version])
-  return <DetailDocument state={shown} labels={labels} images={images} onRetry={retryDetail} />
+  return <DetailDocument state={shown} labels={labels} images={images} blockExternalImages={blockExternalImages} onRetry={retryDetail} />
 }

@@ -367,6 +367,8 @@ export interface Config {
   documentsDirectory?: string
   /** Maximum duration of the operating system's Documents lookup. */
   documentsLookupTimeoutMs?: number
+  /** Optional containment root for hosted mode; also read from `DSH_WORKSPACE_ROOT`. */
+  workspaceRoot?: string
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-workspace-controller -->
@@ -835,13 +837,14 @@ export type OfficeRenderBackend = 'ganesh' | 'graphite'
 
 ## `@deepseek-ai/dsh-client-ui-plugin-manager`
 
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/client/ui-plugin-manager/src/index.ts`](../packages/client/ui-plugin-manager/src/index.ts)
 
 ```ts config-catalog
 /** Registry-probe deadline and process-local cache policy. */
 export interface Config {
   /** Whether the dialog can compare the public npm registries. */
-  registryProbeEnabled: boolean
+  registryProbeEnabled: Volatile<boolean>
   /** Deadline for the parallel HTTPS probes, including response cleanup. */
   registryProbeTimeoutMs: number
   /** Lifetime of a winning registry or unavailable result. */

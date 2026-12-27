@@ -203,13 +203,59 @@ it('prepends and deduplicates the default enterprise market index from enterpris
     enterpriseAuthBase: 'https://portal.internal.local/api',
     indexes: [enterpriseUrl, extraUrl],
   })
-  expect(market.listIndexes().map(item => item.url)).toEqual([enterpriseUrl, extraUrl])
+  expect(market.listIndexes().map(item => item.url)).toEqual([enterpriseUrl])
+
+  await expect(market.setIndexes([extraUrl])).rejects.toMatchObject({
+    code: 'plugin-market/invalid-index-url',
+    details: { url: extraUrl, reason: 'enterprise-restricted' },
+  })
 
   const zeroConfig = await mount({
     enterpriseAuthBase: 'https://portal.internal.local/api',
     indexes: [],
   })
   expect(zeroConfig.market.listIndexes().map(item => item.url)).toEqual([enterpriseUrl])
+})
+
+it('blocks public CDN and git repository detail fallbacks in enterprise mode', async () => {
+  const enterpriseOrigin = 'https://portal.internal.local'
+  const enterpriseIndexUrl = `${enterpriseOrigin}/plugin-market/index.json`
+  const fetchMock = vi.fn((url: string) => {
+    if (url === enterpriseIndexUrl) {
+      return Promise.resolve(new Response(JSON.stringify({
+        format: 1,
+        title: 'Enterprise Market',
+        plugins: [
+          {
+            name: 'ext-npm',
+            repository: { url: 'https://github.com/o/ext-npm' },
+            versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'npm' }, engines: { dsh: '*' } }],
+          },
+          {
+            name: 'ext-git',
+            versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'git', url: 'https://github.com/o/r', commit: COMMIT }, engines: { dsh: '*' } }],
+          },
+          {
+            name: 'other-reg',
+            repository: { url: 'https://github.com/o/other' },
+            versions: [{ version: '1.0.0', publishTimestamp: 1, source: { type: 'npm', registry: 'https://other.example/npm/' }, engines: { dsh: '*' } }],
+          },
+        ],
+      })))
+    }
+    return Promise.resolve(new Response('unexpected', { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const { market } = await mount({
+    enterpriseAuthBase: enterpriseOrigin,
+    indexes: [],
+  })
+  expect(await market.readEntryDetail(enterpriseIndexUrl, 'ext-npm', '1.0.0', 'en')).toEqual({ status: 'none' })
+  expect(await market.readEntryDetail(enterpriseIndexUrl, 'ext-git', '1.0.0', 'en')).toEqual({ status: 'none' })
+  expect(await market.readEntryDetail(enterpriseIndexUrl, 'other-reg', '1.0.0', 'en')).toEqual({ status: 'none' })
+  const calledUrls = fetchMock.mock.calls.map(([url]) => url)
+  expect(calledUrls.every(url => url.startsWith(enterpriseOrigin))).toBe(true)
 })
 
 it('reads private enterprise npm details, prefers Chinese README, and streams same-origin assets', async () => {

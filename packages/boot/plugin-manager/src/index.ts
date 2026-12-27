@@ -10,6 +10,7 @@ import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import z from '@deepseek-ai/schemastery'
 import semver from 'semver'
+import { isMarketVersionNewer, isValidMarketVersion } from '@deepseek-ai/dsh-plugin-market-index'
 import { TypertRemoteService, Remote, RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import { detailImageResponse, NPM_FILE_SOURCES } from '@deepseek-ai/dsh-plugin-detail'
 import type { NpmFileSource } from '@deepseek-ai/dsh-plugin-detail/types'
@@ -29,11 +30,11 @@ import { CONNECTOR_BUNDLES, OFFICIAL_ON_DEMAND_CATALOG, ON_DEMAND_BUNDLES, OPTIO
 import type {} from '@deepseek-ai/dsh-hmr'
 import type { LockedPluginRule, ProfileContext, ProfileManifest, RuntimeResolution, SystemPolicy } from '@deepseek-ai/dsh-app-boot'
 import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest'
-import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage, withPeerCompatibility } from './operations.ts'
+import { bundleManifest, readProfileRegistry, registryArguments, runProfilePnpm, saveManifest, viewProfilePackage, withPeerCompatibility, withPnpmSecurityAndCaArgs } from './operations.ts'
 import { classifyInstallFailure } from './install-failure.ts'
 import { officialBundleInstallTarget } from './official-install-target.ts'
 import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
-import { attributeFailure, defaultEnterpriseNpmRegistry, normalizeRegistry, NPMMIRROR_REGISTRY, registryPlan } from './registry.ts'
+import { attributeFailure, defaultEnterpriseNpmRegistry, isPublicRegistryUrl, normalizeRegistry, NPMMIRROR_REGISTRY, registryAllowlistKey, registryPlan } from './registry.ts'
 import { flatten, writePluginEnabled } from './patch.ts'
 import { incompatiblePlugin, ManagementFailure } from './failure.ts'
 import { PluginManagerError, readProfileState } from './error.ts'
@@ -200,7 +201,7 @@ function updateRefusal<B extends Pick<BundleInfo, 'name' | 'installed' | 'availa
       : `${bundle.name} carries plugin management and cannot be removed`
   }
   const installed = bundle.version
-  if (installed === undefined || semver.valid(installed) === null) return `${bundle.name} declares no semver version`
+  if (installed === undefined || !isValidMarketVersion(installed)) return `${bundle.name} declares no semver version`
   // Only a pinned commit reinstalls the removed version when its replacement fails.
   const origin = pinnedGitOrigin(bundle.source)
   if (origin !== undefined) return { kind: 'git', bundle, installed, source: bundle.source, origin }
@@ -368,6 +369,10 @@ export class PluginManager extends TypertRemoteService {
   private readonly versionListLimit: number
   private readonly versionLookupConcurrency: number
   private readonly configuredRegistries: Omit<PluginRegistries, 'resolved'>
+  private readonly enterpriseMode: boolean
+  private readonly enterpriseRegistry: string | undefined
+  private readonly enterpriseAllowedRegistries: ReadonlySet<string>
+  private readonly enterpriseAllowedOrigins: ReadonlySet<string>
   private readonly ownerContext: Context
   private readonly abort = new AbortController()
   /** Installations by request id, from their call until it settles. */
@@ -396,25 +401,48 @@ export class PluginManager extends TypertRemoteService {
     this.pnpmCommand = (config as Required<Config>).pnpmCommand
     this.versionListLimit = (config as Required<Config>).versionListLimit
     this.versionLookupConcurrency = (config as Required<Config>).versionLookupConcurrency
-    const enterpriseRegistry = defaultEnterpriseNpmRegistry(ctx.get('enterpriseConfig')?.authBase)
+    const enterpriseConfig = ctx.get('enterpriseConfig')
+    this.enterpriseMode = enterpriseConfig !== undefined
+    const enterpriseRegistry = defaultEnterpriseNpmRegistry(enterpriseConfig?.authBase)
+    this.enterpriseRegistry = enterpriseRegistry
     const rawConfig: unknown = ctx.fiber.entry?.options.config ?? ctx.fiber.config
     const hasExplicitFallbackRegistries = typeof rawConfig === 'object'
       && rawConfig !== null
       && 'fallbackRegistries' in rawConfig
       && Object.hasOwn(rawConfig, 'fallbackRegistries')
       && rawConfig.fallbackRegistries !== undefined
+    const resolvedPrimary = config.registry !== undefined
+      ? normalizeRegistry(config.registry)
+      : (enterpriseRegistry ?? null)
+    const configuredPrimary = this.enterpriseMode && enterpriseRegistry !== undefined
+      && (resolvedPrimary === null || isPublicRegistryUrl(resolvedPrimary))
+      ? enterpriseRegistry
+      : resolvedPrimary
+    const rawFallbacks = enterpriseRegistry !== undefined && !hasExplicitFallbackRegistries
+      ? []
+      : (config as Required<Config>).fallbackRegistries.map(normalizeRegistry)
     this.configuredRegistries = {
-      registry: config.registry !== undefined
-        ? normalizeRegistry(config.registry)
-        : (enterpriseRegistry ?? null),
-      fallbackRegistries: enterpriseRegistry !== undefined && !hasExplicitFallbackRegistries
-        ? []
-        : (config as Required<Config>).fallbackRegistries.map(normalizeRegistry),
+      registry: configuredPrimary,
+      fallbackRegistries: this.enterpriseMode ? rawFallbacks.filter(url => !isPublicRegistryUrl(url)) : rawFallbacks,
     }
+    const allowedRegistries = new Set<string>()
+    const allowedOrigins = new Set<string>()
+    if (this.enterpriseMode) {
+      for (const candidate of [enterpriseRegistry, this.configuredRegistries.registry, ...this.configuredRegistries.fallbackRegistries]) {
+        if (candidate === undefined || candidate === null || isPublicRegistryUrl(candidate)) continue
+        const key = registryAllowlistKey(candidate)
+        if (key === undefined) continue
+        allowedRegistries.add(key)
+        allowedOrigins.add(new URL(key).origin)
+      }
+    }
+    this.enterpriseAllowedRegistries = allowedRegistries
+    this.enterpriseAllowedOrigins = allowedOrigins
     const required = config as Required<Config>
     this.detail = {
       profile: this.profile, maxDocumentBytes: required.detailMaxBytes, maxImageBytes: required.detailImageMaxBytes,
       npmFileSources: required.detailNpmFileSources, timeoutMs: required.detailFetchTimeoutMs, lifetime: this.abort.signal,
+      disablePublicCdn: this.enterpriseMode,
     }
     ctx.effect(() => async () => {
       this.abort.abort()
@@ -690,6 +718,7 @@ export class PluginManager extends TypertRemoteService {
       resolved: await readProfileRegistry(this.profile.dir, {
         ...this.profile.packageManager ?? { command: this.pnpmCommand }, timeoutMs: this.inspectTimeoutMs,
       }),
+      ...this.enterpriseMode ? { enterprise: true } : {},
     }
   }
 
@@ -714,7 +743,12 @@ export class PluginManager extends TypertRemoteService {
     const known = new Set([
       ...bundleSelection(manifest), ...Object.keys(manifest.dependencies ?? {}), ...Object.keys(installation.dependencies ?? {}),
     ])
-    const plan = registryPlan(options?.registry, await this.registries())
+    if (this.isDisallowedEnterpriseRegistry(options?.registry)) {
+      return refused('invalid-spec', 'Public or non-allowlisted npm registries are disabled in enterprise mode')
+    }
+    const specRefusal = this.disallowedEnterpriseSpec(parsed)
+    if (specRefusal !== undefined) return refused('invalid-spec', specRefusal)
+    const plan = this.registryPlanFor(options?.registry, await this.registries())
     const registry = plan[0] as Registry
     switch (parsed.kind) {
       case 'git': return { status: 'accepted', kind: 'git', bundle: null, registry, host: parsed.host }
@@ -764,7 +798,10 @@ export class PluginManager extends TypertRemoteService {
     const target = updateRefusal(this.listing(new Set([name])).find(bundle => bundle.name === name), name)
     if (typeof target === 'string') return { status: 'refused', problem: 'not-updatable', reason: target, attempts: [] }
     if (target.kind === 'git') return { status: 'refused', problem: 'not-updatable', reason: `${name} is installed from Git, which lists no versions`, attempts: [] }
-    const plan = registryPlan(this.registryFor(name, options?.registry), await this.registries())
+    if (this.isDisallowedEnterpriseRegistry(options?.registry)) {
+      return { status: 'refused', problem: 'not-updatable', reason: 'Public npm registries are disabled in enterprise mode', attempts: [] }
+    }
+    const plan = this.registryPlanFor(this.registryFor(name, options?.registry), await this.registries())
     const listing = await this.askRegistries(name, VERSION_LIST_FIELDS, plan, target.parsed, signal)
     if (listing.status === 'refused') return listing
     let newer
@@ -832,8 +869,26 @@ export class PluginManager extends TypertRemoteService {
     })
     if (typeof target === 'string') return refusedBefore({ code: 'invalid-spec', diagnostic: target })
     const { bundle } = target
-    if (semver.valid(version) === null || !semver.gt(version, from)) {
+    if (!isValidMarketVersion(version) || !isMarketVersionNewer(version, from)) {
       return refusedBefore({ code: 'invalid-spec', diagnostic: `${version} is not a version newer than the installed ${from}` })
+    }
+    if (this.isDisallowedEnterpriseRegistry(options?.registry)) {
+      return refusedBefore({ code: 'invalid-spec', diagnostic: 'Public or non-allowlisted npm registries are disabled in enterprise mode' })
+    }
+    if (this.enterpriseMode && target.kind === 'git') {
+      return refusedBefore({ code: 'invalid-spec', diagnostic: 'External Git sources are disabled in enterprise mode' })
+    }
+    if (this.enterpriseMode) {
+      let targetParsed: ParsedInstallSpec
+      try {
+        targetParsed = parseInstallSpec(`${name}@${version}`)
+      } catch (error) {
+        /* v8 ignore next 2 -- parseInstallSpec throws nothing but its own refusal */
+        if (!(error instanceof InvalidInstallSpecError)) throw error
+        return refusedBefore({ code: 'invalid-spec', diagnostic: error.reason })
+      }
+      const specRefusal = this.disallowedEnterpriseSpec(targetParsed)
+      if (specRefusal !== undefined) return refusedBefore({ code: 'invalid-spec', diagnostic: specRefusal })
     }
     const planned = target.kind === 'git'
       ? this.planGitUpdate(name, target.origin, options)
@@ -958,7 +1013,7 @@ export class PluginManager extends TypertRemoteService {
   ): Promise<UpdatePlan | ManagementError> {
     const spec = `${name}@${version}`
     if (options?.spec !== undefined) return { code: 'invalid-spec', diagnostic: `${name} is installed from a registry and updates only to ${spec}` }
-    const plan = registryPlan(this.registryFor(name, options?.registry), await this.registries())
+    const plan = this.registryPlanFor(this.registryFor(name, options?.registry), await this.registries())
     const checked = await this.askRegistries(spec, VERSION_FIELDS, plan, { kind: 'registry', spec, name })
     if (checked.status === 'refused') return { code: 'operation-error', diagnostic: checked.reason }
     const facts = versionFacts(checked.answer, name, version)
@@ -968,6 +1023,72 @@ export class PluginManager extends TypertRemoteService {
     catch (error) { return { code: 'operation-error', diagnostic: messageOf(error) } }
     if (compatibility !== undefined && !compatibility.exempted) return { code: 'incompatible-version', incompatible: [incompatiblePlugin(compatibility)] }
     return { spec, registry: checked.registry, saveExact: true }
+  }
+
+  private isDisallowedEnterpriseRegistry(requested: Registry | undefined): boolean {
+    if (!this.enterpriseMode || requested === undefined) return false
+    if (requested === null || isPublicRegistryUrl(requested)) return true
+    const key = registryAllowlistKey(requested)
+    return key === undefined || !this.enterpriseAllowedRegistries.has(key)
+  }
+
+  private disallowedEnterpriseSpec(parsed: ParsedInstallSpec): string | undefined {
+    if (!this.enterpriseMode) return undefined
+    const trimmedSpec = parsed.spec.trim()
+    if (parsed.kind === 'git' || /^(?:git|git\+[a-z0-9+.-]+|github|gitlab|bitbucket|gist|ssh):/iu.test(trimmedSpec)) {
+      return 'External Git sources are disabled in enterprise mode'
+    }
+    if (parsed.kind === 'path') {
+      return 'Local path sources are disabled in enterprise mode'
+    }
+    if (parsed.kind === 'tarball') {
+      if (parsed.path !== undefined) {
+        return 'Local tarball paths are disabled in enterprise mode'
+      }
+      try {
+        const url = new URL(trimmedSpec)
+        if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !this.enterpriseAllowedOrigins.has(url.origin)) {
+          return 'External tarball URLs outside the enterprise registry are disabled in enterprise mode'
+        }
+      } catch {
+        return 'External tarball URLs outside the enterprise registry are disabled in enterprise mode'
+      }
+      return undefined
+    }
+    const forbiddenPrefix = new RegExp(
+      '^(?:git(?:\\+[a-z0-9+.-]+)?|github|gitlab|bitbucket|gist|ssh'
+      + '|https?|ftp|file|link|workspace|catalog|patch|npm|jsr|portal|exec|node|data):',
+      'iu',
+    )
+    if (forbiddenPrefix.test(parsed.name.trim()) || forbiddenPrefix.test(trimmedSpec) || /[:\\]/u.test(parsed.name)) {
+      return 'Non-registry package specs are disabled in enterprise mode'
+    }
+    if (parsed.range !== undefined) {
+      const range = parsed.range.trim()
+      if (range === '' || range !== parsed.range || /[:/\\@\x00-\x1f\x7f]/u.test(range)) {
+        return 'Non-registry version specifiers are disabled in enterprise mode'
+      }
+      const isSafeVersion = isValidMarketVersion(range)
+      const isSafeSemverRange = /^[0-9A-Za-z.\-+^~<>=*| \t]+$/u.test(range) && semver.validRange(range) !== null
+      const isSafeDistTag = /^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(range)
+      if (!isSafeVersion && !isSafeSemverRange && !isSafeDistTag) {
+        return 'Unsupported version specifier in enterprise mode'
+      }
+    }
+    return undefined
+  }
+
+  private registryPlanFor(requested: Registry | undefined, configured: PluginRegistries): Registry[] {
+    if (this.enterpriseMode && configured.registry === null) {
+      throw new ManagementFailure('invalid-spec')
+    }
+    return registryPlan(
+      requested,
+      configured,
+      this.enterpriseMode
+        ? { enterprise: true, allowedRegistries: [...this.enterpriseAllowedRegistries] }
+        : { enterprise: false },
+    )
   }
 
   /**
@@ -998,6 +1119,7 @@ export class PluginManager extends TypertRemoteService {
       const view = await viewProfilePackage(this.profile.dir, spec, {
         ...this.profile.packageManager ?? { command: this.pnpmCommand },
         fields, timeoutMs: this.inspectTimeoutMs, ...signal === undefined ? {} : { signal }, registry,
+        ...this.enterpriseMode ? { isolateUserConfig: true } : {},
       })
       const printed = view.stdout.replace(ANSI_SEQUENCE, '').trim()
       if (view.exitCode !== 0 || view.cause !== undefined || view.timedOut) {
@@ -1081,6 +1203,22 @@ export class PluginManager extends TypertRemoteService {
     const result = this.change(async (result) => {
       if (spec.trim() === '' || spec.startsWith('-')) throw new ManagementFailure('invalid-spec')
       if (stopped()) throw new InstallCancelledError()
+      let preParsed: ParsedInstallSpec | undefined
+      if (this.enterpriseMode) {
+        if (options?.registry !== undefined && this.isDisallowedEnterpriseRegistry(options.registry)) {
+          throw new ManagementFailure('invalid-spec')
+        }
+        try {
+          preParsed = parseInstallSpec(spec)
+        } catch (error) {
+          /* v8 ignore next 2 -- parseInstallSpec throws nothing but its own refusal */
+          if (!(error instanceof InvalidInstallSpecError)) throw error
+          throw new ManagementFailure('invalid-spec')
+        }
+        if (this.disallowedEnterpriseSpec(preParsed) !== undefined) {
+          throw new ManagementFailure('invalid-spec')
+        }
+      }
       const before = readProfileManifest('dsh', this.profile.dir).dependencies ?? {}
       // With HMR, an installed package is removed before another version is installed, so its plugins stop first.
       const known = specPackageName(spec, before, this.profile.dir)
@@ -1096,40 +1234,42 @@ export class PluginManager extends TypertRemoteService {
       let version: string | undefined
       try {
         result.registries = []
-        const parsed = parsedForRegistry(spec)
+        const parsed = preParsed ?? parsedForRegistry(spec)
         const signal = AbortSignal.any([this.abort.signal, control.abort.signal])
         const env = this.profile.packageManager?.env === undefined ? {} : { env: this.profile.packageManager.env }
-        const connection = checkGithubConnection(parsed, this.profile.dir, {
-          timeoutMs: this.githubConnectionTimeoutMs, outputBytes: this.outputBytes, signal, ...env,
-        })
-        this.packageOperations.add(connection)
-        let connectionFailure: GithubConnectionFailure | undefined
-        try { connectionFailure = await connection }
-        finally { this.packageOperations.delete(connection) }
-        if (stopped()) throw new InstallCancelledError()
-        if (connectionFailure?.kind === 'network' || connectionFailure?.kind === 'timeout') {
-          // The answer keeps a plain PackageResult; the check's command line is only streamed as the run below.
-          const { argv, ...packageResult } = connectionFailure
-          result.packageResult = packageResult
-          result.failedAt = 'spec-host'
-          // pnpm never runs, so the check is the installation's only run: stream its failure into the install log.
-          // A timed-out Git reports no exit code of its own, unlike the result, which records the status it is read as.
-          if (requestId !== undefined) {
-            this.ownerContext.emit('plugin-manager/install-log', {
-              requestId, jobId: randomUUID(), argv, cwd: this.profile.dir, stream: 'stderr',
-              text: connectionFailure.output, exitCode: connectionFailure.timedOut === true ? null : connectionFailure.exitCode,
-            })
+        let installSpec = spec
+        if (!this.enterpriseMode) {
+          const connection = checkGithubConnection(parsed, this.profile.dir, {
+            timeoutMs: this.githubConnectionTimeoutMs, outputBytes: this.outputBytes, signal, ...env,
+          })
+          this.packageOperations.add(connection)
+          let connectionFailure: GithubConnectionFailure | undefined
+          try { connectionFailure = await connection }
+          finally { this.packageOperations.delete(connection) }
+          if (stopped()) throw new InstallCancelledError()
+          if (connectionFailure?.kind === 'network' || connectionFailure?.kind === 'timeout') {
+            // The answer keeps a plain PackageResult; the check's command line is only streamed as the run below.
+            const { argv, ...packageResult } = connectionFailure
+            result.packageResult = packageResult
+            result.failedAt = 'spec-host'
+            // pnpm never runs, so the check is the installation's only run: stream its failure into the install log.
+            // A timed-out Git reports no exit code of its own, unlike the result, which records the status it is read as.
+            if (requestId !== undefined) {
+              this.ownerContext.emit('plugin-manager/install-log', {
+                requestId, jobId: randomUUID(), argv, cwd: this.profile.dir, stream: 'stderr',
+                text: connectionFailure.output, exitCode: connectionFailure.timedOut === true ? null : connectionFailure.exitCode,
+              })
+            }
+            throw new Error(connectionFailure.output)
           }
-          throw new Error(connectionFailure.output)
+          const transport = chooseGitTransport(parsed, this.profile.dir, { timeoutMs: this.gitTransportTimeoutMs, signal, ...env })
+          this.packageOperations.add(transport)
+          try { installSpec = await transport }
+          finally { this.packageOperations.delete(transport) }
+          if (stopped()) throw new InstallCancelledError()
         }
-        const transport = chooseGitTransport(parsed, this.profile.dir, { timeoutMs: this.gitTransportTimeoutMs, signal, ...env })
-        this.packageOperations.add(transport)
-        let installSpec: string
-        try { installSpec = await transport }
-        finally { this.packageOperations.delete(transport) }
-        if (stopped()) throw new InstallCancelledError()
         // The last run is the result's; the registries asked stay listed whatever the outcome.
-        const plan = registryPlan(options?.registry, await this.registries())
+        const plan = this.registryPlanFor(options?.registry, await this.registries())
         let run: PackageResult | undefined
         let used: Registry = null
         for (const [index, registry] of plan.entries()) {
@@ -1140,7 +1280,7 @@ export class PluginManager extends TypertRemoteService {
           used = registry
           announce('installing', { registry, index: index + 1, total: plan.length })
           run = await this.runPnpm(
-            ['add', installSpec, ...options?.saveExact === true ? ['--save-exact'] : [], ...registryArguments(registry)],
+            ['add', installSpec, ...options?.saveExact === true ? ['--save-exact'] : [], ...registryArguments(registry, installSpec)],
             control.abort.signal, requestId, options?.expected,
           )
           result.packageResult = run
@@ -1273,8 +1413,13 @@ export class PluginManager extends TypertRemoteService {
       if (!installed) return
       // `pnpm remove` takes no `--registry` option; the generic configuration flag sets the same setting. A package
       // installed before this process started is removed with the registry an installation asks first.
-      const registry = this.installedFrom.has(name) ? this.installedFrom.get(name) : this.configuredRegistries.registry
-      result.packageResult = await this.runPnpm(['remove', name, ...typeof registry === 'string' ? [`--config.registry=${registry}`] : []])
+      const recorded = this.installedFrom.has(name) ? this.installedFrom.get(name) : this.configuredRegistries.registry
+      const registry = this.enterpriseMode && (recorded === null || (typeof recorded === 'string' && isPublicRegistryUrl(recorded)))
+        ? (this.enterpriseRegistry ?? this.configuredRegistries.registry)
+        : recorded
+      result.packageResult = await this.runPnpm(
+        withPnpmSecurityAndCaArgs(['remove', name, ...registryArguments(registry ?? null, name, 'config')]),
+      )
       if (result.packageResult.exitCode !== 0 || result.packageResult.timedOut === true) {
         throw new Error(result.packageResult.output)
       }
@@ -1329,6 +1474,7 @@ export class PluginManager extends TypertRemoteService {
       signal: signal === undefined ? this.abort.signal : AbortSignal.any([this.abort.signal, signal]),
       outputBytes: this.outputBytes, activateNewBundles: false, idleTimeoutMs: this.idleTimeoutMs,
       lookupTimeoutMs: this.inspectTimeoutMs, ...expected === undefined ? {} : { expected },
+      ...this.enterpriseMode ? { isolateUserConfig: true } : {},
       onOutput: (text, stream) => {
         this.ownerContext.emit('plugin-manager/install-log', { ...identity, jobId, argv, cwd, stream, text })
       },
