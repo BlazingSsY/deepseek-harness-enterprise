@@ -185,20 +185,12 @@ export function registryKey(registry: Registry, resolved: string | null): string
 }
 
 /**
- * Whether the Host's primary registry targets a valid private/enterprise registry instead of pnpm's default or a public npm mirror.
+ * Whether the Host authoritatively reports enterprise isolation mode.
  * @param registries - what the Host configured, or null while unread.
- * @returns `true` when enterprise registry isolation applies.
+ * @returns `true` only when `registries.enterprise === true`.
  */
 export function isEnterpriseRegistries(registries: PluginRegistries | null): boolean {
-  if (registries === null) return false
-  if (registries.enterprise === true) return true
-  if (registries.registry === null) return false
-  try {
-    normalizeRegistry(registries.registry)
-    return !isPublicRegistryUrl(registries.registry)
-  } catch {
-    return false
-  }
+  return registries?.enterprise === true
 }
 
 /**
@@ -756,7 +748,7 @@ interface InstallRequest {
 
 /** Options controlling {@link PluginManagerController} behavior. */
 export interface PluginManagerControllerOptions {
-  /** When `false`, activates enterprise isolation immediately so installed detail views block external images on first render. */
+  /** When `false`, skips `remote.pluginRegistryProbe.fastest()` probing without forcing enterprise isolation. */
   readonly registryProbeEnabled?: boolean
 }
 
@@ -782,8 +774,8 @@ export class PluginManagerController {
   private transientRegistry = false
   /** External write-operation guard returning `true` while a batch update is in flight. */
   private externalBusyGuard: (() => boolean) | undefined
-  /** Locked `true` when client config explicitly sets `registryProbeEnabled: false`. */
-  private readonly enterpriseConfigLocked: boolean
+  /** Set once the Host RPC authoritatively reports `enterprise === true` for this session. */
+  private enterpriseMode = false
   /** Bundle detail documents the page shows. */
   readonly details: BundleDetailController
   /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
@@ -800,10 +792,6 @@ export class PluginManagerController {
     private readonly options: PluginManagerControllerOptions = {},
   ) {
     this.details = new BundleDetailController(ctx, () => document.baseURI)
-    this.enterpriseConfigLocked = this.options.registryProbeEnabled === false
-    if (this.enterpriseConfigLocked) {
-      this.details.setDisablePublicCdn(true)
-    }
     this.store = createSnapshotStore<PluginManagerState>({
       status: 'idle', refreshStatus: 'idle', refreshProgress: null, packages: [], busy: [], notice: null,
       install: IDLE_INSTALL, confirm: null, highlight: null, versions: {}, update: null,
@@ -1194,13 +1182,14 @@ export class PluginManagerController {
     const answer = await this.ctx.remote.pluginManager.registries()
     const install = this.getSnapshot().install
     if (!this.currentRegistryRead(read) || !install.open || !answer.ok) return
-    const enterprise = this.enterpriseConfigLocked || isEnterpriseRegistries(answer.value)
+    if (isEnterpriseRegistries(answer.value)) this.enterpriseMode = true
+    const enterprise = this.enterpriseMode
     this.details.setDisablePublicCdn(enterprise)
     const remembered = this.registryMemory.getSnapshot()
     const untouched = install.registry === read.choice && (install.phase === 'idle' || install.phase === 'checking')
     if (untouched) read.choice = reconciled(remembered, answer.value)
     this.patchInstall({ registries: answer.value, ...untouched ? { registry: read.choice } : {} })
-    if (enterprise) return
+    if (enterprise || this.options.registryProbeEnabled === false) return
     const mirror = eligibleMirror(answer.value)
     if (!untouched || remembered !== null || mirror === undefined) return
     const fastest = await this.ctx.remote.pluginRegistryProbe.fastest()

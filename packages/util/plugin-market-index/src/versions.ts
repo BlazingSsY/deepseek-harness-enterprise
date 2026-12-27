@@ -5,6 +5,9 @@
  */
 
 import semver from 'semver'
+import { INTRANET_VERSION_RE } from './prerelease.ts'
+
+export { isMarketPrerelease } from './prerelease.ts'
 
 /** Parsed representation of a market plugin version. */
 export interface ParsedMarketVersion {
@@ -15,8 +18,6 @@ export interface ParsedMarketVersion {
   /** Positive enterprise intranet revision (`>= 1`), or `null` for standard SemVer versions. */
   readonly intranetRevision: number | null
 }
-
-const INTRANET_VERSION_RE = /^(\d+\.\d+\.\d+)-intranet\.([1-9]\d*)$/u
 
 /**
  * Parse a market plugin version, recognizing enterprise `<X.Y.Z>-intranet.<N>` revisions (`N >= 1`).
@@ -47,20 +48,6 @@ export function parseMarketVersion(version: string): ParsedMarketVersion | null 
  */
 export function isValidMarketVersion(version: string): boolean {
   return parseMarketVersion(version) !== null
-}
-
-/**
- * Check whether a market version is treated as a prerelease.
- * Enterprise `-intranet.<N>` revisions (`N >= 1`) are formal stable releases and always return `false`.
- * Pure string/regex implementation with no `semver` calls so browser bundles importing only this helper
- * can tree-shake `semver` away.
- * @param version - raw version string to inspect.
- * @returns `false` for `-intranet.<N>` revisions; otherwise whether the version core (without build metadata) contains `-`.
- */
-export function isMarketPrerelease(version: string): boolean {
-  const core = version.split('+')[0] ?? ''
-  if (INTRANET_VERSION_RE.test(core)) return false
-  return core.includes('-')
 }
 
 /**

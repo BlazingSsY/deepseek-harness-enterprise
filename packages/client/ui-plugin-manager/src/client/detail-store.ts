@@ -2,7 +2,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { BundleDetail, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
-import { isPublicRegistryUrl, normalizeRegistry, NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
+import { NPMMIRROR_REGISTRY } from '@deepseek-ai/dsh-plugin-manager/registry'
 
 /** Why a bundle detail read failed: the Host's `plugin-manager/detail-unavailable` reason, or `other`. */
 export type BundleDetailFailure = 'too-large' | 'network' | 'denied' | 'git-unavailable' | 'invalid' | 'other'
@@ -135,20 +135,8 @@ export class BundleDetailController {
         const registries = await remote.pluginManager.registries()
         if (!registries.ok) return false
         this.enterpriseChecked = true
-        const { enterprise, registry, resolved } = registries.value
-        const isPrivateUrl = (url: string): boolean => {
-          try {
-            normalizeRegistry(url)
-            return !isPublicRegistryUrl(url)
-          } catch {
-            // Invalid registry URL is left to the Host's own handling.
-            return false
-          }
-        }
-        const detected = enterprise === true
-          || (registry !== null && isPrivateUrl(registry))
-          || (registry === null && resolved !== null && isPrivateUrl(resolved))
-        if (detected) {
+        const { enterprise } = registries.value
+        if (enterprise === true) {
           if (!this.disposed) this.setDisablePublicCdn(true)
           return true
         }

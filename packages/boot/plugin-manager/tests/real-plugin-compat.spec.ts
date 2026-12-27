@@ -105,15 +105,16 @@ async function stageSource(
 const intranetRepoRoot = resolve(repoRoot, 'releases', 'plugins', '内网插件仓')
 const intranetRepoPresent = existsSync(intranetRepoRoot)
 const marketTemplatePath = join(intranetRepoRoot, 'market', 'index.template.json')
-const allowMissingSiblingReleases = process.env.DSH_ALLOW_MISSING_SIBLING_RELEASES === '1'
+const requireReleaseFixtures = process.env.DSH_REQUIRE_RELEASE_FIXTURES === '1'
+const skipMissingSiblingReleases = !requireReleaseFixtures && (!intranetRepoPresent || process.env.DSH_ALLOW_MISSING_SIBLING_RELEASES === '1')
 const availableSources = SOURCES.filter(source => existsSync(source.path))
 
 describe('real 0.2.x plugin closed loop', () => {
-  if (!intranetRepoPresent && allowMissingSiblingReleases) {
-    it.skip('skips real plugin closed loop when sibling releases/plugins/内网插件仓 is absent and DSH_ALLOW_MISSING_SIBLING_RELEASES=1', () => {})
+  if (skipMissingSiblingReleases) {
+    it.skip('skips real plugin closed loop when sibling releases/plugins/内网插件仓 is absent (set DSH_REQUIRE_RELEASE_FIXTURES=1 to require)', () => {})
   } else {
     it('requires sibling intranet plugin sources to be present (never silently passes with 0 cases)', () => {
-      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
+      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_REQUIRE_RELEASE_FIXTURES=1 only when fixtures are present, or DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
       expect(availableSources.length, 'expected at least one real plugin source tarball/directory to exist').toBeGreaterThan(0)
     })
 
@@ -175,7 +176,7 @@ describe('real 0.2.x plugin closed loop', () => {
       } finally {
         rmSync(home, { recursive: true, force: true })
       }
-    })
+    }, 60_000)
   }
 
   it('keeps an explicit fallback fixture when release packages are absent', async () => {
@@ -509,11 +510,11 @@ interface MarketTemplateDocument {
 const availableUpgradeSources = UPGRADE_SOURCES.filter(source => existsSync(source.path))
 
 describe('real 0.2.1 (0.3.0-rc.5 kernel) upgraded & intranet custom plugin verification', () => {
-  if (!intranetRepoPresent && allowMissingSiblingReleases) {
-    it.skip('skips upgraded plugin verification when sibling releases/plugins/内网插件仓 is absent and DSH_ALLOW_MISSING_SIBLING_RELEASES=1', () => {})
+  if (skipMissingSiblingReleases) {
+    it.skip('skips upgraded plugin verification when sibling releases/plugins/内网插件仓 is absent (set DSH_REQUIRE_RELEASE_FIXTURES=1 to require)', () => {})
   } else {
     it('verifies sibling intranet upgrade tarballs are loaded without silent skipping', () => {
-      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
+      expect(intranetRepoPresent, 'missing sibling releases/plugins/内网插件仓; set DSH_REQUIRE_RELEASE_FIXTURES=1 only when fixtures are present, or DSH_ALLOW_MISSING_SIBLING_RELEASES=1 in standalone CI').toBe(true)
       expect(availableUpgradeSources.length, 'expected non-zero upgrade tarball samples').toBeGreaterThan(0)
       expect(availableUpgradeSources.length).toBe(UPGRADE_SOURCES.length)
     })

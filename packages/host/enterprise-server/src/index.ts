@@ -385,6 +385,7 @@ export default class EnterpriseServer extends Service {
         }
         for (const route of pluginMarketRoutes(auth, pluginMarket, config.maxJsonBodyBytes, audit, {
           ...(resolvedPublicOrigin === undefined ? {} : { configuredPublicOrigin: resolvedPublicOrigin }),
+          logger: ctx.logger,
         })) {
           yield registerEnterpriseRoute(ctx, route)
         }

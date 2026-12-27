@@ -30,10 +30,15 @@ const ADMIN_AUTH_ERROR_CODES: Record<Exclude<AdminAuthorizationResult['kind'], '
   unavailable: 'service_unavailable',
 }
 
-/** Optional origin-derivation settings for {@link pluginMarketRoutes}. */
+/** Optional origin-derivation and logging settings for {@link pluginMarketRoutes}. */
 export interface PluginMarketRouteOptions {
   /** Optional fallback public origin (for example `hostedWeb.gatewayBaseUrl`). */
   readonly configuredPublicOrigin?: string | undefined
+  /** Optional logger for unexpected admin route failures. */
+  readonly logger?: {
+    warn?(message: string, ...args: unknown[]): void
+    info?(message: string, ...args: unknown[]): void
+  }
 }
 
 function decodeSegment(raw: string): string | undefined {
@@ -565,7 +570,8 @@ function createAdminPluginMarketHandler(
                 recordAuditOk(audit, adminUserId, action, target)
                 response = Response.json(result.value)
               }
-            } catch {
+            } catch (error) {
+              options.logger?.warn?.('plugin-market admin route failed', { action, uploadId, adminUserId, error })
               recordAuditRejected(audit, adminUserId, action, uploadId, 'internal_error')
               response = serializeEnterpriseError('internal_error')
             }

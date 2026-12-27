@@ -574,20 +574,30 @@ describe('detail reads', () => {
     expect(market.readEntryDetail).toHaveBeenCalledWith(A, 'corp-plugin', '1.0.0', 'zh-CN', { refresh: false, npmFileSources: [] })
 
     const disabled = setup([{ url: A }], { registryProbeEnabled: false })
-    expect(disabled.face.blockExternalImages).toBe(true)
+    expect(disabled.face.isExternalImagesBlocked?.()).toBe(false)
+    expect(disabled.face.blockExternalImages).toBeUndefined()
     disabled.face.loadDetail(BUNDLE, 'en')
     await vi.waitFor(() => { expect(disabled.controller.details.getSnapshot()[detailKey(BUNDLE, 'en')]?.status).toBe('ready') })
     expect(disabled.probe.fastest).not.toHaveBeenCalled()
     expect(disabled.market.readEntryDetail).toHaveBeenCalledWith(A, 'b', '1.0.0', 'en', { refresh: false, npmFileSources: [] })
 
-    const enterpriseIndexUrl = 'https://portal.intra.test/plugin-market/index.json'
-    const enterprise = setup([{ url: enterpriseIndexUrl }])
-    enterprise.face.ensure()
-    await vi.waitFor(() => { expect(enterprise.controller.store.getSnapshot().status).toBe('ready') })
-    expect(enterprise.controller.face(text => typeof text === 'string' ? text : text.en).blockExternalImages).toBe(true)
+    // Non-enterprise private/localhost/RFC1918/.local or /plugin-market/index.json URLs must NOT trigger blocking without enterprise: true.
+    for (const nonEnterpriseUrl of [
+      'https://portal.intra.test/plugin-market/index.json',
+      'http://localhost:4873/index.json',
+      'http://192.168.1.10/plugin-market/index.json',
+      'https://apps.local/index.json',
+    ]) {
+      const nonEnterprise = setup([{ url: nonEnterpriseUrl }])
+      nonEnterprise.face.ensure()
+      await vi.waitFor(() => { expect(nonEnterprise.controller.store.getSnapshot().status).toBe('ready') })
+      const nonEntFace = nonEnterprise.controller.face(text => typeof text === 'string' ? text : text.en)
+      expect(nonEntFace.isExternalImagesBlocked?.()).toBe(false)
+      expect(nonEntFace.blockExternalImages).toBeUndefined()
+    }
 
-    // R7Fix-Final: custom public-looking enterprise domain with omitted source.registry uses Host authoritative enterprise flag.
-    const corpUrl = 'https://apps.corp-cloud.example/catalog.json'
+    // Host authoritative enterprise flag blocks external images and skips probing even on custom domains/ports.
+    const corpUrl = 'https://apps.corp-cloud.example:8443/catalog.json'
     const corp = setup([{ url: corpUrl, enterprise: true }])
     const corpFace = corp.controller.face(text => typeof text === 'string' ? text : text.en)
     expect(corpFace.isExternalImagesBlocked?.()).toBe(false)

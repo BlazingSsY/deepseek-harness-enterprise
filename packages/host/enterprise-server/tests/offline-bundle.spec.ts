@@ -1115,4 +1115,158 @@ describe('offline plugin market bundle and proxy assets', () => {
     expect(chownCalls.some(p => p.includes('downloads'))).toBe(false)
     expect(chownCalls.some(p => p.includes('plugin-seed'))).toBe(false)
   })
+
+  it('load-and-deploy avoids {64} regex quantifier and pins docker compose -f and --env-file', () => {
+    const script = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    expect(script).not.toContain('{64}')
+    expect(script).toContain('ENV_FILE="${ENV_FILE:-${DEPLOY_DIR}/enterprise-server.env}"')
+    expect(script).toContain('docker compose -f "${DEPLOY_DIR}/docker-compose.yml" --env-file "${ENV_FILE}" up -d')
+    expect(script).toContain('docker compose -f "${DEPLOY_DIR}/docker-compose.yml" --env-file "${ENV_FILE}" ps -q enterprise-server')
+  })
+
+  it('build-offline-bundle excludes data/ and downloads/* except downloads/README.txt', () => {
+    const parent = makeTempParent()
+    const bundleDir = join(parent, 'exclude-check')
+    mkdirSync(join(bundleDir, 'data'), { recursive: true })
+    mkdirSync(join(bundleDir, 'downloads'), { recursive: true })
+    writeFileSync(join(bundleDir, 'docker-compose.yml'), 'services: {}\n')
+    writeFileSync(join(bundleDir, 'data', 'runtime.db'), 'sqlite\n')
+    writeFileSync(join(bundleDir, 'downloads', 'README.txt'), 'readme\n')
+    writeFileSync(join(bundleDir, 'downloads', 'client.exe'), 'exe\n')
+
+    const files = bundleModule.sanitizeAndWriteBundleChecksums(bundleDir)
+    expect(files).toContain('docker-compose.yml')
+    expect(files).toContain('downloads/README.txt')
+    expect(files).not.toContain('data/runtime.db')
+    expect(files).not.toContain('downloads/client.exe')
+  })
+
+  it('verify_no_unlisted_delivery_files validates full bundle root, runtime exclusions, and SHA256SUMS edge formats (R1/R6/L12)', (ctx: TestContext) => {
+    const shell = detectRejectShell()
+    if (shell === undefined) {
+      ctx.skip()
+      return
+    }
+    const script = readFileSync(join(deployDir, 'load-and-deploy.sh'), 'utf8')
+    const start = script.indexOf('verify_no_unlisted_delivery_files() {')
+    const end = script.indexOf('\n}\n', start)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(end).toBeGreaterThan(start)
+    const functionSource = script.slice(start, end + 3)
+
+    const runVerify = (root: string) => spawnSync(shell, ['-c', [
+      'set -euo pipefail',
+      'die() { printf "[load-and-deploy] ERROR: %s\n" "$*" >&2; exit 1; }',
+      functionSource,
+      'verify_no_unlisted_delivery_files',
+    ].join('\n')], { cwd: root, encoding: 'utf8' })
+
+    const createFullBundle = (
+      root: string,
+      opts: { crlf?: boolean; extraEntries?: (files: Array<{ rel: string; body: string }>) => string[] } = {},
+    ): void => {
+      mkdirSync(join(root, 'downloads'), { recursive: true })
+      mkdirSync(join(root, 'images'), { recursive: true })
+      mkdirSync(join(root, 'plugin-seed'), { recursive: true })
+      mkdirSync(join(root, 'data'), { recursive: true })
+      const files = [
+        { rel: 'docker-compose.yml', body: 'services: {}\n' },
+        { rel: 'enterprise-server.env.example', body: 'EXAMPLE=1\n' },
+        { rel: 'downloads/README.txt', body: 'readme\n' },
+        { rel: 'images/a.tar', body: 'tar\n' },
+        { rel: 'plugin-seed/p.tgz', body: 'tgz\n' },
+      ]
+      for (const file of files) writeFileSync(join(root, ...file.rel.split('/')), file.body)
+      // Allowed runtime files outside SHA256SUMS.txt
+      writeFileSync(join(root, 'data', 'runtime.db'), 'db\n')
+      writeFileSync(join(root, 'downloads', 'client.exe'), 'client\n')
+      writeFileSync(join(root, 'enterprise-server.env'), 'PRECONFIGURED=1\n')
+      const lines = opts.extraEntries
+        ? opts.extraEntries(files)
+        : files.map(file => `${sha256(file.body)}  ${file.rel}`)
+      const sep = opts.crlf ? '\r\n' : '\n'
+      writeFileSync(join(root, 'SHA256SUMS.txt'), lines.join(sep) + sep)
+    }
+
+    // 1. Valid complete bundle passes
+    const validRoot = makeTempParent()
+    createFullBundle(validRoot)
+    const validRun = runVerify(validRoot)
+    expect(validRun.stderr).toBe('')
+    expect(validRun.status).toBe(0)
+
+    // 2. Spaces in filename, ./ prefix, * binary marker, and CRLF line endings all parse properly
+    const edgeRoot = makeTempParent()
+    createFullBundle(edgeRoot, {
+      crlf: true,
+      extraEntries: (files) => {
+        writeFileSync(join(edgeRoot, 'release notes v1.txt'), 'notes\n')
+        return [
+          `${sha256(files[0]!.body)} *./${files[0]!.rel}`,
+          `${sha256(files[1]!.body)}  ./${files[1]!.rel}`,
+          `${sha256(files[2]!.body)} *${files[2]!.rel}`,
+          `${sha256(files[3]!.body)}  ${files[3]!.rel}`,
+          `${sha256(files[4]!.body)} *./${files[4]!.rel}`,
+          `${sha256('notes\n')} *./release notes v1.txt`,
+        ]
+      },
+    })
+    const edgeRun = runVerify(edgeRoot)
+    expect(edgeRun.stderr).toBe('')
+    expect(edgeRun.status).toBe(0)
+
+    // 3. Unlisted files in images/, plugin-seed/, root override/.env, and downloads/README.txt are rejected
+    const unlistedCases: Array<{ name: string; inject: (root: string) => void; expectMatch: string }> = [
+      {
+        name: 'unlisted file under images/',
+        inject: (root) => { writeFileSync(join(root, 'images', 'rogue.tar'), 'rogue\n') },
+        expectMatch: 'images/rogue.tar',
+      },
+      {
+        name: 'docker-compose.override.yml at root',
+        inject: (root) => { writeFileSync(join(root, 'docker-compose.override.yml'), 'services: {}\n') },
+        expectMatch: 'docker-compose.override.yml',
+      },
+      {
+        name: '.env at root',
+        inject: (root) => { writeFileSync(join(root, '.env'), 'EVIL=1\n') },
+        expectMatch: '.env',
+      },
+      {
+        name: 'extra tgz under plugin-seed/',
+        inject: (root) => { writeFileSync(join(root, 'plugin-seed', 'extra.tgz'), 'extra\n') },
+        expectMatch: 'plugin-seed/extra.tgz',
+      },
+      {
+        name: 'unlisted downloads/README.txt',
+        inject: (root) => {
+          const sumPath = join(root, 'SHA256SUMS.txt')
+          const filtered = readFileSync(sumPath, 'utf8')
+            .split('\n')
+            .filter(line => !line.includes('downloads/README.txt'))
+            .join('\n')
+          writeFileSync(sumPath, filtered)
+        },
+        expectMatch: 'downloads/README.txt',
+      },
+    ]
+    for (const testCase of unlistedCases) {
+      const root = makeTempParent()
+      createFullBundle(root)
+      testCase.inject(root)
+      const res = runVerify(root)
+      expect(res.status, testCase.name).not.toBe(0)
+      expect(res.stderr, testCase.name).toContain(testCase.expectMatch)
+    }
+
+    // 4. Filenames containing newline characters are rejected (POSIX filesystems)
+    if (process.platform !== 'win32') {
+      const nlRoot = makeTempParent()
+      createFullBundle(nlRoot)
+      writeFileSync(join(nlRoot, 'bad\nname.txt'), 'bad\n')
+      const nlRun = runVerify(nlRoot)
+      expect(nlRun.status).not.toBe(0)
+      expect(nlRun.stderr).toContain('非法文件名')
+    }
+  })
 })

@@ -10,7 +10,7 @@ import type {
   MarketCompatibility, MarketIndexSummary, MarketListingEntry, MarketListingVersion, MarketSearchResult, MarketSort,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { isGitMarketIndexSourceAddress } from '@deepseek-ai/dsh-plugin-market-index/source'
-import { isMarketPrerelease } from '@deepseek-ai/dsh-plugin-market-index/versions'
+import { isMarketPrerelease } from '@deepseek-ai/dsh-plugin-market-index/prerelease'
 import type { DiscoverFace, DiscoverState, ListingFailure, ListingState, SourceFailure } from './market-store.ts'
 import {
   displayDeclarations, indexLabel, indexMenuItems, presentedVersion, sourceFacts, withText,

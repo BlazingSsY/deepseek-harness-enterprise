@@ -17,12 +17,14 @@
 # Optional environment:
 #   DSH_BOOTSTRAP_ADMIN_PASSWORD=<password>   first-start admin password
 #   DEPLOY_DIR=.                              bundle directory (default: script dir)
+#   ENV_FILE=<path>                           env file (default: ${DEPLOY_DIR}/enterprise-server.env)
 
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 DEPLOY_DIR="${DEPLOY_DIR%/}"
 DEPLOY_DIR="${DEPLOY_DIR:-/}"
+ENV_FILE="${ENV_FILE:-${DEPLOY_DIR}/enterprise-server.env}"
 cd "$DEPLOY_DIR"
 
 log() { printf '[load-and-deploy] %s\n' "$*"; }
@@ -70,8 +72,10 @@ log "verifying SHA256SUMS.txt against the bundle contents"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not available"
 sha256sum -c SHA256SUMS.txt || die "bundle integrity check FAILED - do not deploy this bundle"
 
-# Reverse completeness check: abort if images/ or plugin-seed/ contains any
-# regular file not registered in SHA256SUMS.txt.
+# Reverse completeness check: abort if the bundle directory contains any
+# regular file not registered in SHA256SUMS.txt (aligned with
+# build-offline-bundle.mjs: excludes SHA256SUMS.txt, data/*, downloads/*
+# except downloads/README.txt, and pre-configured root enterprise-server.env).
 verify_no_unlisted_delivery_files() {
   local listed_tmp
   listed_tmp="$(mktemp)" || die "failed to create temporary file for checksum verification"
@@ -81,7 +85,7 @@ verify_no_unlisted_delivery_files() {
     {
       line = $0
       sub(/\r$/, "", line)
-      if (line ~ /^[0-9a-fA-F]{64}[ \t][ \t*]/) {
+      if (length(line) >= 67 && substr(line, 1, 64) ~ /^[0-9a-fA-F]+$/ && substr(line, 65, 1) ~ /[ \t]/ && substr(line, 66, 1) ~ /[ \t*]/) {
         path = substr(line, 67)
         if (substr(path, 1, 2) == "./") path = substr(path, 3)
         print path
@@ -90,28 +94,32 @@ verify_no_unlisted_delivery_files() {
   ' SHA256SUMS.txt > "$listed_tmp"
 
   local missing=0
-  local dir
   local hit
   local rel
-  for dir in images plugin-seed; do
-    [ -d "$dir" ] || continue
-    while IFS= read -r -d '' hit; do
-      rel="${hit#./}"
-      case "$rel" in
-        *$'\n'*|*$'\r'*)
-          echo "[ERROR] 非法文件名包含换行/回车字符，已拒绝部署" >&2
-          exit 1
-          ;;
-      esac
-      if ! grep -Fxq -- "$rel" "$listed_tmp"; then
-        printf '[load-and-deploy] ERROR: unlisted file found outside SHA256SUMS.txt: %s\n' "$rel" >&2
-        missing=1
-      fi
-    done < <(find "$dir" -type f -print0)
-  done
+  while IFS= read -r -d '' hit; do
+    rel="${hit#./}"
+    case "$rel" in
+      *$'\n'*|*$'\r'*)
+        echo "[ERROR] 非法文件名包含换行/回车字符，已拒绝部署" >&2
+        exit 1
+        ;;
+      SHA256SUMS.txt|enterprise-server.env|data/*)
+        continue
+        ;;
+      downloads/README.txt)
+        ;;
+      downloads/*)
+        continue
+        ;;
+    esac
+    if ! grep -Fxq -- "$rel" "$listed_tmp"; then
+      printf '[load-and-deploy] ERROR: unlisted file found outside SHA256SUMS.txt: %s\n' "$rel" >&2
+      missing=1
+    fi
+  done < <(find . -type f -print0)
   rm -f "$listed_tmp"
   if [ "$missing" -ne 0 ]; then
-    die "bundle contains unlisted files under images/ or plugin-seed/ not covered by SHA256SUMS.txt - aborting deployment"
+    die "bundle contains unlisted files not covered by SHA256SUMS.txt - aborting deployment"
   fi
 }
 verify_no_unlisted_delivery_files
@@ -129,14 +137,14 @@ docker image inspect nginx:stable-alpine >/dev/null 2>&1 \
   || die "image nginx:stable-alpine is not present after docker load"
 
 # ------------------------------------------------------------- prerequisites
-[ -f enterprise-server.env ] || die "enterprise-server.env is missing"
+[ -f "$ENV_FILE" ] || die "enterprise-server.env is missing ($ENV_FILE)"
 [ -f docker-compose.yml ] || die "docker-compose.yml is missing"
 [ -f nginx-harness.jz.conf ] || die "nginx-harness.jz.conf is missing"
 for f in ca.pem server.crt server.key; do
   [ -f "$f" ] || die "TLS file $f is missing"
 done
-if grep -q 'set-me-before-first-start' enterprise-server.env; then
-  log "WARNING: enterprise-server.env still contains the placeholder admin password line."
+if grep -q 'set-me-before-first-start' "$ENV_FILE"; then
+  log "WARNING: $ENV_FILE still contains the placeholder admin password line."
   log "         Leave it commented; pass the real password via DSH_BOOTSTRAP_ADMIN_PASSWORD."
 fi
 
@@ -147,7 +155,7 @@ fi
 # safe because the value is only passed as an environment variable.
 if [ ! -f data/enterprise.sqlite ]; then
   password_in_env_file=no
-  grep -Eq '^[[:space:]]*DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=[[:alnum:][:punct:]]+' enterprise-server.env \
+  grep -Eq '^[[:space:]]*DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD=[[:alnum:][:punct:]]+' "$ENV_FILE" \
     && password_in_env_file=yes
   if [ "$password_in_env_file" = no ] && [ -z "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
     printf '[load-and-deploy] ERROR: 首次启动需要管理员初始密码（./data/enterprise.sqlite 尚不存在）。\n' >&2
@@ -159,7 +167,7 @@ if [ ! -f data/enterprise.sqlite ]; then
 fi
 
 # Private material permissions (best effort on read-only bundles).
-for f in server.key enterprise-server.env; do
+for f in server.key "$ENV_FILE"; do
   if [ -f "$f" ] && [ -w "$f" ]; then
     chmod 600 "$f" || log "WARNING: could not chmod 600 $f"
   fi
@@ -201,11 +209,11 @@ else
 fi
 
 # -------------------------------------------------------------------- start
-log "starting docker compose up -d (no image pulls: pull_policy never)"
-docker compose up -d
+log "starting docker compose -f ${DEPLOY_DIR}/docker-compose.yml --env-file ${ENV_FILE} up -d (no image pulls: pull_policy never)"
+docker compose -f "${DEPLOY_DIR}/docker-compose.yml" --env-file "${ENV_FILE}" up -d
 
 log "waiting for the enterprise-server container health check (healthz)"
-cid="$(docker compose ps -q enterprise-server)"
+cid="$(docker compose -f "${DEPLOY_DIR}/docker-compose.yml" --env-file "${ENV_FILE}" ps -q enterprise-server)"
 [ -n "$cid" ] || die "enterprise-server container not found after docker compose up"
 deadline=$((SECONDS + 180))
 while true; do
@@ -214,7 +222,7 @@ while true; do
     log "enterprise-server is healthy"
     break
   fi
-  [ "$SECONDS" -ge "$deadline" ] && die "enterprise-server did not become healthy in 180s - check: docker compose logs enterprise-server"
+  [ "$SECONDS" -ge "$deadline" ] && die "enterprise-server did not become healthy in 180s - check: docker compose -f ${DEPLOY_DIR}/docker-compose.yml --env-file ${ENV_FILE} logs enterprise-server"
   sleep 3
 done
 
@@ -227,7 +235,7 @@ Deployment complete. Next steps:
 
 1. (First start only) register the paired client key that is baked into the
    desktop client packages (values from client-embed-metadata.json):
-     docker compose exec enterprise-server node /app/register-client-key.mjs \
+     docker compose -f "${DEPLOY_DIR:-.}/docker-compose.yml" --env-file "${ENV_FILE:-./enterprise-server.env}" exec enterprise-server node /app/register-client-key.mjs \
        --key-id <CLIENT_KEY_ID> --key-hash <CLIENT_KEY_SHA256> --last4 <CLIENT_KEY_LAST4>
 
 2. DNS: point harness.jz at this server (dnsmasq-harness.jz.conf /

@@ -2432,7 +2432,7 @@ describe('PluginManagerPage', () => {
     set({ install: { ...open, registry: { kind: 'offered', registry: 'garbage' } } })
     expect(screen.getByRole('button', { name: `${en.registryToggle} garbage` })).toBeTruthy()
     // A private enterprise primary registry excludes the official npm registry when no public fallback is configured.
-    const corporate = { registry: 'https://npm.corp.example/', fallbackRegistries: [], resolved: OFFICIAL }
+    const corporate = { registry: 'https://npm.corp.example/', fallbackRegistries: [], resolved: OFFICIAL, enterprise: true }
     set({ install: { ...open, registryOpen: true, registries: corporate, registry: { kind: 'offered', registry: 'https://npm.corp.example/' } } })
     expect(screen.getAllByRole('radio').map(radio => radio.parentElement?.textContent)).toEqual(['npm.corp.example', en.registryCustom])
     // In non-enterprise mode, an unknown host configured as a fallback reads by its host alongside the official registry.

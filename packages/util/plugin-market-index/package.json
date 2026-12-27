@@ -22,6 +22,10 @@
       "types": "./lib/types/source.d.ts",
       "default": "./lib/types/source.js"
     },
+    "./prerelease": {
+      "types": "./lib/types/prerelease.d.ts",
+      "default": "./lib/types/prerelease.js"
+    },
     "./versions": {
       "types": "./lib/types/versions.d.ts",
       "default": "./lib/types/versions.js"

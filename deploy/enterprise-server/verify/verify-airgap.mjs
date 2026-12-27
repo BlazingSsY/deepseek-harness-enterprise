@@ -48,7 +48,7 @@ function printUsage() {
     'Environment variables:',
     '  DSH_BUNDLE_DIR                    Path to exported offline bundle directory',
     '  DSH_VERIFY_DIR                    Path to isolated verification compose directory',
-    '  DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD  Bootstrap admin password (must match overlay.yml env; random if unset)',
+    '  DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD  Bootstrap admin password (required; must match enterprise-server.env / overlay.yml)',
     '  DSH_E2E_ADMIN_NEW_PASSWORD        Optional new admin password override',
     '  DSH_E2E_USER_PASSWORD             Optional test user password override',
   ].join('\n'))
@@ -81,7 +81,11 @@ const CA = readFileSync(`${VERIFY_DIR}/ca.pem`)
 const CLIENT_EMBED_METADATA = JSON.parse(readFileSync(`${BUNDLE_DIR}/client-embed-metadata.json`, 'utf8'))
 const CLIENT_KEY = CLIENT_EMBED_METADATA.clientKey
 
-const BOOTSTRAP_ADMIN_PASSWORD = process.env.DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD || generateStrongPassword()
+const rawBootstrapAdminPassword = process.env.DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD
+if (rawBootstrapAdminPassword === undefined || rawBootstrapAdminPassword.trim() === '') {
+  throw new Error('Missing required env DSH_E2E_BOOTSTRAP_ADMIN_PASSWORD (must match enterprise-server.env / overlay.yml)')
+}
+const BOOTSTRAP_ADMIN_PASSWORD = rawBootstrapAdminPassword
 const ADMIN_NEW_PASSWORD = process.env.DSH_E2E_ADMIN_NEW_PASSWORD || generateStrongPassword()
 const E2E_USER = 'e2e-user'
 const E2E_USER_PASSWORD = process.env.DSH_E2E_USER_PASSWORD || generateStrongPassword()

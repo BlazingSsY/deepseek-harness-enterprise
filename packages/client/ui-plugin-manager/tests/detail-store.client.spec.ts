@@ -149,7 +149,8 @@ it('skips pluginRegistryProbe.fastest in enterprise mode even for fromNpm bundle
   onTestFinished(() => ctx.fiber.dispose())
   const manager = {
     readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok({ status: 'none' })),
-    registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+    registries: vi.fn(() => ok({
+      enterprise: true,
       registry: 'https://portal.intra.test/npm/',
       fallbackRegistries: [],
       resolved: 'https://registry.npmjs.org/',
@@ -171,7 +172,8 @@ it('blocks external images immediately for installed local bundles (fromNpm=fals
   onTestFinished(() => ctx.fiber.dispose())
   const manager = {
     readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
-    registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+    registries: vi.fn(() => ok({
+      enterprise: true,
       registry: 'https://portal.intra.test/npm/',
       fallbackRegistries: [],
       resolved: 'https://registry.npmjs.org/',
@@ -197,9 +199,9 @@ it('blocks external images immediately for installed local bundles (fromNpm=fals
   })
   expect(manager.registries).toHaveBeenCalledTimes(1)
 
-  // PluginManagerController with registryProbeEnabled: false enables blocking synchronously on construction.
+  // registryProbeEnabled: false alone does NOT force enterprise image blocking on construction.
   const entManager = new PluginManagerController(ctx, { registryProbeEnabled: false })
-  expect(entManager.details.isPublicCdnDisabled()).toBe(true)
+  expect(entManager.details.isPublicCdnDisabled()).toBe(false)
   entManager.dispose()
 
   // Non-enterprise mode keeps blocking disabled.
@@ -208,7 +210,7 @@ it('blocks external images immediately for installed local bundles (fromNpm=fals
   new TestRemote(pubCtx, {
     pluginManager: {
       readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
-      registries: vi.fn((): Promise<Answer<{ registry: string | null; fallbackRegistries: string[]; resolved: string | null }>> => ok({
+      registries: vi.fn(() => ok({
         registry: null,
         fallbackRegistries: [],
         resolved: 'https://registry.npmjs.org/',
@@ -224,12 +226,12 @@ it('blocks external images immediately for installed local bundles (fromNpm=fals
   expect(pubController.isPublicCdnDisabled()).toBe(false)
 })
 
-it('activates enterprise blocking from authoritative enterprise flag or private resolved registry (R7Fix-Final)', async () => {
-  const cases = [
+it('activates enterprise blocking only from authoritative Host enterprise flag (L7)', async () => {
+  const entCases = [
     { enterprise: true, registry: null, fallbackRegistries: [], resolved: 'https://registry.npmjs.org/' },
-    { registry: null, fallbackRegistries: [], resolved: 'https://npm.corp-cloud.example/' },
+    { enterprise: true, registry: 'https://custom-intranet.corp:8443/npm/', fallbackRegistries: [], resolved: null },
   ]
-  for (const registriesPayload of cases) {
+  for (const registriesPayload of entCases) {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
@@ -247,5 +249,31 @@ it('activates enterprise blocking from authoritative enterprise flag or private 
     })
     expect(controller.isPublicCdnDisabled()).toBe(true)
     expect(probe.fastest).not.toHaveBeenCalled()
+  }
+
+  // Non-enterprise private/localhost/RFC1918/.local registries must NOT falsely trigger enterprise blocking.
+  const nonEntCases = [
+    { registry: null, fallbackRegistries: [], resolved: 'https://npm.corp-cloud.example/' },
+    { registry: 'http://localhost:4873/', fallbackRegistries: [], resolved: null },
+    { registry: 'http://192.168.1.10:4873/', fallbackRegistries: [], resolved: null },
+    { registry: 'http://npm.local/', fallbackRegistries: [], resolved: null },
+  ]
+  for (const registriesPayload of nonEntCases) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const probe = { fastest: vi.fn((): Promise<Answer<string | null>> => ok('https://registry.npmmirror.com/')) }
+    new TestRemote(ctx, {
+      pluginManager: {
+        readBundleDetail: vi.fn((): Promise<Answer<BundleDetail>> => ok(FOUND)),
+        registries: vi.fn(() => ok(registriesPayload)),
+      },
+      pluginRegistryProbe: probe,
+    })
+    const controller = new BundleDetailController(ctx, () => 'https://dsh.example/prefix/')
+    controller.load('installed', '1.0.0', 'en', false)
+    await vi.waitFor(() => {
+      expect(controller.store.getSnapshot()[bundleDetailKey('installed', '1.0.0', 'en')]?.status).toBe('ready')
+    })
+    expect(controller.isPublicCdnDisabled()).toBe(false)
   }
 })

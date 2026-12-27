@@ -2569,8 +2569,12 @@ it.each(['bundle', 'row'] as const)('publishes %s activity before dispatch and s
 })
 
 it('isolates enterprise registries: drops null/public options, ignores cached null/public localStorage, skips probe, and disables github mirror recovery', async () => {
-  const enterprise = { registry: 'https://portal.intra.test/npm/', fallbackRegistries: [MIRROR, OFFICIAL], resolved: OFFICIAL }
+  const enterprise = { enterprise: true, registry: 'https://portal.intra.test/npm/', fallbackRegistries: [MIRROR, OFFICIAL], resolved: OFFICIAL }
   expect(isEnterpriseRegistries(enterprise)).toBe(true)
+  expect(isEnterpriseRegistries({ registry: 'https://portal.intra.test/npm/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
+  expect(isEnterpriseRegistries({ registry: 'http://localhost:4873/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
+  expect(isEnterpriseRegistries({ registry: 'http://192.168.1.10:4873/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
+  expect(isEnterpriseRegistries({ registry: 'https://npm.local/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
   expect(isEnterpriseRegistries({ registry: OFFICIAL, fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
   expect(isEnterpriseRegistries({ registry: 'https://registry.yarnpkg.com/', fallbackRegistries: [], resolved: OFFICIAL })).toBe(false)
   expect(isEnterpriseRegistries({ registry: 'garbage', fallbackRegistries: [], resolved: null })).toBe(false)
@@ -2608,12 +2612,15 @@ it('isolates enterprise registries: drops null/public options, ignores cached nu
   }
 })
 
-it('keeps enterprise detail blocking locked when opening install dialog receives non-enterprise registries (R7Fix-Final)', async () => {
+it('keeps enterprise detail blocking unlocked when registryProbeEnabled is false and locks only after Host reports enterprise: true (R7Fix-Final)', async () => {
   expect(isEnterpriseRegistries({ enterprise: true, registry: null, fallbackRegistries: [], resolved: OFFICIAL })).toBe(true)
   expect(offeredRegistries({ enterprise: true, registry: null, fallbackRegistries: [OFFICIAL], resolved: OFFICIAL })).toEqual([])
 
   const fastest = vi.fn(() => Promise.resolve(ok(MIRROR)))
-  const registries = vi.fn(() => Promise.resolve(ok({ registry: null, fallbackRegistries: [], resolved: OFFICIAL })))
+  const registries = vi.fn()
+    .mockResolvedValueOnce(ok({ registry: 'http://localhost:4873/', fallbackRegistries: [], resolved: OFFICIAL }))
+    .mockResolvedValueOnce(ok({ enterprise: true, registry: 'https://portal.intra.test:8443/npm/', fallbackRegistries: [], resolved: OFFICIAL }))
+    .mockResolvedValueOnce(ok({ registry: null, fallbackRegistries: [], resolved: OFFICIAL }))
   const ctx = {
     get: () => ({ enabled: false, track: vi.fn() }),
     configForms: { describe: () => ({ getSnapshot: () => ({ view: { namespaces: [] } }), subscribe: () => () => {} }), get: vi.fn() },
@@ -2629,11 +2636,24 @@ it('keeps enterprise detail blocking locked when opening install dialog receives
   } as never
   const controller = new PluginManagerController(ctx, { registryProbeEnabled: false })
   onTestFinished(() => { controller.dispose() })
-  expect(controller.details.isPublicCdnDisabled()).toBe(true)
+  expect(controller.details.isPublicCdnDisabled()).toBe(false)
   const face = controller.inject(NO_CONFIG, NO_TABS, text => typeof text === 'string' ? text : text.en)
   face.openInstall()
   await vi.waitFor(() => { expect(registries).toHaveBeenCalledTimes(1) })
-  await vi.waitFor(() => { expect(controller.getSnapshot().install.registries).not.toBeNull() })
+  await vi.waitFor(() => { expect(controller.getSnapshot().install.registries).toEqual({ registry: 'http://localhost:4873/', fallbackRegistries: [], resolved: OFFICIAL }) })
+  expect(controller.details.isPublicCdnDisabled()).toBe(false)
+  expect(fastest).not.toHaveBeenCalled()
+
+  // Once Host confirms enterprise: true, blocking activates and stays locked across subsequent non-enterprise payloads.
+  face.openInstall()
+  await vi.waitFor(() => { expect(registries).toHaveBeenCalledTimes(2) })
+  await vi.waitFor(() => { expect(controller.details.isPublicCdnDisabled()).toBe(true) })
+  face.openInstall()
+  await vi.waitFor(() => { expect(registries).toHaveBeenCalledTimes(3) })
+  await vi.waitFor(() => {
+    expect(controller.getSnapshot().install.registries)
+      .toEqual({ registry: null, fallbackRegistries: [], resolved: OFFICIAL })
+  })
   expect(controller.details.isPublicCdnDisabled()).toBe(true)
   expect(fastest).not.toHaveBeenCalled()
 })

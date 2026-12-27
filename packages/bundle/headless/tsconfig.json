@@ -36,6 +36,9 @@
       "path": "../../core/session-store"
     },
     {
+      "path": "../../boot/app-boot"
+    },
+    {
       "path": "../../boot/cmdline"
     },
     {

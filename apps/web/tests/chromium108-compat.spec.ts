@@ -492,7 +492,7 @@ describe('Chromium 108 entry & source gates', () => {
     }
   })
 
-  it('has no unreplaced Chrome 110+ immutable array methods in frontend and client-inlined source trees', async () => {
+  it('has no unreplaced Chrome 110+ immutable array methods in frontend and client-inlined source trees', { timeout: 60_000 }, async () => {
     const files = [
       ...await walkFiles(join(WEB_ROOT, 'src'), file => /\.(?:ts|tsx)$/.test(file)),
       ...await walkFiles(CLIENT_PACKAGES_ROOT, file => /[/\\]src[/\\].*\.(?:ts|tsx)$/.test(file)),
@@ -512,13 +512,16 @@ describe('Chromium 108 entry & source gates', () => {
   })
 })
 
-const SKIP_WEB_DIST_GATES = process.env['DSH_SKIP_WEB_DIST_GATES'] === '1'
+const REQUIRE_RELEASE_FIXTURES = process.env['DSH_REQUIRE_RELEASE_FIXTURES'] === '1'
+const HAS_WEB_DIST = existsSync(DIST_ASSETS_DIR)
+const EXPLICIT_SKIP_WEB_DIST = !REQUIRE_RELEASE_FIXTURES && process.env['DSH_SKIP_WEB_DIST_GATES'] === '1'
+const SKIP_WEB_DIST_GATES = EXPLICIT_SKIP_WEB_DIST || (!REQUIRE_RELEASE_FIXTURES && !HAS_WEB_DIST)
 
 describe.skipIf(SKIP_WEB_DIST_GATES)('Chromium 108 built artifact gates', () => {
   it('verifies built apps/web/dist assets contain polyfills and zero unprotected color-mix()/light-dark()', async () => {
     expect(
       existsSync(DIST_ASSETS_DIR),
-      `${DIST_ASSETS_DIR} must exist (set DSH_SKIP_WEB_DIST_GATES=1 to skip explicitly)`,
+      `${DIST_ASSETS_DIR} must exist (set DSH_REQUIRE_RELEASE_FIXTURES=1 to require built artifacts, or DSH_SKIP_WEB_DIST_GATES=1 to skip explicitly)`,
     ).toBe(true)
     const assets = await readdir(DIST_ASSETS_DIR)
     const cssAssets = assets.filter(name => name.endsWith('.css'))

@@ -2,7 +2,7 @@
  * Pins shared client-bundle preset rules: build modes, module-edge purity,
  * source-map chaining, and physical watch dependencies hidden behind virtual CSS Modules.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -512,12 +512,29 @@ describe('client bundle purity gate', () => {
     expect(() => resolveId('@deepseek-ai/dsh-spill-policy/notice/internal')).toThrow(/purity/)
   })
 
-  it('inlines only the plugin market index source and versions entries', () => {
+  it('inlines only the plugin market index source and prerelease entries', () => {
     expect(resolveId('@deepseek-ai/dsh-plugin-market-index/source')).toBeNull()
-    expect(resolveId('@deepseek-ai/dsh-plugin-market-index/versions')).toBeNull()
+    expect(resolveId('@deepseek-ai/dsh-plugin-market-index/prerelease')).toBeNull()
     expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index')).toThrow(/purity/)
+    expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index/versions')).toThrow(/purity/)
     expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index/source/internal')).toThrow(/purity/)
-    expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index/versions/internal')).toThrow(/purity/)
+    expect(() => resolveId('@deepseek-ai/dsh-plugin-market-index/prerelease/internal')).toThrow(/purity/)
+  })
+
+  it('excludes semver and markdown parser internals from built plugin manager and market client bundles', () => {
+    const forbidden = ['SEMVER_SPEC_VERSION', 'mdast', 'micromark', 'markdown-images'] as const
+    const targets = [
+      'client/ui-plugin-market/lib/client.js',
+      'client/ui-plugin-manager/lib/client.js',
+    ]
+    for (const rel of targets) {
+      const bundlePath = packageDir(rel)
+      if (!existsSync(bundlePath)) continue
+      const content = readFileSync(bundlePath, 'utf8')
+      for (const token of forbidden) {
+        expect(content, `${rel} must not inline ${token}`).not.toContain(token)
+      }
+    }
   })
 
   it.each(['file-drag'])('inlines the stateless %s entry without admitting its subpaths or UI plugin', (name) => {

@@ -3,17 +3,22 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { parseMarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
-import { assert, describe, expect, it, onTestFinished } from 'vitest'
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { openEnterpriseDb } from '../src/db/schema.ts'
+import { pluginMarketRoutes } from '../src/http/plugin-market-routes.ts'
 import EnterpriseServer, { renderHostedWebPatchYaml } from '../src/index.ts'
+import { AdminAuditRecorder, AuditLogService } from '../src/services/audit-log-service.ts'
+import { AuthService } from '../src/services/auth-service.ts'
 import {
   ArchiveInspectionError,
   inspectNpmTarballFile,
@@ -21,11 +26,21 @@ import {
   sanitizeExternalMarkdownImages,
 } from '../src/services/plugin-archive-inspector.ts'
 import { PLUGIN_MARKET_PREFERRED_CHUNK_BYTES, PluginMarketService } from '../src/services/plugin-market-service.ts'
+import type { EnterpriseUserId } from '../src/types.ts'
 
 const START = 1_763_600_000_000
 const ASSET_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
-const SAMPLE_ROOT = 'D:\\Application\\Antigravity\\Download\\jz-harness-v0.2.1-intranet-plugins-import'
+const DEFAULT_SAMPLE_ROOT = resolve(
+  fileURLToPath(new URL('../../../../../', import.meta.url)),
+  'releases',
+  'plugins',
+  '内网插件仓',
+  'work',
+  'upgrade-20261225',
+  'tgz',
+)
+const SAMPLE_ROOT = process.env['DSH_INTRANET_PLUGIN_SAMPLE_ROOT']?.trim() || DEFAULT_SAMPLE_ROOT
 const SAMPLE_VOICE_TGZ = join(SAMPLE_ROOT, 'voice-addon-optional', 'dsh-sensevoice-intranet-1.0.2.tgz')
 const SAMPLE_INCREMENTAL_DIR = join(SAMPLE_ROOT, 'incremental-tgz')
 
@@ -2339,6 +2354,171 @@ describe('enterprise plugin market', () => {
       const cleaned = sanitizeExternalMarkdownImages(payload)
       expect(cleaned, payload).not.toContain('beacon.png')
       expect(cleaned, payload).toContain('`foo`')
+    }
+  })
+
+  it('prefers latest stable/intranet version over prerelease for dist-tags.latest and latestVersion (R2)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-pm-r2-'))
+    const seedDir = join(root, 'seed')
+    const marketDir = join(root, 'market')
+    const dbPath = join(root, 'enterprise.sqlite')
+    const adminPassword = randomBytes(24).toString('base64url')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+
+    await writeSeedLayout(seedDir, [
+      {
+        name: 'r2-mixed-demo',
+        version: '1.0.0',
+        titleZh: '混排版本演示',
+        descriptionZh: '稳定版优先验证',
+        tarball: buildRichPluginTgz('r2-mixed-demo', '1.0.0'),
+        publishTimestamp: START,
+      },
+      {
+        name: 'r2-mixed-demo',
+        version: '1.0.0-intranet.1',
+        titleZh: '混排版本演示',
+        descriptionZh: '稳定版优先验证',
+        tarball: buildRichPluginTgz('r2-mixed-demo', '1.0.0-intranet.1'),
+        publishTimestamp: START + 1000,
+      },
+      {
+        name: 'r2-mixed-demo',
+        version: '1.1.0-rc.1',
+        titleZh: '混排版本演示',
+        descriptionZh: '稳定版优先验证',
+        tarball: buildRichPluginTgz('r2-mixed-demo', '1.1.0-rc.1'),
+        publishTimestamp: START + 2000,
+      },
+      {
+        name: 'r2-pre-only-demo',
+        version: '1.1.0-rc.1',
+        titleZh: '纯预发布演示',
+        descriptionZh: '无稳定版时回退预发布',
+        tarball: buildRichPluginTgz('r2-pre-only-demo', '1.1.0-rc.1'),
+        publishTimestamp: START + 2000,
+      },
+    ])
+
+    using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword })
+    const service = new PluginMarketService(db, { dir: marketDir, seedDir }, () => START)
+    await service.syncSeedOnStartup()
+
+    const mixedPackument = service.getPackument('r2-mixed-demo')
+    assert(mixedPackument !== undefined)
+    const mixedJson = JSON.parse(mixedPackument.body.toString('utf8')) as { 'dist-tags': { latest: string } }
+    expect(mixedJson['dist-tags'].latest).toBe('1.0.0-intranet.1')
+
+    const plugins = service.listAdminPlugins()
+    const mixedDto = plugins.find(p => p.packageName === 'r2-mixed-demo')
+    const preOnlyDto = plugins.find(p => p.packageName === 'r2-pre-only-demo')
+    expect(mixedDto?.latestVersion).toBe('1.0.0-intranet.1')
+    expect(mixedDto?.versions.map(v => v.version)).toEqual(['1.1.0-rc.1', '1.0.0-intranet.1', '1.0.0'])
+
+    const prePackument = service.getPackument('r2-pre-only-demo')
+    assert(prePackument !== undefined)
+    const preJson = JSON.parse(prePackument.body.toString('utf8')) as { 'dist-tags': { latest: string } }
+    expect(preJson['dist-tags'].latest).toBe('1.1.0-rc.1')
+    expect(preOnlyDto?.latestVersion).toBe('1.1.0-rc.1')
+  })
+
+  it('fails fast on invalid configured publicOrigin in PluginMarketService constructor (R5)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-pm-r5-'))
+    const dbPath = join(root, 'enterprise.sqlite')
+    const marketDir = join(root, 'market')
+    const adminPassword = randomBytes(24).toString('base64url')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+
+    using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword })
+    for (const badOrigin of ['', '   ', '10.0.0.5:18088', 'ftp://10.0.0.5:21', 'https://user:pass@10.0.0.5:18088']) {
+      expect(() => new PluginMarketService(db, { dir: marketDir, publicOrigin: badOrigin }, () => START), badOrigin)
+        .toThrow(/publicOrigin/u)
+    }
+    expect(() => new PluginMarketService(db, { dir: marketDir, publicOrigin: 'https://market.intranet.example:8443/prefix' }, () => START))
+      .not.toThrow()
+  })
+
+  it('rolls back newly written tarball when persistDetailFiles fails during upload commit (R7)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-pm-r7-'))
+    const marketDir = join(root, 'market')
+    const dbPath = join(root, 'enterprise.sqlite')
+    const adminPassword = randomBytes(24).toString('base64url')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+
+    using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword })
+    const service = new PluginMarketService(db, { dir: marketDir }, () => START)
+    const tgz = buildRichPluginTgz('r7-rollback-demo', '1.0.0')
+    const init = await service.initUpload({
+      kind: 'plugin',
+      filename: 'r7-rollback-demo-1.0.0.tgz',
+      sizeBytes: tgz.length,
+      expectedSha256: sha256Hex(tgz),
+    }, 'usr_admin')
+    assert(init.ok)
+    const uploadId = init.value.uploadId
+    const write = await service.writeChunk(uploadId, '0', (async function* () { yield tgz })())
+    assert(write.ok)
+
+    // Block details/r7-rollback-demo with a regular file so persistDetailFiles fails deterministically.
+    await mkdir(join(marketDir, 'details'), { recursive: true })
+    await writeFile(join(marketDir, 'details', 'r7-rollback-demo'), 'blocking-file')
+
+    await expect(service.commitUpload(uploadId, { publishNow: true })).rejects.toThrow()
+
+    const npmPkgDir = join(marketDir, 'npm', 'r7-rollback-demo')
+    const remaining = existsSync(npmPkgDir) ? await readdir(npmPkgDir) : []
+    expect(remaining).toEqual([])
+  })
+
+  it('logs unexpected admin route exceptions while returning sanitized 500 internal_error (L4)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-pm-l4-'))
+    const marketDir = join(root, 'market')
+    const dbPath = join(root, 'enterprise.sqlite')
+    const adminPassword = randomBytes(24).toString('base64url')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+
+    using db = await openEnterpriseDb({ dbPath, bootstrapAdminUsername: 'admin', bootstrapAdminPassword: adminPassword })
+    const auth = new AuthService(db, () => START)
+    const audit = new AdminAuditRecorder(undefined, new AuditLogService(db, () => START))
+    const service = new PluginMarketService(db, { dir: marketDir }, () => START)
+    const warnSpy = vi.fn()
+    const boom = new Error('secret internal boom')
+
+    vi.spyOn(auth, 'authorizeAdmin').mockReturnValue({ kind: 'authorized', userId: 'usr_admin' as EnterpriseUserId })
+    vi.spyOn(service, 'commitUpload').mockRejectedValue(boom)
+
+    const routes = pluginMarketRoutes(auth, service, 1_048_576, audit, { logger: { warn: warnSpy } })
+    const adminRoute = routes.find(route => route.path === '/admin/api/plugin-market')
+    assert(adminRoute !== undefined)
+
+    const server = createServer((req, res) => {
+      void adminRoute.handler(req, res)
+    })
+    await new Promise<void>((resolveListen) => { server.listen(0, '127.0.0.1', resolveListen) })
+    try {
+      const addr = server.address()
+      assert(addr !== null && typeof addr === 'object')
+      const resp = await fetch(`http://127.0.0.1:${String(addr.port)}/admin/api/plugin-market/uploads/pmupl_deadbeef/commit`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-token',
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      expect(resp.status).toBe(500)
+      const text = await resp.text()
+      expect(text).toContain('internal_error')
+      expect(text).not.toContain('secret internal boom')
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith('plugin-market admin route failed', {
+        action: 'plugin_market.upload_commit',
+        uploadId: 'pmupl_deadbeef',
+        adminUserId: 'usr_admin',
+        error: boom,
+      })
+    } finally {
+      await new Promise<void>((resolveClose) => { server.close(() => { resolveClose() }) })
     }
   })
 })

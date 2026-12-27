@@ -9,7 +9,13 @@ import { PassThrough } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { IncomingMessage } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import { MAX_INLINE_ICON_BYTES, parseMarketIndex, satisfiesMarketVersion, type MarketIndex } from '@deepseek-ai/dsh-plugin-market-index'
+import {
+  MAX_INLINE_ICON_BYTES,
+  isMarketPrerelease,
+  parseMarketIndex,
+  satisfiesMarketVersion,
+  type MarketIndex,
+} from '@deepseek-ai/dsh-plugin-market-index'
 import semver from 'semver'
 import {
   compareWarehouseVersions,
@@ -586,8 +592,29 @@ function parseStringArrayInput(raw: unknown): string[] | undefined {
   return [...new Set(values)]
 }
 
+function parseConfiguredPublicOrigin(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new Error('Invalid plugin market publicOrigin: must be an explicit http:// or https:// origin')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Invalid plugin market publicOrigin: must be an explicit http:// or https:// origin')
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Invalid plugin market publicOrigin: must use http:// or https:// without credentials')
+  }
+  return parsed.origin
+}
+
 function normalizeOrigin(raw: string): string {
-  return new URL(raw).origin
+  return parseConfiguredPublicOrigin(raw)
+}
+
+function pickDefaultStableVersion<T extends { readonly version: string }>(rows: readonly T[]): T | undefined {
+  return rows.find(row => !isMarketPrerelease(row.version)) ?? rows[0]
 }
 
 function versionDto(row: PluginMarketVersionRow): AdminPluginVersionDto {
@@ -633,7 +660,7 @@ function pluginDto(entry: PluginMarketPackageWithVersions): AdminPluginDto {
     adminOverrideMeta: pkg.adminOverrideMeta === 1,
     adminOverrideRecommended: pkg.adminOverrideRecommended === 1,
     sourceOrigin: pkg.sourceOrigin,
-    latestVersion: versions[0]?.version ?? null,
+    latestVersion: pickDefaultStableVersion(versions)?.version ?? null,
     createdAt: pkg.createdAt,
     updatedAt: pkg.updatedAt,
     versions: versions.map(versionDto),
@@ -769,7 +796,9 @@ export class PluginMarketService {
   ) {
     this.rootDir = resolve(config.dir)
     this.seedDir = resolve(config.seedDir ?? process.env['DSH_PLUGIN_SEED_DIR'] ?? DEFAULT_PLUGIN_SEED_DIR)
-    this.configuredPublicOrigin = config.publicOrigin
+    this.configuredPublicOrigin = config.publicOrigin === undefined
+      ? undefined
+      : parseConfiguredPublicOrigin(config.publicOrigin)
     this.supportedKernels = config.supportedKernels ?? DEFAULT_SUPPORTED_KERNELS
     this.maxPackageBytes = config.maxPackageBytes ?? PLUGIN_MARKET_MAX_PACKAGE_BYTES
     this.maxChunkBytes = config.maxChunkBytes ?? PLUGIN_MARKET_MAX_CHUNK_BYTES
@@ -1160,10 +1189,11 @@ export class PluginMarketService {
           for (const entry of parsed['skills']) {
             if (!isPlainRecord(entry) || !isValidSkillSlug(entry['name'])) continue
             const versions = Array.isArray(entry['versions']) ? entry['versions'] : []
-            const chosen = versions
+            const sortedVersions = versions
               .filter(isPlainRecord)
               .filter(v => typeof v['version'] === 'string' && typeof v['sha256'] === 'string' && HEX_SHA256_PATTERN.test(v['sha256']))
-              .sort((a, b) => compareWarehouseVersions(a['version'] as string, b['version'] as string))[0]
+              .sort((a, b) => compareWarehouseVersions(a['version'] as string, b['version'] as string))
+            const chosen = sortedVersions.find(v => !isMarketPrerelease(v['version'] as string)) ?? sortedVersions[0]
             if (chosen === undefined) continue
             const warehouse = isPlainRecord(chosen['warehouse']) ? chosen['warehouse'] : {}
             const archs = Array.isArray(warehouse['architectures'])
@@ -1235,12 +1265,13 @@ export class PluginMarketService {
       template?.versionTimestamps.get(inspected.version),
       currentTime,
     )
-    const persistedDetail = isPlugin
-      ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
-      : null
-    const detailRel = persistedDetail?.detailRel ?? null
+    let persistedDetail: PersistedDetailFilesResult | null = null
 
     try {
+      persistedDetail = isPlugin
+        ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
+        : null
+      const detailRel = persistedDetail?.detailRel ?? null
       runPluginMarketTransaction(this.db, () => {
         if (existingTarball === undefined) {
           insertNpmTarball(this.db, {
@@ -1750,7 +1781,7 @@ export class PluginMarketService {
       }
       time[row.version] = new Date(row.publishTimestamp).toISOString()
     }
-    const latest = rows[0] as PluginMarketNpmTarballRow
+    const latest = pickDefaultStableVersion(rows) as PluginMarketNpmTarballRow
     const oldest = rows[rows.length - 1] as PluginMarketNpmTarballRow
     time['created'] = new Date(oldest.publishTimestamp).toISOString()
     time['modified'] = new Date(latest.updatedAt).toISOString()
@@ -2152,7 +2183,7 @@ export class PluginMarketService {
       updatePluginPackage(this.db, packageName, patch)
       if (patch.status === 'published') {
         const versions = listPluginVersions(this.db, packageName)
-        const latest = versions[0]
+        const latest = pickDefaultStableVersion(versions)
         if (latest !== undefined && versions.every(version => version.status === 'unpublished')) {
           updatePluginVersionStatus(this.db, packageName, latest.version, 'published', 1, patch.updatedAt)
         }
@@ -2519,10 +2550,7 @@ export class PluginMarketService {
     if (moveState === 'conflict') return fail('plugin_version_conflict')
 
     const currentTime = this.now()
-    const persistedDetail = isPlugin
-      ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
-      : null
-    const detailRel = persistedDetail?.detailRel ?? null
+    let persistedDetail: PersistedDetailFilesResult | null = null
     const defaults = extractDshPluginDefaults(inspected.manifest)
     const publishNow = input['publishNow'] === undefined ? true : input['publishNow'] === true
     const status: PluginMarketStatus = publishNow ? 'published' : 'unpublished'
@@ -2539,6 +2567,10 @@ export class PluginMarketService {
     if (recommended && !labels.includes('recommended')) labels.push('recommended')
 
     try {
+      persistedDetail = isPlugin
+        ? await this.persistDetailFiles(inspected.name, inspected.version, inspected.detail)
+        : null
+      const detailRel = persistedDetail?.detailRel ?? null
       runPluginMarketTransaction(this.db, () => {
         if (existingTarball === undefined) {
           insertNpmTarball(this.db, {
