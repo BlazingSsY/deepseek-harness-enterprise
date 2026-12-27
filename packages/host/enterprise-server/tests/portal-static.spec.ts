@@ -72,6 +72,49 @@ describe('portal static routes', () => {
     expect(post.headers.get('allow')).toBe('GET, HEAD')
   })
 
+  it('serves /ecosystem and /ecosystem/ with strict CSP, ETag, HEAD, 405, and 404 on unknown subpaths', async () => {
+    const { origin } = await portalFixture()
+    for (const path of ['/ecosystem', '/ecosystem/']) {
+      const response = await fetch(origin + path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('content-type'), path).toBe('text/html; charset=utf-8')
+      expect(response.headers.get('content-security-policy'), path).toBe(PORTAL_CSP)
+      expect(response.headers.get('x-content-type-options'), path).toBe('nosniff')
+      expect(response.headers.get('referrer-policy'), path).toBe('same-origin')
+      expect(response.headers.get('x-frame-options'), path).toBe('DENY')
+      expect(response.headers.get('cache-control'), path).toBe('no-cache')
+      const etag = response.headers.get('etag')
+      assert(etag !== null, path)
+      const html = await response.text()
+      expect(html, path).toContain('<div id="root"></div>')
+      expect(html, path).toContain('src="/portal-assets/portal.js"')
+      expect(html, path).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/iu)
+      expect(html, path).not.toMatch(/<style\b/iu)
+    }
+
+    const first = await fetch(origin + '/ecosystem')
+    const etag = first.headers.get('etag')
+    assert(etag !== null)
+    const conditional = await fetch(origin + '/ecosystem', { headers: { 'if-none-match': etag } })
+    expect(conditional.status).toBe(304)
+    expect(conditional.headers.get('etag')).toBe(etag)
+
+    const head = await fetch(origin + '/ecosystem', { method: 'HEAD' })
+    expect(head.status).toBe(200)
+    expect(head.headers.get('content-security-policy')).toBe(PORTAL_CSP)
+    expect(await head.text()).toBe('')
+
+    const post = await fetch(origin + '/ecosystem', { method: 'POST' })
+    expect(post.status).toBe(405)
+    expect(post.headers.get('allow')).toBe('GET, HEAD')
+
+    const unknown = await fetch(origin + '/ecosystem/unknown')
+    expect(unknown.status).toBe(404)
+    const unknownText = await unknown.text()
+    expect(unknownText).not.toContain('管理后台')
+    expect(unknownText).not.toContain('<div id="root"></div>')
+  })
+
   it('serves portal assets with exact MIME types, ETag 304, and never falls back to HTML', async () => {
     const { origin } = await portalFixture()
     const assets: Array<[string, string]> = [

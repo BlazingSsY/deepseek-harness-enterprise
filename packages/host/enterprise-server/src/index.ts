@@ -346,6 +346,8 @@ export default class EnterpriseServer extends Service {
 
       const portal = await createPortalStatic(config.portalStaticDir ?? DEFAULT_PORTAL_STATIC_DIR)
       yield registerEnterpriseRoute(ctx, { kind: 'exact', path: '/', handler: portal.index })
+      yield registerEnterpriseRoute(ctx, { kind: 'exact', path: '/ecosystem', handler: portal.index })
+      yield registerEnterpriseRoute(ctx, { kind: 'exact', path: '/ecosystem/', handler: portal.index })
       yield registerEnterpriseRoute(ctx, { kind: 'prefix', path: '/portal-assets', handler: portal.assets })
 
       if (config.downloads?.enabled !== false) {

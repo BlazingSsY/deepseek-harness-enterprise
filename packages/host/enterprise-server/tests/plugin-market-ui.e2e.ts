@@ -724,7 +724,7 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       adminContext = undefined
 
       // =====================================================================
-      // Scenario B: Portal homepage "技能与插件生态" section closed loop
+      // Scenario B: Portal homepage redesign & standalone /ecosystem page
       // =====================================================================
       portalContext = await browser.newContext({
         acceptDownloads: true,
@@ -734,10 +734,59 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       })
       await attachAirGapGuard(portalContext, [origin], external)
       const portalPage: Page = await portalContext.newPage()
+      const portalRequests: string[] = []
+      const portalPageErrors: string[] = []
+      const portalConsoleErrors: string[] = []
+      portalPage.on('request', (request) => { portalRequests.push(request.url()) })
+      portalPage.on('pageerror', (error) => { portalPageErrors.push(String(error)) })
+      portalPage.on('console', (message) => {
+        if (message.type() === 'error') portalConsoleErrors.push(message.text())
+      })
 
       await portalPage.goto(origin + '/', { waitUntil: 'load' })
-      await portalPage.getByRole('link', { name: '技能与插件' }).click()
+      await portalPage.getByRole('heading', { name: '机载Harness办公助手' }).waitFor({ state: 'visible', timeout: 15_000 })
+
+      // Verify all 6 homepage redesign updates.
+      expect(await portalPage.locator('#ecosystem').count()).toBe(0)
+      const floatChipText = await portalPage.locator('.float-chip.fc-b').innerText()
+      expect(floatChipText).toContain('数据不出本机')
+      expect(floatChipText).toContain('全程本地闭环')
+      const homeText = await portalPage.locator('body').innerText()
+      expect(homeText).not.toContain('数据不出内网')
+
+      expect((await portalPage.locator('.ws-label').innerText()).trim()).toBe('工作区')
+      const wsListText = await portalPage.locator('.ws-list').innerText()
+      for (const workspace of [
+        '环境试验规范核查',
+        '机载软件代码审查',
+        '接口协议与联调文档',
+        '部门周报与会议纪要',
+        '技术方案评审材料',
+      ]) {
+        expect(wsListText).toContain(workspace)
+      }
+
+      expect(await portalPage.locator('#overview').innerText()).not.toContain('内网办公与研发辅助系统')
+      expect(await portalPage.locator('.hero-sub').innerText()).toContain('业务数据不出本机、全程本地闭环运行')
+      expect(await portalPage.locator('.hero-points').innerText()).toContain('数据本机闭环')
+      expect(await portalPage.locator('#environment').innerText()).not.toContain('硬件建议')
+      expect(await portalPage.locator('footer').count()).toBe(0)
+      expect(portalRequests.some(url => (
+        url.includes('/plugin-market/skills.json') || url.includes('/plugin-market/index.json')
+      ))).toBe(false)
+
+      // Navigate via header link to the standalone /ecosystem page.
+      await portalPage.locator('header a[href="/ecosystem"]').click()
+      await portalPage.waitForURL(url => url.pathname === '/ecosystem', { timeout: 15_000 })
+      expect(new URL(portalPage.url()).pathname).toBe('/ecosystem')
+
+      expect(await portalPage.locator('header a[href="/"]').count()).toBeGreaterThan(0)
+      expect(await portalPage.locator('#overview').count()).toBe(0)
+      expect(await portalPage.locator('#manual').count()).toBe(0)
+      expect(await portalPage.locator('footer').count()).toBe(0)
+
       const ecoSection = portalPage.locator('#ecosystem')
+      await ecoSection.waitFor({ state: 'visible', timeout: 15_000 })
       await expect.poll(() => ecoSection.locator('.skill-card').count(), { timeout: 15_000 }).toBe(1)
       expect(await ecoSection.locator('.skill-card').first().innerText()).toContain(SEED_SKILL_TITLE_ZH)
       expect(await ecoSection.locator('.skill-card').first().innerText()).toContain(SEED_SKILL_NAME)
@@ -775,6 +824,10 @@ describe('enterprise plugin market full UI E2E (admin + portal + client discover
       assert(downloadedPath !== null)
       const downloadedBytes = await readFile(downloadedPath)
       expect(downloadedBytes.equals(skillArchive)).toBe(true)
+
+      expect(external).toEqual([])
+      expect(portalPageErrors).toEqual([])
+      expect(portalConsoleErrors).toEqual([])
 
       await portalContext.close()
       portalContext = undefined
