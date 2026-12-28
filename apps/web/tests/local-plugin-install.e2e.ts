@@ -1,6 +1,6 @@
 /** Enterprise plugin installation and local-path refusal through the official browser form and two real Host processes. */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -10,12 +10,156 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { chromium, type Page } from 'playwright'
 import { expect, it, onTestFailed, onTestFinished } from 'vitest'
-import { materializeTlsFixture } from '../../../packages/host/webserver/tests/tls-fixture.ts'
 import { REPO_ROOT, newEnglishPage, saveFailureShot } from './support.ts'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/plugins/fixture-live-client', import.meta.url))
 const PACKAGE = '@fixture/live-client'
 const CLIENT_KEY_FIXTURE = 'k-local-plugin-fixture'
+
+function derLength(length: number): Buffer {
+  if (length < 0x80) return Buffer.from([length])
+  const bytes: number[] = []
+  let remaining = length
+  while (remaining > 0) {
+    bytes.unshift(remaining & 0xff)
+    remaining >>= 8
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes])
+}
+
+function derTag(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLength(content.length), content])
+}
+
+function derSequence(items: readonly Buffer[]): Buffer {
+  return derTag(0x30, Buffer.concat(items))
+}
+
+function derSet(items: readonly Buffer[]): Buffer {
+  return derTag(0x31, Buffer.concat(items))
+}
+
+function derInteger(bytes: Buffer): Buffer {
+  let start = 0
+  while (start < bytes.length - 1 && bytes[start] === 0) start++
+  const trimmed = bytes.subarray(start)
+  const needsZero = (trimmed[0] ?? 0) >= 0x80
+  return derTag(0x02, needsZero ? Buffer.concat([Buffer.from([0]), trimmed]) : trimmed)
+}
+
+function derBitString(bytes: Buffer, unusedBits = 0): Buffer {
+  return derTag(0x03, Buffer.concat([Buffer.from([unusedBits]), bytes]))
+}
+
+function derOctetString(bytes: Buffer): Buffer {
+  return derTag(0x04, bytes)
+}
+
+function derOid(dotted: string): Buffer {
+  const parts = dotted.split('.').map(segment => Number(segment))
+  const out: number[] = [(parts[0] ?? 0) * 40 + (parts[1] ?? 0)]
+  for (const part of parts.slice(2)) {
+    const encoded: number[] = [part & 0x7f]
+    let value = part >>> 7
+    while (value > 0) {
+      encoded.unshift((value & 0x7f) | 0x80)
+      value >>>= 7
+    }
+    out.push(...encoded)
+  }
+  return derTag(0x06, Buffer.from(out))
+}
+
+function derUtcTime(date: Date): Buffer {
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const year = String(date.getUTCFullYear() % 100).padStart(2, '0')
+  const formatted = `${year}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}`
+    + `${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`
+  return derTag(0x17, Buffer.from(formatted, 'ascii'))
+}
+
+function derToPem(label: string, der: Buffer): string {
+  const base64 = der.toString('base64')
+  const lines: string[] = []
+  for (let offset = 0; offset < base64.length; offset += 64) {
+    lines.push(base64.slice(offset, offset + 64))
+  }
+  return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`
+}
+
+/**
+ * Generate a CA-marked self-signed loopback certificate anchored for both OpenSSL (Node)
+ * and BoringSSL (packaged Electron with ELECTRON_RUN_AS_NODE=1). BoringSSL rejects a
+ * self-signed non-CA leaf (`cA: false`) even when supplied via NODE_EXTRA_CA_CERTS or ca.pem.
+ */
+async function materializeEnterpriseTlsFixture(directory: string): Promise<{
+  readonly certFile: string
+  readonly keyFile: string
+  readonly caFile: string
+  readonly ca: string
+}> {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
+  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const serial = randomBytes(16)
+  serial[0] = (serial[0]! & 0x7f) | 0x01
+  const sha256WithRsa = derSequence([derOid('1.2.840.113549.1.1.11'), Buffer.from([0x05, 0x00])])
+  const name = derSequence([
+    derSet([derSequence([derOid('2.5.4.3'), derTag(0x0c, Buffer.from('localhost', 'utf8'))])]),
+  ])
+  const now = Date.now()
+  const notBefore = new Date(now - 5 * 60 * 1000)
+  const notAfter = new Date(now + 7 * 24 * 60 * 60 * 1000)
+  const basicConstraints = derSequence([
+    derOid('2.5.29.19'),
+    Buffer.from([0x01, 0x01, 0xff]),
+    derOctetString(derSequence([Buffer.from([0x01, 0x01, 0xff])])),
+  ])
+  const keyUsage = derSequence([
+    derOid('2.5.29.15'),
+    Buffer.from([0x01, 0x01, 0xff]),
+    derOctetString(derBitString(Buffer.from([0xa4]), 2)),
+  ])
+  const extKeyUsage = derSequence([
+    derOid('2.5.29.37'),
+    derOctetString(derSequence([derOid('1.3.6.1.5.5.7.3.1')])),
+  ])
+  const subjectAltName = derSequence([
+    derOid('2.5.29.17'),
+    derOctetString(derSequence([
+      derTag(0x82, Buffer.from('localhost', 'ascii')),
+      derTag(0x87, Buffer.from([127, 0, 0, 1])),
+      derTag(0x87, Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])),
+    ])),
+  ])
+  const tbsCertificate = derSequence([
+    derTag(0xa0, derInteger(Buffer.from([2]))),
+    derInteger(serial),
+    sha256WithRsa,
+    name,
+    derSequence([derUtcTime(notBefore), derUtcTime(notAfter)]),
+    name,
+    spkiDer,
+    derTag(0xa3, derSequence([basicConstraints, keyUsage, extKeyUsage, subjectAltName])),
+  ])
+  const signature = sign('sha256', tbsCertificate, privateKey)
+  const certDer = derSequence([tbsCertificate, sha256WithRsa, derBitString(signature, 0)])
+  const certPem = derToPem('CERTIFICATE', certDer)
+  const parsed = new X509Certificate(certPem)
+  if (!parsed.ca || parsed.checkIP('127.0.0.1') !== '127.0.0.1') {
+    throw new Error('local-plugin-install e2e: generated TLS fixture must be a CA covering 127.0.0.1')
+  }
+  await mkdir(directory, { recursive: true })
+  const certFile = join(directory, 'tls-cert.pem')
+  const keyFile = join(directory, 'tls-key.pem')
+  const caFile = join(directory, 'tls-ca.pem')
+  await Promise.all([
+    writeFile(certFile, certPem),
+    writeFile(caFile, certPem),
+    writeFile(keyFile, keyPem, { mode: 0o600 }),
+  ])
+  return { certFile, keyFile, caFile, ca: certPem }
+}
 
 function writeOctal(buffer: Buffer, offset: number, length: number, value: number): void {
   const octal = value.toString(8).padStart(length - 1, '0')
@@ -207,7 +351,7 @@ async function prepareEnterpriseFixtures(
     integrity: string
   },
 ): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv; enterpriseRegistryRequests: string[] }> {
-  const tls = await materializeTlsFixture(join(world, 'tls'))
+  const tls = await materializeEnterpriseTlsFixture(join(world, 'tls'))
   const [key, cert] = await Promise.all([readFile(tls.keyFile), readFile(tls.certFile)])
   const enterpriseRegistryRequests: string[] = []
   let authOrigin = ''
@@ -342,6 +486,7 @@ async function prepareEnterpriseFixtures(
       ...overrides,
       NODE_EXTRA_CA_CERTS: tls.caFile,
       SSL_CERT_FILE: tls.caFile,
+      npm_config_cafile: tls.caFile,
     },
   }
 }
