@@ -1,17 +1,10 @@
 /** Public dsh commands using the immutable runtime carried by the Desktop installation. */
 
-import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { runCli } from '@deepseek-ai/dsh/lib/bin.js'
+import { desktopSupportDir } from './runtime-paths.ts'
 
-/**
- * Locate the archive containing a packaged runtime.
- * @param runtimeDir - Prepared or ASAR-contained runtime directory.
- * @returns Parent archive path, or undefined for a prepared directory.
- */
-export function runtimeArchivePath(runtimeDir: string): string | undefined {
-  const parent = dirname(runtimeDir)
-  return basename(parent) === 'app.asar' ? parent : undefined
-}
+export { desktopSupportDir, runtimeArchivePath } from './runtime-paths.ts'
 
 /** Environment keys a local user must not use to steer the packaged CLI's enterprise policy. */
 const STRIPPED_ENTERPRISE_ENV_KEYS = ['DSH_SYSTEM_POLICY_OVERRIDE', 'DSH_ENTERPRISE_DEPLOY_PATH'] as const
@@ -53,5 +46,5 @@ if (import.meta.main) {
     await installWindowsCliSignals()
   }
   const runtimeDir = resolve(import.meta.dirname, '../../../..')
-  await runDesktopCli(join(dirname(runtimeArchivePath(runtimeDir) ?? runtimeDir), 'runtime'))
+  await runDesktopCli(desktopSupportDir(runtimeDir))
 }

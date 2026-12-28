@@ -18,6 +18,7 @@ import { installPlatformSessionPublisher } from './platform-session.ts'
 import { desktopVoiceResourceStores } from './voice-model-storage.ts'
 import { installOperationDiagnostics } from './operation-diagnostics.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
+import { resolveDesktopPrimaryRuntime } from './runtime-paths.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
 
 async function main(): Promise<void> {
@@ -49,8 +50,8 @@ async function main(): Promise<void> {
   })
   const receiverPath = values['frame-receiver-path']
   if (receiverPath !== undefined && !isAbsolute(receiverPath)) throw new Error('--frame-receiver-path must be absolute')
-  // Set before the launch-environment snapshot and profile evaluation; empty means the payload sits beside the runtime directory.
-  const primaryRuntime = process.argv[4] || join(runtimeDir, '..', 'runtime', 'primary-runtime')
+  // Set before the launch-environment snapshot and profile evaluation; empty resolves the support directory paired with runtimeDir.
+  const primaryRuntime = resolveDesktopPrimaryRuntime(runtimeDir, process.argv[4])
   process.env.DSH_PRIMARY_RUNTIME = primaryRuntime
   const systemPolicyPath = process.env.DSH_DESKTOP_SYSTEM_POLICY
   if (systemPolicyPath === undefined || systemPolicyPath.trim() === '') {
