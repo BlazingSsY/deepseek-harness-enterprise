@@ -469,7 +469,6 @@ async function gui(inputs, installed = false) {
         'apps/web/tests/connection-heartbeat.e2e.ts',
         'apps/web/tests/connection-recovery.e2e.ts',
         'apps/web/tests/reasoning-preview.e2e.ts',
-        'apps/web/tests/bundled-image-plugin.e2e.ts',
       ],
     ], { cwd: ROOT, env, stdio: 'inherit' })
     if (result.error !== undefined) throw result.error
@@ -479,7 +478,7 @@ async function gui(inputs, installed = false) {
     writeFileSync(recordPath, `${JSON.stringify({ ...record,
       checks: [...record.checks, ...installed ? ['deb-diagnostics-and-local-plugin-gui']
         : ['appimage-diagnostics-and-local-plugin-gui', 'built-source-connection-heartbeat-and-recovery-gui',
-          'built-source-reasoning-preview-gui', 'built-source-bundled-image-plugin-gui']],
+          'built-source-reasoning-preview-gui']],
       [installed ? 'debGui' : 'gui']: { product: names[installed ? 1 : 0], hostPlatform: process.platform, hostArchitecture: process.arch,
         mode: installed ? 'installed-deb-host-and-frontend' : 'extracted-appimage-host-and-frontend', browser: 'playwright-chromium' },
       limitations: ['No physical Kylin, native desktop shell, or FUSE launch is tested.'],

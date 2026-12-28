@@ -1,11 +1,13 @@
-/** Local plugin installation through the official browser form and two real Host processes. */
+/** Enterprise plugin installation and local-path refusal through the official browser form and two real Host processes. */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { chromium, type Page } from 'playwright'
 import { expect, it, onTestFailed, onTestFinished } from 'vitest'
 import { materializeTlsFixture } from '../../../packages/host/webserver/tests/tls-fixture.ts'
@@ -14,6 +16,53 @@ import { REPO_ROOT, newEnglishPage, saveFailureShot } from './support.ts'
 const FIXTURE = fileURLToPath(new URL('./fixtures/plugins/fixture-live-client', import.meta.url))
 const PACKAGE = '@fixture/live-client'
 const CLIENT_KEY_FIXTURE = 'k-local-plugin-fixture'
+
+function writeOctal(buffer: Buffer, offset: number, length: number, value: number): void {
+  const octal = value.toString(8).padStart(length - 1, '0')
+  buffer.write(octal + '\0', offset, length, 'ascii')
+}
+
+function buildTarHeader(name: string, size: number): Buffer {
+  const header = Buffer.alloc(512, 0)
+  header.write(name, 0, 100, 'utf8')
+  writeOctal(header, 100, 8, 0o644)
+  writeOctal(header, 108, 8, 0)
+  writeOctal(header, 116, 8, 0)
+  writeOctal(header, 124, 12, size)
+  writeOctal(header, 136, 12, Math.floor(Date.now() / 1000))
+  header.fill(0x20, 148, 156)
+  header[156] = 0x30
+  header.write('ustar\0', 257, 6, 'ascii')
+  header.write('00', 263, 2, 'ascii')
+  let checksum = 0
+  for (let index = 0; index < 512; index++) checksum += header[index]!
+  header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+  return header
+}
+
+async function packFixtureTarball(directory: string): Promise<{
+  manifest: Record<string, unknown>
+  version: string
+  tarball: Buffer
+  shasum: string
+  integrity: string
+}> {
+  const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')) as Record<string, unknown>
+  const version = typeof manifest.version === 'string' ? manifest.version : '0.0.1'
+  const entries = (await readdir(directory)).sort()
+  const chunks: Buffer[] = []
+  for (const entry of entries) {
+    const body = await readFile(join(directory, entry))
+    chunks.push(buildTarHeader(`package/${entry}`, body.length), body)
+    const remainder = body.length % 512
+    if (remainder !== 0) chunks.push(Buffer.alloc(512 - remainder, 0))
+  }
+  chunks.push(Buffer.alloc(1024, 0))
+  const tarball = gzipSync(Buffer.concat(chunks))
+  const shasum = createHash('sha1').update(tarball).digest('hex')
+  const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`
+  return { manifest, version, tarball, shasum, integrity }
+}
 
 interface PluginRuntime {
   executable: string
@@ -150,11 +199,22 @@ async function signInEnterprise(page: Page): Promise<void> {
 async function prepareEnterpriseFixtures(
   world: string,
   runtime: PluginRuntime,
-): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv }> {
+  packageFixture: {
+    manifest: Record<string, unknown>
+    version: string
+    tarball: Buffer
+    shasum: string
+    integrity: string
+  },
+): Promise<{ authOrigin: string; enterpriseEnv: NodeJS.ProcessEnv; enterpriseRegistryRequests: string[] }> {
   const tls = await materializeTlsFixture(join(world, 'tls'))
   const [key, cert] = await Promise.all([readFile(tls.keyFile), readFile(tls.certFile)])
+  const enterpriseRegistryRequests: string[] = []
+  let authOrigin = ''
+  const tarballPath = `/npm/@fixture/live-client/-/@fixture-live-client-${packageFixture.version}.tgz`
   const authServer = createHttpsServer({ key, cert }, (request, response) => {
     request.resume()
+    const pathname = (request.url ?? '').split('?')[0] ?? ''
     if (request.url === '/auth/companies' && request.method === 'GET') {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ companies: [{ id: 'co-fixture-local-plugin', name: 'Fixture Corp' }] }))
@@ -193,6 +253,37 @@ async function prepareEnterpriseFixtures(
       response.end(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-chat', object: 'model', owned_by: 'fixture' }] }))
       return
     }
+    if (
+      request.method === 'GET'
+      && (
+        pathname === '/npm/@fixture%2Flive-client'
+        || pathname === '/npm/@fixture%2flive-client'
+        || pathname === '/npm/@fixture/live-client'
+      )
+    ) {
+      enterpriseRegistryRequests.push(pathname)
+      const versionEntry = {
+        ...packageFixture.manifest,
+        dist: {
+          tarball: `${authOrigin}${tarballPath}`,
+          shasum: packageFixture.shasum,
+          integrity: packageFixture.integrity,
+        },
+      }
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        name: PACKAGE,
+        'dist-tags': { latest: packageFixture.version },
+        versions: { [packageFixture.version]: versionEntry },
+      }))
+      return
+    }
+    if (request.method === 'GET' && pathname === tarballPath) {
+      enterpriseRegistryRequests.push(pathname)
+      response.writeHead(200, { 'content-type': 'application/octet-stream' })
+      response.end(packageFixture.tarball)
+      return
+    }
     response.writeHead(404).end()
   })
   onTestFinished(() => new Promise<void>((resolve, reject) => {
@@ -205,7 +296,7 @@ async function prepareEnterpriseFixtures(
   })
   const address = authServer.address()
   if (address === null || typeof address === 'string') throw new Error('Local enterprise auth fixture did not listen')
-  const authOrigin = ['https://127.0.0.1', String(address.port)].join(':')
+  authOrigin = ['https://127.0.0.1', String(address.port)].join(':')
   const config = {
     schema: 1,
     authBase: `${authOrigin}/auth`,
@@ -246,6 +337,7 @@ async function prepareEnterpriseFixtures(
   await chmod(homeDir, 0o700)
   return {
     authOrigin,
+    enterpriseRegistryRequests,
     enterpriseEnv: {
       ...overrides,
       NODE_EXTRA_CA_CERTS: tls.caFile,
@@ -254,14 +346,15 @@ async function prepareEnterpriseFixtures(
   }
 }
 
-it('installs a local directory through the official form and retains its client plugin after restart', async () => {
+it('refuses local directory installs in enterprise mode and installs from the enterprise registry with restart retention', async () => {
   const runtime = await pluginRuntime()
   const world = await mkdtemp(join(tmpdir(), 'dsh-web-local-plugin-'))
   onTestFinished(() => rm(world, { recursive: true, force: true }))
   const packageRoot = join(world, 'package')
   await cp(FIXTURE, packageRoot, { recursive: true })
-  // This fixture has no runtime dependencies; offline npm settings forbid fetching packages while testing local installation.
-  await writeFile(join(world, 'npmrc'), 'offline=true\nignore-scripts=true\nupdate-notifier=false\n')
+  const packageFixture = await packFixtureTarball(packageRoot)
+  // Keep scripts disabled while allowing requests to the local enterprise HTTPS registry fixture.
+  await writeFile(join(world, 'npmrc'), 'ignore-scripts=true\nupdate-notifier=false\n')
   await mkdir(join(world, 'skills'))
   await writeFile(join(world, 'local-plugin.overlay.json'), JSON.stringify([
     { id: 'plugin-manager', config: { ...runtime.bundledPnpm ? {} : { pnpmCommand: process.execPath }, fallbackRegistries: [] } },
@@ -285,7 +378,7 @@ it('installs a local directory through the official form and retains its client 
   const address = model.address()
   if (address === null || typeof address === 'string') throw new Error('Local model fixture did not listen')
   const endpoint = `http://127.0.0.1:${String(address.port)}`
-  const { enterpriseEnv } = await prepareEnterpriseFixtures(world, runtime)
+  const { enterpriseEnv, enterpriseRegistryRequests } = await prepareEnterpriseFixtures(world, runtime, packageFixture)
   const server = new PluginServer(world, endpoint, enterpriseEnv, runtime)
   onTestFinished(() => server.stop())
   const url = await server.start()
@@ -296,7 +389,7 @@ it('installs a local directory through the official form and retains its client 
   // Source-build tests use the workspace pnpm; AppImage tests retain its bundled package manager.
   if (!runtime.bundledPnpm) {
     const pnpm = pathToFileURL(join(REPO_ROOT, 'node_modules/pnpm/bin/pnpm.mjs')).href
-    for (const command of ['add', 'config']) {
+    for (const command of ['add', 'config', 'view']) {
       await writeFile(join(profile, command), `process.argv.splice(1, 1, ${JSON.stringify(fileURLToPath(pnpm))}, ${JSON.stringify(command)}); await import(${JSON.stringify(pnpm)})\n`)
     }
   }
@@ -324,10 +417,23 @@ it('installs a local directory through the official form and retains its client 
   const pluginsButton = page.getByRole('button', { name: 'Plugins', exact: true })
   await pluginsButton.waitFor({ state: 'visible', timeout: 30_000 })
   expect(await page.locator('[data-live-client]').count()).toBe(0)
+
+  // 1. Enterprise security policy must refuse direct local filesystem paths.
   await pluginsButton.click()
   await page.getByRole('button', { name: 'Add plugin', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Add plugin', exact: true })
-  await dialog.getByRole('textbox', { name: 'Package name or address', exact: true }).fill(packageRoot)
+  const specInput = dialog.getByRole('textbox', { name: 'Package name or address', exact: true })
+  await specInput.fill(packageRoot)
+  await dialog.getByRole('button', { name: 'Install', exact: true }).click()
+  const refusalAlert = dialog.getByRole('alert')
+  await refusalAlert.waitFor({ state: 'visible', timeout: 30_000 })
+  expect((await refusalAlert.textContent())?.trim()).toMatch(/Local path sources are disabled in enterprise mode|invalid|enterprise/iu)
+  expect(await specInput.getAttribute('aria-invalid')).toBe('true')
+  expect(await page.getByRole('dialog', { name: 'Installed', exact: true }).count()).toBe(0)
+  expect((await readProfile()).dependencies?.[PACKAGE]).toBeUndefined()
+
+  // 2. Installing the same package from the trusted enterprise registry succeeds and persists across restart.
+  await specInput.fill(`${PACKAGE}@${packageFixture.version}`)
   await dialog.getByRole('button', { name: 'Install', exact: true }).click()
   const installed = page.getByRole('dialog', { name: 'Installed', exact: true })
   await installed.waitFor({ timeout: 30_000 })
@@ -335,7 +441,8 @@ it('installs a local directory through the official form and retains its client 
   await assertLivePlugin(page)
   const selected = await readProfile()
   expect(selected.dsh?.profile?.bundles).toContain(PACKAGE)
-  expect(selected.dependencies?.[PACKAGE]).toMatch(/^(?:file|link):/u)
+  expect(selected.dependencies?.[PACKAGE]).toBe(packageFixture.version)
+  expect(enterpriseRegistryRequests.length).toBeGreaterThan(0)
   expect(registryRequests).toEqual([])
 
   await server.stop()
