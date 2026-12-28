@@ -327,15 +327,20 @@ it('disposal waits for an active GitHub check to stop', async () => {
 it.each(['github:acme/connected', 'https://github.com/acme/connected.git', 'git+ssh://git@github.com/acme/connected.git'])(
   'installs %s through real Git and pnpm with private repository SSH fallback', async (spec) => {
     const pnpm = fileURLToPath(new URL('../../../../apps/desktop/node_modules/pnpm/bin/pnpm.mjs', import.meta.url))
-    const env = { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1' }
+    const env = { GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1', HOME: '', XDG_CONFIG_HOME: '' }
     const { manager, dir, connection } = await fixture('startup', false, undefined, {}, {
       command: process.execPath, args: ['--expose-internals', pnpm], env,
     })
     connection.mockRestore()
+    const gitHome = join(dir, 'git-home')
+    mkdirSync(gitHome)
+    const gitConfig = join(gitHome, '.gitconfig')
+    env.HOME = gitHome
+    env.XDG_CONFIG_HOME = join(gitHome, '.config')
+    env.GIT_CONFIG_GLOBAL = gitConfig
+    writeFileSync(gitConfig, '')
     const repository = join(dir, 'repository')
     mkdirSync(repository)
-    env.GIT_CONFIG_GLOBAL = join(dir, 'git.config')
-    writeFileSync(env.GIT_CONFIG_GLOBAL, '')
     const git = (args: string[]) => execa('git', args, { cwd: repository, env })
     await git(['init', '--initial-branch=main'])
     const name = '@test/github-connected'
@@ -366,7 +371,7 @@ it.each(['github:acme/connected', 'https://github.com/acme/connected.git', 'git+
     const address = proxy.address()
     if (address === null || typeof address === 'string') throw new Error('proxy did not bind a TCP port')
     const proxyUrl = `http://127.0.0.1:${String(address.port)}`
-    writeFileSync(env.GIT_CONFIG_GLOBAL, `[url "${pathToFileURL(repository).href}"]\n insteadOf = ssh://git@github.com/acme/connected.git\n insteadOf = git@github.com:acme/connected.git\n[url "${proxyUrl}/"]\n insteadOf = https://github.com/\n[http]\n proxy =\n`)
+    writeFileSync(gitConfig, `[url "${pathToFileURL(repository).href}"]\n insteadOf = ssh://git@github.com/acme/connected.git\n insteadOf = git@github.com:acme/connected.git\n[url "${proxyUrl}/"]\n insteadOf = https://github.com/\n[http]\n proxy =\n`)
     // pnpm probes HTTPS with Node before falling back to SSH, even for an SSH spec.
     // Route that HTTP request to our proxy too; Git's URL rewrite alone cannot isolate it.
     const manifest = readProfileManifest('test', dir)

@@ -2,7 +2,7 @@ import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { LinuxTargetHelper } from 'app-builder-lib/out/targets/LinuxTargetHelper.js'
 import FpmTarget from 'app-builder-lib/out/targets/FpmTarget.js'
@@ -206,7 +206,11 @@ it('uses ordinary Linux files when probing for an absent optional Office engine'
   expect(input.config.asar).toBe(false)
   const require = createRequire(join(input.resources, 'app/dsh/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js'))
   const name = '@deepseek-ai/libreoffice-kit-linux-x64-glibc'
-  const installed = require.resolve.paths(name)?.some(directory =>
+  const searchPaths = (require.resolve.paths(name) ?? []).filter(
+    directory => directory === input.root || directory.startsWith(input.root + sep),
+  )
+  expect(searchPaths.length).toBeGreaterThan(0)
+  const installed = searchPaths.some(directory =>
     lstatSync(join(directory, name), { throwIfNoEntry: false }) !== undefined)
   expect(installed).toBe(false)
 })

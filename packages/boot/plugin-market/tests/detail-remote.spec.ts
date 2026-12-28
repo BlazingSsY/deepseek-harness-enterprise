@@ -362,13 +362,13 @@ it('reads locale meta.detail docs from enterprise market and never falls back to
         name: '@corp/doc-plugin',
         version: '1.0.0',
         files: {
-          'locale/zh.json': JSON.stringify({ meta: { detail: 'docs/DETAIL.zh.md' } }),
-          'docs/DETAIL.zh.md': '# 子目录详情\n\n![架构](./arch.png)',
+          'locale/zh.json': JSON.stringify({ meta: { detail: 'guides/DETAIL.zh.md' } }),
+          'guides/DETAIL.zh.md': '# 子目录详情\n\n![架构](./arch.png)',
         },
-        assets: ['docs/arch.png'],
+        assets: ['guides/arch.png'],
       })))
     }
-    if (url === `${enterpriseOrigin}/plugin-market/assets/${docEncoded}/1.0.0/docs/arch.png`) {
+    if (url === `${enterpriseOrigin}/plugin-market/assets/${docEncoded}/1.0.0/guides/arch.png`) {
       return Promise.resolve(new Response(pngBytes, { headers: { 'content-type': 'image/png' } }))
     }
     if (url === `${enterpriseOrigin}/plugin-market/packages/${noReadmeEncoded}/1.0.0/detail.json`) {

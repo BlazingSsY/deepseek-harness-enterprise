@@ -5,7 +5,7 @@ import { rcompareMarketVersions } from '@deepseek-ai/dsh-plugin-market-index'
 /** Publication state shared by plugin packages, versions, and standalone skills. */
 export type PluginMarketStatus = 'published' | 'unpublished'
 
-/** Provenance recorded for seeded or administrator-uploaded entries. */
+/** Source origin recorded for seeded or administrator-uploaded entries. */
 export type PluginMarketOrigin = 'seed' | 'upload'
 
 /** Classification of a tarball served by the built-in read-only npm registry. */
@@ -806,7 +806,7 @@ export function updatePluginSkill(db: DatabaseSync, skillName: string, patch: Pl
  * @param tarballRelpath - Relative path under the plugin market root.
  * @param sizeBytes - New archive size in bytes.
  * @param updatedAt - Update timestamp in Unix milliseconds.
- * @param sourceOrigin - Optional updated provenance (`seed` or `upload`).
+ * @param sourceOrigin - Optional updated origin (`seed` or `upload`).
  */
 export function updatePluginSkillArchive(
   db: DatabaseSync, skillName: string, version: string, tarballSha256: string,

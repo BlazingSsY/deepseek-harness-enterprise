@@ -1138,9 +1138,9 @@ describe('enterprise plugin market', () => {
     const tgz = buildNpmPackageTgz(
       { name: 'meta-detail-demo', version: '1.0.0', engines: { dsh: '>=0.2.1' } },
       [
-        { name: 'package/docs/DETAIL.zh.md', content: '# 详细文档\n\n![架构](./arch.png)\n' },
-        { name: 'package/docs/arch.png', content: TINY_PNG },
-        { name: 'package/locale/zh.json', content: JSON.stringify({ meta: { detail: 'docs/DETAIL.zh.md' } }) },
+        { name: 'package/guides/DETAIL.zh.md', content: '# 详细文档\n\n![架构](./arch.png)\n' },
+        { name: 'package/guides/arch.png', content: TINY_PNG },
+        { name: 'package/locale/zh.json', content: JSON.stringify({ meta: { detail: 'guides/DETAIL.zh.md' } }) },
       ],
     )
     const up = await uploadChunksAndReturnId(fixture, 'plugin', 'meta-detail-demo-1.0.0.tgz', tgz)
@@ -1155,10 +1155,10 @@ describe('enterprise plugin market', () => {
     expect(detailRes.status).toBe(200)
     const doc: unknown = JSON.parse(detailRes.body.toString('utf8'))
     assert(isRecord(doc) && isRecord(doc['files']) && Array.isArray(doc['assets']))
-    expect(doc['files']['docs/DETAIL.zh.md']).toContain('详细文档')
-    expect(doc['assets']).toContain('docs/arch.png')
+    expect(doc['files']['guides/DETAIL.zh.md']).toContain('详细文档')
+    expect(doc['assets']).toContain('guides/arch.png')
 
-    const imgRes = await rawHttpGet(fixture.origin, '/plugin-market/assets/meta-detail-demo/1.0.0/docs/arch.png')
+    const imgRes = await rawHttpGet(fixture.origin, '/plugin-market/assets/meta-detail-demo/1.0.0/guides/arch.png')
     expect(imgRes.status).toBe(200)
     expect(imgRes.body).toEqual(TINY_PNG)
   })
