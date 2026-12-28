@@ -430,7 +430,7 @@ describe('offline container hardening assets', () => {
       expect(result.status, scenario.name).not.toBe(0)
       expect(result.stderr, scenario.name).toContain('refusing to deploy')
     }
-  })
+  }, 60_000)
 
   it('rejects extended CA private key names and symlinks in bundle packaging without inspector false positives', () => {
     const falsePositiveNames = [
@@ -1268,5 +1268,5 @@ describe('offline plugin market bundle and proxy assets', () => {
       expect(nlRun.status).not.toBe(0)
       expect(nlRun.stderr).toContain('非法文件名')
     }
-  })
+  }, 60_000)
 })

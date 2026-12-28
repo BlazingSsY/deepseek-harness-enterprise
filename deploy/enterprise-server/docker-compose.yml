@@ -33,12 +33,12 @@ services:
       DSH_ENTERPRISE_BOOTSTRAP_ADMIN_PASSWORD: "${DSH_BOOTSTRAP_ADMIN_PASSWORD:-}"
       # Trust only the nginx reverse proxy in front of this service so it can
       # forward the real client IP via X-Real-IP (仅信任前置 nginx 容器的固定
-      # 私有 IP，运维可通过 .env 覆写；同网段其他 IP 不被信任).
+      # 私有 IP，运维可通过宿主机环境变量覆写；同网段其他 IP 不被信任).
       DSH_TRUSTED_PROXY_IPS: "${DSH_TRUSTED_PROXY_IPS:-172.30.0.10}"
       # Gateway URL injected for hosted `dsh web` children: defaults to the
       # internal nginx alias `harness.jz` (matching server.crt SAN) without
       # modifying enterprise-server.env so SHA256SUMS.txt stays valid.
-      # Override via host environment or .env if needed.
+      # Override via host environment if needed.
       DSH_HOSTED_WEB_GATEWAY_URL: "${DSH_HOSTED_WEB_GATEWAY_URL:-https://harness.jz}"
       # Read-only plugin market seed directory imported idempotently on startup
       # without overwriting administrator publish/unpublish states.
