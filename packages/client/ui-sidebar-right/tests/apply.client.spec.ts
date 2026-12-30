@@ -18,7 +18,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Shortcuts, ShortcutCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { TabMenuContent } from '../src/client/shell/TabMenuContent.tsx'
 import { apply, inject } from '../src/client/index.ts'
-import type { GuideInjected, SidebarRightInjected } from '../src/client/index.ts'
+import type { ExpandButtonInjected, GuideInjected, SidebarRightInjected } from '../src/client/index.ts'
 import { apply as hostApply } from '../src/index.ts'
 import { SidebarRightController } from '../src/client/service.ts'
 import { SidebarRightTabRegistry } from '../src/client/tab-registry.ts'
@@ -38,6 +38,8 @@ const SESSION = 's-test' as SessionId
 
 interface Recorded {
   name: string
+  id?: string
+  order?: number
   key?: string
   locale?: string
   store?: unknown
@@ -142,18 +144,19 @@ describe('ui-sidebar-right apply', () => {
       ['contextMenu.content', 'tab', undefined, TabMenuContent],
       ['rightbar', undefined, undefined, RightbarRoot],
       ['rightbar.session', undefined, 'sidebarRight', RightbarSeat],
-      ['conversation.session.header.corner', undefined, 'sidebarRight', ExpandButton],
+      ['shell.trailing', undefined, 'sidebarRight', ExpandButton],
       ['sidebar.right.pane.tab', GUIDE_ID, 'sidebarRight', GuideBody],
       ['sidebar.right.pane.tab.title', GUIDE_ID, undefined, GuideTitle],
     ])
+    // The expand button registers in shell.trailing after notifications (order 20 > 10).
+    expect(seat('shell.trailing')).toMatchObject({ id: 'sidebar-right-expand', order: 20 })
     // The panel declares the extension seats; the guide declares its chain child.
     expect(Object.keys(seat('rightbar.session').children as object)).toEqual([
       'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title',
     ])
     expect(seat('sidebar.right.pane.tab').children).toMatchObject({ 'sidebar.right.tab.guide': { kind: 'chain', scope: 'session' } })
-    // Both seats read one store: the button only needs to know whether the panel is expanded.
     expect(seat('rightbar.session').store).toBeDefined()
-    expect(seat('conversation.session.header.corner').store).toBe(seat('rightbar.session').store)
+    expect(seat('shell.trailing').store).toBeUndefined()
   })
 
   it('names the selected Session as on screen while the Conversation fills the main column', async () => {
@@ -197,8 +200,15 @@ describe('ui-sidebar-right apply', () => {
     vi.stubGlobal('document', { activeElement: null, querySelectorAll: () => [] })
     onTestFinished(() => { vi.unstubAllGlobals() })
     injected.toggleFullscreen()
-    expect(injectedOf(seat('conversation.session.header.corner'))).toHaveProperty('hooks.shortcuts')
+    const expandInjected = injectedOf(seat('shell.trailing')) as ExpandButtonInjected
+    expect(expandInjected).toHaveProperty('hooks.shortcuts')
+    expect(expandInjected.hooks.expandState.getSnapshot()).toEqual({ available: false, expanded: false })
     current.set({ key: SESSION })
+    expect(expandInjected.hooks.expandState.getSnapshot()).toEqual({ available: true, expanded: false })
+    expandInjected.expand()
+    expect(expandInjected.hooks.expandState.getSnapshot()).toEqual({ available: true, expanded: true })
+    instance.actions.setExpanded(SESSION, false)
+    expect(expandInjected.hooks.expandState.getSnapshot()).toEqual({ available: true, expanded: false })
     injected.openTab('guide', { revealIfOpened: false })
     const surface = instance.getSnapshot().bySession[SESSION]
     expect(surface?.layout.expanded).toBe(true)
@@ -230,8 +240,6 @@ describe('ui-sidebar-right apply', () => {
   it('adopts each session\'s store instance as the runtime mints it, so a tab\'s own actions land with no seat bound', async () => {
     const { ctx, resources, seat } = await boot()
     const handle = seat('rightbar.session').store as ReturnType<typeof createSidebarRightStore>
-    // Both seats declare the same wrapped handle, so either minting adopts.
-    expect(seat('conversation.session.header.corner').store).toBe(handle)
     const instance = handle.create(SESSION)
     instance.actions.open(SESSION)
     // The first expansion seeds the guide; a second tab beside it makes it closable.

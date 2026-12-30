@@ -1,33 +1,30 @@
 // @vitest-environment jsdom
 import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 /**
- * Mobile devices preserve the header control's identity; desktops release
- * its header space while open.
+ * Mobile devices preserve the shell trailing expand control's identity; desktops
+ * release its trailing space while open, and non-session views hide it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
-import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { allowAllAccess } from '@deepseek-ai/dsh-client-test-runtime'
 import { ExpandButton } from '../src/client/shell/ExpandButton.tsx'
-import type { ExpandButtonProps } from '../src/client/shell/ExpandButton.tsx'
+import type { ExpandButtonProps, ExpandButtonState } from '../src/client/shell/ExpandButton.tsx'
 import { createSidebarRightStore } from '../src/client/stores.ts'
 
 const SESSION = 's-test' as SessionId
 afterEach(cleanup)
 const unused = (): never => { throw new Error('This isolated component does not consume framework hooks') }
-const standard: GlobalStandardProps & SessionStandardProps = {
-  sessionId: SESSION, useSession: unused, useProjection: unused, useConversation: unused,
-  useInput: unused, useChat: unused, useTrajectory: unused,
+const standard: GlobalStandardProps = {
   usePanelInfo: unused, useSessions: unused, useSessionStatus: unused,
   useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused,
   ...allowAllAccess,
   useContextMenu: contextMenuHook(),
   ...responsiveHooks(), ...themeHooks(),
-  inputActions: { insertQuote: () => false, captureInsertion: unused, insertText: unused, setDraft: unused, persistDraft: unused,
-    addAttachments: unused, removeAttachment: unused, pruneAttachments: unused, submit: unused },
 }
 
 /** Test-local selector hook over a framework-neutral store instance. */
@@ -38,24 +35,44 @@ function hookOf<T>(inst: { subscribe: (fn: () => void) => () => void; getSnapsho
 }
 
 /** Mount the button over its real store and an empty shortcut catalog. */
-function mountButton(shortcuts: readonly ShortcutCatalogEntry[] = [], mobile = false) {
+function mountButton(shortcuts: readonly ShortcutCatalogEntry[] = [], mobile = false, available = true) {
   const instance = createSidebarRightStore(() => ({ kind: 'guide', title: 'Start' })).create()
+  const state = createSnapshotStore<ExpandButtonState>({ available, expanded: false })
+  let currentAvailable = available
+  const sync = (): void => {
+    const expanded = currentAvailable && (instance.getSnapshot().bySession[SESSION]?.layout.expanded ?? false)
+    state.set({ available: currentAvailable, expanded })
+  }
+  instance.subscribe(sync)
   const props: ExpandButtonProps = {
     ...standard,
     ...responsiveHooks({ mobile }), ...themeHooks(),
     useShortcuts: <T,>(selector: (entries: readonly ShortcutCatalogEntry[]) => T): T => selector(shortcuts),
-    sessionId: SESSION,
-    useStore: hookOf(instance),
-    actions: instance.actions,
+    useExpandState: hookOf(state),
+    expand: () => { instance.actions.setExpanded(SESSION, true) },
     // Copy is the dictionary's contract; the key stands in for the translation.
     t: (key: string) => key,
   }
   const view = render(<ExpandButton {...props} />)
   const control = (): HTMLButtonElement | null => view.container.querySelector('[data-sidebar-right-expand]')
-  return { instance, view, control }
+  return {
+    instance,
+    view,
+    control,
+    setAvailable: (next: boolean) => { currentAvailable = next; sync() },
+  }
 }
 
 describe('ExpandButton', () => {
+  it('stays hidden when no Session fills the main column', () => {
+    const { control, setAvailable } = mountButton([], false, false)
+    expect(control()).toBeNull()
+    act(() => { setAvailable(true) })
+    expect(control()).not.toBeNull()
+    act(() => { setAvailable(false) })
+    expect(control()).toBeNull()
+  })
+
   it('advertises the configured expand binding', async () => {
     const { instance, control, view } = mountButton([{ id: 'sidebar.right.toggle' as never, label: 'Toggle', aliases: [],
       binding: null, keys: ['Ctrl', 'B'], aria: 'Control+B', modified: true, conflicts: [], issue: null }], true)

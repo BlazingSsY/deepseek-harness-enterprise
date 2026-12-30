@@ -9,7 +9,7 @@ it('registers the enterprise overlay for the access grant and the account sectio
   const fixture = accountFixture()
   fixture.grant()
   try {
-    expect([...fixture.registrations.keys()]).toEqual(['enterprise-login', 'enterprise-account', 'settings.launcher', 'shell.trailing'])
+    expect([...fixture.registrations.keys()]).toEqual(['enterprise-login', 'enterprise-account', 'settings.launcher', 'notifications'])
     await fixture.push(signedIn)
     expect(fixture.registrations.has('account')).toBe(true)
     const section = fixture.registrations.get('account')
@@ -18,7 +18,7 @@ it('registers the enterprise overlay for the access grant and the account sectio
     await fixture.push(signedOut)
     expect(fixture.registrations.has('account')).toBe(false)
     expect(fixture.registrations.has('enterprise-login')).toBe(true)
-    expect(fixture.registrations.has('shell.trailing')).toBe(true)
+    expect(fixture.registrations.has('notifications')).toBe(true)
   } finally { fixture.revoke() }
 })
 
@@ -72,7 +72,7 @@ it('clears notification timers and subscriptions when the plugin revokes access'
     await fixture.push(signedIn)
     await vi.waitFor(() => { expect(fixture.listNotifications).toHaveBeenCalledTimes(1) })
     fixture.revoke()
-    expect(fixture.registrations.has('shell.trailing')).toBe(false)
+    expect(fixture.registrations.has('notifications')).toBe(false)
     expect(fixture.notifications()).toBeUndefined()
   } finally { fixture.revoke() }
 })

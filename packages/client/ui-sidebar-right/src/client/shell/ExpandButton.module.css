@@ -1,14 +1,17 @@
-/* Align with the shared compact Button used by the adjacent More action. */
+/* Match the shell trailing notification bell geometry and interactive states. */
 .button {
   flex: none;
   width: 28px;
+  height: 28px;
   padding: 0;
+  border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-secondary);
+  -webkit-app-region: no-drag;
 }
 
 .button svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .expanded {

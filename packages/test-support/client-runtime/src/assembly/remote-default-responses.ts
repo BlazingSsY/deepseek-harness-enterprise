@@ -46,6 +46,8 @@ export const remoteDefaultResponses: RemoteTable = {
     'account/getProfile': ok(null),
     // ui-settings-account notification bell pulls published updates after sign-in.
     'account/listNotifications': ok([]),
+    // ui-plugin-manager `PluginUpdateChecker` runs a silent check 2s after boot and after reconnect.
+    'pluginMarket/checkInstalledUpdates': ok([]),
     // cua reads which native Computer Use providers the Host enabled, on every Host and connection.
     'pluginInventory/list': ok({ entries: [] }),
   },

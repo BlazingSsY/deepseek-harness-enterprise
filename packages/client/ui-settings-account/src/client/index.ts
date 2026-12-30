@@ -179,6 +179,8 @@ export function apply(ctx: Context): void {
   }, AccountMenu)))
   ctx.remoteAccess.whenAccess('account/watch', () => ctx.slots.inject('shell.trailing', () => ctx.slots.register({
     name: 'shell.trailing',
+    id: 'notifications',
+    order: 10,
     locale: 'settings.account',
     inject: (): NotificationBellInjected => ({
       hooks: { notifications },

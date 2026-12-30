@@ -57,7 +57,12 @@ import {
   type NormalizeContext,
 } from '@deepseek-ai/dsh-session-snapshot'
 import type { EnterpriseConfig, Profile, ProfileContext } from '@deepseek-ai/dsh-app-boot'
-import type { EnterpriseAccountView, EnterpriseUserId } from '@deepseek-ai/dsh-identity-enterprise/types'
+import type {
+  EnterpriseAccountView,
+  EnterpriseNotificationId,
+  EnterpriseNotificationItem,
+  EnterpriseUserId,
+} from '@deepseek-ai/dsh-identity-enterprise/types'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type {
@@ -485,7 +490,41 @@ const scaffoldEnterpriseConfig = {
   models: [],
 } satisfies EnterpriseConfig
 
-function provideEnterpriseAccountFixture(ctx: Context): void {
+const LOOPBACK_HTTP_BASE_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/iu
+const NOTIFICATION_ID_RE = /^ntf_.+$/u
+const MAX_NOTIFICATION_EPOCH_MS = 8_640_000_000_000_000
+
+function parseStubNotificationItems(payload: unknown): EnterpriseNotificationItem[] {
+  if (typeof payload !== 'object' || payload === null || !('notifications' in payload)) return []
+  const raw = (payload as { notifications?: unknown }).notifications
+  if (!Array.isArray(raw)) return []
+  const items: EnterpriseNotificationItem[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) return []
+    const record = entry as Record<string, unknown>
+    if (
+      typeof record.id !== 'string' || !NOTIFICATION_ID_RE.test(record.id)
+      || typeof record.title !== 'string'
+      || typeof record.versionTag !== 'string'
+      || typeof record.content !== 'string'
+      || typeof record.publishedAt !== 'number' || !Number.isInteger(record.publishedAt)
+      || record.publishedAt < 0 || record.publishedAt > MAX_NOTIFICATION_EPOCH_MS
+      || typeof record.updatedAt !== 'number' || !Number.isInteger(record.updatedAt)
+      || record.updatedAt < 0 || record.updatedAt > MAX_NOTIFICATION_EPOCH_MS
+    ) return []
+    items.push({
+      id: brandString<EnterpriseNotificationId>(record.id),
+      title: record.title,
+      versionTag: record.versionTag,
+      content: record.content,
+      publishedAt: record.publishedAt,
+      updatedAt: record.updatedAt,
+    })
+  }
+  return items
+}
+
+function provideEnterpriseAccountFixture(ctx: Context, config: EnterpriseConfig): void {
   let view: EnterpriseAccountView = {
     status: 'signed-in',
     attempt: null,
@@ -531,6 +570,26 @@ function provideEnterpriseAccountFixture(ctx: Context): void {
       ? Promise.reject(new DOMException('Enterprise token request was aborted', 'AbortError'))
       : Promise.resolve('fixture-enterprise-access')),
     invalidateAccessToken: async (_token: string, _serverCode?: 'unauthorized' | 'token_expired' | 'account_disabled') => undefined,
+    listNotifications: async (signal?: AbortSignal): Promise<EnterpriseNotificationItem[]> => {
+      if (view.status !== 'signed-in' || !LOOPBACK_HTTP_BASE_RE.test(config.authBase)) return []
+      if (signal?.aborted) throw new DOMException('Enterprise notification request was aborted', 'AbortError')
+      try {
+        const response = await fetch(`${config.authBase.replace(/\/+$/u, '')}/notifications`, {
+          method: 'GET',
+          headers: {
+            accept: 'application/json',
+            'x-dsh-client-key': config.clientKey,
+            authorization: 'Bearer fixture-enterprise-access',
+          },
+          ...(signal === undefined ? {} : { signal }),
+        })
+        if (!response.ok) return []
+        return parseStubNotificationItems(await response.json().catch(() => undefined))
+      } catch {
+        if (signal?.aborted) throw new DOMException('Enterprise notification request was aborted', 'AbortError')
+        return []
+      }
+    },
   }
   ctx.provide('enterpriseIdentity', provider as Context['enterpriseIdentity'])
 }
@@ -810,8 +869,9 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   // the temp workspace so tool cwd, session cwd, and fixtures agree.
   const originalCwd = process.cwd()
   const ctx = new Context()
-  ctx.provide('enterpriseConfig', options.enterpriseConfig ?? scaffoldEnterpriseConfig)
-  if (options.enterpriseAuth !== 'signed-out') provideEnterpriseAccountFixture(ctx)
+  const enterpriseConfig = options.enterpriseConfig ?? scaffoldEnterpriseConfig
+  ctx.provide('enterpriseConfig', enterpriseConfig)
+  if (options.enterpriseAuth !== 'signed-out') provideEnterpriseAccountFixture(ctx, enterpriseConfig)
   if (options.openInAppEnvironment !== undefined) ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.openInAppEnvironment)
   const observedSessions = new Map<SessionId, Session>()
   const stopObservingSessions = ctx.on('session/created', (session) => {

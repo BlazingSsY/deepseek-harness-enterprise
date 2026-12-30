@@ -7,7 +7,8 @@
   flex: none;
   align-items: center;
   min-width: 0;
-  padding-inline-end: 52px;
+  padding-inline-start: max(0px, calc(88px - var(--dsh-frame-leading-clearance, 12px)));
+  padding-inline-end: 88px;
 }
 
 .bannerRow > :first-child {
@@ -20,8 +21,9 @@
   top: 50%;
   right: 12px;
   z-index: 1;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
   transform: translateY(-50%);
   -webkit-app-region: no-drag;
   pointer-events: none;
@@ -29,4 +31,13 @@
 
 .trailingSeat > * {
   pointer-events: auto;
+}
+
+/* Secondary order guard beside slot order: notifications stay left of the right-sidebar expand control. */
+.trailingSeat [data-notification-bell-root] {
+  order: 10;
+}
+
+.trailingSeat [data-sidebar-right-expand] {
+  order: 20;
 }

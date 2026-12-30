@@ -83,7 +83,7 @@ export function accountFixture() {
     getProfile,
     listNotifications,
     account: () => registrations.get('settings.launcher')?.inject?.() as AccountMenuInjected | undefined,
-    notifications: () => registrations.get('shell.trailing')?.inject?.() as NotificationBellInjected | undefined,
+    notifications: () => registrations.get('notifications')?.inject?.() as NotificationBellInjected | undefined,
     grant: () => {
       cleanup = controllers.flatMap((controller) => {
         const item = controller()

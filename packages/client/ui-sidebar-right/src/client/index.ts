@@ -38,12 +38,13 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from './contract/slots.ts'
 import { GuideBody, type GuideInjected } from './tabs/guide/GuideBody.tsx'
 import { GuideTitle } from './tabs/guide/GuideTitle.tsx'
-import { ExpandButton } from './shell/ExpandButton.tsx'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { ExpandButton, type ExpandButtonInjected, type ExpandButtonState } from './shell/ExpandButton.tsx'
 import { RightbarSeat, type SidebarRightInjected } from './shell/SidebarRight.tsx'
 import { closeWithPaneFocus, openWithPaneFocus } from './shell/close-focus.ts'
 import { RightbarRoot, type RightbarRootInjected } from './shell/RightbarRoot.tsx'
 import { SidebarSessionViews } from './session-views.ts'
-import { createSidebarRightController, type SidebarRightController } from './service.ts'
+import { createSidebarRightController, type SidebarRightController, type SidebarRightSurfaceStore } from './service.ts'
 import { SidebarRightTabRegistry } from './tab-registry.ts'
 import { createSidebarRightStore } from './stores.ts'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
@@ -56,7 +57,7 @@ import { defaultSeed } from './contract/seed.ts'
 export type { SidebarRightTarget } from './focus.ts'
 export type { RightbarSeatProps, SidebarRightInjected, SidebarRightPresentation } from './shell/SidebarRight.tsx'
 export type { GuideBodyProps, GuideInjected } from './tabs/guide/GuideBody.tsx'
-export type { ExpandButtonProps } from './shell/ExpandButton.tsx'
+export type { ExpandButtonInjected, ExpandButtonProps, ExpandButtonState } from './shell/ExpandButton.tsx'
 export type { SidebarRightState, SurfaceState } from './stores.ts'
 export type {
   ISidebarRight, SidebarRightOpenContentOptions, SidebarRightOpenResourceOptions, SidebarRightOpenTabOptions,
@@ -205,6 +206,21 @@ export function apply(ctx: ClientContext): void {
     // Each Session Context generation owns one Store. Background tab actions
     // use the latest adoption for that Session.
     const adoptions = new Map<SessionId, () => void>()
+    const stores = new Map<SessionId, SidebarRightSurfaceStore>()
+    const expandState = createSnapshotStore<ExpandButtonState>({ available: false, expanded: false })
+    const syncExpandState = (): void => {
+      const sessionId = controller.mounted.getSnapshot()
+      if (sessionId === undefined) {
+        const current = expandState.getSnapshot()
+        if (current.available || current.expanded) expandState.set({ available: false, expanded: false })
+        return
+      }
+      const expanded = stores.get(sessionId)?.getSnapshot().bySession[sessionId]?.layout.expanded ?? false
+      const current = expandState.getSnapshot()
+      if (!current.available || current.expanded !== expanded) expandState.set({ available: true, expanded })
+    }
+    const unsubscribeMounted = controller.mounted.subscribe(syncExpandState)
+    syncExpandState()
     const store: typeof handle = {
       ...handle,
       create: (scopeKey) => {
@@ -212,11 +228,27 @@ export function apply(ctx: ClientContext): void {
         if (scopeKey !== undefined) {
           const sessionId = scopeKey as SessionId
           adoptions.get(sessionId)?.()
-          adoptions.set(sessionId, adopt(sessionId, instance))
+          stores.set(sessionId, instance)
+          const releaseAdopt = adopt(sessionId, {
+            actions: instance.actions,
+            getSnapshot: () => instance.getSnapshot(),
+            subscribe: listener => instance.subscribe(() => {
+              listener()
+              syncExpandState()
+            }),
+          })
+          adoptions.set(sessionId, () => {
+            releaseAdopt()
+            if (stores.get(sessionId) === instance) stores.delete(sessionId)
+          })
+          syncExpandState()
         }
         return { ...instance, clearPersisted() {
           instance.clearPersisted()
-          if (scopeKey !== undefined) forget(scopeKey as SessionId)
+          if (scopeKey !== undefined) {
+            forget(scopeKey as SessionId)
+            syncExpandState()
+          }
         } }
       },
     }
@@ -265,15 +297,22 @@ export function apply(ctx: ClientContext): void {
         }),
       }, RightbarSeat)
     })
-    // The expand button shares the panel's store: it only needs to know whether
-    // the panel is expanded, and to ask for it to be. The header's corner seat
-    // is its own place, past the utilities, so showing and hiding it moves
-    // nothing else in the row.
-    const disposeExpand = ctx.slots.inject('conversation.session.header.corner', () => ctx.slots.register({
-      name: 'conversation.session.header.corner',
+    // The expand button shares the frame's top-right trailing row beside
+    // notifications (order 20 places it to the right of notifications at order 10)
+    // and mirrors the on-screen Session's adopted store state.
+    const disposeExpand = ctx.slots.inject('shell.trailing', () => ctx.slots.register({
+      name: 'shell.trailing',
+      id: 'sidebar-right-expand',
+      order: 20,
       locale: NS,
-      store,
-      inject: () => ({ hooks: { shortcuts: ctx.shortcuts.catalog } }),
+      inject: (): ExpandButtonInjected => ({
+        hooks: { shortcuts: ctx.shortcuts.catalog, expandState },
+        expand: () => {
+          const sessionId = controller.mounted.getSnapshot()
+          if (sessionId === undefined) return
+          stores.get(sessionId)?.actions.setExpanded(sessionId, true)
+        },
+      }),
     }, ExpandButton))
     // Stage two for the guide: it declares the chain child it hosts and reads
     // the registry's entry boxes, which an ordinary type has no reason to do.
@@ -314,9 +353,12 @@ export function apply(ctx: ClientContext): void {
       disposeGuide()
       disposeExpand()
       disposeSeat()
+      unsubscribeMounted()
       for (const dispose of disposeTypes.reverse()) dispose()
       for (const release of adoptions.values()) release()
       adoptions.clear()
+      stores.clear()
+      expandState.set({ available: false, expanded: false })
     }
   }, 'ui-sidebar-right: seats and shipped tab type')
 }

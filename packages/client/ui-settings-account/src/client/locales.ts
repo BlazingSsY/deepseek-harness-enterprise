@@ -89,6 +89,7 @@ export const en = {
   notificationsEmptyDescription: 'Product updates and announcements will appear here.',
   notificationsError: 'Could not load notifications',
   notificationsRetry: 'Retry',
+  notificationsReadMore: 'Read full notice',
 } as const
 /** Account locale keys. */
 export type AccountKey = keyof typeof en
@@ -180,6 +181,7 @@ export const zh: Record<AccountKey, string> = {
   notificationsEmptyDescription: '已发布的更新与公告会显示在这里',
   notificationsError: '通知加载失败',
   notificationsRetry: '重试',
+  notificationsReadMore: '查看全文',
 }
 
 /** Japanese copy, checked against the English keys. */
@@ -295,6 +297,7 @@ export const ja = {
   notificationsEmptyDescription: '公開された更新やお知らせがここに表示されます。',
   notificationsError: 'お知らせを読み込めませんでした',
   notificationsRetry: '再試行',
+  notificationsReadMore: '全文を見る',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -385,6 +388,7 @@ export const es = {
   notificationsEmptyDescription: 'Las actualizaciones y avisos publicados aparecerán aquí.',
   notificationsError: 'No se pudieron cargar las notificaciones',
   notificationsRetry: 'Reintentar',
+  notificationsReadMore: 'Ver aviso completo',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -475,6 +479,7 @@ export const fr = {
   notificationsEmptyDescription: 'Les mises à jour et annonces publiées apparaîtront ici.',
   notificationsError: 'Impossible de charger les notifications',
   notificationsRetry: 'Réessayer',
+  notificationsReadMore: 'Lire l’avis complet',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -565,6 +570,7 @@ export const de = {
   notificationsEmptyDescription: 'Veröffentlichte Updates und Ankündigungen erscheinen hier.',
   notificationsError: 'Benachrichtigungen konnten nicht geladen werden',
   notificationsRetry: 'Erneut versuchen',
+  notificationsReadMore: 'Vollständige Mitteilung lesen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -655,6 +661,7 @@ export const ru = {
   notificationsEmptyDescription: 'Здесь будут отображаться опубликованные обновления и объявления.',
   notificationsError: 'Не удалось загрузить уведомления',
   notificationsRetry: 'Повторить',
+  notificationsReadMore: 'Читать полностью',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -745,4 +752,5 @@ export const pt = {
   notificationsEmptyDescription: 'Atualizações e avisos publicados aparecerão aqui.',
   notificationsError: 'Não foi possível carregar as notificações',
   notificationsRetry: 'Tentar novamente',
+  notificationsReadMore: 'Ler aviso completo',
 } satisfies Record<keyof typeof en, string>

@@ -8,13 +8,14 @@ import {
   IconCloseOutlineRegular,
   IconRefreshOutlineRegular,
   MenuSurface,
+  Modal,
   Tag,
   Tooltip,
   useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { EnterpriseNotificationId } from '@deepseek-ai/dsh-identity-enterprise/types'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { NotificationSnapshot } from './notifications.ts'
+import type { NotificationSnapshot, NotificationViewItem } from './notifications.ts'
 import css from './NotificationBell.module.css'
 
 /** Hidden measure frame used while the portaled panel resolves its anchor position. */
@@ -103,8 +104,14 @@ export function NotificationBell({
 }: NotificationBellProps) {
   const snapshot = useNotifications(value => value)
   const [open, setOpen] = useState(false)
+  const [activeNotification, setActiveNotification] = useState<NotificationViewItem | null>(null)
   const rootRef = useRef<HTMLSpanElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const detailItem = snapshot.status === 'signed-out' || activeNotification === null
+    ? null
+    : (snapshot.items.find(entry => entry.id === activeNotification.id) ?? activeNotification)
+  const prevDetailOpen = useRef(false)
   const position = useAnchoredPosition({
     open,
     anchorRef: rootRef,
@@ -117,6 +124,12 @@ export function NotificationBell({
   useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef)
 
   useEffect(() => {
+    if (snapshot.status !== 'signed-out') return
+    setOpen(false)
+    setActiveNotification(null)
+  }, [snapshot.status])
+
+  useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') setOpen(false)
@@ -125,7 +138,22 @@ export function NotificationBell({
     return () => { document.removeEventListener('keydown', onKeyDown) }
   }, [open])
 
+  useLayoutEffect(() => {
+    const isDetailOpen = detailItem !== null
+    if (prevDetailOpen.current && !isDetailOpen) {
+      const trigger = triggerRef.current
+      if (trigger !== null && trigger.isConnected) trigger.focus()
+    }
+    prevDetailOpen.current = isDetailOpen
+  }, [detailItem])
+
   const handleClose = useCallback((): void => { setOpen(false) }, [])
+  const openNotificationDetail = useCallback((item: NotificationViewItem): void => {
+    markNotificationRead(item.id)
+    setActiveNotification(item)
+    setOpen(false)
+  }, [markNotificationRead])
+  const closeNotificationDetail = useCallback((): void => { setActiveNotification(null) }, [])
 
   if (snapshot.status === 'signed-out') return null
 
@@ -136,12 +164,66 @@ export function NotificationBell({
   }
   const showList = snapshot.items.length > 0
   const badge = snapshot.unreadCount > 99 ? '99+' : String(snapshot.unreadCount)
+  const renderBodyContent = () => {
+    if (showList) {
+      return (
+        <div className={css.list}>
+          {snapshot.items.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              className={css.card}
+              data-notification-card=""
+              data-unread={!item.read}
+              onClick={() => { openNotificationDetail(item) }}
+            >
+              <span className={css.cardMeta}>
+                {!item.read && <span className={css.unreadDot} aria-hidden="true" />}
+                <span className={css.cardTitle}>{item.title}</span>
+                {item.versionTag !== '' && <Tag tone="info" className={css.versionTag}>{item.versionTag}</Tag>}
+              </span>
+              <time className={css.time} dateTime={new Date(item.publishedAt).toISOString()}>
+                {formatNotificationTime(item.publishedAt)}
+              </time>
+              <span className={css.content} data-notification-summary="">{item.content}</span>
+              <span className={css.cardFooter}>
+                <span className={css.readMore}>
+                  {t('notificationsReadMore')}
+                  <span aria-hidden="true"> ›</span>
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )
+    }
+    if (snapshot.status === 'error') {
+      return (
+        <div className={css.state} role="alert">
+          <p className={css.stateTitle}>{t('notificationsError')}</p>
+          <Button size="sm" variant="outline" onClick={refreshNotifications}>{t('notificationsRetry')}</Button>
+        </div>
+      )
+    }
+    if (snapshot.status === 'loading') {
+      return <div className={css.state} role="status">{t('loading')}</div>
+    }
+    return (
+      <div className={css.state}>
+        <IconBellOutlineRegular size={22} className={css.emptyIcon} />
+        <p className={css.stateTitle}>{t('notificationsEmptyTitle')}</p>
+        <p className={css.stateDescription}>{t('notificationsEmptyDescription')}</p>
+      </div>
+    )
+  }
 
-  return <span ref={rootRef} className={css.root}>
-    <Tooltip label={t('notifications')} side="bottom" align="end" portal disabled={open}>
+  return <span ref={rootRef} className={css.root} data-notification-bell-root="">
+    <Tooltip label={t('notifications')} side="bottom" align="end" portal disabled={open || detailItem !== null}>
       <button
+        ref={triggerRef}
         type="button"
         className={css.trigger}
+        data-notification-bell=""
         aria-label={t('notifications')}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -197,49 +279,64 @@ export function NotificationBell({
           </div>
         </div>
         <div className={css.body}>
-          {showList
-            ? (
-              <div className={css.list}>
-                {snapshot.items.map(item => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={css.card}
-                    data-unread={!item.read}
-                    onClick={() => { markNotificationRead(item.id) }}
-                  >
-                    <span className={css.cardMeta}>
-                      {!item.read && <span className={css.unreadDot} aria-hidden="true" />}
-                      <span className={css.cardTitle}>{item.title}</span>
-                      {item.versionTag !== '' && <Tag tone="info" className={css.versionTag}>{item.versionTag}</Tag>}
-                    </span>
-                    <time className={css.time} dateTime={new Date(item.publishedAt).toISOString()}>
-                      {formatNotificationTime(item.publishedAt)}
-                    </time>
-                    <span className={css.content}>{item.content}</span>
-                  </button>
-                ))}
-              </div>
-            )
-            : snapshot.status === 'error'
-              ? (
-                <div className={css.state} role="alert">
-                  <p className={css.stateTitle}>{t('notificationsError')}</p>
-                  <Button size="sm" variant="outline" onClick={refreshNotifications}>{t('notificationsRetry')}</Button>
-                </div>
-              )
-              : snapshot.status === 'loading'
-                ? <div className={css.state} role="status">{t('loading')}</div>
-                : (
-                  <div className={css.state}>
-                    <IconBellOutlineRegular size={22} className={css.emptyIcon} />
-                    <p className={css.stateTitle}>{t('notificationsEmptyTitle')}</p>
-                    <p className={css.stateDescription}>{t('notificationsEmptyDescription')}</p>
-                  </div>
-                )}
+          {renderBodyContent()}
         </div>
       </MenuSurface>,
       document.body,
     )}
+    <Modal
+      open={detailItem !== null}
+      onClose={closeNotificationDetail}
+      title={detailItem?.title ?? t('notificationsTitle')}
+      headless
+      rootClassName={css.detailModalRoot}
+      className={css.detailModalCard}
+    >
+      {detailItem !== null && (
+        <>
+          <div className={css.detailHeader}>
+            <div className={css.detailHeading}>
+              <span className={css.detailAccent} aria-hidden="true" />
+              <div className={css.detailTitleGroup}>
+                <h2 className={css.detailTitle}>{detailItem.title}</h2>
+                <div className={css.detailMeta}>
+                  {detailItem.versionTag !== '' && (
+                    <Tag tone="info" className={css.versionTag}>{detailItem.versionTag}</Tag>
+                  )}
+                  <time className={css.detailTime} dateTime={new Date(detailItem.publishedAt).toISOString()}>
+                    {formatNotificationTime(detailItem.publishedAt)}
+                  </time>
+                </div>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={css.detailCloseIcon}
+              data-notification-detail-close-icon=""
+              aria-label={t('close')}
+              icon={<IconCloseOutlineRegular size={14} />}
+              onClick={closeNotificationDetail}
+            />
+          </div>
+          <div className={css.detailBody} data-notification-detail-body="">
+            <div className={css.detailContent} data-notification-detail-content="">
+              {detailItem.content}
+            </div>
+          </div>
+          <div className={css.detailFooter}>
+            <Button
+              size="sm"
+              variant="primary"
+              className={css.detailCloseButton}
+              data-notification-detail-close=""
+              onClick={closeNotificationDetail}
+            >
+              {t('close')}
+            </Button>
+          </div>
+        </>
+      )}
+    </Modal>
   </span>
 }
