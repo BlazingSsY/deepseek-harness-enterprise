@@ -177,16 +177,16 @@ export function NotificationBell({
               data-unread={!item.read}
               onClick={() => { openNotificationDetail(item) }}
             >
-              <span className={css.cardMeta}>
+              <span className={css.cardTop}>
                 {!item.read && <span className={css.unreadDot} aria-hidden="true" />}
                 <span className={css.cardTitle}>{item.title}</span>
                 {item.versionTag !== '' && <Tag tone="info" className={css.versionTag}>{item.versionTag}</Tag>}
               </span>
-              <time className={css.time} dateTime={new Date(item.publishedAt).toISOString()}>
-                {formatNotificationTime(item.publishedAt)}
-              </time>
               <span className={css.content} data-notification-summary="">{item.content}</span>
               <span className={css.cardFooter}>
+                <time className={css.time} dateTime={new Date(item.publishedAt).toISOString()}>
+                  {formatNotificationTime(item.publishedAt)}
+                </time>
                 <span className={css.readMore}>
                   {t('notificationsReadMore')}
                   <span aria-hidden="true"> ›</span>
@@ -239,6 +239,7 @@ export function NotificationBell({
         className={css.panel}
         style={position ?? MEASURE_STYLE}
         role="dialog"
+        data-notification-panel="true"
         aria-label={t('notificationsTitle')}
       >
         <div className={css.header}>
@@ -278,7 +279,7 @@ export function NotificationBell({
             </Tooltip>
           </div>
         </div>
-        <div className={css.body}>
+        <div className={css.body} data-notification-dropdown-body="true">
           {renderBodyContent()}
         </div>
       </MenuSurface>,
@@ -291,6 +292,7 @@ export function NotificationBell({
       headless
       rootClassName={css.detailModalRoot}
       className={css.detailModalCard}
+      dialogAttributes={{ 'data-notification-detail-modal': 'true' }}
     >
       {detailItem !== null && (
         <>

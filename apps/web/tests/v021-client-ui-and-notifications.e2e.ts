@@ -16,6 +16,8 @@ const SEED_SESSION_TITLE = '已有对话验证会话'
 const SEED_TIME = 1_785_000_000_000
 const LONG_NOTICE_TITLE = '机载 Harness 企业版 V0.2.1 安全合规与交互体验升级公告'
 const LONG_NOTICE_VERSION = 'V0.2.1'
+const SHORT_NOTICE_TITLE = '内网服务健康巡检简报'
+const SIXTH_NOTICE_TITLE = '第6条：季度机载安全基线核查预告'
 const XSS_PROBE = '<img src=x onerror=alert(1)>'
 const LONG_NOTICE_TAIL_MARKER = '【全文结束标识：V0.2.1-END】'
 
@@ -43,12 +45,44 @@ const NOTIFICATIONS = [
     updatedAt: 1_785_000_000_000,
   },
   {
-    id: 'ntf_v021_maintenance',
-    title: '内网模型网关例行巡检通知',
+    id: 'ntf_v021_short_health',
+    title: SHORT_NOTICE_TITLE,
     versionTag: '运维通知',
-    content: '本周六凌晨 02:00 至 03:00 将进行内网推理节点例行健康巡检，期间模型列表自动刷新功能可正常重试。',
+    content: '系统已完成例行健康巡检，全部服务运行正常。',
+    publishedAt: 1_784_950_000_000,
+    updatedAt: 1_784_950_000_000,
+  },
+  {
+    id: 'ntf_v021_model_quota',
+    title: '内网推理网关并发配额优化说明',
+    versionTag: '平台更新',
+    content: '本周起内网推理节点已完成动态队列扩容，长上下文会话响应延迟平均降低约 22%，高峰期无需手动切换线路。',
     publishedAt: 1_784_900_000_000,
     updatedAt: 1_784_900_000_000,
+  },
+  {
+    id: 'ntf_v021_workspace_sync',
+    title: '多工作区目录隔离与会话备份提醒',
+    versionTag: '使用指引',
+    content: '建议按研发项目分别绑定独立工作区目录，切换项目前确认未保存补丁已归档，避免跨目录上下文混淆。',
+    publishedAt: 1_784_850_000_000,
+    updatedAt: 1_784_850_000_000,
+  },
+  {
+    id: 'ntf_v021_win7_compat',
+    title: 'Windows 7 终端浏览器兼容基线通告',
+    versionTag: '兼容通告',
+    content: '企业版客户端界面持续遵循 Chromium 108 兼容标准，已覆盖全部核心控件、侧边栏与公告阅读卡片。',
+    publishedAt: 1_784_800_000_000,
+    updatedAt: 1_784_800_000_000,
+  },
+  {
+    id: 'ntf_v021_sixth_baseline',
+    title: SIXTH_NOTICE_TITLE,
+    versionTag: '安全通知',
+    content: '下月将开展季度机载安全基线例行核查，请各项目组提前确认客户端版本已升级至 V0.2.1 及以上。',
+    publishedAt: 1_784_750_000_000,
+    updatedAt: 1_784_750_000_000,
   },
 ] as const
 
@@ -462,19 +496,40 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     expect(consoleErrors).toEqual([])
   })
 
-  it('4. truncates notification summaries in the dropdown and opens a centered safe full-text modal on click', async () => {
+  it('4. locks notification dropdown (340px), card (98px), and centered modal (420px) with dual-layer wheel scroll', async () => {
+    const readScroll = (container: Locator) => container.evaluate(el => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollTop: el.scrollTop,
+      overflowY: getComputedStyle(el).overflowY,
+    }))
+
     await setColorScheme(page, 'light')
     const bell = page.locator('[data-notification-bell]').first()
     await bell.waitFor({ state: 'visible', timeout: 15_000 })
     await bell.click()
 
-    const dropdown = page.getByRole('dialog', { name: '通知公告' })
+    const dropdown = page.locator('[data-notification-panel="true"]').first()
     await dropdown.waitFor({ state: 'visible', timeout: 10_000 })
+    await waitForAnimationsSettled(dropdown)
 
-    const firstCard = dropdown.locator('[data-notification-card]').first()
+    // Assertion A: fixed 340px dropdown panel + uniform 98px summary cards + real dropdown wheel scroll.
+    const dropdownBox = await requireBox(dropdown, 'notification dropdown panel')
+    expect(dropdownBox.height).toBeGreaterThanOrEqual(338)
+    expect(dropdownBox.height).toBeLessThanOrEqual(342)
+
+    const cards = dropdown.locator('[data-notification-card]')
+    const firstCard = cards.nth(0)
+    const secondCard = cards.nth(1)
     await firstCard.waitFor({ state: 'visible', timeout: 10_000 })
-    const cardBox = await requireBox(firstCard, 'notification summary card')
-    expect(cardBox.height).toBeLessThanOrEqual(200)
+    await secondCard.waitFor({ state: 'visible', timeout: 10_000 })
+    const firstCardBox = await requireBox(firstCard, 'first notification summary card')
+    const secondCardBox = await requireBox(secondCard, 'second notification summary card')
+    expect(firstCardBox.height).toBeGreaterThanOrEqual(96)
+    expect(firstCardBox.height).toBeLessThanOrEqual(104)
+    expect(secondCardBox.height).toBeGreaterThanOrEqual(96)
+    expect(secondCardBox.height).toBeLessThanOrEqual(104)
+    expect(Math.abs(firstCardBox.height - secondCardBox.height)).toBeLessThanOrEqual(1)
 
     const summaryOverflow = await firstCard.locator('[data-notification-summary]').evaluate(el => ({
       scrollHeight: el.scrollHeight,
@@ -482,28 +537,102 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     }))
     expect(summaryOverflow.scrollHeight).toBeGreaterThan(summaryOverflow.clientHeight)
 
-    await waitForAnimationsSettled(dropdown)
     await page.screenshot({ path: join(SCREEN_DIR, '07-notifications-dropdown-summary-light.png') })
+
+    const dropdownBody = dropdown.locator('[data-notification-dropdown-body="true"]').first()
+    const dropdownInitial = await readScroll(dropdownBody)
+    expect(['auto', 'scroll']).toContain(dropdownInitial.overflowY)
+    expect(dropdownInitial.scrollHeight).toBeGreaterThan(dropdownInitial.clientHeight)
+    expect(dropdownInitial.scrollTop).toBe(0)
+
+    const dropdownBodyBox = await requireBox(dropdownBody, 'notification dropdown body')
+    await page.mouse.move(
+      dropdownBodyBox.x + dropdownBodyBox.width / 2,
+      dropdownBodyBox.y + dropdownBodyBox.height / 2,
+    )
+
+    let ddAfterFirstDown = 0
+    let ddDownSteps = 0
+    let ddCurrent = dropdownInitial
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.wheel(0, 260)
+      await page.waitForTimeout(80)
+      ddCurrent = await readScroll(dropdownBody)
+      ddDownSteps = step
+      if (step === 1) ddAfterFirstDown = ddCurrent.scrollTop
+      if (ddCurrent.scrollTop + ddCurrent.clientHeight >= ddCurrent.scrollHeight - 2) break
+    }
+
+    const ddBottomScrollTop = ddCurrent.scrollTop
+    const ddMaxScrollTop = ddCurrent.scrollHeight - ddCurrent.clientHeight
+    const ddReachedBottom = ddBottomScrollTop + ddCurrent.clientHeight >= ddCurrent.scrollHeight - 2
+    expect(ddAfterFirstDown).toBeGreaterThan(0)
+    expect(ddBottomScrollTop).toBeGreaterThan(0)
+    expect(ddReachedBottom).toBe(true)
+
+    const sixthCard = dropdown.locator('[data-notification-card]').filter({ hasText: SIXTH_NOTICE_TITLE }).first()
+    await sixthCard.waitFor({ state: 'visible', timeout: 10_000 })
+    const sixthBox = await requireBox(sixthCard, 'sixth notification card')
+    expect(sixthBox.y).toBeGreaterThanOrEqual(dropdownBodyBox.y - 2)
+    expect(sixthBox.y + sixthBox.height).toBeLessThanOrEqual(dropdownBodyBox.y + dropdownBodyBox.height + 2)
+
+    await page.screenshot({ path: join(SCREEN_DIR, '07b-notifications-dropdown-scrolled-bottom-light.png') })
+
+    let ddAfterFirstUp = ddBottomScrollTop
+    let ddUpSteps = 0
+    for (let step = 1; step <= 12; step++) {
+      await page.mouse.wheel(0, -260)
+      await page.waitForTimeout(80)
+      ddCurrent = await readScroll(dropdownBody)
+      ddUpSteps = step
+      if (step === 1) ddAfterFirstUp = ddCurrent.scrollTop
+      if (ddCurrent.scrollTop <= 0) break
+    }
+
+    const ddTopScrollTop = ddCurrent.scrollTop
+    expect(ddAfterFirstUp).toBeLessThan(ddBottomScrollTop)
+    expect(ddTopScrollTop).toBe(0)
+
+    console.log('[NOTIFICATION_DROPDOWN_METRICS]', JSON.stringify({
+      panelHeight: dropdownBox.height,
+      firstCardHeight: firstCardBox.height,
+      secondCardHeight: secondCardBox.height,
+      scrollHeight: dropdownInitial.scrollHeight,
+      clientHeight: dropdownInitial.clientHeight,
+      overflowY: dropdownInitial.overflowY,
+      initialScrollTop: dropdownInitial.scrollTop,
+      afterFirstWheelDown: ddAfterFirstDown,
+      bottomScrollTop: ddBottomScrollTop,
+      maxScrollTop: ddMaxScrollTop,
+      reachedBottom: ddReachedBottom,
+      afterFirstWheelUp: ddAfterFirstUp,
+      topScrollTop: ddTopScrollTop,
+      wheelDownSteps: ddDownSteps,
+      wheelUpSteps: ddUpSteps,
+    }))
+
     await setColorScheme(page, 'dark')
     await waitForAnimationsSettled(dropdown)
     await page.screenshot({ path: join(SCREEN_DIR, '08-notifications-dropdown-summary-dark.png') })
     await setColorScheme(page, 'light')
 
-    // Click the long notification card: dropdown closes and centered modal opens.
+    // Assertion B: fixed 420px centered modal for long notification + real body wheel scroll + equal height for short.
     await firstCard.click()
-    await expect.poll(() => page.getByRole('dialog', { name: '通知公告' }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-notification-panel="true"]').count(), { timeout: 10_000 }).toBe(0)
 
-    const modal = page.getByRole('dialog', { name: LONG_NOTICE_TITLE })
+    const modal = page.locator('[data-notification-detail-modal="true"]').first()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await waitForAnimationsSettled(modal.locator('..'))
     expect(await modal.getAttribute('aria-modal')).toBe('true')
 
-    const modalBox = await requireBox(modal, 'centered notification modal')
+    const modalBox = await requireBox(modal, 'centered long notification modal')
+    const longModalHeight = modalBox.height
     const modalCenterX = modalBox.x + modalBox.width / 2
     const modalCenterY = modalBox.y + modalBox.height / 2
+    expect(longModalHeight).toBeGreaterThanOrEqual(418)
+    expect(longModalHeight).toBeLessThanOrEqual(422)
     expect(Math.abs(modalCenterX - VIEWPORT.width / 2)).toBeLessThanOrEqual(40)
     expect(Math.abs(modalCenterY - VIEWPORT.height / 2)).toBeLessThanOrEqual(40)
-    expect(modalBox.height).toBeLessThanOrEqual(VIEWPORT.height)
 
     const modalText = await modal.innerText()
     expect(modalText).toContain(LONG_NOTICE_TITLE)
@@ -519,14 +648,7 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
 
     // Verify real mouse wheel scrolling down to the bottom and back to the top inside the modal body.
     const detailBody = modal.locator('[data-notification-detail-body]').first()
-    const readScroll = () => detailBody.evaluate(el => ({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      scrollTop: el.scrollTop,
-      overflowY: getComputedStyle(el).overflowY,
-    }))
-
-    const initialMetrics = await readScroll()
+    const initialMetrics = await readScroll(detailBody)
     expect(['auto', 'scroll']).toContain(initialMetrics.overflowY)
     expect(initialMetrics.scrollHeight).toBeGreaterThan(initialMetrics.clientHeight)
     expect(initialMetrics.scrollTop).toBe(0)
@@ -537,10 +659,10 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     let afterFirstWheelDown = 0
     let wheelDownSteps = 0
     let currentMetrics = initialMetrics
-    for (let step = 1; step <= 12; step++) {
-      await page.mouse.wheel(0, 320)
+    for (let step = 1; step <= 16; step++) {
+      await page.mouse.wheel(0, 280)
       await page.waitForTimeout(80)
-      currentMetrics = await readScroll()
+      currentMetrics = await readScroll(detailBody)
       wheelDownSteps = step
       if (step === 1) afterFirstWheelDown = currentMetrics.scrollTop
       if (currentMetrics.scrollTop + currentMetrics.clientHeight >= currentMetrics.scrollHeight - 2) break
@@ -553,14 +675,30 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     expect(bottomScrollTop).toBeGreaterThan(0)
     expect(reachedBottom).toBe(true)
 
+    const tailInViewport = await detailBody.evaluate((el, marker) => {
+      const content = el.querySelector('[data-notification-detail-content]')
+      const textNode = content?.firstChild
+      if (!textNode || textNode.nodeType !== Node.TEXT_NODE) return false
+      const text = textNode.textContent ?? ''
+      const idx = text.indexOf(marker)
+      if (idx < 0) return false
+      const range = document.createRange()
+      range.setStart(textNode, idx)
+      range.setEnd(textNode, idx + marker.length)
+      const markerRect = range.getBoundingClientRect()
+      const bodyRect = el.getBoundingClientRect()
+      return markerRect.height > 0 && markerRect.top >= bodyRect.top - 2 && markerRect.bottom <= bodyRect.bottom + 2
+    }, LONG_NOTICE_TAIL_MARKER)
+    expect(tailInViewport).toBe(true)
+
     await page.screenshot({ path: join(SCREEN_DIR, '11-notification-modal-scrolled-bottom.png') })
 
     let afterFirstWheelUp = bottomScrollTop
     let wheelUpSteps = 0
-    for (let step = 1; step <= 12; step++) {
-      await page.mouse.wheel(0, -320)
+    for (let step = 1; step <= 16; step++) {
+      await page.mouse.wheel(0, -280)
       await page.waitForTimeout(80)
-      currentMetrics = await readScroll()
+      currentMetrics = await readScroll(detailBody)
       wheelUpSteps = step
       if (step === 1) afterFirstWheelUp = currentMetrics.scrollTop
       if (currentMetrics.scrollTop <= 0) break
@@ -570,7 +708,8 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     expect(afterFirstWheelUp).toBeLessThan(bottomScrollTop)
     expect(topScrollTop).toBe(0)
 
-    console.log('[NOTIFICATION_SCROLL_METRICS]', JSON.stringify({
+    console.log('[NOTIFICATION_MODAL_LONG_METRICS]', JSON.stringify({
+      modalHeight: longModalHeight,
       scrollHeight: initialMetrics.scrollHeight,
       clientHeight: initialMetrics.clientHeight,
       overflowY: initialMetrics.overflowY,
@@ -579,6 +718,7 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
       bottomScrollTop,
       maxScrollTop,
       reachedBottom,
+      tailInViewport,
       afterFirstWheelUp,
       topScrollTop,
       wheelDownSteps,
@@ -592,28 +732,61 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
 
     // Close via footer primary Close button.
     await modal.locator('[data-notification-detail-close]').click()
-    await expect.poll(() => page.getByRole('dialog', { name: LONG_NOTICE_TITLE }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
 
     // Reopen and close via header close icon button.
     await bell.click()
-    await page.getByRole('dialog', { name: '通知公告' }).locator('[data-notification-card]').first().click()
+    await page.locator('[data-notification-panel="true"] [data-notification-card]').first().click()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await modal.locator('[data-notification-detail-close-icon]').click()
-    await expect.poll(() => page.getByRole('dialog', { name: LONG_NOTICE_TITLE }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
 
     // Reopen and close via Escape key.
     await bell.click()
-    await page.getByRole('dialog', { name: '通知公告' }).locator('[data-notification-card]').first().click()
+    await page.locator('[data-notification-panel="true"] [data-notification-card]').first().click()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await page.keyboard.press('Escape')
-    await expect.poll(() => page.getByRole('dialog', { name: LONG_NOTICE_TITLE }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
 
     // Reopen and close via clicking outside on the modal mask.
     await bell.click()
-    await page.getByRole('dialog', { name: '通知公告' }).locator('[data-notification-card]').first().click()
+    await page.locator('[data-notification-panel="true"] [data-notification-card]').first().click()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await page.mouse.click(24, 24)
-    await expect.poll(() => page.getByRole('dialog', { name: LONG_NOTICE_TITLE }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
+
+    // Open the second (short single-sentence) notification and verify identical fixed 420px modal height.
+    await bell.click()
+    await dropdown.waitFor({ state: 'visible', timeout: 10_000 })
+    const shortCard = dropdown.locator('[data-notification-card]').filter({ hasText: SHORT_NOTICE_TITLE }).first()
+    await shortCard.waitFor({ state: 'visible', timeout: 10_000 })
+    await shortCard.click()
+    await expect.poll(() => page.locator('[data-notification-panel="true"]').count(), { timeout: 10_000 }).toBe(0)
+
+    await modal.waitFor({ state: 'visible', timeout: 10_000 })
+    await waitForAnimationsSettled(modal.locator('..'))
+    const shortModalBox = await requireBox(modal, 'centered short notification modal')
+    const shortCenterX = shortModalBox.x + shortModalBox.width / 2
+    const shortCenterY = shortModalBox.y + shortModalBox.height / 2
+    expect(shortModalBox.height).toBeGreaterThanOrEqual(418)
+    expect(shortModalBox.height).toBeLessThanOrEqual(422)
+    expect(Math.abs(shortModalBox.height - longModalHeight)).toBeLessThanOrEqual(1)
+    expect(Math.abs(shortCenterX - VIEWPORT.width / 2)).toBeLessThanOrEqual(40)
+    expect(Math.abs(shortCenterY - VIEWPORT.height / 2)).toBeLessThanOrEqual(40)
+    const shortDetailScroll = await readScroll(modal.locator('[data-notification-detail-body]').first())
+
+    await page.screenshot({ path: join(SCREEN_DIR, '12-notification-modal-short-light.png') })
+    console.log('[NOTIFICATION_MODAL_SHORT_METRICS]', JSON.stringify({
+      modalHeight: shortModalBox.height,
+      longModalHeight,
+      heightDelta: Math.abs(shortModalBox.height - longModalHeight),
+      scrollHeight: shortDetailScroll.scrollHeight,
+      clientHeight: shortDetailScroll.clientHeight,
+      overflowY: shortDetailScroll.overflowY,
+    }))
+
+    await modal.locator('[data-notification-detail-close]').click()
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
 
     expect(tripwire.pageErrors).toEqual([])
     expect(consoleErrors).toEqual([])

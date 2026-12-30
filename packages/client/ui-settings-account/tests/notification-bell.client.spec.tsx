@@ -99,6 +99,9 @@ it('renders summary cards, opens a centered full-text modal on click for both un
   expect(screen.queryByText('99+')).toBeNull()
 
   fireEvent.click(bell)
+  const dropdownPanel = screen.getByRole('dialog', { name: en.notificationsTitle })
+  expect(dropdownPanel.getAttribute('data-notification-panel')).toBe('true')
+  expect(dropdownPanel.querySelector('[data-notification-dropdown-body="true"]')).not.toBeNull()
   expect(screen.getByText(t('notificationsUnread', { count: 1 }))).toBeDefined()
   expect(screen.getByText('V0.1.1')).toBeDefined()
   expect(screen.getAllByText(en.notificationsReadMore)).toHaveLength(2)
@@ -120,6 +123,7 @@ it('renders summary cards, opens a centered full-text modal on click for both un
   expect(bell.getAttribute('aria-expanded')).toBe('false')
   const detailDialog = screen.getByRole('dialog', { name: 'Release ntf_a' })
   expect(detailDialog.getAttribute('aria-modal')).toBe('true')
+  expect(detailDialog.getAttribute('data-notification-detail-modal')).toBe('true')
   const detailContent = detailDialog.querySelector('[data-notification-detail-content]')
   expect(detailContent?.textContent).toBe('<script>alert(1)</script>\n<img src=x onerror=alert(1)>\nFinal paragraph')
   expect(detailDialog.querySelector('script')).toBeNull()

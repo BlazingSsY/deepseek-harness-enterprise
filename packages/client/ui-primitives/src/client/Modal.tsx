@@ -17,6 +17,7 @@ interface ModalBaseProps {
   rootClassName?: string | undefined
   className?: string | undefined
   contentClassName?: string | undefined
+  dialogAttributes?: Readonly<Record<`data-${string}`, string>> | undefined
   shortcutModal?: string
   onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>
   backdropBlur?: boolean
@@ -41,6 +42,7 @@ type ModalProps = ModalBaseProps & (
  * @param props.footer - action row (Cancel / Create).
  * @param props.rootClassName - optional class on the full-viewport modal backdrop layer (for z-index overrides).
  * @param props.contentClassName - optional class for a scrollable content region.
+ * @param props.dialogAttributes - optional `data-*` attributes attached directly to the dialog card.
  * @param props.backdropBlur - disable when the caller already blurs the page; defaults to true.
  * @param props.shortcutModal - command scope allowed by shortcut owners; unnamed
  * dialogs block application commands unless their owner allows the "other" scope.
@@ -51,7 +53,7 @@ type ModalProps = ModalBaseProps & (
  */
 export function Modal({
   open, onClose, title, closeLabel, description, children, footer, rootClassName, className, contentClassName,
-  onKeyDownCapture, headless = false, backdropBlur = true, shortcutModal, tone,
+  dialogAttributes, onKeyDownCapture, headless = false, backdropBlur = true, shortcutModal, tone,
 }: ModalProps) {
   const dialog = useRef<HTMLDivElement>(null)
   useModalLayer(dialog, open, onClose)
@@ -65,6 +67,7 @@ export function Modal({
         ref={dialog}
         tabIndex={-1}
         data-shortcut-modal={shortcutModal}
+        {...dialogAttributes}
         className={clsx(css.dialog, !headless && tone === 'warning' && css.warning, className)}
         role="dialog"
         aria-modal="true"
