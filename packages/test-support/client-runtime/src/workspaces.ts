@@ -1,7 +1,7 @@
 /** Test-owned workspaces face: the renderer standard-kit observable plus recorded actions. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {
-  IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  ArchivedSessionView, IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -152,6 +152,18 @@ export class TestWorkspaces implements IWorkspaces {
     await this.update((draft) => {
       draft.archivedSessionIds = [...draft.archivedSessionIds, sessionId]
     })
+  }
+
+  /**
+   * List archived sessions (recorded). Defaults to an empty array; stub for
+   * tests that exercise archived-session rows or load failures.
+   * @returns archived session views.
+   */
+  async listArchivedSessions(): Promise<readonly ArchivedSessionView[]> {
+    this.calls.push({ method: 'listArchivedSessions', args: [] })
+    const stub = this.stubs.get('listArchivedSessions')
+    if (stub !== undefined) return await (stub() as Promise<readonly ArchivedSessionView[]>)
+    return []
   }
 
   /**

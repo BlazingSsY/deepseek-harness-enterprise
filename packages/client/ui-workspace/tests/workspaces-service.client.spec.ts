@@ -197,6 +197,7 @@ class FakeWorkspaces implements IWorkspaces {
   }
 
   readonly archiveAllSessions = vi.fn<IWorkspaces['archiveAllSessions']>(async () => [])
+  readonly listArchivedSessions = vi.fn<IWorkspaces['listArchivedSessions']>(async () => [])
   readonly deleteArchivedSessions = vi.fn<IWorkspaces['deleteArchivedSessions']>(async () => {})
   declare readonly create: IWorkspaces['create']
   declare readonly rename: IWorkspaces['rename']

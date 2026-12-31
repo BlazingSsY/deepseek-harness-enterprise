@@ -482,11 +482,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     locale: NS,
   }, WorkspacePickerFactory)
   const archivedSessionsInjected = (): ArchivedSessionsInjected => ({
-    listArchivedSessions: async () => {
-      const result = await ctx.remote.workspace.listArchivedSessions()
-      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
-      return result.value.items
-    },
+    listArchivedSessions: async () => await workspaces.listArchivedSessions(),
     restoreArchivedSession: async (sessionId, targetWorkspaceId) => {
       await workspaces.unarchiveSession(sessionId, targetWorkspaceId)
     },

@@ -639,7 +639,11 @@ export class WorkspaceRegistry extends Service {
       let events: readonly SessionEvent[] = []
       if (live !== undefined) {
         header = live.header
-        events = await live.readEvents()
+        try {
+          events = await live.readEvents()
+        } catch (error: unknown) {
+          this.ctx.logger.warn(`workspace: reading live archived session '${sessionId}' failed: ${String(error)}`)
+        }
       } else {
         try {
           const snapshot = await this.ctx.sessionPersistence.stat(sessionId)

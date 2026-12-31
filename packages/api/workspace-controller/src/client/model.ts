@@ -9,6 +9,7 @@ import type {
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
   WorkspaceArchiveAllSessionsValue,
+  WorkspaceArchivedSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
@@ -208,6 +209,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       this.installPinned(this.pinnedSessionIds.filter(id => id !== sessionId))
     }
     return result
+  }
+
+  /**
+   * Fetch every archived Session with its title, last activity, and live
+   * Workspace ownership facts for the Settings management panel.
+   * @returns generated Remote result.
+   */
+  async listArchivedSessions(): Promise<RemoteResult<WorkspaceArchivedSessionsValue>> {
+    return this.remote.listArchivedSessions()
   }
 
   /**

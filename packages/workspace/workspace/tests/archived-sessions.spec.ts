@@ -162,10 +162,12 @@ describe('WorkspaceRegistry archived session management', () => {
     await result.registry.archiveSession(SessionId('live'))
     await result.registry.archiveSession(SessionId('stored'))
     const liveHeader = header('live', dir, 100)
+    const liveEvents = [{ type: 'session/title', seq: 0, time: 180, data: { title: 'Live title' } }]
     vi.spyOn(result.ctx.sessions, 'get').mockImplementation(id => id === SessionId('live')
       ? ({
         header: liveHeader,
-        snapshotEvents: () => [{ type: 'session/title', seq: 0, time: 180, data: { title: 'Live title' } }],
+        readEvents: async () => liveEvents,
+        snapshotEvents: () => liveEvents,
       } as never)
       : undefined)
     result.stat.mockRejectedValueOnce(new Error('stat failed'))
@@ -302,12 +304,14 @@ describe('WorkspaceRegistry archived session management', () => {
     const liveSessions = [header('plain', dir, 100)]
     const result = await harness({ sessions: liveSessions, liveSessions })
     await result.registry.archiveSession(SessionId('plain'))
+    const plainEvents = [
+      { type: 'turn/start', seq: 0, time: 110, data: { turn: 1 } },
+      { type: 'session/title', seq: 1, time: 120, data: { title: '   ' } },
+    ]
     vi.spyOn(result.ctx.sessions, 'get').mockReturnValue({
       header: header('plain', dir, 100),
-      snapshotEvents: () => [
-        { type: 'turn/start', seq: 0, time: 110, data: { turn: 1 } },
-        { type: 'session/title', seq: 1, time: 120, data: { title: '   ' } },
-      ],
+      readEvents: async () => plainEvents,
+      snapshotEvents: () => plainEvents,
     } as never)
     const items = await result.registry.listArchivedSessions()
     expect(items).toEqual([expect.objectContaining({

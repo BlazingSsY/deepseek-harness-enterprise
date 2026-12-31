@@ -14,7 +14,9 @@ import type { ShortcutCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { RemoteError, StaticRemoteAccess, syncedConfig, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type {
+  ArchivedSessionsInjected, WorkspaceBrowserInjected, WorkspacePickerInjected,
+} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
   type ArchiveSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type RowToastInjected, type SessionArchiveConfirmInjected, type SessionRenameDialogInjected,
@@ -131,6 +133,17 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   const subscribe = () => () => {}
   const workspacesSubscribe = vi.fn(subscribe)
   const initializeDefault = vi.fn(async (): Promise<WorkspaceView | undefined> => undefined)
+  const unarchiveSession = vi.fn(async () => undefined)
+  const listArchivedSessions = vi.fn(async () => [
+    {
+      sessionId: sid('archived-1'),
+      title: 'Archived conversation',
+      createdAt: 100,
+      updatedAt: 200,
+      workspaceExists: true,
+    },
+  ])
+  const deleteArchivedSessions = vi.fn(async () => undefined)
   ctx.provide('workspaces', {
     list: { getSnapshot: () => workspaceSnapshot, subscribe: workspacesSubscribe },
     create,
@@ -139,7 +152,9 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     delete: vi.fn(async () => undefined),
     insertBefore: vi.fn(async () => undefined),
     archiveSession: vi.fn(async () => undefined),
-    unarchiveSession: vi.fn(async () => undefined),
+    listArchivedSessions,
+    unarchiveSession,
+    deleteArchivedSessions,
     archiveAllSessions: vi.fn(async (): Promise<readonly SessionId[]> => []),
     pinSession,
     unpinSession,
@@ -173,6 +188,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, commands, accessSource,
     whenResourceAccess, stopGuard, status,
     retain, using, selectPanel, search, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
+    listArchivedSessions, unarchiveSession, deleteArchivedSessions,
     workspacesSubscribe, initializeDefault, history, scope, sessionOf,
     setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaceSnapshot = snapshot },
     setSessions: (snapshot: SessionListState): void => { sessionSnapshot = snapshot },
@@ -1138,4 +1154,24 @@ it('archives a Workspace\'s Sessions from its menu and reports the outcome', asy
   // Without the endpoint grant the action is absent.
   b.accessSource.mockImplementation((_kind, _id, action) => createSnapshotStore(action !== 'workspace/archiveAllSessions'))
   expect((await itemOf('alpha')).item).toBeUndefined()
+})
+
+it('wires Settings Archived Sessions through the injected workspaces service without requiring remote.workspace', async () => {
+  const b = await bench()
+  b.slots.register({
+    name: 'root',
+    children: { 'settings.section': { kind: 'list', scope: 'root' } },
+  } as never, () => null)
+  await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+  const registration = b.slots.entries('settings.section').find(item => item.options.id === 'archived-sessions')
+  expect(registration).toBeDefined()
+  const face = faceOf(registration!) as ArchivedSessionsInjected
+  await expect(face.listArchivedSessions()).resolves.toMatchObject([
+    { sessionId: 'archived-1', title: 'Archived conversation', workspaceExists: true },
+  ])
+  expect(b.listArchivedSessions).toHaveBeenCalledOnce()
+  await face.restoreArchivedSession(sid('archived-1'), 'ws-target' as WorkspaceId)
+  expect(b.unarchiveSession).toHaveBeenCalledWith(sid('archived-1'), 'ws-target')
+  await face.deleteArchivedSessions([sid('archived-1')])
+  expect(b.deleteArchivedSessions).toHaveBeenCalledWith([sid('archived-1')])
 })

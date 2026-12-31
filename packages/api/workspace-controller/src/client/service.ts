@@ -4,7 +4,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { WorkspaceView } from '../types.ts'
+import type { ArchivedSessionView, WorkspaceView } from '../types.ts'
 import type { ClientWorkspaceModel, WorkspaceSnapshot } from './model.ts'
 
 /** Structured create failure for callers that distinguish Host business errors. */
@@ -29,6 +29,26 @@ export class WorkspaceArchiveError extends Error {
   /** @param rpcError - Host business or folded carrier failure. */
   constructor(readonly rpcError: RemoteFailure) {
     super(`workspace session archive failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
+/** Listing archived Sessions failed on the Host. */
+export class WorkspaceArchivedSessionsLoadError extends Error {
+  override readonly name = 'WorkspaceArchivedSessionsLoadError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace archived sessions list failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
+/** Unarchiving a Session failed on the Host. */
+export class WorkspaceUnarchiveError extends Error {
+  override readonly name = 'WorkspaceUnarchiveError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace session unarchive failed: ${rpcError.code}: ${rpcError.message}`)
   }
 }
 
@@ -96,6 +116,11 @@ export interface IWorkspaces {
    *   running work fails as `workspace/session-active`, its details naming what runs.
    */
   archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  /**
+   * List every archived Session with its title, last activity, and live Workspace ownership.
+   * @returns complete archived Session list.
+   */
+  listArchivedSessions(): Promise<readonly ArchivedSessionView[]>
   /**
    * Unarchive a Session from the archived Session list.
    * @param sessionId - Session to unarchive.
@@ -185,9 +210,15 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
   }
 
+  async listArchivedSessions(): Promise<readonly ArchivedSessionView[]> {
+    const result = await this.model.listArchivedSessions()
+    if (!result.ok) throw new WorkspaceArchivedSessionsLoadError(result.error)
+    return result.value.items
+  }
+
   async unarchiveSession(sessionId: SessionId, targetWorkspaceId?: string): Promise<void> {
     const result = await this.model.unarchiveSession(sessionId, targetWorkspaceId)
-    if (!result.ok) throw commandError('session unarchive', result.error)
+    if (!result.ok) throw new WorkspaceUnarchiveError(result.error)
   }
 
   async archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[]> {
