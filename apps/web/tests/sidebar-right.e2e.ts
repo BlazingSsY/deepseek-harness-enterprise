@@ -504,16 +504,23 @@ describe('web e2e: shipped right Sidebar', () => {
       const expand = expandOf(page)
 
       // Collapsed default: no track, the panel sits off the frame's edge, and
-      // the only way in is the header button — on the same row as the other
-      // header utilities, at its far right.
+      // the expand button sits in the frame's top-right trailing seat beside
+      // notifications, aligned on the confidentiality banner row.
       await expand.waitFor({ timeout: 15_000 })
       expect(await frame.getAttribute('data-rightbar-collapsed')).toBe('true')
       expect(await column.locator('[data-sidebar-right-open]').count()).toBe(0)
       const utilities = page.locator('[class*="headerUtilities"]')
+      const bannerRow = page.locator('[data-shell-banner-row]').first()
+      const bannerText = page.locator('[data-classified-banner] span').first()
       const expandBox = await expand.boundingBox()
-      const rowBox = await utilities.boundingBox()
-      if (expandBox === null || rowBox === null) throw new Error('header utilities are not rendered')
-      expect(Math.round(expandBox.y + expandBox.height / 2)).toBe(Math.round(rowBox.y + rowBox.height / 2))
+      const bannerRowBox = await bannerRow.boundingBox()
+      const bannerTextBox = await bannerText.boundingBox()
+      if (expandBox === null || bannerRowBox === null || bannerTextBox === null) {
+        throw new Error('top banner row or expand control is not rendered')
+      }
+      expect(Math.abs(
+        Math.round(expandBox.y + expandBox.height / 2) - Math.round(bannerRowBox.y + bannerRowBox.height / 2),
+      )).toBeLessThanOrEqual(2)
       const more = utilities.getByRole('button', { name: 'More actions', exact: true })
       let hoverFill: string | undefined
       for (const action of [more, expand]) {
@@ -528,18 +535,14 @@ describe('web e2e: shipped right Sidebar', () => {
         if (hoverFill === undefined) hoverFill = appearance.fill
         else expect(appearance.fill).toBe(hoverFill)
       }
-      // Its own corner seat, past the utilities' right edge — not a utility.
-      expect(expandBox.x).toBeGreaterThan(rowBox.x + rowBox.width)
-      const conversationBoxBefore = await conversation.boundingBox()
-      if (conversationBoxBefore === null) throw new Error('conversation is not rendered')
-      // How far the utilities' right edge sits from the conversation's own.
-      const gapBefore = (conversationBoxBefore.x + conversationBoxBefore.width) - (rowBox.x + rowBox.width)
+      // Sits in the trailing seat, clear to the right of the centered confidentiality text.
+      expect(expandBox.x).toBeGreaterThanOrEqual(bannerTextBox.x + bannerTextBox.width)
       const centerBefore = await width(conversation)
       await shot(page, '02a-collapsed-header-button')
 
       // Opening squeezes by default: the column takes a track of the panel's
-      // width, the conversation gives up exactly that much room, and the header
-      // button leaves with the panel's arrival.
+      // width, the conversation gives up exactly that much room, and the
+      // trailing expand button leaves with the panel's arrival.
       await expand.click()
       await expect.poll(async () => await frame.getAttribute('data-rightbar-collapsed')).toBe(null)
       await expect.poll(async () => await column.locator('[data-sidebar-right-open]').count()).toBe(1)
@@ -547,13 +550,7 @@ describe('web e2e: shipped right Sidebar', () => {
       expect(panelWidth).toBeGreaterThan(0)
       expect(await width(conversation)).toBe(centerBefore - panelWidth)
       await expect.poll(async () => await expand.count()).toBe(0)
-      // The corner seat collapses with its button, so the utilities' right edge
-      // moves out toward the conversation's own.
-      const utilitiesAfter = await utilities.boundingBox()
-      const conversationAfter = await conversation.boundingBox()
-      if (utilitiesAfter === null || conversationAfter === null) throw new Error('header is not rendered')
-      const gapAfter = (conversationAfter.x + conversationAfter.width) - (utilitiesAfter.x + utilitiesAfter.width)
-      expect(gapAfter).toBeLessThan(gapBefore)
+      expect(await utilities.boundingBox()).not.toBeNull()
 
       // The panel is in the column, not over it, and carries the seeded tab —
       // whose body arrives through the Files type's keyed registration, not from

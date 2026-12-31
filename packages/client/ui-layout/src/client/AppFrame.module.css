@@ -84,11 +84,11 @@
   align-items: center;
   justify-content: center;
   min-width: 0;
-  height: 38px;
-  padding-inline: var(--dsh-frame-leading-clearance, 12px) 12px;
+  min-height: 38px;
+  padding: 7px 12px 7px var(--dsh-frame-leading-clearance, 12px);
   background: transparent;
   border: none;
-  color: light-dark(#dc2626, #ff4d4f);
+  color: var(--dsw-alias-state-error-primary);
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -98,9 +98,8 @@
 
 .classifiedText {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: break-word;
 }
 
 .mainPanel {

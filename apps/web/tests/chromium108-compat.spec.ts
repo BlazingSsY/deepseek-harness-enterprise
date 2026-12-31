@@ -13,6 +13,11 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { transform as lightningTransform } from 'lightningcss'
+import {
+  addChromium108CssFallbacks,
+  CHROMIUM_108_LIGHTNINGCSS_TARGETS,
+} from '../../../packages/client/chromium108-css.ts'
 import {
   installChromium108Polyfills,
   type Chromium108GlobalTarget,
@@ -510,7 +515,62 @@ describe('Chromium 108 entry & source gates', () => {
     }
     expect(violations).toEqual([])
   })
+
+  it('guards literal, nested, and bg-base color-mix/light-dark through lightningcss targeting Chromium 108 without emitting undefined --lightningcss vars', () => {
+    const input = [
+      '.banner { color: light-dark(#dc2626, #ff4d4f); }',
+      '.updateBanner { background-color: light-dark(color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent), color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent)); }',
+      '.dropZone { background: color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent); }',
+    ].join('\n')
+    const prepared = addChromium108CssFallbacks(input)
+    const compiled = lightningTransform({
+      filename: 'chromium108-pipeline-check.css',
+      code: Buffer.from(prepared),
+      minify: true,
+      targets: CHROMIUM_108_LIGHTNINGCSS_TARGETS,
+    }).code.toString()
+
+    expect(compiled).not.toContain('--lightningcss-light')
+    expect(compiled).not.toContain('--lightningcss-dark')
+    expect(compiled).toContain('@supports (color:light-dark(white, black)){.banner{color:light-dark(#dc2626,#ff4d4f)}}')
+    expect(compiled).toContain('var(--dsw-alias-bg-mask-drop)')
+    expect(findUnprotectedModernColorDeclarations(compiled)).toEqual([])
+  })
 })
+
+/**
+ * Detect lightningcss space-toggle variables (`var(--lightningcss-light,...)` /
+ * `var(--lightningcss-dark,...)`) referenced in a stylesheet that never defines
+ * them. Without a local `color-scheme` declaration in the same compiled sheet,
+ * those variables are undefined at runtime and force IACVT fallback to inherited/initial.
+ */
+function findUndefinedLightningCssVars(css: string): string[] {
+  const usesLight = /var\(\s*--lightningcss-light\b/i.test(css)
+  const usesDark = /var\(\s*--lightningcss-dark\b/i.test(css)
+  if (!usesLight && !usesDark) return []
+  const definesLight = /--lightningcss-light\s*:/i.test(css)
+  const definesDark = /--lightningcss-dark\s*:/i.test(css)
+  const problems: string[] = []
+  if (usesLight && !definesLight) problems.push('uses var(--lightningcss-light) without defining --lightningcss-light')
+  if (usesDark && !definesDark) problems.push('uses var(--lightningcss-dark) without defining --lightningcss-dark')
+  return problems
+}
+
+/** Extract inlined CSS strings from built tsdown client bundles (both legacy string literals and current template factories). */
+function extractInlinedPluginCss(code: string): string[] {
+  const sheets: string[] = []
+  for (const match of code.matchAll(/const css = ("(?:\\.|[^"\\])*");/g)) {
+    const literal = match[1]
+    if (literal !== undefined) sheets.push(JSON.parse(literal) as string)
+  }
+  for (const match of code.matchAll(/text\s*:\s*(?:context|\w+)\s*=>\s*`((?:\\.|[^`\\])*)`/g)) {
+    const raw = match[1]
+    if (raw !== undefined) {
+      sheets.push(raw.replace(/\\`/g, '`').replace(/\\\$/g, '$').replace(/\\\\/g, '\\'))
+    }
+  }
+  return sheets
+}
 
 const REQUIRE_RELEASE_FIXTURES = process.env['DSH_REQUIRE_RELEASE_FIXTURES'] === '1'
 const HAS_WEB_DIST = existsSync(DIST_ASSETS_DIR)
@@ -531,6 +591,10 @@ describe.skipIf(SKIP_WEB_DIST_GATES)('Chromium 108 built artifact gates', () => 
       const css = await readFile(join(DIST_ASSETS_DIR, fileName), 'utf8')
       const unprotected = findUnprotectedModernColorDeclarations(css)
       expect(unprotected, `dist/assets/${fileName} has unprotected modern color functions`).toEqual([])
+      expect(
+        findUndefinedLightningCssVars(css),
+        `dist/assets/${fileName} references undefined lightningcss light/dark variables`,
+      ).toEqual([])
     }
 
     const indexJs = assets.find(name => /^index-.*\.js$/.test(name))
@@ -620,19 +684,16 @@ describe.skipIf(SKIP_WEB_DIST_GATES)('Chromium 108 built artifact gates', () => 
           const bundlePath = join(libDir, entry)
           foundClientBundles.push(bundlePath)
           const code = await readFile(bundlePath, 'utf8')
-          const modernPattern = new RegExp(
-            '(?:color-mix|light-dark|anchor|anchor-size)\\(|position-area\\s*:|\\bsubgrid\\b|:nth-(?:last-)?child\\([^)]*\\bof\\b',
-            'i',
-          )
-          if (!modernPattern.test(code)) continue
+          const sheets = extractInlinedPluginCss(code)
+          if (sheets.length === 0) continue
           checkedBundles.push(bundlePath)
-          // Extract inlined plugin CSS string literals assigned to `const css = "..."`.
-          for (const match of code.matchAll(/const css = ("(?:\\.|[^"\\])*");/g)) {
-            const literal = match[1]
-            if (literal === undefined) continue
-            const css = JSON.parse(literal) as string
+          for (const css of sheets) {
             const unprotected = findUnprotectedModernColorDeclarations(css)
             expect(unprotected, `${bundlePath} has unprotected Chromium 108 CSS`).toEqual([])
+            expect(
+              findUndefinedLightningCssVars(css),
+              `${bundlePath} references undefined lightningcss light/dark variables`,
+            ).toEqual([])
           }
         }
       }

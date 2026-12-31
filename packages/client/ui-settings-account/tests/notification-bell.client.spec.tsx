@@ -161,12 +161,32 @@ it('renders summary cards, opens a centered full-text modal on click for both un
 })
 
 it('closes an open detail modal when the account signs out', () => {
-  const mounted = mount(snapshot({ items: [item('ntf_a', false)], unreadCount: 1 }))
+  const mounted = mount(snapshot({ accountId: 'usr_a', items: [item('ntf_a', false)], unreadCount: 1 }))
   fireEvent.click(screen.getByRole('button', { name: en.notifications }))
   fireEvent.click(document.querySelectorAll<HTMLButtonElement>('[data-notification-card]')[0]!)
   expect(screen.getByRole('dialog', { name: 'Release ntf_a' })).toBeDefined()
   act(() => { mounted.set(snapshot({ status: 'signed-out', items: [], unreadCount: 0 })) })
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('clears an open detail modal on direct account switch and restores bell focus when closing the panel from inside', () => {
+  const mounted = mount(snapshot({ accountId: 'usr_a', items: [item('ntf_a', false, { title: 'Account A secret' })], unreadCount: 1 }))
+  const bell = screen.getByRole('button', { name: en.notifications })
+
+  fireEvent.click(bell)
+  const closeButton = screen.getByRole('button', { name: en.close })
+  closeButton.focus()
+  fireEvent.click(closeButton)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(document.activeElement).toBe(bell)
+
+  fireEvent.click(bell)
+  fireEvent.click(document.querySelectorAll<HTMLButtonElement>('[data-notification-card]')[0]!)
+  expect(screen.getByRole('dialog', { name: 'Account A secret' })).toBeDefined()
+  act(() => {
+    mounted.set(snapshot({ status: 'loading', accountId: 'usr_b', items: [], unreadCount: 0 }))
+  })
+  expect(screen.queryByRole('dialog', { name: 'Account A secret' })).toBeNull()
 })
 
 it('caps large unread badges at 99+ and disables actions for an empty refreshing list', () => {

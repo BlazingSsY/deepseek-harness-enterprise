@@ -2786,10 +2786,8 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     hookContext: '',
     slotInject: '',
     declaredBy: 'an entry in \'conversation.session.header\' (client-ui-conversation), so it exists while that entry is mounted',
-    occupants: [
-      'client-ui-sidebar-right ExpandButton',
-    ],
-    replaceRisk: 'shadows-shipped-ui',
+    occupants: [],
+    replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.session.header.corner\', () => ctx.slots.register(\n      { name: \'conversation.session.header.corner\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
     source: 'packages/client/ui-conversation/src/client/contract/slots.ts:277',
   },
@@ -6304,11 +6302,30 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
   },
   {
     key: 'shell.trailing',
-    kind: 'single',
+    kind: 'list',
     scope: 'root',
     summary: 'Window-chrome seat at the frame\'s top-right, sharing the confidentiality banner row above every main panel.',
-    doc: 'Window-chrome seat at the frame\'s top-right, sharing the confidentiality\nbanner row above every main panel. The row reserves inline space for the\nseat so the centered warning never runs beneath it, and the seat stays\nbelow the Windows/Linux caption row and clear of session header utilities\nand corner controls. The row publishes no drag region; the seat subtracts\nitself from any drag geometry beneath it. OCCUPIED by the enterprise\nnotification bell.',
-    registerOptions: [],
+    doc: 'Window-chrome seat at the frame\'s top-right, sharing the confidentiality\nbanner row above every main panel. The row reserves inline space for the\nseat so the centered warning never runs beneath it, and the seat stays\nbelow the Windows/Linux caption row and clear of session header utilities\nand corner controls. The row publishes no drag region; the seat subtracts\nitself from any drag geometry beneath it. Ordered list seat hosting the\nenterprise notification bell (left) and the right-sidebar expand button\n(right).',
+    registerOptions: [
+      {
+        name: 'id',
+        requirement: 'required',
+        type: 'string',
+        doc: 'Your cell key. Use an id of your own: a fresh id is added beside the shipped entries, while reusing a shipped id puts you in THAT cell and replaces it. Owners that filter by id address you by it.',
+      },
+      {
+        name: 'order',
+        requirement: 'optional',
+        type: 'number',
+        doc: 'Position among the entries, ascending (default 0).',
+      },
+      {
+        name: 'label',
+        requirement: 'optional',
+        type: 'string | (() => string)',
+        doc: 'Display text where the owner projects one (nav rows, tabs). A thunk is re-read on every projection, so localized text follows the active locale without re-registering.',
+      },
+    ],
     ownerProps: [],
     ownerPropsReferences: [],
     standardProps: [
@@ -6333,11 +6350,12 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     slotInject: '',
     declaredBy: 'an entry in \'root\' (client-ui-layout), so it exists while that entry is mounted',
     occupants: [
-      'client-ui-settings-account NotificationBell',
+      'client-ui-settings-account NotificationBell id \'notifications\'',
+      'client-ui-sidebar-right ExpandButton id \'sidebar-right-expand\'',
     ],
-    replaceRisk: 'shadows-shipped-ui',
-    example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'shell.trailing\', () => ctx.slots.register(\n      { name: \'shell.trailing\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-layout/src/client/index.ts:136',
+    replaceRisk: 'none',
+    example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'shell.trailing\', () => ctx.slots.register(\n      { name: \'shell.trailing\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
+    source: 'packages/client/ui-layout/src/client/index.ts:137',
   },
   {
     key: 'sidebar',

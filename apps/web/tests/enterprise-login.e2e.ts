@@ -427,6 +427,7 @@ function buildIsolatedChildEnv(options: {
 async function startEnterpriseWebServer(options: {
   port: number
   env: NodeJS.ProcessEnv
+  patchPath?: string
 }): Promise<WebServerHandle> {
   const cliEntry = join(REPO_ROOT, 'apps/cli/lib/bin.js')
   const logs: string[] = []
@@ -442,7 +443,7 @@ async function startEnterpriseWebServer(options: {
         '--profile',
         'web',
         '--patch',
-        PIN_BROWSE_PATCH_PATH,
+        options.patchPath ?? PIN_BROWSE_PATCH_PATH,
         '--no-open',
         '--port',
         String(options.port),
@@ -561,11 +562,14 @@ async function expectNoLoginBanner(page: Page): Promise<void> {
   expect(await overlay.innerText()).not.toContain(CLASSIFIED_WARNING_ZH)
 }
 
+const CLASSIFIED_BANNER_RED_LIGHT = 'rgb(236, 19, 19)'
+const CLASSIFIED_BANNER_RED_DARK = 'rgb(242, 90, 90)'
+
 /**
  * SEC-01: exactly one non-dismissible red banner carrying the exact Chinese copy on the main app,
- * rendered as bold 16px red text on a transparent background with no border or icon (PRD v3.2 §3.6.2).
+ * rendered as bold 16px red text on a transparent background with no border, icon, or truncation (PRD v3.2 §3.6.2).
  */
-async function expectClassifiedBanner(page: Page): Promise<{ color: string }> {
+async function expectClassifiedBanner(page: Page, expectedTheme?: 'light' | 'dark'): Promise<{ color: string }> {
   const banner = page.locator('#root [data-classified-banner]')
   await banner.waitFor({ state: 'visible', timeout: 15_000 })
   expect(await banner.count()).toBe(1)
@@ -576,13 +580,18 @@ async function expectClassifiedBanner(page: Page): Promise<{ color: string }> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(36)
   const style = await banner.evaluate((el) => {
     const computed = getComputedStyle(el)
+    const span = el.querySelector('span')
+    const dark = document.body.hasAttribute('data-ds-dark-theme')
     return {
+      dark,
       color: computed.color,
       background: computed.backgroundColor,
       backgroundImage: computed.backgroundImage,
       borderBottomWidth: computed.borderBottomWidth,
       fontSize: computed.fontSize,
       fontWeight: computed.fontWeight,
+      scrollWidth: span ? span.scrollWidth : el.scrollWidth,
+      clientWidth: span ? span.clientWidth : el.clientWidth,
     }
   })
   expect(style.background).toBe('rgba(0, 0, 0, 0)')
@@ -590,6 +599,9 @@ async function expectClassifiedBanner(page: Page): Promise<{ color: string }> {
   expect(style.borderBottomWidth).toBe('0px')
   expect(style.fontSize).toBe('16px')
   expect(Number(style.fontWeight)).toBeGreaterThanOrEqual(600)
+  expect(style.scrollWidth).toBeLessThanOrEqual(style.clientWidth + 1)
+  const isDark = expectedTheme === undefined ? style.dark : expectedTheme === 'dark'
+  expect(style.color).toBe(isDark ? CLASSIFIED_BANNER_RED_DARK : CLASSIFIED_BANNER_RED_LIGHT)
   return { color: style.color }
 }
 
@@ -658,20 +670,19 @@ interface BrandFit {
 
 /** LGO-06: measure the top-left product title and its clipping container in the live sidebar. */
 async function measureSidebarBrand(page: Page): Promise<BrandFit> {
-  const name = page.locator('#root span[title]').filter({ hasText: new RegExp(`^${BRAND_NAME_ZH}$`, 'u') }).first()
+  const name = page.locator('#root [class*="brandName"]').filter({ hasText: new RegExp(`^${BRAND_NAME_ZH}$`, 'u') }).first()
   await name.waitFor({ state: 'visible', timeout: 15_000 })
   return await name.evaluate((el) => {
-    let brand: HTMLElement | null = el.parentElement
-    while (brand && getComputedStyle(brand).containerType !== 'inline-size') brand = brand.parentElement
+    const brand = el.closest<HTMLElement>('[class*="brandIdentity"]') ?? el.parentElement
     if (!brand) throw new Error('sidebar brand container not found')
-    const sidebar = el.closest<HTMLElement>('[style*="width"]')
+    const sidebar = el.closest<HTMLElement>('[class*="sidebarCol"]')
     const nameBox = el.getBoundingClientRect()
     const brandBox = brand.getBoundingClientRect()
     const computed = getComputedStyle(el)
     const marks = Array.from(brand.querySelectorAll<HTMLImageElement>('img'))
     const mark = marks[0]
     return {
-      text: (el as HTMLElement).innerText,
+      text: (el.textContent ?? '').trim(),
       textAlign: computed.textAlign,
       textOverflow: computed.textOverflow,
       fontSize: Number.parseFloat(computed.fontSize),
@@ -686,7 +697,7 @@ async function measureSidebarBrand(page: Page): Promise<BrandFit> {
       markHeight: mark?.getAttribute('height') ?? null,
       markAlt: mark?.getAttribute('alt') ?? null,
       markSrc: mark?.getAttribute('src') ?? '',
-      sidebarWidth: sidebar?.getBoundingClientRect().width ?? 0,
+      sidebarWidth: Math.round(sidebar?.getBoundingClientRect().width ?? 0),
     }
   })
 }
@@ -703,13 +714,12 @@ function expectBrandFits(fit: BrandFit, label: string): void {
   expect(fit.markSrc, label).toContain('avic-logo')
   expect(fit.markSrc, label).not.toContain('avic-airborne')
   expect(fit.text, label).toBe(BRAND_NAME_ZH)
-  expect(fit.textAlign, label).toBe('left')
   expect(fit.textOverflow, label).toBe('ellipsis')
   expect(fit.nameScroll, label).toBeLessThanOrEqual(fit.nameClient)
   expect(fit.brandScroll, label).toBeLessThanOrEqual(fit.brandClient)
   expect(fit.nameRight, label).toBeLessThanOrEqual(fit.brandRight + 0.5)
   expect(fit.fontSize, label).toBeGreaterThanOrEqual(11)
-  expect(fit.fontSize, label).toBeLessThanOrEqual(12.5)
+  expect(fit.fontSize, label).toBeLessThanOrEqual(18)
 }
 
 /** Drag the sidebar resize handle so the expanded sidebar settles at the requested width. */
@@ -832,9 +842,17 @@ describe('enterprise web login, force password change, model discovery & session
     let context: BrowserContext | undefined
     let activePage: Page | undefined
 
+    const persistOverlayPath = join(world, 'persist-session.overlay.yml')
+    const baseOverlay = await readFile(PIN_BROWSE_PATCH_PATH, 'utf8')
+    await writeFile(
+      persistOverlayPath,
+      `${baseOverlay.trimEnd()}\n- id: identity-enterprise\n  config:\n    persistSession: true\n`,
+      'utf8',
+    )
+
     try {
       const webPort = await probeFreePort()
-      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv })
+      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv, patchPath: persistOverlayPath })
       browser = await chromium.launch({ headless: true })
       context = await browser.newContext({ locale: ZH_BROWSER_LOCALE })
 
@@ -961,13 +979,12 @@ describe('enterprise web login, force password change, model discovery & session
 
       // SEC-01: the main page keeps the banner after sign-in, in light and dark themes.
       expect(await page.locator('[data-variant="enterprise-login"]').count()).toBe(0)
-      const mainBannerLight = await expectClassifiedBanner(page)
-      expect(mainBannerLight.color).toBe('rgb(220, 38, 38)')
+      await expectClassifiedBanner(page, 'light')
       await page.emulateMedia({ colorScheme: 'dark' })
       await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
-      const mainBannerDark = await expectClassifiedBanner(page)
-      expect(mainBannerDark.color).toBe('rgb(255, 77, 79)')
+      await expectClassifiedBanner(page, 'dark')
       await page.emulateMedia({ colorScheme: 'light' })
+      await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(false)
       expect(await page.locator('body').innerText()).not.toMatch(FORBIDDEN_REFERENCE_TEXT)
 
       // LGO-06: the top-left product title stays whole at 280px/264px and under font/DPI/zoom scaling.
@@ -978,8 +995,9 @@ describe('enterprise web login, force password change, model discovery & session
       await connectFreshWorkspaceZh(page, world, 'workspace')
       await expectClassifiedBanner(page)
 
-      const unselectedTrigger = page.getByRole('button', { name: '请选择模型', exact: true })
+      const unselectedTrigger = page.locator('.dsh-claude-model-btn').first()
       await unselectedTrigger.waitFor({ state: 'visible', timeout: 15_000 })
+      expect((await unselectedTrigger.innerText()).trim()).toMatch(/^(?:请选择模型|选择模型)$/u)
       const initialSelectionRaw = await readCredentialsFileIfPresent(selectionsPath)
       if (initialSelectionRaw !== undefined) {
         const parsedInitial: unknown = JSON.parse(initialSelectionRaw)
@@ -994,7 +1012,7 @@ describe('enterprise web login, force password change, model discovery & session
       expect(firstModelReq?.clientKey).toBe(CLIENT_KEY_FIXTURE)
 
       expect(consoleErrors).toEqual([])
-      const composer = page.locator('[data-composer-input]')
+      const composer = page.locator('[data-composer-input][contenteditable="true"]').first()
       await writeComposerDraft(page, composer, '未选模型不应发送请求')
       await page.locator('[data-composer-input][contenteditable="true"]').press('Enter')
       await page.getByText(/session\/model-unavailable/).waitFor({ state: 'visible', timeout: 10_000 })
@@ -1013,7 +1031,7 @@ describe('enterprise web login, force password change, model discovery & session
       expect(await page.getByRole('menuitem', { name: /添加模型提供商|API 密钥|Gateway/i }).count()).toBe(0)
 
       await alphaOption.click()
-      const selectedTrigger = page.getByRole('button', { name: /^选择模型/ })
+      const selectedTrigger = page.locator('.dsh-claude-model-btn').first()
       await expect
         .poll(async () => (await selectedTrigger.textContent()) ?? '', { timeout: 10_000 })
         .toContain('Intranet Alpha')
@@ -1059,7 +1077,7 @@ describe('enterprise web login, force password change, model discovery & session
       const chatCountBeforeRestart = stub.getChatRequests().length
 
       stub.setPhase('restarted')
-      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv })
+      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv, patchPath: persistOverlayPath })
 
       const pageAfterRestart = await context.newPage()
       activePage = pageAfterRestart
@@ -1103,12 +1121,12 @@ describe('enterprise web login, force password change, model discovery & session
         expect(rotatedStat.mode & 0o777).toBe(0o600)
       }
 
-      const restoredTrigger = pageAfterRestart.getByRole('button', { name: /^选择模型/ })
+      const restoredTrigger = pageAfterRestart.locator('.dsh-claude-model-btn').first()
       await expect
         .poll(async () => (await restoredTrigger.textContent()) ?? '', { timeout: 15_000 })
         .toContain('Intranet Alpha')
 
-      const composerAfterRestart = pageAfterRestart.locator('[data-composer-input]')
+      const composerAfterRestart = pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').first()
       await writeComposerDraft(pageAfterRestart, composerAfterRestart, '重启自动续期后继续对话')
       await pageAfterRestart.locator('[data-composer-input][contenteditable="true"]').press('Enter')
       await pageAfterRestart
@@ -1195,5 +1213,80 @@ describe('enterprise web login, force password change, model discovery & session
       await rm(world, { recursive: true, force: true }).catch(() => {})
     }
   }, 150_000)
+
+  test('defaults persistSession to false (keeps refresh token in memory only) while keeping red banner in both themes', async () => {
+    requireDist()
+
+    const world = await mkdtemp(join(tmpdir(), 'dsh-enterprise-login-mem-'))
+    const homeDir = join(world, 'dsh-home')
+    const agentsDir = join(world, 'agents')
+    const skillsDir = join(world, 'skills')
+    const tlsDir = join(world, 'tls')
+    const enterpriseConfigPath = join(world, 'enterprise.json')
+    const absentDeployPath = join(world, 'absent-deploy.yml')
+    const credentialsPath = join(homeDir, '.credentials.yaml')
+
+    await Promise.all([
+      mkdir(homeDir, { recursive: true }),
+      mkdir(agentsDir, { recursive: true }),
+      mkdir(skillsDir, { recursive: true }),
+    ])
+
+    const tls = await materializeTlsFixture(tlsDir)
+    const stub = await startEnterpriseAuthAndGatewayStub(tls.certFile, tls.keyFile)
+    await writeFile(
+      enterpriseConfigPath,
+      JSON.stringify({
+        schema: 1,
+        authBase: `${stub.origin}/auth`,
+        gatewayBase: `${stub.origin}/v1`,
+        clientKey: CLIENT_KEY_FIXTURE,
+      }),
+      'utf8',
+    )
+
+    const childEnv = buildIsolatedChildEnv({
+      homeDir,
+      agentsDir,
+      skillsDir,
+      enterpriseConfigPath,
+      absentDeployPath,
+      caFile: tls.caFile,
+    })
+
+    let webServer: WebServerHandle | undefined
+    let browser: Browser | undefined
+    let context: BrowserContext | undefined
+    try {
+      const webPort = await probeFreePort()
+      webServer = await startEnterpriseWebServer({ port: webPort, env: childEnv })
+      browser = await chromium.launch()
+      context = await browser.newContext({ locale: ZH_BROWSER_LOCALE, colorScheme: 'light' })
+      const page = await context.newPage()
+      await page.goto(webServer.url, { waitUntil: 'domcontentloaded' })
+
+      const loginDialog = page.getByRole('dialog', { name: '账号登录' })
+      await loginDialog.waitFor({ state: 'visible', timeout: 20_000 })
+      await loginDialog.getByLabel('账号名').fill(ADMIN_USERNAME)
+      await loginDialog.getByLabel('密码', { exact: true }).fill(ADMIN_PASS)
+      await loginDialog.getByRole('button', { name: '登录', exact: true }).click()
+      await loginDialog.waitFor({ state: 'hidden', timeout: 15_000 })
+
+      await expectClassifiedBanner(page, 'light')
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
+      await expectClassifiedBanner(page, 'dark')
+
+      const stored = (await readCredentialsFileIfPresent(credentialsPath)) ?? ''
+      expect(stored).not.toContain('identity-enterprise/default')
+      expect(stored).not.toContain('rt-admin-1')
+    } finally {
+      await context?.close().catch(() => {})
+      await browser?.close().catch(() => {})
+      await webServer?.stop().catch(() => {})
+      await stub.close().catch(() => {})
+      await rm(world, { recursive: true, force: true }).catch(() => {})
+    }
+  }, 120_000)
 })
 

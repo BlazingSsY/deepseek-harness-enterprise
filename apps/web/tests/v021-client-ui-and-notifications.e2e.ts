@@ -253,10 +253,14 @@ async function requireBox(locator: Locator, label: string): Promise<{ x: number;
   return box
 }
 
-async function assertTopbarControlsAligned(page: Page): Promise<void> {
+const BANNER_RED_LIGHT = 'rgb(236, 19, 19)'
+const BANNER_RED_DARK = 'rgb(242, 90, 90)'
+
+async function assertTopbarControlsAligned(page: Page, scheme: 'light' | 'dark'): Promise<void> {
   const bell = page.locator('[data-notification-bell]').first()
   const sidebarExpand = page.locator('[data-sidebar-right-expand]').first()
-  const bannerText = page.locator('[data-classified-banner] span').first()
+  const banner = page.locator('[data-classified-banner]').first()
+  const bannerText = banner.locator('span').first()
 
   await bell.waitFor({ state: 'visible', timeout: 15_000 })
   await sidebarExpand.waitFor({ state: 'visible', timeout: 15_000 })
@@ -271,6 +275,21 @@ async function assertTopbarControlsAligned(page: Page): Promise<void> {
   expect(Math.abs(bellCenterY - sidebarCenterY)).toBeLessThanOrEqual(2)
   expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(sidebarBox.x)
   expect(bannerBox.x + bannerBox.width).toBeLessThanOrEqual(bellBox.x)
+
+  const bannerMetrics = await banner.evaluate((el) => {
+    const computed = getComputedStyle(el)
+    const span = el.querySelector('span')
+    const spanComputed = span ? getComputedStyle(span) : computed
+    return {
+      color: computed.color,
+      textOverflow: spanComputed.textOverflow,
+      scrollWidth: span ? span.scrollWidth : el.scrollWidth,
+      clientWidth: span ? span.clientWidth : el.clientWidth,
+    }
+  })
+  expect(bannerMetrics.color).toBe(scheme === 'dark' ? BANNER_RED_DARK : BANNER_RED_LIGHT)
+  expect(bannerMetrics.textOverflow).not.toBe('ellipsis')
+  expect(bannerMetrics.scrollWidth).toBeLessThanOrEqual(bannerMetrics.clientWidth + 1)
 }
 
 async function findVisibleAccountTrigger(page: Page): Promise<Locator> {
@@ -388,7 +407,7 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     }
 
     // Also verify topbar alignment on the new-chat page before switching to the active conversation.
-    await assertTopbarControlsAligned(page)
+    await assertTopbarControlsAligned(page, 'light')
     expect(tripwire.pageErrors).toEqual([])
     expect(consoleErrors).toEqual([])
   })
@@ -466,7 +485,7 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
 
   it('3. aligns notification bell left of right-sidebar expand button in the topbar across light and dark themes', async () => {
     await setColorScheme(page, 'light')
-    await assertTopbarControlsAligned(page)
+    await assertTopbarControlsAligned(page, 'light')
     await page.screenshot({ path: join(SCREEN_DIR, '05-topbar-aligned-light.png') })
     await page.screenshot({
       path: join(SCREEN_DIR, '05-topbar-aligned-light-closeup.png'),
@@ -474,10 +493,34 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     })
 
     await setColorScheme(page, 'dark')
-    await assertTopbarControlsAligned(page)
+    await assertTopbarControlsAligned(page, 'dark')
     await page.screenshot({ path: join(SCREEN_DIR, '06-topbar-aligned-dark.png') })
 
     await setColorScheme(page, 'light')
+
+    // Narrow drawer viewports (360px, 390px, 412px) and narrow desktop center column (~400px)
+    // must keep the full confidentiality warning red and uncut (scrollWidth <= clientWidth).
+    for (const width of [360, 390, 412]) {
+      await page.setViewportSize({ width, height: 844 })
+      const metrics = await page.locator('[data-classified-banner]').first().evaluate((el) => {
+        const span = el.querySelector('span')
+        const bell = document.querySelector('[data-notification-bell]')
+        const spanRect = (span ?? el).getBoundingClientRect()
+        const bellRect = bell?.getBoundingClientRect()
+        return {
+          color: getComputedStyle(el).color,
+          text: (el.textContent ?? '').trim(),
+          scrollWidth: (span ?? el).scrollWidth,
+          clientWidth: (span ?? el).clientWidth,
+          overlapsBell: bellRect !== undefined && spanRect.right > bellRect.left + 1,
+        }
+      })
+      expect(metrics.color).toBe(BANNER_RED_LIGHT)
+      expect(metrics.text).toBe('禁止处理、存储、传输涉密文件')
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1)
+      expect(metrics.overlapsBell).toBe(false)
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // Clicking the right-sidebar expand button opens the right sidebar and hides the desktop expand trigger.
     const expandBtn = page.locator('[data-sidebar-right-expand]').first()
@@ -485,12 +528,26 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     await expect.poll(() => page.locator('[data-sidebar-right-open]').count(), { timeout: 10_000 }).toBeGreaterThan(0)
     await expect.poll(() => page.locator('[data-sidebar-right-expand]').count(), { timeout: 10_000 }).toBe(0)
 
+    // Narrowing desktop window with right sidebar open pushes centerCol down near 400px; warning stays red and uncut.
+    await page.setViewportSize({ width: 960, height: 900 })
+    const squeezedMetrics = await page.locator('[data-classified-banner]').first().evaluate((el) => {
+      const span = el.querySelector('span')
+      return {
+        color: getComputedStyle(el).color,
+        scrollWidth: (span ?? el).scrollWidth,
+        clientWidth: (span ?? el).clientWidth,
+      }
+    })
+    expect(squeezedMetrics.color).toBe(BANNER_RED_LIGHT)
+    expect(squeezedMetrics.scrollWidth).toBeLessThanOrEqual(squeezedMetrics.clientWidth + 1)
+    await page.setViewportSize({ width: 1440, height: 900 })
+
     // Collapse the right sidebar again so the expand trigger returns beside notifications.
     const collapseBtn = page.locator('[data-sidebar-right-toggle]').first()
     await collapseBtn.waitFor({ state: 'visible', timeout: 10_000 })
     await collapseBtn.click()
     await expect.poll(() => page.locator('[data-sidebar-right-expand]').count(), { timeout: 10_000 }).toBe(1)
-    await assertTopbarControlsAligned(page)
+    await assertTopbarControlsAligned(page, 'light')
 
     expect(tripwire.pageErrors).toEqual([])
     expect(consoleErrors).toEqual([])

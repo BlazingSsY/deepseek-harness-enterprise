@@ -35,10 +35,11 @@ function useAnchoredPosition(options: {
   const [style, setStyle] = useState<CSSProperties | undefined>(undefined)
   useLayoutEffect(() => {
     if (!open) { setStyle(undefined); return }
-    const update = (): void => {
+    const update = (event?: Event): void => {
       const anchor = anchorRef.current
       const panel = panelRef.current
       if (anchor === null || panel === null) return
+      if (event?.type === 'scroll' && event.target instanceof Node && panel.contains(event.target)) return
       const ar = anchor.getBoundingClientRect()
       const pr = panel.getBoundingClientRect()
       const vw = window.innerWidth
@@ -50,7 +51,17 @@ function useAnchoredPosition(options: {
         top = ar.top - pr.height - gap
       }
       top = Math.max(margin, Math.min(top, vh - pr.height - margin))
-      setStyle({ position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, visibility: 'visible' })
+      const nextLeft = `${Math.round(left)}px`
+      const nextTop = `${Math.round(top)}px`
+      setStyle(prev => (
+        prev !== undefined
+        && prev.position === 'fixed'
+        && prev.left === nextLeft
+        && prev.top === nextTop
+        && prev.visibility === 'visible'
+          ? prev
+          : { position: 'fixed', left: nextLeft, top: nextTop, visibility: 'visible' }
+      ))
     }
     update()
     window.addEventListener('resize', update)
@@ -103,14 +114,20 @@ export function NotificationBell({
   t,
 }: NotificationBellProps) {
   const snapshot = useNotifications(value => value)
+  const accountKey = snapshot.accountId ?? null
   const [open, setOpen] = useState(false)
-  const [activeNotification, setActiveNotification] = useState<NotificationViewItem | null>(null)
+  const [activeNotification, setActiveNotification] = useState<{
+    readonly accountKey: string | null
+    readonly item: NotificationViewItem
+  } | null>(null)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const detailItem = snapshot.status === 'signed-out' || activeNotification === null
+  const detailItem = snapshot.status === 'signed-out'
+    || activeNotification === null
+    || activeNotification.accountKey !== accountKey
     ? null
-    : (snapshot.items.find(entry => entry.id === activeNotification.id) ?? activeNotification)
+    : (snapshot.items.find(entry => entry.id === activeNotification.item.id) ?? activeNotification.item)
   const prevDetailOpen = useRef(false)
   const position = useAnchoredPosition({
     open,
@@ -123,36 +140,48 @@ export function NotificationBell({
   })
   useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef)
 
+  const restoreTriggerFocus = useCallback((): void => {
+    const trigger = triggerRef.current
+    if (trigger !== null && trigger.isConnected) trigger.focus()
+  }, [])
+
   useEffect(() => {
-    if (snapshot.status !== 'signed-out') return
-    setOpen(false)
-    setActiveNotification(null)
-  }, [snapshot.status])
+    if (snapshot.status === 'signed-out') {
+      setOpen(false)
+      setActiveNotification(null)
+      return
+    }
+    setActiveNotification(prev => (prev !== null && prev.accountKey !== accountKey ? null : prev))
+  }, [snapshot.status, accountKey])
 
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key !== 'Escape') return
+      const shouldRestoreFocus = panelRef.current?.contains(document.activeElement) === true
+      setOpen(false)
+      if (shouldRestoreFocus) restoreTriggerFocus()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [open])
+  }, [open, restoreTriggerFocus])
 
   useLayoutEffect(() => {
     const isDetailOpen = detailItem !== null
-    if (prevDetailOpen.current && !isDetailOpen) {
-      const trigger = triggerRef.current
-      if (trigger !== null && trigger.isConnected) trigger.focus()
-    }
+    if (prevDetailOpen.current && !isDetailOpen) restoreTriggerFocus()
     prevDetailOpen.current = isDetailOpen
-  }, [detailItem])
+  }, [detailItem, restoreTriggerFocus])
 
-  const handleClose = useCallback((): void => { setOpen(false) }, [])
+  const handleClose = useCallback((): void => {
+    const shouldRestoreFocus = panelRef.current?.contains(document.activeElement) === true
+    setOpen(false)
+    if (shouldRestoreFocus) restoreTriggerFocus()
+  }, [restoreTriggerFocus])
   const openNotificationDetail = useCallback((item: NotificationViewItem): void => {
     markNotificationRead(item.id)
-    setActiveNotification(item)
+    setActiveNotification({ accountKey, item })
     setOpen(false)
-  }, [markNotificationRead])
+  }, [accountKey, markNotificationRead])
   const closeNotificationDetail = useCallback((): void => { setActiveNotification(null) }, [])
 
   if (snapshot.status === 'signed-out') return null

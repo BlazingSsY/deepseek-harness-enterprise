@@ -252,6 +252,27 @@ describe('NotificationCenter', () => {
     center.setAccount(signedOut)
     center.dispose()
   })
+
+  it('merges cross-tab read markers from storage instead of clobbering concurrent tabs and publishes accountId', async () => {
+    const storage = memoryStorage()
+    const items = [notification('ntf_a', 200, 200), notification('ntf_b', 100, 100)]
+    const tabA = new NotificationCenter({ fetch: vi.fn().mockResolvedValue(items), storage })
+    const tabB = new NotificationCenter({ fetch: vi.fn().mockResolvedValue(items), storage })
+    tabA.setAccount(signedIn)
+    tabB.setAccount(signedIn)
+    await vi.waitFor(() => {
+      expect(tabA.getSnapshot().status).toBe('ready')
+      expect(tabB.getSnapshot().status).toBe('ready')
+    })
+    expect(tabA.getSnapshot().accountId).toBe(profile.userId)
+    tabA.markRead('ntf_a')
+    tabB.markRead('ntf_b')
+    expect(readNotificationReadState(storage, profile.userId)).toEqual({ ntf_a: 200, ntf_b: 100 })
+    tabA.setAccount(otherSignedIn)
+    expect(tabA.getSnapshot().accountId).toBe(otherProfile.userId)
+    tabA.dispose()
+    tabB.dispose()
+  })
 })
 
 function listenerCount(center: NotificationCenter): number {

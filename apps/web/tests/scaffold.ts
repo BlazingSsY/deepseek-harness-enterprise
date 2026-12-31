@@ -495,12 +495,18 @@ const NOTIFICATION_ID_RE = /^ntf_.+$/u
 const MAX_NOTIFICATION_EPOCH_MS = 8_640_000_000_000_000
 
 function parseStubNotificationItems(payload: unknown): EnterpriseNotificationItem[] {
-  if (typeof payload !== 'object' || payload === null || !('notifications' in payload)) return []
+  if (typeof payload !== 'object' || payload === null || !('notifications' in payload)) {
+    throw new Error('enterprise stub /notifications response missing notifications array')
+  }
   const raw = (payload as { notifications?: unknown }).notifications
-  if (!Array.isArray(raw)) return []
+  if (!Array.isArray(raw)) {
+    throw new Error('enterprise stub /notifications field is not an array')
+  }
   const items: EnterpriseNotificationItem[] = []
   for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null) return []
+    if (typeof entry !== 'object' || entry === null) {
+      throw new Error('enterprise stub /notifications entry is not an object')
+    }
     const record = entry as Record<string, unknown>
     if (
       typeof record.id !== 'string' || !NOTIFICATION_ID_RE.test(record.id)
@@ -511,7 +517,9 @@ function parseStubNotificationItems(payload: unknown): EnterpriseNotificationIte
       || record.publishedAt < 0 || record.publishedAt > MAX_NOTIFICATION_EPOCH_MS
       || typeof record.updatedAt !== 'number' || !Number.isInteger(record.updatedAt)
       || record.updatedAt < 0 || record.updatedAt > MAX_NOTIFICATION_EPOCH_MS
-    ) return []
+    ) {
+      throw new Error(`enterprise stub /notifications entry failed validation: ${JSON.stringify(entry)}`)
+    }
     items.push({
       id: brandString<EnterpriseNotificationId>(record.id),
       title: record.title,
@@ -583,11 +591,14 @@ function provideEnterpriseAccountFixture(ctx: Context, config: EnterpriseConfig)
           },
           ...(signal === undefined ? {} : { signal }),
         })
-        if (!response.ok) return []
-        return parseStubNotificationItems(await response.json().catch(() => undefined))
-      } catch {
+        if (response.status === 404) return []
+        if (!response.ok) {
+          throw new Error(`enterprise stub /notifications returned HTTP ${String(response.status)}`)
+        }
+        return parseStubNotificationItems(await response.json())
+      } catch (error) {
         if (signal?.aborted) throw new DOMException('Enterprise notification request was aborted', 'AbortError')
-        return []
+        throw error
       }
     },
   }

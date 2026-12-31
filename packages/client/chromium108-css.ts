@@ -270,14 +270,21 @@ function fallbackForColorMix(argsText: string): string {
   const second = parseMixComponent(rawSecond)
   const [w1, w2] = resolveMixWeights(first.percent, second.percent)
 
+  const firstTransparent = first.colorExpr.toLowerCase() === 'transparent'
+  const secondTransparent = second.colorExpr.toLowerCase() === 'transparent'
+  if (firstTransparent || secondTransparent) {
+    const active = firstTransparent ? second : first
+    if (/^var\(\s*--dsw-alias-bg-base\b/i.test(active.colorExpr)) {
+      return 'var(--dsw-alias-bg-mask-drop)'
+    }
+  }
+
   const parsed1 = parseColor(first.colorExpr)
   const parsed2 = parseColor(second.colorExpr)
   if (parsed1 !== undefined && parsed2 !== undefined) {
     return formatRgba(mixRgbColors(parsed1, w1, parsed2, w2))
   }
 
-  const firstTransparent = first.colorExpr.toLowerCase() === 'transparent'
-  const secondTransparent = second.colorExpr.toLowerCase() === 'transparent'
   if (firstTransparent || secondTransparent) {
     const active = firstTransparent ? second : first
     const weight = firstTransparent ? w2 : w1
@@ -578,10 +585,13 @@ function splitDeclarations(body: string, guard: SupportsGuardState): {
     }
 
     changed = true
-    // Custom properties fail at computed-value time (IACVT), and lightningcss
+    // Custom properties fail at computed-value time (IACVT), lightningcss
     // deduplicates consecutive `var(...)` declarations even with a Chrome 108
-    // target. Guard both cases with `@supports` so the fallback always survives.
-    if (prop.startsWith('--') || fallback.includes('var(')) {
+    // target, and lightningcss rewrites unguarded `light-dark(...)` into
+    // `var(--lightningcss-light,...) var(--lightningcss-dark,...)` which fails
+    // IACVT wherever `--lightningcss-*` variables are not declared. Guard all
+    // three with `@supports` so both the fallback and modern value survive.
+    if (prop.startsWith('--') || fallback.includes('var(') || /light-dark\(/i.test(value)) {
       chunks.push(`${prop}: ${fallback};`)
       addGuarded(supportsQueryForValue(value), prop, value)
     } else {

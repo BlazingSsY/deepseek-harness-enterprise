@@ -33,6 +33,8 @@ export interface NotificationSnapshot {
   readonly unreadCount: number
   /** Whether a background or manual refresh is currently in flight. */
   readonly refreshing: boolean
+  /** Signed-in enterprise account id owning this snapshot; omitted while signed out. */
+  readonly accountId?: string
 }
 
 /** Dependencies of one notification center controller. */
@@ -200,8 +202,7 @@ export class NotificationCenter {
     if (this.userId === undefined) return
     const item = this.items.find(entry => entry.id === id)
     if (item === undefined || this.isRead(item)) return
-    this.read = { ...this.read, [id]: item.updatedAt }
-    writeNotificationReadState(this.storage, this.userId, this.read)
+    this.persistMergedRead({ [id]: item.updatedAt })
     this.publish()
   }
 
@@ -210,10 +211,9 @@ export class NotificationCenter {
     if (this.userId === undefined) return
     const unread = this.items.filter(item => !this.isRead(item))
     if (unread.length === 0) return
-    const next = { ...this.read }
-    for (const item of unread) next[item.id] = item.updatedAt
-    this.read = next
-    writeNotificationReadState(this.storage, this.userId, this.read)
+    const updates: Record<string, number> = {}
+    for (const item of unread) updates[item.id] = item.updatedAt
+    this.persistMergedRead(updates)
     this.publish()
   }
 
@@ -231,6 +231,20 @@ export class NotificationCenter {
     this.listeners.clear()
   }
 
+  private persistMergedRead(updates: Readonly<Record<string, number>>): void {
+    if (this.userId === undefined) return
+    const stored = readNotificationReadState(this.storage, this.userId)
+    const merged: Record<string, number> = { ...stored }
+    for (const [id, updatedAt] of Object.entries(this.read)) {
+      merged[id] = Math.max(merged[id] ?? 0, updatedAt)
+    }
+    for (const [id, updatedAt] of Object.entries(updates)) {
+      merged[id] = Math.max(merged[id] ?? 0, updatedAt)
+    }
+    this.read = merged
+    writeNotificationReadState(this.storage, this.userId, merged)
+  }
+
   private isRead(item: EnterpriseNotificationItem): boolean {
     const updatedAt = this.read[item.id]
     return updatedAt !== undefined && updatedAt >= item.updatedAt
@@ -239,7 +253,13 @@ export class NotificationCenter {
   private publish(): void {
     const items = this.items.map(item => ({ ...item, read: this.isRead(item) }))
     const unreadCount = items.filter(item => !item.read).length
-    this.snapshot = { status: this.status, items, unreadCount, refreshing: this.refreshing }
+    this.snapshot = {
+      status: this.status,
+      items,
+      unreadCount,
+      refreshing: this.refreshing,
+      ...(this.userId === undefined ? {} : { accountId: this.userId }),
+    }
     for (const listener of this.listeners) listener()
   }
 

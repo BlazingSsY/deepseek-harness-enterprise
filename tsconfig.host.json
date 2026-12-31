@@ -12,6 +12,7 @@
     "apps/web/product-isolation.ts",
     "apps/web/katex-fonts.ts",
     "apps/web/src/chromium108-polyfills.ts",
+    "packages/client/chromium108-css.ts",
     "apps/web/scripts/**/*.ts",
     "apps/web/tests/**/*.ts",
     "apps/web/tests/**/*.tsx",
