@@ -44,6 +44,9 @@ win:
 
 nsis:
   artifactName: jizai-harness-win7-${version}-setup-x64.${ext}
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

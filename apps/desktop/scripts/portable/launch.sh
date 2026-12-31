@@ -114,8 +114,22 @@ fi
 # The bundled icon is installed under the hicolor theme as the pure icon name
 # referenced by the shortcut, and the shortcut is pointed at the installed file.
 icon_installed=0
-if mkdir -p "$icon_dir" 2>/dev/null && cp -f "$icon_source" "$icon" 2>/dev/null; then
-  icon_installed=1
+icon_changed=0
+if [ -f "$icon_source" ]; then
+  if [ ! -f "$icon" ] || ! cmp -s "$icon_source" "$icon" 2>/dev/null; then
+    icon_needs_update=1
+  else
+    icon_needs_update=0
+  fi
+  if mkdir -p "$icon_dir" 2>/dev/null && cp -f "$icon_source" "$icon" 2>/dev/null; then
+    icon_installed=1
+    if [ "$icon_needs_update" -eq 1 ]; then
+      icon_changed=1
+      if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "$data_home/icons/hicolor" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
 fi
 
 if [ "$icon_installed" -eq 1 ] && [ -f "$entry" ] && [ -w "$entry" ] \
@@ -242,6 +256,9 @@ if [ "$menu_owned" -eq 1 ] && mkdir -p "$apps_dir" 2>/dev/null; then
     done
   fi
 
+  if [ "$icon_changed" -eq 1 ]; then
+    menu_changed=1
+  fi
   if [ "$menu_changed" -eq 1 ] && command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
   fi

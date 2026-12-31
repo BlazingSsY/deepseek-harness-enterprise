@@ -2,7 +2,7 @@
 # Register the packaged JZ Harness icon in the current user's Kylin Installer preview cache.
 set -eu
 
-expected_sha256=523f8070ea70723d00706bd5943bf42c0ec997d200f5f6d37ba9e53ffc207457
+expected_sha256=f1476a7e141212c3425dcbc19f8846d827dda6f683edc9c06b1c2d4ac681fda3
 temporary_icon=''
 
 message() {
