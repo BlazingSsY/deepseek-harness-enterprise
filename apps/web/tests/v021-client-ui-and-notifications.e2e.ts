@@ -537,8 +537,6 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     }))
     expect(summaryOverflow.scrollHeight).toBeGreaterThan(summaryOverflow.clientHeight)
 
-    await page.screenshot({ path: join(SCREEN_DIR, '07-notifications-dropdown-summary-light.png') })
-
     const dropdownBody = dropdown.locator('[data-notification-dropdown-body="true"]').first()
     const dropdownInitial = await readScroll(dropdownBody)
     expect(['auto', 'scroll']).toContain(dropdownInitial.overflowY)
@@ -611,16 +609,104 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
       wheelUpSteps: ddUpSteps,
     }))
 
+    // Open the second (short single-sentence) notification first so item 2 becomes read while items 1 & 3 stay unread.
+    const modal = page.locator('[data-notification-detail-modal="true"]').first()
+    const shortCard = dropdown.locator('[data-notification-card]').filter({ hasText: SHORT_NOTICE_TITLE }).first()
+    await shortCard.waitFor({ state: 'visible', timeout: 10_000 })
+    await shortCard.click()
+    await expect.poll(() => page.locator('[data-notification-panel="true"]').count(), { timeout: 10_000 }).toBe(0)
+
+    await modal.waitFor({ state: 'visible', timeout: 10_000 })
+    await waitForAnimationsSettled(modal.locator('..'))
+    const shortModalBox = await requireBox(modal, 'centered short notification modal')
+    const shortModalHeight = shortModalBox.height
+    const shortCenterX = shortModalBox.x + shortModalBox.width / 2
+    const shortCenterY = shortModalBox.y + shortModalBox.height / 2
+    expect(shortModalHeight).toBeGreaterThanOrEqual(418)
+    expect(shortModalHeight).toBeLessThanOrEqual(422)
+    expect(Math.abs(shortCenterX - VIEWPORT.width / 2)).toBeLessThanOrEqual(40)
+    expect(Math.abs(shortCenterY - VIEWPORT.height / 2)).toBeLessThanOrEqual(40)
+    const shortDetailScroll = await readScroll(modal.locator('[data-notification-detail-body]').first())
+
+    await page.screenshot({ path: join(SCREEN_DIR, '12-notification-modal-short-light.png') })
+    await modal.locator('[data-notification-detail-close]').click()
+    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
+
+    // Reopen dropdown: items 1 (unread), 2 (read), 3 (unread) are visible side-by-side for light & dark comparison.
+    await bell.click()
+    await dropdown.waitFor({ state: 'visible', timeout: 10_000 })
+    await waitForAnimationsSettled(dropdown)
+
+    const compareCards = dropdown.locator('[data-notification-card]')
+    const unreadCard = compareCards.nth(0)
+    const readCard = compareCards.nth(1)
+    const thirdCard = compareCards.nth(2)
+    expect(await unreadCard.getAttribute('data-unread')).toBe('true')
+    expect(await readCard.getAttribute('data-unread')).toBe('false')
+    expect(await thirdCard.getAttribute('data-unread')).toBe('true')
+
+    const readCardStyle = async (card: Locator, titleText: string) => {
+      const boxStyle = await card.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return {
+          backgroundColor: s.backgroundColor,
+          borderLeftWidth: s.borderLeftWidth,
+          borderLeftColor: s.borderLeftColor,
+        }
+      })
+      const titleStyle = await card.getByText(titleText, { exact: true }).evaluate((el) => {
+        const s = getComputedStyle(el)
+        return { fontWeight: s.fontWeight, color: s.color }
+      })
+      return { ...boxStyle, ...titleStyle }
+    }
+
+    const parseRgb = (cssColor: string): [number, number, number] => {
+      const match = /rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/.exec(cssColor)
+      if (!match) throw new Error(`Expected rgb() color, got: ${cssColor}`)
+      return [Number(match[1]), Number(match[2]), Number(match[3])]
+    }
+
+    const lightUnread = await readCardStyle(unreadCard, LONG_NOTICE_TITLE)
+    const lightRead = await readCardStyle(readCard, SHORT_NOTICE_TITLE)
+    expect(Number.parseFloat(lightUnread.borderLeftWidth)).toBeGreaterThanOrEqual(2)
+    expect(Number.parseFloat(lightRead.borderLeftWidth)).toBeLessThanOrEqual(1)
+    expect(lightUnread.fontWeight).toBe('600')
+    expect(lightRead.fontWeight).toBe('400')
+    const [luR, , luB] = parseRgb(lightUnread.backgroundColor)
+    const [lrR, , lrB] = parseRgb(lightRead.backgroundColor)
+    expect(luB - luR).toBeLessThanOrEqual(15)
+    expect(lrB - lrR).toBeLessThanOrEqual(15)
+
+    await page.screenshot({ path: join(SCREEN_DIR, '07-notifications-dropdown-summary-light.png') })
+
     await setColorScheme(page, 'dark')
     await waitForAnimationsSettled(dropdown)
+    const darkUnread = await readCardStyle(unreadCard, LONG_NOTICE_TITLE)
+    const darkRead = await readCardStyle(readCard, SHORT_NOTICE_TITLE)
+    expect(Number.parseFloat(darkUnread.borderLeftWidth)).toBeGreaterThanOrEqual(2)
+    expect(Number.parseFloat(darkRead.borderLeftWidth)).toBeLessThanOrEqual(1)
+    expect(darkUnread.fontWeight).toBe('600')
+    expect(darkRead.fontWeight).toBe('400')
+    expect(darkUnread.backgroundColor).not.toBe(darkRead.backgroundColor)
+    const [duR, , duB] = parseRgb(darkUnread.backgroundColor)
+    const [drR, , drB] = parseRgb(darkRead.backgroundColor)
+    expect(duB - duR).toBeLessThanOrEqual(15)
+    expect(drB - drR).toBeLessThanOrEqual(15)
+    expect(duR).toBeGreaterThan(drR)
+
+    console.log('[NOTIFICATION_CARD_STYLE_METRICS]', JSON.stringify({
+      light: { unread: lightUnread, read: lightRead },
+      dark: { unread: darkUnread, read: darkRead },
+    }))
+
     await page.screenshot({ path: join(SCREEN_DIR, '08-notifications-dropdown-summary-dark.png') })
     await setColorScheme(page, 'light')
 
-    // Assertion B: fixed 420px centered modal for long notification + real body wheel scroll + equal height for short.
-    await firstCard.click()
+    // Assertion B: fixed 420px centered modal for long notification + real body wheel scroll + equal height with short.
+    await unreadCard.click()
     await expect.poll(() => page.locator('[data-notification-panel="true"]').count(), { timeout: 10_000 }).toBe(0)
 
-    const modal = page.locator('[data-notification-detail-modal="true"]').first()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await waitForAnimationsSettled(modal.locator('..'))
     expect(await modal.getAttribute('aria-modal')).toBe('true')
@@ -631,8 +717,18 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     const modalCenterY = modalBox.y + modalBox.height / 2
     expect(longModalHeight).toBeGreaterThanOrEqual(418)
     expect(longModalHeight).toBeLessThanOrEqual(422)
+    expect(Math.abs(shortModalHeight - longModalHeight)).toBeLessThanOrEqual(1)
     expect(Math.abs(modalCenterX - VIEWPORT.width / 2)).toBeLessThanOrEqual(40)
     expect(Math.abs(modalCenterY - VIEWPORT.height / 2)).toBeLessThanOrEqual(40)
+
+    console.log('[NOTIFICATION_MODAL_SHORT_METRICS]', JSON.stringify({
+      modalHeight: shortModalHeight,
+      longModalHeight,
+      heightDelta: Math.abs(shortModalHeight - longModalHeight),
+      scrollHeight: shortDetailScroll.scrollHeight,
+      clientHeight: shortDetailScroll.clientHeight,
+      overflowY: shortDetailScroll.overflowY,
+    }))
 
     const modalText = await modal.innerText()
     expect(modalText).toContain(LONG_NOTICE_TITLE)
@@ -753,39 +849,6 @@ describe('web e2e: v0.2.1 client UI hover fixes, topbar alignment, and notificat
     await page.locator('[data-notification-panel="true"] [data-notification-card]').first().click()
     await modal.waitFor({ state: 'visible', timeout: 10_000 })
     await page.mouse.click(24, 24)
-    await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
-
-    // Open the second (short single-sentence) notification and verify identical fixed 420px modal height.
-    await bell.click()
-    await dropdown.waitFor({ state: 'visible', timeout: 10_000 })
-    const shortCard = dropdown.locator('[data-notification-card]').filter({ hasText: SHORT_NOTICE_TITLE }).first()
-    await shortCard.waitFor({ state: 'visible', timeout: 10_000 })
-    await shortCard.click()
-    await expect.poll(() => page.locator('[data-notification-panel="true"]').count(), { timeout: 10_000 }).toBe(0)
-
-    await modal.waitFor({ state: 'visible', timeout: 10_000 })
-    await waitForAnimationsSettled(modal.locator('..'))
-    const shortModalBox = await requireBox(modal, 'centered short notification modal')
-    const shortCenterX = shortModalBox.x + shortModalBox.width / 2
-    const shortCenterY = shortModalBox.y + shortModalBox.height / 2
-    expect(shortModalBox.height).toBeGreaterThanOrEqual(418)
-    expect(shortModalBox.height).toBeLessThanOrEqual(422)
-    expect(Math.abs(shortModalBox.height - longModalHeight)).toBeLessThanOrEqual(1)
-    expect(Math.abs(shortCenterX - VIEWPORT.width / 2)).toBeLessThanOrEqual(40)
-    expect(Math.abs(shortCenterY - VIEWPORT.height / 2)).toBeLessThanOrEqual(40)
-    const shortDetailScroll = await readScroll(modal.locator('[data-notification-detail-body]').first())
-
-    await page.screenshot({ path: join(SCREEN_DIR, '12-notification-modal-short-light.png') })
-    console.log('[NOTIFICATION_MODAL_SHORT_METRICS]', JSON.stringify({
-      modalHeight: shortModalBox.height,
-      longModalHeight,
-      heightDelta: Math.abs(shortModalBox.height - longModalHeight),
-      scrollHeight: shortDetailScroll.scrollHeight,
-      clientHeight: shortDetailScroll.clientHeight,
-      overflowY: shortDetailScroll.overflowY,
-    }))
-
-    await modal.locator('[data-notification-detail-close]').click()
     await expect.poll(() => page.locator('[data-notification-detail-modal="true"]').count(), { timeout: 10_000 }).toBe(0)
 
     expect(tripwire.pageErrors).toEqual([])
