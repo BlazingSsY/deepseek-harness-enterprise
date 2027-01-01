@@ -12,7 +12,8 @@
  * Layer 5 — real on-disk `vendor/enterprise-style/lib/*.js` and
  *           `vendor/enterprise-style/locale/*.json` files (never stubbed) carry
  *           no blacklisted copy, links, or legacy colors while positively
- *           preserving third-party model mini-icons and host contract defaults.
+ *           preserving third-party model mini-icons, host contract defaults, and
+ *           external media blocking in the composer Markdown preview.
  *
  * Every failure names `path:line` plus the offending fragment.
  */
@@ -552,7 +553,14 @@ const VENDOR_BLACKLIST_PATTERNS: ReadonlyArray<{ pattern: RegExp; reason: string
   { pattern: /#(?:d97757|c46343|4d6bfe)\b/giu, reason: 'Layer 5 legacy brand color' },
   { pattern: /rgb\(\s*65\s*,\s*118\s*,\s*230\s*\)/giu, reason: 'Layer 5 legacy brand color' },
   { pattern: /rgb\(\s*86\s*,\s*134\s*,\s*254\s*\)/giu, reason: 'Layer 5 legacy brand color' },
+  { pattern: /data:image\/[^"'\s;,]+(?:;[^"'\s;,]+)*;base64,/giu, reason: 'Layer 5 forbidden embedded base64 image' },
 ]
+
+/** Composer Markdown image renderer that outputs the escaped source text instead of an `<img>`. */
+const COMPOSER_IMAGE_RENDERER = 'image({raw:r}){return Ze(r,!0)}'
+
+/** The only permitted composer Markdown sanitize call, with its complete options. */
+const COMPOSER_SANITIZE_CALL = 'Qi.sanitize(i,{USE_PROFILES:{html:!0},FORBID_TAGS:["style","img","picture","source","video","audio","iframe","object","embed"],FORBID_ATTR:["style","src","srcset","poster","background"],RETURN_DOM_FRAGMENT:!0})'
 
 /** Layer 5: scan real on-disk vendor lib JS & locale JSON plus positive contract checks. */
 function layer5Problems(rootDir: string): string[] {
@@ -603,6 +611,32 @@ function layer5Problems(rootDir: string): string[] {
         if (!new RegExp(`(?:^|[,{])${brand}:['"]`, 'u').test(ccMapSlice)) {
           problems.push(`vendor/enterprise-style/lib/client.js:1: Layer 5 missing protected Cc word entry for "${brand}"`)
         }
+      }
+    }
+  }
+
+  // Positive protection: the composer Markdown preview never loads external media.
+  const composerPath = join(vendorLibDir, 'client.composerMarkdown.js')
+  const composerSource = readIfExists(composerPath)
+  if (composerSource === undefined) {
+    problems.push('vendor/enterprise-style/lib/client.composerMarkdown.js:1: Layer 5 required composer Markdown bundle is missing')
+  } else {
+    const composerFile = repoPath(rootDir, composerPath)
+    // The first `image({` is the HTML renderer; a later one belongs to the plain-text renderer.
+    const imageIndex = composerSource.indexOf('image({')
+    if (imageIndex === -1 || !composerSource.startsWith(COMPOSER_IMAGE_RENDERER, imageIndex)) {
+      problems.push(`${composerFile}:${String(imageIndex === -1 ? 1 : lineOf(composerSource, imageIndex))}: Layer 5 missing escaped raw-text image renderer: ${JSON.stringify(COMPOSER_IMAGE_RENDERER)}`)
+    }
+
+    // Exactly one sanitize call may exist, and every call found must match the permitted call in full.
+    const sanitizeCalls = [...composerSource.matchAll(/Qi\.sanitize\(/gu)].map(match => match.index)
+    if (sanitizeCalls.length !== 1) {
+      const lines = sanitizeCalls.map(index => lineOf(composerSource, index))
+      problems.push(`${composerFile}:${String(lines[1] ?? 1)}: Layer 5 requires exactly one Qi.sanitize( call (found ${String(lines.length)}${lines.length === 0 ? '' : ` on lines ${lines.join(', ')}`})`)
+    }
+    for (const index of sanitizeCalls) {
+      if (!composerSource.startsWith(COMPOSER_SANITIZE_CALL, index)) {
+        problems.push(`${composerFile}:${String(lineOf(composerSource, index))}: Layer 5 Qi.sanitize call does not match the required options: ${JSON.stringify(COMPOSER_SANITIZE_CALL)}`)
       }
     }
   }
