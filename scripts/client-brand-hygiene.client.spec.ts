@@ -13,7 +13,8 @@
  *           `vendor/enterprise-style/locale/*.json` files (never stubbed) carry
  *           no blacklisted copy, links, or legacy colors while positively
  *           preserving third-party model mini-icons, host contract defaults, and
- *           external media blocking in the composer Markdown preview.
+ *           external media blocking in the composer Markdown preview. The default
+ *           Claude/DeepSeek wordmarks stay removed without leaving a solid box.
  *
  * Every failure names `path:line` plus the offending fragment.
  */
@@ -562,6 +563,13 @@ const COMPOSER_IMAGE_RENDERER = 'image({raw:r}){return Ze(r,!0)}'
 /** The only permitted composer Markdown sanitize call, with its complete options. */
 const COMPOSER_SANITIZE_CALL = 'Qi.sanitize(i,{USE_PROFILES:{html:!0},FORBID_TAGS:["style","img","picture","source","video","audio","iframe","object","embed"],FORBID_ATTR:["style","src","srcset","poster","background"],RETURN_DOM_FRAGMENT:!0})'
 
+/** Wordmark variables in `client.js` that must stay neutralized. */
+const REMOVED_WORDMARK_DECLARATIONS = [
+  '--dsh-claude-image-claude-word: none',
+  '--dsh-claude-image-deepseek-word: none',
+  '--dsh-claude-mask-claude-word: none',
+] as const
+
 /** Layer 5: scan real on-disk vendor lib JS & locale JSON plus positive contract checks. */
 function layer5Problems(rootDir: string): string[] {
   const problems: string[] = []
@@ -613,6 +621,38 @@ function layer5Problems(rootDir: string): string[] {
         }
       }
     }
+
+    // F1 regression: the embedded Claude/DeepSeek wordmarks stay removed.
+    for (const declaration of REMOVED_WORDMARK_DECLARATIONS) {
+      if (!clientSource.includes(declaration)) {
+        problems.push(`vendor/enterprise-style/lib/client.js:1: Layer 5 missing removed-wordmark declaration ${JSON.stringify(declaration)}`)
+      }
+    }
+    reportMatches(problems, rootDir, clientPath, clientSource, /--dsh-claude-(?:image-(?:claude|deepseek)|mask-claude)-word\s*:(?!\s*none\s*[;}])/gu, 'Layer 5 wordmark variable must be none')
+    reportMatches(problems, rootDir, clientPath, clientSource, /177\.76%2014\.09%20512\.22%20121\.54|26%200%2096%2024/gu, 'Layer 5 forbidden embedded wordmark SVG')
+
+    // `mask: none` alone would paint the element's background as a solid box.
+    const maskedWordRules = [...clientSource.matchAll(/\.dsh-claude-masked-word\s*\{([^{}]*)\}/gu)]
+    if (maskedWordRules.length === 0) {
+      problems.push('vendor/enterprise-style/lib/client.js:1: Layer 5 missing .dsh-claude-masked-word rule')
+    }
+    for (const rule of maskedWordRules) {
+      const declarations = (rule[1] ?? '').split(';').map(declaration => declaration.replace(/\s+/gu, ''))
+      for (const required of ['display:none', 'background-color:transparent']) {
+        if (!declarations.includes(required)) {
+          problems.push(`vendor/enterprise-style/lib/client.js:${String(lineOf(clientSource, rule.index))}: Layer 5 .dsh-claude-masked-word rule is missing ${JSON.stringify(required)}`)
+        }
+      }
+    }
+  }
+
+  // F1 regression: brand previews never fall back to the removed default marks.
+  const clientSettingsPath = join(vendorLibDir, 'client.settings.js')
+  const clientSettingsSource = readIfExists(clientSettingsPath)
+  if (clientSettingsSource === undefined) {
+    problems.push('vendor/enterprise-style/lib/client.settings.js:1: Layer 5 required client settings bundle is missing')
+  } else {
+    reportMatches(problems, rootDir, clientSettingsPath, clientSettingsSource, /--dsh-claude-image-(?:claude|deepseek)-(?:mark|word)|dsh-claude-masked-word/gu, 'Layer 5 forbidden default brand mark fallback')
   }
 
   // Positive protection: the composer Markdown preview never loads external media.
